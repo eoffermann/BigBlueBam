@@ -80,6 +80,24 @@ describe('useAuthStore', () => {
       expect(state.isLoading).toBe(false);
     });
 
+    // #422: a 403 (no live org) or 404 (user gone) is terminal, not a reason to retry forever.
+    it.each([
+      [403, 'FORBIDDEN'],
+      [404, 'NOT_FOUND'],
+    ])('signs out on a %i without retrying', async (status, code) => {
+      useAuthStore.setState({ user: mockUser, isAuthenticated: true, isLoading: false });
+      vi.mocked(api.getQuiet).mockRejectedValue(new ApiError(status, code, 'terminal'));
+
+      await useAuthStore.getState().fetchMe();
+
+      const state = useAuthStore.getState();
+      expect(api.getQuiet).toHaveBeenCalledTimes(1);
+      expect(state.user).toBeNull();
+      expect(state.isAuthenticated).toBe(false);
+      expect(state.isLoading).toBe(false);
+      expect(isSessionReconnecting()).toBe(false);
+    });
+
     // #412: a rate limit, a server error or a network error is not a logout.
     it('keeps the session on a 429, waits out Retry-After, shows Reconnecting, then recovers', async () => {
       vi.useFakeTimers();

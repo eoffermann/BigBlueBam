@@ -1,10 +1,11 @@
-// #412: only a 401 from /auth/me signs a user out. A 429, a 5xx or a network error keeps the
-// session and retries (honouring Retry-After) behind the shared Reconnecting notice. This file
+// #412 / #422: a terminal 4xx from /auth/me (401, and also 403 no-live-org / 404 user-gone) signs a
+// user out. A 408, a 429, a 5xx or a network error keeps the session and retries (honouring Retry-After) behind the shared Reconnecting notice. This file
 // covers the shared module (@bigbluebam/ui/session) and a fetch-based SPA store end to end; the
 // same store body is used by every sibling SPA (scripts/lib/spa-session-single-source.test.mjs).
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  isRetryableStatus,
   isSessionReconnecting,
   loadSession,
   parseRetryAfter,
@@ -64,12 +65,12 @@ describe('loadSession', () => {
     expect(sleep).not.toHaveBeenCalled();
   });
 
-  it('retries 429, 5xx, network errors and other statuses until a session arrives', async () => {
+  it('retries 429, 5xx, 408 and network errors until a session arrives', async () => {
     const attempt = scripted([
       { kind: 'failed', status: 429, retryAfter: '7' },
       { kind: 'failed', status: 502 },
       { kind: 'failed', status: null },
-      { kind: 'failed', status: 403 },
+      { kind: 'failed', status: 408 },
       { kind: 'ok', data: 'me' },
     ]);
     const waits: number[] = [];
@@ -82,6 +83,32 @@ describe('loadSession', () => {
     expect(result).toEqual({ kind: 'authenticated', data: 'me' });
     expect(waits).toEqual([7000, 2000, 4000, 8000]);
     expect(seenReconnecting).toEqual([true, true, true, true]);
+    expect(isSessionReconnecting()).toBe(false);
+  });
+
+  // #422: a 403 (no live org) or 404 (user gone) from /auth/me is terminal. Retrying it left the
+  // SPA spinning on "Reconnecting" forever with no way to reach the login page.
+  it.each([403, 404, 400, 410])('returns signed_out on a %i without retrying', async (status) => {
+    const attempt = scripted([{ kind: 'failed', status }]);
+    const sleep = vi.fn(async () => {});
+    expect(await loadSession(attempt, { sleep })).toEqual({ kind: 'signed_out' });
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(isSessionReconnecting()).toBe(false);
+  });
+
+  it('classifies statuses: only network errors, 408, 429 and 5xx are retryable', () => {
+    for (const s of [null, 408, 429, 500, 502, 503, 504, 599]) expect(isRetryableStatus(s)).toBe(true);
+    for (const s of [400, 401, 403, 404, 409, 410, 422]) expect(isRetryableStatus(s)).toBe(false);
+  });
+
+  it('a 403 after a transient failure still signs out, and clears Reconnecting', async () => {
+    const attempt = scripted([
+      { kind: 'failed', status: 503 },
+      { kind: 'failed', status: 403 },
+    ]);
+    expect(await loadSession(attempt, { sleep: async () => {} })).toEqual({ kind: 'signed_out' });
+    expect(attempt).toHaveBeenCalledTimes(2);
     expect(isSessionReconnecting()).toBe(false);
   });
 
@@ -115,6 +142,15 @@ describe('Bastion auth store (fetch-based, shared by the sibling SPAs)', () => {
     await useAuthStore.getState().fetchMe();
     expect(useAuthStore.getState()).toMatchObject({ user: null, isAuthenticated: false, isLoading: false });
     expect(fetchMock).toHaveBeenCalledWith('/b3/api/auth/me', expect.objectContaining({ credentials: 'include' }));
+  });
+
+  it.each([403, 404])('a %i from /auth/me shows the signed-out state on the first answer', async (status) => {
+    useAuthStore.setState({ user: { ...ME.data, avatar_url: null }, isAuthenticated: true, isLoading: false });
+    fetchMock.mockResolvedValueOnce(response(status, { error: { code: status === 403 ? 'FORBIDDEN' : 'NOT_FOUND' } }));
+    await useAuthStore.getState().fetchMe();
+    expect(useAuthStore.getState()).toMatchObject({ user: null, isAuthenticated: false, isLoading: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(isSessionReconnecting()).toBe(false);
   });
 
   it('a 429 keeps a signed-in user signed in, shows Reconnecting, honours Retry-After and recovers', async () => {
