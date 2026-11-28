@@ -49,12 +49,15 @@ $principal = New-ScheduledTaskPrincipal `
   -LogonType S4U `
   -RunLevel Highest
 
+# ExecutionTimeLimit is a backstop only, 3 days. The wrapper watches progress itself and kills the Claude tree when
+# nothing moves for its stall limit (run-autonomous-cycle.ps1 .NOTES). The old 5h45m limit killed only the wrapper and
+# left Claude running unsupervised (2026-11-26). IgnoreNew keeps a second run from starting while one is alive.
 $settings = New-ScheduledTaskSettingsSet `
   -AllowStartIfOnBatteries `
   -DontStopIfGoingOnBatteries `
   -StartWhenAvailable `
   -MultipleInstances IgnoreNew `
-  -ExecutionTimeLimit (New-TimeSpan -Hours 5 -Minutes 45) `
+  -ExecutionTimeLimit (New-TimeSpan -Days 3) `
   -RestartCount 0
 
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
