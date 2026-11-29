@@ -65,7 +65,7 @@ export function registerMeTools(server: McpServer, api: ApiClient): void {
   registerTool(server, {
     name: 'get_my_org',
     description:
-      "Read the caller's active organization metadata - name, slug, plan, logo, free-form settings JSONB, plus live counts (active_owner_count, member_count) used by the People UI. This is the org-level analog of get_me: it tells you which org downstream calls are scoped to and basic facts about it. Read-only; use platform_get_org (SuperUser) for a different org by id, or switch_active_org first to change scope.",
+      "Read the caller's active organization metadata - name, slug, plan, logo, free-form settings JSONB (with stored secrets such as the SMTP relay password removed), plus live counts (active_owner_count, member_count) used by the People UI. This is the org-level analog of get_me: it tells you which org downstream calls are scoped to and basic facts about it. Read-only; use platform_get_org (SuperUser) for a different org by id, or switch_active_org first to change scope.",
     input: {},
     returns: z
       .object({

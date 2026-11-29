@@ -5,6 +5,7 @@ import { and, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import {
   superuserListOrgsQuerySchema,
   superuserSwitchContextSchema,
+  redactOrgSettings,
 } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { escapeLike } from '../lib/escape-like.js';
@@ -334,7 +335,8 @@ export default async function superuserRoutes(fastify: FastifyInstance) {
         parent_org_id: null,
         plan: org.plan,
         logo_url: org.logo_url,
-        settings: org.settings,
+        // Secrets in settings (SMTP relay password and the like) are stripped (#449).
+        settings: redactOrgSettings(org.settings),
         created_at: org.created_at.toISOString(),
         updated_at: org.updated_at.toISOString(),
         owners,

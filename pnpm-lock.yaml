@@ -596,6 +596,9 @@ importers:
       '@bigbluebam/permissions':
         specifier: workspace:*
         version: link:../../packages/permissions
+      '@bigbluebam/rls-connection':
+        specifier: workspace:*
+        version: link:../../packages/rls-connection
       '@bigbluebam/service-health':
         specifier: workspace:*
         version: link:../../packages/service-health
@@ -4204,6 +4207,9 @@ importers:
       '@bigbluebam/permissions':
         specifier: workspace:*
         version: link:../../packages/permissions
+      '@bigbluebam/rls-connection':
+        specifier: workspace:*
+        version: link:../../packages/rls-connection
       '@bigbluebam/service-health':
         specifier: workspace:*
         version: link:../../packages/service-health
@@ -4374,6 +4380,9 @@ importers:
       '@bigbluebam/permissions':
         specifier: workspace:*
         version: link:../../packages/permissions
+      '@bigbluebam/rls-connection':
+        specifier: workspace:*
+        version: link:../../packages/rls-connection
       '@bigbluebam/service-health':
         specifier: workspace:*
         version: link:../../packages/service-health

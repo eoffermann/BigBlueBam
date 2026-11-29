@@ -265,7 +265,7 @@ The value/explain path runs Bench-governed queries server-to-server via a **new 
 | GET | `/v1/metrics/:id/snapshots` | Movement history / sparkline | |
 | GET | `/v1/metrics/:id/lineage` | Upstream apps/tables (descriptive) | |
 | GET | `/v1/data-sources` | Pass-through of Bench data-source catalog | `requireAuth`, org-scoped |
-| GET | `/health` / `/readyz` | Probes | `/readyz` checks **only Postgres + Redis** (Section 8.4) |
+| GET | `/health` / `/health/ready` | Probes | `/health/ready` checks **only Postgres + Redis** (Section 8.4) |
 
 ### 4.3 Realtime (`/basis/ws`)
 
@@ -294,7 +294,7 @@ New `apps/mcp-server/src/tools/basis-tools.ts` via `registerTool` (`register-too
 | `basis_certify_metric` / `basis_decertify_metric` | certify/decertify | Redis confirm token |
 | `basis_deprecate_metric` | DELETE `/metrics/:id` | destructive, Redis confirm token |
 
-**No-tool endpoints** (record in `docs/reference/mcp-endpoint-mapping.md`; keep coverage counts synced; run the zero-bare-dash grep): `/resolve` _(skip: internal Bench binding)_; `/snapshots`,`/versions`,`/explanations` _(skip: folded into `basis_get_metric`/`basis_explain_change`)_; `/data-sources` _(skip: Bench has `bench_list_data_sources`)_; `PATCH /metrics/:id` _(skip: deferred)_; `/basis/ws`,`/health`,`/readyz` _(skip: realtime/probe)_. Register a Basis provider in `search_everything`.
+**No-tool endpoints** (record in `docs/reference/mcp-endpoint-mapping.md`; keep coverage counts synced; run the zero-bare-dash grep): `/resolve` _(skip: internal Bench binding)_; `/snapshots`,`/versions`,`/explanations` _(skip: folded into `basis_get_metric`/`basis_explain_change`)_; `/data-sources` _(skip: Bench has `bench_list_data_sources`)_; `PATCH /metrics/:id` _(skip: deferred)_; `/basis/ws`,`/health`,`/health/ready` _(skip: realtime/probe)_. Register a Basis provider in `search_everything`.
 
 ---
 
@@ -376,7 +376,7 @@ Add `/basis/`, `/basis/api/`, `/basis/ws` blocks **and** the static-asset cache-
 
 - `scripts/deploy/shared/services.mjs`: add a `basis-api` `APP_SERVICES` block (port `4019`, `public_paths: ['/basis/api/','/basis/ws']`, `needs: ['postgres','redis','api','bench-api']`); add `/basis/` to the `frontend` entry's `public_paths` and `basis-api` to its `needs`; add `basis-api` to `mcp-server`'s existing curated `needs`/`depends_on` subset. Add `BASIS_API_URL: http://basis-api:4019/v1` to `mcp-server` env in compose and catalog; register `basis-tools.ts` in the MCP bootstrap.
 - **Run `node scripts/gen-railway-configs.mjs` and commit the new `railway/basis-api.json` + updated `railway/frontend.json`** (these per-service manifests are generated from `APP_SERVICES` and checked in; without this step there is no `railway/basis-api.json` to deploy).
-- **Runtime-dependency posture:** `/readyz` checks **only Postgres + Redis** - never bench-api/LLM/Qdrant - so a Bench outage never cascades into Basis "not ready." The Bench query client uses a short timeout + circuit breaker returning typed `UPSTREAM_UNAVAILABLE`; the snapshot sweep skips-and-reschedules on bench 5xx; narrative is best-effort; Qdrant-down -> keyword-only search. Stateful deps are Postgres + Redis only.
+- **Runtime-dependency posture:** `/health/ready` checks **only Postgres + Redis** - never bench-api/LLM/Qdrant - so a Bench outage never cascades into Basis "not ready." The Bench query client uses a short timeout + circuit breaker returning typed `UPSTREAM_UNAVAILABLE`; the snapshot sweep skips-and-reschedules on bench 5xx; narrative is best-effort; Qdrant-down -> keyword-only search. Stateful deps are Postgres + Redis only.
 
 ---
 

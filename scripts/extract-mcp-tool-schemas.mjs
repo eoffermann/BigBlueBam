@@ -343,7 +343,8 @@ function parseParameter(line) {
 
   // Description — last .describe('...') call
   let description = '';
-  const descMatch = expr.match(/\.describe\(\s*['"`]((?:[^'"`\\]|\\.)*)['"`]\s*\)/);
+  // A formatter may wrap a long description and add a trailing comma.
+  const descMatch = expr.match(/\.describe\(\s*['"`]((?:[^'"`\\]|\\.)*)['"`]\s*,?\s*\)/);
   if (descMatch) {
     description = descMatch[1].replace(/\\'/g, "'").replace(/\\"/g, '"');
   }
@@ -381,8 +382,88 @@ function parseSchema(schemaText) {
   const lines = splitTopLevelCommas(schemaText);
   const params = [];
   for (const line of lines) {
+    // `...someSchema.shape`: a tool input built from a @bigbluebam/shared
+    // object schema, so tool and REST route share one definition (#455).
+    const spread = /^\.\.\.\s*(\w+)\.shape$/.exec(line.trim());
+    if (spread) {
+      for (const p of sharedSchemaParams(spread[1])) {
+        const at = params.findIndex((q) => q.name === p.name);
+        if (at >= 0) params[at] = p;
+        else params.push(p);
+      }
+      continue;
+    }
     const p = parseParameter(line);
     if (p) params.push(p);
+  }
+  return params;
+}
+
+// ---------------------------------------------------------------------------
+// Shared object schemas (packages/shared/src/schemas/*.ts)
+// ---------------------------------------------------------------------------
+
+let sharedSchemaBodies = null;
+
+/**
+ * `export const NAME = z.object({...})` and `export const NAME = BASE.extend({...})`
+ * declarations in packages/shared/src/schemas, as { base, body } by name.
+ */
+function loadSharedSchemaBodies() {
+  if (sharedSchemaBodies) return sharedSchemaBodies;
+  sharedSchemaBodies = new Map();
+  const dir = join(ROOT, 'packages/shared/src/schemas');
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('.ts'))) {
+    const source = stripComments(readFileSync(join(dir, file), 'utf8'));
+    const re = /export\s+const\s+(\w+)\s*=\s*(?:z\s*\.object|(\w+)\s*\.extend)\(\s*\{/g;
+    let m;
+    while ((m = re.exec(source)) !== null) {
+      const open = m.index + m[0].length - 1;
+      const block = readBalancedBlock(source, open, '{', '}');
+      sharedSchemaBodies.set(m[1], { base: m[2] ?? null, body: source.slice(open + 1, block.end - 1) });
+    }
+    // `export const NAME = { field: z..., } as const` field maps (staleWriteFields).
+    const mapRe = /export\s+const\s+(\w+)\s*=\s*\{/g;
+    while ((m = mapRe.exec(source)) !== null) {
+      const open = m.index + m[0].length - 1;
+      const block = readBalancedBlock(source, open, '{', '}');
+      if (!/^\s*as\s+const/.test(source.slice(block.end))) continue;
+      const fields = new Map();
+      for (const line of splitTopLevelCommas(source.slice(open + 1, block.end - 1))) {
+        const colon = findUnquotedColon(line);
+        if (colon > 0) fields.set(line.slice(0, colon).trim(), line.slice(colon + 1).trim());
+      }
+      sharedFieldMaps.set(m[1], fields);
+    }
+  }
+  return sharedSchemaBodies;
+}
+
+const sharedFieldMaps = new Map();
+
+/** Inline `fieldMap.field` references (e.g. staleWriteFields.expected_updated_at). */
+function inlineFieldMapRefs(body) {
+  return body.replace(/\b(\w+)\.(\w+)\b/g, (whole, map, field) => {
+    const fields = sharedFieldMaps.get(map);
+    return fields?.get(field) ?? whole;
+  });
+}
+
+/** The parameters of a shared object schema, resolving `.extend()` chains. */
+function sharedSchemaParams(name, seen = new Set()) {
+  const entry = loadSharedSchemaBodies().get(name);
+  if (!entry || seen.has(name)) {
+    throw new Error(
+      `MCP tool input spreads ${name}.shape, but no \`export const ${name} = z.object({...})\` ` +
+        `or \`.extend({...})\` was found in packages/shared/src/schemas`,
+    );
+  }
+  seen.add(name);
+  const params = entry.base ? sharedSchemaParams(entry.base, seen) : [];
+  for (const p of parseSchema(inlineFieldMapRefs(entry.body))) {
+    const at = params.findIndex((q) => q.name === p.name);
+    if (at >= 0) params[at] = p;
+    else params.push(p);
   }
   return params;
 }

@@ -15,8 +15,12 @@ const DB_URL = process.env.DATABASE_URL;
 const run = DB_URL && !DB_URL.includes('test:test@localhost:5432/test') ? describe : describe.skip;
 
 run('organizations.settings merge patch (real Postgres)', () => {
-  const sql = postgres(DB_URL ?? 'postgres://x@localhost/x', { max: 4, onnotice: () => {} });
-  const database = drizzle(sql) as unknown as Parameters<typeof updateOrganization>[2];
+  // Two clients on purpose (#448): drizzle(client) replaces the client's jsonb serializer
+  // with a pass-through, which breaks raw tagged-template SQL that binds objects. The raw
+  // client seeds, reads and cleans up; the drizzle client is what the service under test uses.
+  const sql = postgres(DB_URL ?? 'postgres://x@localhost/x', { max: 2, onnotice: () => {} });
+  const drizzleClient = postgres(DB_URL ?? 'postgres://x@localhost/x', { max: 4, onnotice: () => {} });
+  const database = drizzle(drizzleClient) as unknown as Parameters<typeof updateOrganization>[2];
   const tag = `${Date.now()}`;
   let org = '';
 
@@ -33,8 +37,9 @@ run('organizations.settings merge patch (real Postgres)', () => {
   });
 
   afterAll(async () => {
-    await sql`DELETE FROM organizations WHERE id = ${org}`;
+    if (org) await sql`DELETE FROM organizations WHERE id = ${org}`;
     await sql.end();
+    await drizzleClient.end();
   });
 
   it('keeps smtp and permissions when one other key is patched', async () => {

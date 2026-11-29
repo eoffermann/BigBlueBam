@@ -39,3 +39,5 @@ export * from './banter-feed.js';
 // "Every place is a room": URL-derived Bureau surface ids, shared by
 // bureau-client (room selection) and bureau-api (mint authorization).
 export * from './bureau-surface.js';
+// What of organizations.settings may leave the API: secrets stripped (#449). Pure.
+export * from './org-settings-redaction.js';

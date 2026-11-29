@@ -23,6 +23,7 @@ import {
   Send,
   Trash2,
 } from 'lucide-react';
+import { SECRET_MASK } from '@bigbluebam/shared';
 import { api } from '@/lib/api';
 
 interface OrgSmtpData {
@@ -52,7 +53,8 @@ interface FormState {
   secure: boolean;
 }
 
-const PASSWORD_MASK = '••••••••';
+// The same sentinel the API returns for a stored password (#449).
+const PASSWORD_MASK = SECRET_MASK;
 
 export function OrgSmtpSettingsForm({ canEdit }: { canEdit: boolean }) {
   const queryClient = useQueryClient();

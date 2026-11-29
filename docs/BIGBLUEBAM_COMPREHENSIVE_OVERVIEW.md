@@ -803,7 +803,7 @@ The shared workspace libraries, all published under the `@bigbluebam/*` scope (v
 - `shared` - Zod schemas, types, constants, the canonical `publishBoltEvent` helper.
 - `ui` - shared React component library.
 - `logging` - pino structured-logger factory.
-- `service-health` - Fastify `/healthz` + `/readyz` plugin (single `src/index.ts`).
+- `service-health` - Fastify `/health` + `/health/ready` + `/metrics` plugin (single `src/index.ts`).
 - `db-stubs` - Drizzle stubs/helpers for tests and isolated DB bootstraps.
 - `livekit-tokens` - LiveKit access-token minting shared by board-api and voice callers.
 - `permissions` - permission resolver with a generated catalog; ships subpath exports (`.`, `./resolver`, `./generated`) and is fed by `pnpm permissions:codegen`.
@@ -917,7 +917,7 @@ Orderable rows use float positions so reordering never renumbers siblings: `task
 
 ### Health and readiness
 
-`@bigbluebam/service-health` (`packages/service-health/src/index.ts`) is a `fastify-plugin` registered by every Node service. It exposes `GET /health` (always 200 - liveness, returns `{ status:'ok', service, version, timestamp }`), `GET /health/ready` (readiness - runs each configured dependency check with a 5 s timeout and returns 503/`degraded` if any fails), and `GET /metrics` (uptime/memory/pid). Note the route names are `/health` and `/health/ready`, **not** `/healthz` + `/readyz`; the CLAUDE.md summary's "/healthz + /readyz" label is stale.
+`@bigbluebam/service-health` (`packages/service-health/src/index.ts`) is a `fastify-plugin` registered by every Node service. It exposes `GET /health` (always 200 - liveness, returns `{ status:'ok', service, version, timestamp }`), `GET /health/ready` (readiness - runs each configured dependency check with a 5 s timeout and returns 503/`degraded` if any fails), and `GET /metrics` (uptime/memory/pid). Note the route names are `/health` and `/health/ready`, **not** `/healthz` + `/readyz`; there is no `/healthz` or `/readyz` anywhere in the platform (CLAUDE.md states this too).
 
 ### How a route is structured
 
@@ -1117,7 +1117,7 @@ Everything server-side runs on **Node.js 22** (the root `package.json` pins `"en
 
 `biome.json` (schema `1.9.4`, matching `@biomejs/biome@^1.9.4`) is the single linter config at the repo root. The **formatter and organizeImports are disabled everywhere** (issue #429): the repo was never kept Biome-formatted, so the previous per-path override (formatter off only under `src/`/`test/`) left `packages/ui`, `scripts/`, and every config/JSON file exposed, and a root `pnpm format` would have rewritten several hundred files. The formatter settings (**2-space indentation**, **100-character line width**, JS/TS **single quotes**, **always semicolons**, **trailing commas "all"**) are kept as the house style for anyone who formats a file deliberately. The `recommended` lint ruleset is enabled with a curated list of rules downgraded to `"warn"` (`noExplicitAny`, `useExhaustiveDependencies`, `noForEach`, the full `a11y` family, etc.), and `node_modules`, `dist`, `.turbo`, `coverage` are ignored.
 
-Biome lints source with warnings; it does not format it. Commands: `pnpm format` (`biome format --write .`, a no-op while the formatter is disabled) and `pnpm check` (`biome check --write .`, which applies only Biome's safe lint fixes). `pnpm lint` runs `turbo run lint` per workspace; every `apps/*` and `packages/*` workspace with TypeScript has a Biome `lint` script, and `pnpm check:biome-budget` (`scripts/check-biome-budget.mjs`) holds each one to its committed warning count in `scripts/biome-warning-budget.json` and fails if a TypeScript workspace has no Biome `lint` script (there is no exemption list). The dev guide mentions ESLint alongside Biome; the root toolchain is Biome-only, so treat ESLint references as historical.
+Biome lints source with warnings; it does not format it. There is no format script; `pnpm check` (`biome check --write .`) applies only Biome's safe lint fixes. `pnpm lint` runs `turbo run lint` per workspace; every `apps/*` and `packages/*` workspace with TypeScript has a Biome `lint` script that covers its source and its tests (`biome check ./src ./test`), and `pnpm check:biome-budget` (`scripts/check-biome-budget.mjs`) holds each one to its committed warning count in `scripts/biome-warning-budget.json` and fails if a TypeScript workspace has no Biome `lint` script or its lint skips a top-level directory that holds TypeScript, `test/` included (there is no exemption list; issue #454). The dev guide mentions ESLint alongside Biome; the root toolchain is Biome-only, so treat ESLint references as historical.
 
 ### 15.3 Shared-Zod discipline
 
