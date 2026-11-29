@@ -45,7 +45,7 @@ import {
 } from '@bigbluebam/shared';
 import type { StorageDriver } from '@bigbluebam/storage';
 import { type EngineDeps, orgTx, type Tx } from '../engine/context.js';
-import { readersMayMany } from '../lib/asker.js';
+import { assertNotDegraded, NO_CITATIONS, readersMayMany } from '../lib/asker.js';
 import { auditRaw, viewerKind } from '../lib/audit-raw.js';
 import { type BinAccessDeps, resolveBinAssetForEvidence } from '../lib/bin-asset-access.js';
 import { ConflictError, NotFoundError, UnavailableError, ValidationFailure } from '../lib/errors.js';
@@ -202,10 +202,17 @@ async function assertMember(tx: Tx, orgId: string, userId: string, field: string
   if (!r[0]) throw new ValidationFailure('That person is not a member of this organization.', 'NOT_A_MEMBER', [{ field, issue: 'not_a_member' }]);
 }
 
-async function assertDeal(d: QuestionnaireDeps, tx: Tx, viewer: Viewer, dealId: string): Promise<void> {
+const DEAL_NOT_FOUND = 'We could not find that deal in Bond.';
+
+/** The caller may see this Bond deal. Asked before the write transaction opens (#293, #441). */
+async function assertDealVisible(d: QuestionnaireDeps, viewer: Viewer, dealId: string): Promise<void> {
+  if (!(await d.canAccess(viewer.id, 'bond.deal', dealId).catch(() => false))) throw new NotFoundError(DEAL_NOT_FOUND);
+}
+
+/** And it is a deal of this organization (inside the write transaction). */
+async function assertDeal(tx: Tx, viewer: Viewer, dealId: string): Promise<void> {
   const r = await tx`SELECT 1 FROM bond_deals WHERE id = ${dealId} AND organization_id = ${viewer.org_id}`;
-  const ok = !!r[0] && (await d.canAccess(viewer.id, 'bond.deal', dealId).catch(() => false));
-  if (!ok) throw new NotFoundError('We could not find that deal in Bond.');
+  if (!r[0]) throw new NotFoundError(DEAL_NOT_FOUND);
 }
 
 /* ------------------------------ list, get ------------------------------ */
@@ -257,8 +264,9 @@ export async function createQuestionnaire(d: QuestionnaireDeps, viewer: Viewer, 
   const map = body.column_map ?? guessColumnMap(parsed);
   const stored: StoredColumnMap = { sheets: map.sheets, guessed: !body.column_map };
 
+  if (body.bond_deal_id) await assertDealVisible(d, viewer, body.bond_deal_id);
   const id = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
-    if (body.bond_deal_id) await assertDeal(d, tx, viewer, body.bond_deal_id);
+    if (body.bond_deal_id) await assertDeal(tx, viewer, body.bond_deal_id);
     if (body.owner_user_id) await assertMember(tx, viewer.org_id, body.owner_user_id, 'owner_user_id');
     const ins = await tx`
       INSERT INTO bastion_questionnaires (organization_id, title, requester_label, bond_deal_id, source_bin_asset_id, source_bin_asset_version_id,
@@ -285,10 +293,12 @@ export async function createQuestionnaire(d: QuestionnaireDeps, viewer: Viewer, 
 }
 
 export async function updateQuestionnaire(d: QuestionnaireDeps, viewer: Viewer, id: string, body: BastionQuestionnaireUpdate): Promise<Served<BastionQuestionnaireResponse>> {
+  // can_access before the row lock is taken (#293, #441).
+  if (body.bond_deal_id) await assertDealVisible(d, viewer, body.bond_deal_id);
   await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
     const row = await loadQ(tx, viewer.org_id, id, true);
     if (body.owner_user_id) await assertMember(tx, viewer.org_id, body.owner_user_id, 'owner_user_id');
-    if (body.bond_deal_id) await assertDeal(d, tx, viewer, body.bond_deal_id);
+    if (body.bond_deal_id) await assertDeal(tx, viewer, body.bond_deal_id);
     if (body.column_map) {
       if (!['uploaded', 'mapping'].includes(String(row.status))) {
         throw new ConflictError('The columns can only change before answers are drafted. Add the questionnaire again to start over.', 'MAPPING_LOCKED');
@@ -416,17 +426,18 @@ async function citationsVisible(
   return readersMayMany(d.canAccess, { id: viewer.id, asker_id: asker }, refs, { log: d.engine.log });
 }
 
-/** Questions and answers as the routes send them (bastionQuestionnaireItemSchema, #371). */
-async function shapeItems(
-  d: QuestionnaireDeps,
-  viewer: Viewer,
-  tx: Tx,
-  rows: Record<string, unknown>[],
-  asker: string | null = null,
-): Promise<Served<BastionQuestionnaireItem>[]> {
-  const all = rows.flatMap((r) => (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []);
-  const labels = await citationLabels(tx, viewer.org_id, all);
-  const visibleTo = await citationsVisible(d, viewer, asker, all);
+/** Every citation on a page of item or library rows. */
+const citationsOf = (rows: Record<string, unknown>[]) => rows.flatMap((r) => (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []);
+
+type CitationLabels = Awaited<ReturnType<typeof citationLabels>>;
+type CitationPredicate = (ref: { entity_type: string; entity_id: string }) => boolean;
+
+/**
+ * Questions and answers as the routes send them (bastionQuestionnaireItemSchema, #371). Pure: the
+ * caller reads the rows and labels in its transaction and resolves visibleTo after it commits, so
+ * no can_access wait holds a transaction open (#293, #441).
+ */
+function shapeItems(rows: Record<string, unknown>[], labels: CitationLabels, visibleTo: CitationPredicate): Served<BastionQuestionnaireItem>[] {
   const out: Served<BastionQuestionnaireItem>[] = [];
   for (const r of rows) {
     const refs = (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? [];
@@ -458,7 +469,7 @@ export async function listItems(
   q: BastionQuestionnaireItemListQuery,
   asker: string | null = null,
 ): Promise<Served<BastionQuestionnaireItemsResponse>> {
-  return orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+  const read = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
     await loadQ(tx, viewer.org_id, id);
     const rows = await tx.unsafe(
       `SELECT ${ITEM_SELECT} FROM bastion_questionnaire_items i
@@ -469,10 +480,11 @@ export async function listItems(
         ORDER BY i.sheet_name, i.row_index`,
       [viewer.org_id, id, q.band ?? null, q.review_status ?? null, q.needs_review ?? null],
     );
-    const data = await shapeItems(d, viewer, tx, rows as unknown as Record<string, unknown>[], asker);
-    const blocking = await approvalBlockers(tx, viewer.org_id, id);
-    return { data, approval: blocking, next_cursor: null };
+    const items = rows as unknown as Record<string, unknown>[];
+    return { items, labels: await citationLabels(tx, viewer.org_id, citationsOf(items)), approval: await approvalBlockers(tx, viewer.org_id, id) };
   });
+  const visibleTo = await citationsVisible(d, viewer, asker, citationsOf(read.items));
+  return { data: shapeItems(read.items, read.labels, visibleTo), approval: read.approval, next_cursor: null };
 }
 
 /** What still stands between this questionnaire and approval (spec 2.7 step 7, story 7). */
@@ -541,22 +553,52 @@ export async function reviewItem(
 
 /* ------------------------------ approve ------------------------------ */
 
+/** The citations an approved row carries into the answer library (only typed, dotted refs). */
+function approvalCitations(it: Record<string, unknown>): Array<{ entity_type: string; entity_id: string }> {
+  return ((it.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []).filter((r) => r.entity_type.includes('.'));
+}
+
+const citationKey = (r: { entity_type: string; entity_id: string }) => `${r.entity_type}:${r.entity_id}`;
+
+/** The approval preconditions: drafted, in review, nothing left to review. Returns the blockers. */
+async function assertApprovable(tx: Tx, orgId: string, row: Record<string, unknown>, id: string): Promise<BastionQuestionnaireApproval> {
+  const status = String(row.status);
+  if (status === 'answering') throw new ConflictError('Bastion is still drafting answers. Approve when it has finished.', 'AUTOFILL_RUNNING');
+  if (['approved', 'exported'].includes(status)) throw new ConflictError('This questionnaire is already approved.', 'QUESTIONNAIRE_APPROVED');
+  if (status !== 'in_review') throw new ConflictError('Draft the answers before approving.', 'NOT_DRAFTED');
+  const b = await approvalBlockers(tx, orgId, id);
+  if (!b.can_approve) throw new ConflictError(`Not yet: ${b.blocked_because.join('; ')}.`, 'REVIEW_NOT_DONE');
+  return b;
+}
+
 /**
  * Row 79: the release gate (spec 2.7 step 7). Session, not impersonated, a human (the route and
  * assertHumanDecider). Every "Needs an expert" row must be reviewed and nothing may be waiting on
  * someone; the approver's approval accepts the remaining drafts as they stand (recorded on each
  * row). Approved answers enter the answer library with their citations re-checked for the approver.
+ *
+ * Three phases (#438, #441; the #293 rule): read the state and every citation without a lock,
+ * check the citations with no transaction open, then lock, re-check and write. A citation pass
+ * that was degraded (a deadline or error left a citation unanswered) is refused with a 503 and
+ * nothing is written, so a slow api can never strip evidence from the library for good.
  */
 export async function approveQuestionnaire(d: QuestionnaireDeps, viewer: Viewer, id: string): Promise<Served<BastionQuestionnaireResponse>> {
+  const cited = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+    await assertHumanDecider(tx, viewer);
+    await assertApprovable(tx, viewer.org_id, await loadQ(tx, viewer.org_id, id), id);
+    const rows = await tx`SELECT cited_refs FROM bastion_questionnaire_items WHERE organization_id = ${viewer.org_id} AND questionnaire_id = ${id}`;
+    return rows.flatMap(approvalCitations);
+  });
+  // Every citation the approved rows could carry, re-checked for the approver in one batched pass
+  // under one deadline (#427), with no transaction open (#441).
+  const approverMay = cited.length > 0 ? await readersMayMany(d.canAccess, { id: viewer.id }, cited, { log: d.engine.log }) : NO_CITATIONS;
+  assertNotDegraded(approverMay, "Bastion could not confirm who may see these answers' evidence right now, so nothing was approved. Try again in a minute.");
+  const checked = new Set(cited.map(citationKey));
   await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
     await assertHumanDecider(tx, viewer);
     const row = await loadQ(tx, viewer.org_id, id, true);
-    const status = String(row.status);
-    if (status === 'answering') throw new ConflictError('Bastion is still drafting answers. Approve when it has finished.', 'AUTOFILL_RUNNING');
-    if (['approved', 'exported'].includes(status)) throw new ConflictError('This questionnaire is already approved.', 'QUESTIONNAIRE_APPROVED');
-    if (status !== 'in_review') throw new ConflictError('Draft the answers before approving.', 'NOT_DRAFTED');
-    const b = await approvalBlockers(tx, viewer.org_id, id);
-    if (!b.can_approve) throw new ConflictError(`Not yet: ${b.blocked_because.join('; ')}.`, 'REVIEW_NOT_DONE');
+    // Status and blockers again: they can change between the check and the lock.
+    const b = await assertApprovable(tx, viewer.org_id, row, id);
     const now = d.engine.now();
     await tx`
       UPDATE bastion_questionnaire_items
@@ -566,14 +608,13 @@ export async function approveQuestionnaire(d: QuestionnaireDeps, viewer: Viewer,
       SELECT id, question_text, final_answer, final_yes_no, cited_refs FROM bastion_questionnaire_items
        WHERE organization_id = ${viewer.org_id} AND questionnaire_id = ${id} AND (final_answer IS NOT NULL OR final_yes_no IS NOT NULL)`;
     let learned = 0;
-    const citedOf = (it: Record<string, unknown>) =>
-      ((it.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []).filter((r) => r.entity_type.includes('.'));
-    // Every citation across the approved rows, re-checked for the approver in one batched pass
-    // under one deadline (#427). Not confirmed in time: not carried into the library.
-    const allCited = items.flatMap(citedOf);
-    const approverMay = allCited.length > 0 ? await readersMayMany(d.canAccess, { id: viewer.id }, allCited, { log: d.engine.log }) : () => false;
+    // A citation the pre-check never saw (the rows changed in between) has no verdict: refuse
+    // rather than drop it.
+    if (items.flatMap(approvalCitations).some((r) => !checked.has(citationKey(r)))) {
+      throw new ConflictError('The answers changed while Bastion was checking them. Approve again.', 'QUESTIONNAIRE_CHANGED');
+    }
     for (const it of items) {
-      const kept = citedOf(it)
+      const kept = approvalCitations(it)
         .filter(approverMay)
         .map((r) => ({ entity_type: r.entity_type, entity_id: r.entity_id }));
       const text = String(it.final_answer ?? (it.final_yes_no === true ? 'Yes' : it.final_yes_no === false ? 'No' : '')).trim();
@@ -637,7 +678,7 @@ export async function listAnswerLibrary(
   q: BastionAnswerLibraryQuery,
   asker: string | null = null,
 ): Promise<Served<BastionAnswerLibraryListResponse>> {
-  return orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+  const read = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
     const terms = q.q ? tsQueryTerms(q.q) : '';
     const rows = await tx.unsafe(
       `SELECT l.id, l.question_text, l.answer_text, l.yes_no, l.cited_refs, l.source_item_id, l.approved_by, u.display_name AS approved_by_name,
@@ -649,22 +690,15 @@ export async function listAnswerLibrary(
         ORDER BY rank DESC, l.approved_at DESC NULLS LAST LIMIT $4`,
       terms ? [viewer.org_id, q.include_retired ?? false, q.include_stale ?? true, q.limit, terms] : [viewer.org_id, q.include_retired ?? false, q.include_stale ?? true, q.limit],
     );
-    const shaped = await shapeLibrary(d, viewer, tx, rows as unknown as Record<string, unknown>[], asker);
-    return { data: shaped, next_cursor: null };
+    const lib = rows as unknown as Record<string, unknown>[];
+    return { lib, labels: await citationLabels(tx, viewer.org_id, citationsOf(lib)) };
   });
+  const visibleTo = await citationsVisible(d, viewer, asker, citationsOf(read.lib));
+  return { data: shapeLibrary(read.lib, read.labels, visibleTo), next_cursor: null };
 }
 
-/** Answer-library rows as the routes send them (bastionAnswerLibraryRowSchema, #371). */
-async function shapeLibrary(
-  d: QuestionnaireDeps,
-  viewer: Viewer,
-  tx: Tx,
-  rows: Record<string, unknown>[],
-  asker: string | null = null,
-): Promise<Served<BastionAnswerLibraryRow>[]> {
-  const all = rows.flatMap((r) => (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []);
-  const labels = await citationLabels(tx, viewer.org_id, all);
-  const visibleTo = await citationsVisible(d, viewer, asker, all);
+/** Answer-library rows as the routes send them (bastionAnswerLibraryRowSchema, #371). Pure, as shapeItems (#441). */
+function shapeLibrary(rows: Record<string, unknown>[], labels: CitationLabels, visibleTo: CitationPredicate): Served<BastionAnswerLibraryRow>[] {
   const out: Served<BastionAnswerLibraryRow>[] = [];
   for (const r of rows) {
     const refs = (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? [];
@@ -686,7 +720,7 @@ async function shapeLibrary(
 }
 
 export async function updateAnswerLibrary(d: QuestionnaireDeps, viewer: Viewer, id: string, body: BastionAnswerLibraryUpdate): Promise<Served<BastionAnswerLibraryResponse>> {
-  return orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+  const read = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
     const cur = (await tx`SELECT id FROM bastion_answer_library WHERE organization_id = ${viewer.org_id} AND id = ${id} FOR UPDATE`)[0];
     if (!cur) throw new NotFoundError('We could not find that answer.');
     const now = d.engine.now();
@@ -699,8 +733,12 @@ export async function updateAnswerLibrary(d: QuestionnaireDeps, viewer: Viewer, 
       SELECT l.id, l.question_text, l.answer_text, l.yes_no, l.cited_refs, l.source_item_id, l.approved_by, u.display_name AS approved_by_name,
              l.approved_at, l.stale, l.stale_reason, l.retired_at, l.created_at, l.updated_at, 0 AS rank
         FROM bastion_answer_library l LEFT JOIN users u ON u.id = l.approved_by WHERE l.id = ${id}`;
-    const [shaped] = await shapeLibrary(d, viewer, tx, rows as unknown as Record<string, unknown>[]);
-    if (!shaped) throw new NotFoundError('We could not find that answer.');
-    return { data: shaped };
+    const lib = rows as unknown as Record<string, unknown>[];
+    return { lib, labels: await citationLabels(tx, viewer.org_id, citationsOf(lib)) };
   });
+  // The row lock is released before can_access is asked (#441).
+  const visibleTo = await citationsVisible(d, viewer, null, citationsOf(read.lib));
+  const [shaped] = shapeLibrary(read.lib, read.labels, visibleTo);
+  if (!shaped) throw new NotFoundError('We could not find that answer.');
+  return { data: shaped };
 }

@@ -78,7 +78,8 @@ describe('evidence summary visibility (#250)', () => {
     expect(out.population_hidden_count).toBe(1);
     expect(out.explanation).toContain(`Checked 2 repositories (${RADIO}, and 1 more you cannot see).`);
     // One can_access per distinct project, typed bam.project.
-    expect(canAccess).toHaveBeenCalledWith('u-gilligan', 'bam.project', 'p-howell-finances');
+    // The fourth argument is readersMayMany's degraded-answer hook (#438).
+    expect(canAccess).toHaveBeenCalledWith('u-gilligan', 'bam.project', 'p-howell-finances', expect.any(Function));
   });
 
   it('a reader who can open both projects sees both names', async () => {

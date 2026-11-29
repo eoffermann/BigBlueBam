@@ -6,6 +6,7 @@
 import { preflightManyWith } from '@bigbluebam/shared/visibility-client';
 import type { EngineLog } from '../engine/context.js';
 import type { Viewer } from '../services/types.js';
+import { UnavailableError } from './errors.js';
 import { accessTypeOf } from './ref-labels.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -17,8 +18,13 @@ export function askerUserIdOf(query: unknown): string | 'invalid' | null {
   return raw.toLowerCase();
 }
 
-/** can_access(asker, entity_type, entity_id), as bastion-api calls it. */
-export type ReaderCanAccess = (askerUserId: string, entityType: string, entityId: string) => Promise<boolean>;
+/**
+ * can_access(asker, entity_type, entity_id), as bastion-api calls it. The optional onDegraded is
+ * called when the false it returns is not a real answer (timeout, transport error, no secret),
+ * so readersMayMany can tell a refusal from no answer (#438). A check may ignore it; a throw is
+ * treated the same way.
+ */
+export type ReaderCanAccess = (askerUserId: string, entityType: string, entityId: string, onDegraded?: () => void) => Promise<boolean>;
 
 /**
  * The ONE place a cited record's visibility is decided for a reader (#414): can_access for the
@@ -80,15 +86,21 @@ const verdictKey = (accessType: string, id: string) => `${accessType}\u0000${id}
  * Fail closed: the returned predicate is true only for a ref both readers were confirmed to see.
  * A ref with no visibility type, a refusal, an error, or anything unresolved at the deadline is
  * false.
+ *
+ * The predicate also carries `degraded` (#438): true when a deadline, an error or a check with
+ * no real answer left any ref unresolved, so a false may mean "not answered" rather than
+ * "refused". Reads use the predicate as it is (hidden, counted). A write path must not persist a
+ * degraded verdict: it refuses (503) or leaves the row to be retried.
  */
 export async function readersMayMany(
   canAccess: ReaderCanAccess,
   viewer: Pick<Viewer, 'id' | 'asker_id'>,
   refs: Iterable<CitationRef>,
   opts: CitationBatchOptions = {},
-): Promise<(ref: CitationRef) => boolean> {
+): Promise<CitationVerdict> {
   const cache = opts.cache;
   const allowed = new Set<string>();
+  let degraded = false;
   const byType = new Map<string, Set<string>>();
   for (const r of refs) {
     const type = accessTypeOf(r.entity_type);
@@ -103,7 +115,7 @@ export async function readersMayMany(
     byType.set(type, ids);
   }
   if (byType.size > 0) {
-    let degraded = false;
+    let unanswered = 0;
     const batch = {
       deadlineAt: citationDeadlineAt(opts),
       onDegraded: (info: { reason: string; entityType: string; detail?: string }) => {
@@ -111,11 +123,21 @@ export async function readersMayMany(
         opts.log?.warn({ ...info, viewer_id: viewer.id }, 'citation can_access degraded; unconfirmed citations hidden');
       },
     };
+    // A check that reports its own false as degraded (the runtime preflight on a timeout or
+    // transport error) marks the pass degraded too; one log line for the pass, not one per id.
+    const check = (asker: string, type: string, id: string) =>
+      canAccess(asker, type, id, () => {
+        degraded = true;
+        unanswered += 1;
+      });
     const asker = viewer.asker_id && viewer.asker_id !== viewer.id ? viewer.asker_id : null;
     for (const [type, ids] of byType) {
-      let ok = await preflightManyWith(canAccess, viewer.id, type, [...ids], batch);
-      if (asker && ok.size > 0) ok = await preflightManyWith(canAccess, asker, type, [...ok], batch);
+      let ok = await preflightManyWith(check, viewer.id, type, [...ids], batch);
+      if (asker && ok.size > 0) ok = await preflightManyWith(check, asker, type, [...ok], batch);
       for (const id of ok) allowed.add(verdictKey(type, id));
+    }
+    if (unanswered > 0) {
+      opts.log?.warn({ unanswered, viewer_id: viewer.id }, 'citation can_access degraded; unconfirmed citations hidden');
     }
     if (cache) {
       for (const [type, ids] of byType) {
@@ -127,8 +149,23 @@ export async function readersMayMany(
       }
     }
   }
-  return (ref) => {
+  const may = (ref: CitationRef) => {
     const type = accessTypeOf(ref.entity_type);
     return !!type && allowed.has(verdictKey(type, ref.entity_id));
   };
+  return Object.assign(may, { degraded });
+}
+
+/** readersMayMany's answer: the fail-closed predicate, and whether any ref went unanswered (#438). */
+export type CitationVerdict = ((ref: CitationRef) => boolean) & { readonly degraded: boolean };
+
+/** The verdict for a pass with nothing to ask: nothing visible, nothing unanswered. */
+export const NO_CITATIONS: CitationVerdict = Object.assign(() => false, { degraded: false });
+
+/**
+ * Thrown by a write path that would otherwise persist a degraded verdict (#438): the routes'
+ * error handler answers 503 with a retryable code, and nothing was written.
+ */
+export function assertNotDegraded(verdict: { degraded: boolean }, message = 'Bastion could not confirm who may see the cited evidence right now. Try again in a minute.'): void {
+  if (verdict.degraded) throw new UnavailableError(message, 'CITATIONS_UNCONFIRMED');
 }

@@ -87,7 +87,9 @@ describe('visibility-client fail-closed contract', () => {
     globalThis.fetch = spy as unknown as typeof fetch;
     await preflightAccess(ASKER, 'bin.asset', ENTITY);
 
-    const [url, init] = spy.mock.calls[0]!;
+    const call = spy.mock.calls[0];
+    if (!call) throw new Error('fetch was not called');
+    const [url, init] = call;
     expect(url).toBe('http://api:4000/internal/visibility/can-access');
     expect((init.headers as Record<string, string>)['X-Internal-Secret']).toBe('x'.repeat(64));
     expect(JSON.parse(init.body as string)).toEqual({
@@ -101,7 +103,7 @@ describe('visibility-client fail-closed contract', () => {
     const spy = vi.fn(async (_url: string, _init: RequestInit) => ok({ allowed: true }));
     globalThis.fetch = spy as unknown as typeof fetch;
     await preflightAccess(ASKER, 'bin.asset', ENTITY, { apiInternalUrl: 'http://api:4000///' });
-    expect(spy.mock.calls[0]![0]).toBe('http://api:4000/internal/visibility/can-access');
+    expect(spy.mock.calls[0]?.[0]).toBe('http://api:4000/internal/visibility/can-access');
   });
 
   describe('preflightMany', () => {
@@ -178,6 +180,21 @@ describe('visibility-client fail-closed contract', () => {
       const late = await preflightManyWith(check, ASKER, 'bam.user', ['ok'], { deadlineAt: Date.now() - 1 });
       expect(late.size).toBe(0);
       expect(check).toHaveBeenCalledTimes(3);
+    });
+
+    it('reports a throwing check as degraded, and a real refusal as nothing (#438)', async () => {
+      const check = async (_a: string, _t: string, id: string) => {
+        if (id === 'boom') throw new Error('down');
+        return id === 'ok';
+      };
+      const seen: string[] = [];
+      const visible = await preflightManyWith(check, ASKER, 'bam.user', ['ok', 'no', 'boom'], { onDegraded: (i) => seen.push(i.reason) });
+      expect([...visible]).toEqual(['ok']);
+      expect(seen).toEqual(['transport_error']);
+
+      const clean: string[] = [];
+      await preflightManyWith(check, ASKER, 'bam.user', ['ok', 'no'], { onDegraded: (i) => clean.push(i.reason) });
+      expect(clean).toEqual([]);
     });
   });
 

@@ -15,6 +15,15 @@ import { join, relative } from 'node:path';
 //     callback (one call per ref is the pattern readersMayMany replaces), or
 //   - defines a local visibleRefs helper again.
 // One-off single-ref checks outside any loop (a write-time check of one citation) are fine.
+//
+// #441 (the #293 rule): it also fails if a can_access helper is called lexically inside an
+// orgTx(...) / .begin(...) / transaction(...) callback, or inside a function that takes a `tx`
+// parameter. What a lexical scan cannot see: a call through an injected dependency (d.bin(tx)
+// resolving a Bin asset calls can_access inside it), or a callback defined elsewhere and passed
+// to orgTx by name. And it cannot express #438's rule, "a write path must not persist a degraded
+// verdict": that is about where a value flows (readersMayMany's predicate reaching an INSERT or
+// UPDATE without its .degraded checked), which needs data-flow analysis, not a token scan. That
+// rule is held by the tests in apps/bastion-api/test/b55-degraded-citations.test.ts.
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -202,6 +211,74 @@ function loopRanges(code) {
 
 const lineOf = (code, index) => code.slice(0, index).split('\n').length;
 
+// #441 (the #293 rule): no can_access wait while a transaction is open. Every helper that asks
+// can_access, directly or through the batched helpers built on it.
+const VISIBILITY_CALL =
+  /(?<![\w$])(canAccess|readersMay|readersMayMany|citationVisible|citationsVisible|nameVisibility|populationVisibility|cannotOpen|entriesOpenTo|visibleRefKeys|citableKeys|citableKeysChecked|preflightManyWith|preflightAccess)\s*\(/g;
+
+/** Where the body of the function whose parameter list closes at `afterParams` starts (its `{`), or -1 for an expression body. */
+function bodyStart(code, afterParams) {
+  let angle = 0;
+  for (let i = afterParams; i < code.length; i += 1) {
+    const c = code[i];
+    if (c === '=' && code[i + 1] === '>') {
+      if (angle === 0) {
+        let j = i + 2;
+        while (/\s/.test(code[j] ?? '')) j += 1;
+        return code[j] === '{' ? j : -1;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === '<') angle += 1;
+    else if (c === '>') angle -= 1;
+    else if (c === '{' && angle === 0) return i;
+    else if (c === ';' && angle === 0) return -1;
+  }
+  return -1;
+}
+
+/**
+ * [start, end) ranges where a transaction is open, lexically: every orgTx(...) / .begin(...) /
+ * transaction(...) argument list, and the body of every function that takes a `tx` parameter
+ * (it can only be called with a transaction open).
+ */
+function txRanges(code) {
+  const ranges = [];
+  const opener = /(?<![\w$])(?:orgTx|transaction)\s*\(|\.begin\s*\(/g;
+  for (let m = opener.exec(code); m; m = opener.exec(code)) {
+    const paren = code.indexOf('(', m.index);
+    ranges.push([paren, matchClose(code, paren)]);
+  }
+  const fn = /(?<![\w$.])function\s*\*?\s*[\w$]*\s*(?:<[^>(]*>)?\s*\(/g;
+  for (let m = fn.exec(code); m; m = fn.exec(code)) {
+    const paren = m.index + m[0].length - 1;
+    const close = matchClose(code, paren);
+    if (!/(?<![\w$])tx\s*[:,)?]/.test(code.slice(paren, close))) continue;
+    const body = bodyStart(code, close);
+    if (body >= 0) ranges.push([body, matchClose(code, body)]);
+  }
+  return ranges;
+}
+
+/** Every can_access call lexically inside an open transaction, as `line: what` (#441). */
+function txViolations(src) {
+  const code = codeOnly(src);
+  const ranges = txRanges(code);
+  const out = [];
+  VISIBILITY_CALL.lastIndex = 0;
+  for (let m = VISIBILITY_CALL.exec(code); m; m = VISIBILITY_CALL.exec(code)) {
+    const before = code.slice(Math.max(0, m.index - 20), m.index);
+    if (/\bfunction\s*$/.test(before)) continue;
+    if (ranges.some(([s, e]) => m.index >= s && m.index < e)) {
+      out.push(
+        `${lineOf(code, m.index)}: ${m[1]}() runs while a transaction is open; read in the transaction, commit, then ask can_access (#293, #441)`,
+      );
+    }
+  }
+  return out;
+}
+
 /** Every violation in one file's source, as `line: what`. */
 function violations(src) {
   const code = codeOnly(src);
@@ -326,5 +403,75 @@ test('bastion-api resolves cited-record visibility in batches, never one call pe
     found,
     [],
     `per-ref can_access in a loop or a local visibleRefs (use readersMayMany in lib/asker.ts):\n${found.join('\n')}`,
+  );
+});
+
+test('the transaction guard catches a can_access wait inside an open transaction (positive controls, #441)', () => {
+  const approveShape = `
+await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+  const row = await loadQ(tx, viewer.org_id, id, true);
+  const approverMay = await readersMayMany(d.canAccess, { id: viewer.id }, allCited, { log });
+});`;
+  assert.equal(txViolations(approveShape).length, 1);
+
+  const evidenceShape = `
+return orgTx(deps.sql, viewer.org_id, async (tx) => {
+  const visible = detail ? await visibleRefKeys(canAccess, viewer, allRefs, batch) : new Set();
+  const names = await populationVisibility(tx, canAccess, viewer, names, batch);
+});`;
+  assert.equal(txViolations(evidenceShape).length, 2);
+
+  const txHelper = `
+async function shapeItems(d: Deps, viewer: Viewer, tx: Tx, rows: Row[]): Promise<Array<{ a: string }>> {
+  const visibleTo = await citationsVisible(d, viewer, null, rows);
+  return rows;
+}`;
+  assert.equal(
+    txViolations(txHelper).length,
+    1,
+    'a helper that takes tx runs with a transaction open',
+  );
+
+  const begin =
+    'await sql.begin(async (t) => { if (!(await d.canAccess(u, "bam.project", p))) throw new Error(); });';
+  assert.equal(txViolations(begin).length, 1);
+});
+
+test('the transaction guard leaves the three-phase shape alone (negative controls, #441)', () => {
+  const threePhase = `
+const cited = await orgTx(d.engine.sql, viewer.org_id, async (tx) => readCitations(tx, id));
+const may = await readersMayMany(d.canAccess, { id: viewer.id }, cited, { log });
+await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+  const kept = cited.filter(may);
+  await tx\`UPDATE t SET cited = \${kept}\`;
+});
+async function readCitations(tx: Tx, id: string): Promise<Ref[]> {
+  return tx\`SELECT cited_refs FROM items WHERE id = \${id}\`;
+}
+async function shape(d: Deps, viewer: Viewer, rows: Row[]) {
+  return readersMayMany(d.canAccess, viewer, rows.flatMap((r) => r.refs), {});
+}
+// orgTx(sql, org, async (tx) => readersMayMany(canAccess, v, refs))
+const note = 'orgTx(sql, org, async (tx) => canAccess(a, b, c))';`;
+  assert.deepEqual(txViolations(threePhase), []);
+});
+
+test('bastion-api never waits on can_access while a transaction is open (#441)', () => {
+  const files = tsFiles(SRC);
+  const found = [];
+  let txs = 0;
+  for (const f of files) {
+    const src = readFileSync(f, 'utf8');
+    txs += txRanges(codeOnly(src)).length;
+    for (const v of txViolations(src)) found.push(`${relative(ROOT, f)}:${v}`);
+  }
+  assert.ok(
+    txs > 100,
+    `the scanner found only ${txs} transactions in bastion-api; it is not parsing the source`,
+  );
+  assert.deepEqual(
+    found,
+    [],
+    `can_access while a transaction is open (read, commit, then check; see fixes.service.ts):\n${found.join('\n')}`,
   );
 });
