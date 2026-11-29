@@ -11,7 +11,6 @@ import {
 import { db } from '../db/index.js';
 import { agentPolicies } from '../db/schema/agent-policies.js';
 import { agentRunners } from '../db/schema/agent-runners.js';
-import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { users } from '../db/schema/users.js';
 
 /**
@@ -235,12 +234,14 @@ export async function setPolicy(
   // passing requireCan on REST routes until the TTL lapses. Since 0374 the one policy row
   // gates the agent in every org, so every membership is invalidated, plus the 'global' key.
   // Lazy import: permissions.service imports this module.
+  // #477: the org list comes from the 0311 definer function auth_user_live_memberships, not a
+  // plain organization_memberships read, which RLS limits to the caller's (home) org under
+  // BBB_RLS_ENFORCE=1 and would leave the agent's other-org entries cached.
   try {
     const { invalidatePermissionsForUser } = await import('./permissions.service.js');
-    const memberships = await db
-      .select({ org_id: organizationMemberships.org_id })
-      .from(organizationMemberships)
-      .where(eq(organizationMemberships.user_id, agent_user_id));
+    const memberships = (await db.execute(
+      sql`SELECT org_id FROM auth_user_live_memberships(${agent_user_id}::uuid)`,
+    )) as unknown as Array<{ org_id: string }>;
     const orgIds = new Set<string | undefined>([undefined, target.org_id, ...memberships.map((m) => m.org_id)]);
     await Promise.all([...orgIds].map((orgId) => invalidatePermissionsForUser(agent_user_id, orgId)));
   } catch {
