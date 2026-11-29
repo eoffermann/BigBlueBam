@@ -42,7 +42,12 @@ import {
   recordExtractionNotStarted,
 } from '../lib/extraction-claim.js';
 import { DB_POOL_MAX } from '../db/pool-size.js';
-import { type ExtractionSlots, createExtractionSlots, extractionSlotLimit } from '../lib/extraction-slots.js';
+import {
+  type ExtractionSlots,
+  createExtractionSlots,
+  extractionSlotLimit,
+  redisAloneReservationStore,
+} from '../lib/extraction-slots.js';
 
 /** How long the worker is told to wait before retrying a start refused at the extraction cap (#450). */
 const EXTRACTION_CAPACITY_RETRY_AFTER_MS = 30_000;
@@ -113,9 +118,26 @@ async function sweepAllOrgs<T>(
 // by targeting /internal/events without it - do NOT drop the /v1).
 // #450: the per-process cap on background extractions, sized from the DB pool. One per process, so
 // the SIGTERM handler (server.ts) reaches the same runs the route started (#463).
+// #471: the alone reservation is shared by every replica through Redis.
 let processSlots: ExtractionSlots | null = null;
-function extractionSlotsForProcess(): ExtractionSlots {
-  if (!processSlots) processSlots = createExtractionSlots(extractionSlotLimit(env.BULWARK_MAX_CONCURRENT_EXTRACTIONS, DB_POOL_MAX));
+function extractionSlotsForProcess(fastify: FastifyInstance): ExtractionSlots {
+  if (!processSlots) {
+    let lastStoreErrorAt = 0;
+    processSlots = createExtractionSlots(extractionSlotLimit(env.BULWARK_MAX_CONCURRENT_EXTRACTIONS, DB_POOL_MAX), {
+      reservations: fastify.hasDecorator('redis') ? redisAloneReservationStore(fastify.redis) : undefined,
+      onAloneWaiting: (contractId, waitedMs) =>
+        fastify.log.warn(
+          { contractId, waitedMin: Math.round(waitedMs / 60_000) },
+          `bulwark run-extraction: a contract that must run alone has waited ${Math.round(waitedMs / 60_000)} min for a replica with no other extraction running`,
+        ),
+      onStoreError: (err) => {
+        // At most one line a minute while Redis is unreachable.
+        if (Date.now() - lastStoreErrorAt < 60_000) return;
+        lastStoreErrorAt = Date.now();
+        fastify.log.warn({ err }, 'bulwark run-extraction: the shared run-alone reservation is unavailable (Redis); this replica is using its own until it is back');
+      },
+    });
+  }
   return processSlots;
 }
 
@@ -135,7 +157,7 @@ export interface InternalRoutesOptions {
 }
 
 export default async function internalRoutes(fastify: FastifyInstance, opts: InternalRoutesOptions = {}) {
-  const extractionSlots = opts.extractionSlots ?? extractionSlotsForProcess();
+  const extractionSlots = opts.extractionSlots ?? extractionSlotsForProcess(fastify);
   fastify.log.info(
     { limit: extractionSlots.limit, poolMax: DB_POOL_MAX },
     `bulwark: at most ${extractionSlots.limit} background extraction(s) per process`,
@@ -204,7 +226,7 @@ export default async function internalRoutes(fastify: FastifyInstance, opts: Int
     const alone = extractionSlots.closed()
       ? false
       : await withOrgScope(orgId, () => extractionRunsAlone(db, orgId, contractId));
-    const releaseSlot = extractionSlots.tryAcquire({ alone });
+    const releaseSlot = await extractionSlots.tryAcquire({ alone, contractId });
     if (!releaseSlot) {
       request.log.warn(
         { orgId, contractId, alone, closing: extractionSlots.closed(), active: extractionSlots.active(), limit: extractionSlots.limit },
