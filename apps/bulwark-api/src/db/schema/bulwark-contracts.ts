@@ -46,11 +46,11 @@ export const bulwarkContracts = pgTable(
     // for a different version is told to retry instead of being dropped as in_progress.
     extraction_claim_doc_hash: varchar('extraction_claim_doc_hash', { length: 64 }),
     // A newer document version refused while another version's run held the claim (#451,
-    // migration 0371): the finishing run and the re-drive tick re-queue it. Cleared by the run that
+    // migration 0372): the finishing run and the re-drive tick re-queue it. Cleared by the run that
     // covers it.
     extraction_pending_doc_hash: varchar('extraction_pending_doc_hash', { length: 64 }),
     extraction_pending_at: timestamp('extraction_pending_at', { withTimezone: true }),
-    // Consecutive runs abandoned mid-way (#452, migration 0372): counted when a successor closes
+    // Consecutive runs abandoned mid-way (#452, migration 0373): counted when a successor closes
     // the dead run, reset when a run reaches its end or a person re-extracts. At the limit the
     // contract is parked as failed with extraction_error saying why, and is not re-driven.
     extraction_abandon_count: integer('extraction_abandon_count').notNull().default(0),

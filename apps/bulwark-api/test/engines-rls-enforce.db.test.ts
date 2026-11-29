@@ -222,7 +222,7 @@ if (IN_CI && !usable) {
     const mine = (res.json().data.contracts as Array<{ org_id: string; contract_id: string; reason: string }>).filter(
       (c) => c.org_id === org,
     );
-    // #451: the waiting version is found through the 0371 definer function and read in the org.
+    // #451: the waiting version is found through the 0372 definer function and read in the org.
     expect(mine.map((c) => [c.contract_id, c.reason])).toEqual([
       [staleContract, 'stale_claim'],
       [pendingContract, 'pending_version'],

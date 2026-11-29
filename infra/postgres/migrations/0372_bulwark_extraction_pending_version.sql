@@ -1,4 +1,4 @@
--- 0371_bulwark_extraction_pending_version.sql
+-- 0372_bulwark_extraction_pending_version.sql
 -- Why: a job for a new version of a contract's document that found an older version's run
 --   holding the extraction claim waited for a time sized from its own text, then failed; when the
 --   long older run finished, nothing re-queued the new version and the contract stayed extracted

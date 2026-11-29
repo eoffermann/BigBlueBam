@@ -137,7 +137,7 @@ export async function listStaleExtractionClaims(
   }));
 }
 
-// ── The waiting version (#451, migration 0371) ──
+// ── The waiting version (#451, migration 0372) ──
 //
 // A call for a new version of the document that finds an older version's run holding the claim is
 // refused (409 EXTRACTION_BUSY). The contract records that version (its hash and when it was
@@ -210,7 +210,7 @@ export async function pendingExtraction(
     : null;
 }
 
-/** Orgs with a waiting version and no claim held (#451 re-drive). Through the migration 0371 definer function. */
+/** Orgs with a waiting version and no claim held (#451 re-drive). Through the migration 0372 definer function. */
 export async function orgsWithPendingExtractions(exec: ClaimExecutor): Promise<string[]> {
   const res = await exec.execute(sql`SELECT bulwark_pending_extraction_org_ids() AS organization_id`);
   return rows<{ organization_id: string }>(res).map((r) => r.organization_id);
@@ -232,7 +232,7 @@ export async function listPendingExtractions(exec: ClaimExecutor, orgId: string,
   }));
 }
 
-// ── Abandoned runs (#452, migration 0372) ──
+// ── Abandoned runs (#452, migration 0373) ──
 //
 // A run whose process died leaves its claim to go stale; the re-drive tick re-queues the contract
 // and the successor closes the dead run. Before this there was no per-contract limit, so a document
