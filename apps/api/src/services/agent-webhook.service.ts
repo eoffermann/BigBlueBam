@@ -6,7 +6,11 @@ import { db } from '../db/index.js';
 import { agentRunners } from '../db/schema/agent-runners.js';
 import { agentWebhookDeliveries } from '../db/schema/agent-webhook-deliveries.js';
 import { checkUrl, type EgressCheckOptions, type UrlCheckResult } from '@bigbluebam/egress-guard';
-import { agentPolicyDecision } from '@bigbluebam/shared';
+import {
+  agentPolicyDecision,
+  agentPolicyFromGateEnabled,
+  agentPolicyGateEnabledSql,
+} from '@bigbluebam/shared';
 
 /**
  * Registration-time check for an agent webhook URL. Uses the same
@@ -355,8 +359,8 @@ export async function findSubscribedRunners(
       webhook_url: agentRunners.webhook_url,
       webhook_enabled: agentRunners.webhook_enabled,
       webhook_event_filter: agentRunners.webhook_event_filter,
-      // NULL when the agent has no policy row.
-      agent_policy_enabled: sql<boolean | null>`(SELECT g.enabled FROM agent_policy_gate_row(${agentRunners.user_id}) g)`,
+      // NULL when the agent has no policy row (the shared gate read, #475).
+      agent_policy_enabled: agentPolicyGateEnabledSql(sql<boolean | null>, agentRunners.user_id),
     })
     .from(agentRunners)
     .where(
@@ -370,7 +374,7 @@ export async function findSubscribedRunners(
   for (const r of rows) {
     if (r.webhook_url == null || r.webhook_url === '') continue;
     // §15 kill switch (#461): no row or a disabled row delivers nothing.
-    const policy = r.agent_policy_enabled == null ? null : { enabled: r.agent_policy_enabled };
+    const policy = agentPolicyFromGateEnabled(r.agent_policy_enabled);
     if (!agentPolicyDecision('agent', policy, { any: true }).allowed) continue;
 
     const filter = r.webhook_event_filter as unknown;

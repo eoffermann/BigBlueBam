@@ -24,6 +24,7 @@ import {
   agentPolicyDecision,
   evaluateBanterPattern,
   canonicalizeBanterPatternSpec,
+  readAgentPolicyGateRow,
   type AgentPolicyDenialReason,
   type BanterPatternSpec,
 } from '@bigbluebam/shared';
@@ -32,7 +33,6 @@ import {
   banterAgentSubscriptions,
   banterChannels,
   banterChannelMemberships,
-  agentPolicies,
   users,
 } from '../db/schema/index.js';
 
@@ -266,17 +266,15 @@ export async function createSubscription(input: SubscribeInput): Promise<Subscri
     // same decision the worker's fan-out applies at match time. A missing
     // row is not effective: the worker routes nothing to an agent with no
     // row, exactly as the MCP gate refuses its tool calls. The row is the
-    // agent's one row, owned by its home org; the subscriber was checked
-    // above to belong to this org, so the org-bound read sees it.
-    const [policy] = await db
-      .select({
-        enabled: agentPolicies.enabled,
-        channel_subscriptions: agentPolicies.channel_subscriptions,
-      })
-      .from(agentPolicies)
-      .where(eq(agentPolicies.agent_user_id, input.subscriber_user_id))
-      .limit(1);
-    const gate = agentPolicyDecision(subscriber.kind, policy ?? null, { channel: input.channel_id });
+    // agent's one row, read through the shared gate read (#475), the
+    // SECURITY DEFINER agent_policy_gate_row the worker's fan-out also
+    // uses, so the flag shown here and the fan-out agree even when the
+    // row's org_id is not the org the request is bound to.
+    const policy = await readAgentPolicyGateRow(
+      { sql, execute: (q: Parameters<typeof db.execute>[0]) => db.execute(q) },
+      input.subscriber_user_id,
+    );
+    const gate = agentPolicyDecision(subscriber.kind, policy, { channel: input.channel_id });
     if (!gate.allowed) {
       effective = false;
       reason = AGENT_POLICY_REASONS[gate.reason];

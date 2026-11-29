@@ -36,6 +36,7 @@ import {
   agentPolicyDecision,
   evaluateBanterPattern,
   publishBoltEvent,
+  readAgentPolicyGateRow,
   type BanterPatternSpec,
 } from '@bigbluebam/shared';
 import { getDb } from '../utils/db.js';
@@ -425,27 +426,16 @@ function hourBucket(now: Date = new Date()): string {
 /**
  * The agent's one §15 agent_policies row, or null when it has none. The table is RLS-protected and
  * keyed by agent alone: the row (owned by the agent's home org) is its kill switch in every org.
- * The SECURITY DEFINER agent_policy_gate_row (migration 0374) reads it regardless of the bound org,
- * so an agent subscribed outside its home org is gated by its row, not denied for want of one
- * (#447, #461).
+ * The shared gate read (readAgentPolicyGateRow in @bigbluebam/shared, #475) goes through the
+ * SECURITY DEFINER agent_policy_gate_row (migration 0374), which reads it regardless of the bound
+ * org, so an agent subscribed outside its home org is gated by its row, not denied for want of one
+ * (#447, #461). banter-api's subscription "effective" flag reads it the same way.
  */
 async function agentPolicyGateRow(
   agentUserId: string,
 ): Promise<{ enabled: boolean; channel_subscriptions: string[] } | null> {
-  const res = await getDb().execute(sql`
-    SELECT enabled, channel_subscriptions
-      FROM agent_policy_gate_row(${agentUserId}::uuid)
-  `);
-  const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
-    enabled: boolean;
-    channel_subscriptions: string[] | null;
-  }>;
-  const r = rows[0];
-  if (!r) return null;
-  return {
-    enabled: r.enabled === true,
-    channel_subscriptions: Array.isArray(r.channel_subscriptions) ? r.channel_subscriptions : [],
-  };
+  const db = getDb();
+  return readAgentPolicyGateRow({ sql, execute: (q: Parameters<typeof db.execute>[0]) => db.execute(q) }, agentUserId);
 }
 
 /** The org that owns a Banter channel (banter_channels is not RLS-protected), or null. */

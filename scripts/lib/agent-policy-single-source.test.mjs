@@ -9,7 +9,13 @@
 //   2. in a file that touches agent policies, a direct test of a policy's enabled flag
 //      (`!policy.enabled`, `policy.enabled === false`, `if (policy.enabled)`,
 //      `agent_policy_enabled === false`) or a hand-rolled allowlist glob (`endsWith('.*')`);
-//   3. a known gate site that stops importing the shared decision.
+//   3. a known gate site that stops importing the shared decision;
+//   4. (#475) a second READ of the gate row: `agent_policy_gate_row(` anywhere outside the shared
+//      reader (packages/shared/src/agent-policy-gate-read.ts), or, in a file that gates (a known
+//      gate site, or any file calling agentPolicyDecision), an org-bound read of agent_policies
+//      (`.from(agentPolicies)` or SQL `FROM / JOIN agent_policies`) outside the admin readers
+//      allowlisted below. An org-bound read sees no row while the agent acts outside its home org,
+//      so two surfaces reading two ways disagree about the same agent.
 //
 // Server code only: apps/api, apps/*-api, apps/worker, apps/mcp-server and packages/*. A SPA that
 // shows whether an agent is switched off is displaying the flag, not gating on it.
@@ -47,11 +53,51 @@ const SECOND_DECISION = [
 
 const lineOf = (src, idx) => src.slice(0, idx).split('\n').length;
 
+// #475: the one gate read of the policy row.
+const READER = 'packages/shared/src/agent-policy-gate-read.ts';
+const GATE_FN_CALL = /\bagent_policy_gate_row\s*\(/g;
+const ORG_BOUND_READ = [/\.from\(\s*agentPolicies\s*\)/g, /\b(?:FROM|JOIN)\s+"?agent_policies"?\b/gi];
+/**
+ * Org-bound reads of agent_policies that are not gate reads, in files that also gate. Keyed by
+ * `<file>#<enclosing function>`. Shrink only.
+ */
+const ADMIN_READERS = new Map([
+  ['apps/api/src/services/agent-policy.service.ts#getPolicy', 'admin view/edit of the row, org-bound on purpose (an org sees only rows it owns)'],
+  ['apps/api/src/services/agent-policy.service.ts#listPolicies', 'admin list of the org-owned rows, org-bound on purpose'],
+]);
+
+/** The name of the last function declared before `idx`, or null. */
+function enclosingFunction(src, idx) {
+  let name = null;
+  for (const m of src.slice(0, idx).matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)/g)) name = m[1];
+  return name;
+}
+
+/** Second reads of the gate row in one file (#475). */
+export function readOffenders(file, raw, { gateSite = GATE_SITES.includes(file) } = {}) {
+  if (file === READER) return [];
+  const src = stripComments(raw);
+  const out = [];
+  for (const m of src.matchAll(GATE_FN_CALL)) {
+    out.push(`${file}:${lineOf(src, m.index)}: calls agent_policy_gate_row itself; use readAgentPolicyGateRow / agentPolicyGateEnabledSql from @bigbluebam/shared`);
+  }
+  if (gateSite || /\bagentPolicyDecision\s*\(/.test(src)) {
+    for (const re of ORG_BOUND_READ) {
+      for (const m of src.matchAll(re)) {
+        const fn = enclosingFunction(src, m.index);
+        if (fn && ADMIN_READERS.has(`${file}#${fn}`)) continue;
+        out.push(`${file}:${lineOf(src, m.index)}: reads agent_policies org-bound (\`${m[0]}\`) in a file that gates; read the gate row with readAgentPolicyGateRow from @bigbluebam/shared`);
+      }
+    }
+  }
+  return out;
+}
+
 /** Second implementations in one file. */
 export function offenders(file, raw) {
   if (file === HOME) return [];
   const src = stripComments(raw);
-  const out = [];
+  const out = [...readOffenders(file, raw)];
   for (const m of src.matchAll(DEFINITION)) {
     out.push(`${file}:${lineOf(src, m.index)}: defines ${m[1]}; import it from @bigbluebam/shared`);
   }
@@ -136,5 +182,58 @@ test('the guard flags the pre-#461 shapes and passes the shared call', () => {
     ['g.ts', 0],
     ['h.ts', 0],
     [HOME, 0],
+  ]);
+});
+
+test('the gate sites that read the row do it through the shared reader (#475)', () => {
+  const readers = {
+    'apps/api/src/services/agent-policy.service.ts': /\breadAgentPolicyGateRow\b/,
+    'apps/api/src/services/agent-webhook.service.ts': /\bagentPolicyGateEnabledSql\s*\(/,
+    'apps/banter-api/src/services/agent-subscriptions.service.ts': /\breadAgentPolicyGateRow\s*\(/,
+    'apps/bolt-api/src/services/webhook-dispatch-hook.ts': /\bagentPolicyGateEnabledSql\s*\(/,
+    'apps/worker/src/jobs/banter-pattern-match.job.ts': /\breadAgentPolicyGateRow\s*\(/,
+  };
+  const missing = Object.entries(readers)
+    .filter(([f, re]) => !re.test(stripComments(readFileSync(join(ROOT, f), 'utf8'))))
+    .map(([f]) => f);
+  assert.deepEqual(missing, []);
+  const reader = readFileSync(join(ROOT, READER), 'utf8');
+  assert.match(reader, /FROM agent_policy_gate_row\(/, `${READER} must read through agent_policy_gate_row`);
+  for (const key of ADMIN_READERS.keys()) {
+    const [file, fn] = key.split('#');
+    assert.match(readFileSync(join(ROOT, file), 'utf8'), new RegExp(`\\bfunction\\s+${fn}\\b`), `${key} is allowlisted but gone; drop it`);
+  }
+});
+
+test('the read guard flags a second read of the gate row and passes the shared reader (#475)', () => {
+  const gate = "import { agentPolicyDecision } from '@bigbluebam/shared';\n";
+  const cases = {
+    // Positive: the pre-#475 banter-api shape, an org-bound select in a file that gates.
+    'r1.ts': `${gate}async function createSubscription() {\n  const [p] = await db.select().from(agentPolicies).where(x);\n  return agentPolicyDecision('agent', p ?? null, { any: true });\n}\n`,
+    // Positive: a hand-written definer subselect (the pre-#475 webhook shape), in any file.
+    'r2.ts': 'const q = sql`(SELECT g.enabled FROM agent_policy_gate_row(${col}) g)`;\n',
+    // Positive: raw org-bound SQL in a file that gates.
+    'r3.ts': `${gate}const r = await db.execute(sql\`SELECT enabled FROM agent_policies WHERE agent_user_id = \${id}\`);\nagentPolicyDecision('agent', r, { any: true });\n`,
+    // Negative: the shared reader.
+    'r4.ts': `${gate}const p = await readAgentPolicyGateRow({ sql, execute }, id);\nagentPolicyDecision('agent', p, { any: true });\n`,
+    // Negative: an org-bound read in a file that does not gate (an admin route).
+    'r5.ts': 'const rows = await db.select().from(agentPolicies).where(eq(agentPolicies.org_id, org));\n',
+    // Negative: the allowlisted admin reader in the api service.
+    'apps/api/src/services/agent-policy.service.ts': `${gate}export async function getPolicy(id) {\n  return db.select().from(agentPolicies).where(x);\n}\n`,
+    // Positive: the same file, an org-bound read in a function that is not an admin reader.
+    'apps/api/src/services/agent-policy.service.ts#2': `${gate}export async function checkPolicy(id) {\n  return db.select().from(agentPolicies).where(x);\n}\n`,
+    // Negative: the shared reader module itself.
+    [READER]: 'const raw = await execute(deps.sql`SELECT * FROM agent_policy_gate_row(${id}::uuid)`);\n',
+  };
+  const got = Object.entries(cases).map(([f, src]) => [f, readOffenders(f.replace(/#\d+$/, ''), src).length]);
+  assert.deepEqual(got, [
+    ['r1.ts', 1],
+    ['r2.ts', 1],
+    ['r3.ts', 1],
+    ['r4.ts', 0],
+    ['r5.ts', 0],
+    ['apps/api/src/services/agent-policy.service.ts', 0],
+    ['apps/api/src/services/agent-policy.service.ts#2', 1],
+    [READER, 0],
   ]);
 });
