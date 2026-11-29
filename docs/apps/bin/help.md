@@ -23,7 +23,7 @@ Bin is org-scoped and requires a BigBlueBam platform login. It does not emit Bol
 - **Schema** - the per-column field types (string, integer, number, boolean, date, datetime, enum) inferred from a sample of the data. Shown read-only as chips above a grid.
 - **Dialect** - the serialization details of a dataset (delimiter, indentation, newline style, header row). Bin captures the dialect and replays it on every commit so round-trips preserve the file's surface form.
 - **Scan status** - `pending`, `clean`, `infected`, `error`, or `skipped`. It gates whether a file can be served or read.
-- **Scan override** - a persistent, per-file clear of a scan block, set by an admin, owner, or SuperUser to resolve a false positive.
+- **Scan override** - a clear of a scan block for one version of a file, set by an admin, owner, or SuperUser to resolve a false positive. A later upload of the same file is not covered.
 - **Visibility** - an asset's scope (`organization`, `project`, or `private`), stored at creation time. There is no in-app control to change it; assets are org-scoped in practice.
 
 ### Where to find it
@@ -126,6 +126,8 @@ When a file is blocked and you are an admin, owner, or SuperUser, the serve cont
 1. On a blocked row, click the shield-check button labeled **Allow this file for everyone (clear a false-positive block)**.
 2. The file becomes servable for everyone and its badge changes to **allowed**.
 3. To undo it, click the X button labeled **Revoke the override for this file (re-apply the scan block)**.
+
+An override covers only the version of the file you allowed. When someone uploads a new version, the new version is scanned and judged on its own, and the badge shows its own scan status. If a new version arrived after you loaded the list, the override is refused with a message so you can look at the new version first. Every override and revoke is recorded with who did it, when, and why.
 
 ### Deleting assets
 

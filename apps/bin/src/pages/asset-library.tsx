@@ -161,7 +161,7 @@ function ServeControls({
   asset: BinAsset;
   canOverride: boolean;
   allowUnscanned: boolean;
-  onOverride: (id: string, allow: boolean) => void;
+  onOverride: (id: string, allow: boolean, versionId?: string | null) => void;
   overridePending: boolean;
 }) {
   const status = asset.scan_status;
@@ -209,12 +209,13 @@ function ServeControls({
         </span>
       )}
 
-      {/* Admin/SuperUser: persistently clear a false-positive block, or revoke. */}
+      {/* Admin/SuperUser: clear a false-positive block for the version shown, or revoke.
+          The override covers only that version; a later upload is scanned and judged on its own. */}
       {canOverride && !servable && (
         <button
           type="button"
           disabled={overridePending}
-          onClick={() => onOverride(asset.id, true)}
+          onClick={() => onOverride(asset.id, true, asset.current_version_id)}
           title="Allow this file for everyone (clear a false-positive block)"
           className="inline-flex items-center text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-50"
         >
@@ -504,8 +505,15 @@ export function AssetLibraryPage({ onNavigate }: AssetLibraryPageProps) {
     deleteAssets.mutate(ids, { onSuccess: () => setSelected(new Set()) });
   };
 
-  const onOverride = (id: string, allow: boolean) => {
-    scanOverride.mutate({ id, allow });
+  const onOverride = (id: string, allow: boolean, versionId?: string | null) => {
+    scanOverride.mutate(
+      { id, allow, version_id: versionId ?? undefined },
+      {
+        // 409: a newer version was uploaded since the list was loaded. The list refreshes, so the
+        // admin sees the new version's own scan state before deciding again.
+        onError: (err) => window.alert(err instanceof Error ? err.message : 'The override could not be saved.'),
+      },
+    );
   };
 
   const upload = useUploadAsset();

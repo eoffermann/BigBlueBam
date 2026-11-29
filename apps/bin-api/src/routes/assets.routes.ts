@@ -207,11 +207,15 @@ export default async function assetRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /assets/:id/scan-override — persistent per-file scan override
-  // (false-positive clear). Admin/SuperUser only. allow:false clears it.
+  // POST /assets/:id/scan-override — scan override (false-positive clear) for the asset's
+  // CURRENT version only (#495): a later upload starts with no override. Admin/SuperUser only.
+  // allow:false clears it. version_id (optional) is the version the admin reviewed; if a newer
+  // one has been uploaded since, the call is refused with 409 instead of overriding unseen bytes.
+  // Every call is recorded in bin_scan_override_audit.
   const scanOverrideSchema = z.object({
     allow: z.boolean(),
     reason: z.string().max(2000).optional(),
+    version_id: z.string().uuid().optional(),
   });
   fastify.post<{ Params: { id: string } }>(
     '/assets/:id/scan-override',
@@ -235,6 +239,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
           request.user!.id,
           body.allow,
           body.reason ?? null,
+          { versionId: body.version_id ?? null, impersonatorId: request.impersonator?.id ?? null },
         );
         return reply.send({ data: result });
       } catch (err) {

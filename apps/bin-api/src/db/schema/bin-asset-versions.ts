@@ -2,6 +2,7 @@ import {
   pgTable,
   uuid,
   varchar,
+  text,
   bigint,
   integer,
   timestamp,
@@ -37,6 +38,13 @@ export const binAssetVersions = pgTable(
     // and frozen once the asset moves on. NULL = superseded before verdicts were kept per version.
     // Readers outside bin-api judge a version with isBinVersionReadable (@bigbluebam/shared).
     scan_status: varchar('scan_status', { length: 20 }).default('pending'),
+    // The admin "false positive, serve it anyway" override for THESE bytes (0383, #495). An
+    // override covers exactly one version: a new upload starts with none, and every reader honours
+    // only the override of the version it reads. Grants and revokes are kept in
+    // bin_scan_override_audit.
+    scan_override_at: timestamp('scan_override_at', { withTimezone: true }),
+    scan_overridden_by: uuid('scan_overridden_by'),
+    scan_override_reason: text('scan_override_reason'),
     uploaded_by: uuid('uploaded_by')
       .notNull()
       .references(() => users.id),

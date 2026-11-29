@@ -564,19 +564,37 @@ export interface ServeOpts {
 }
 
 /**
+ * Whether the version whose bytes this asset row serves (current_version_id, read in the same row
+ * as object_key and the proxy/poster keys) carries a scan override (#495). The override is the
+ * version's own, never the asset's: an override granted for one upload does not cover the next.
+ */
+async function currentVersionOverridden(asset: AssetRow): Promise<boolean> {
+  if (!asset.current_version_id) return false;
+  const rows = await db
+    .select({ scan_override_at: binAssetVersions.scan_override_at })
+    .from(binAssetVersions)
+    .where(and(eq(binAssetVersions.id, asset.current_version_id), eq(binAssetVersions.asset_id, asset.id)))
+    .limit(1);
+  return rows[0]?.scan_override_at != null;
+}
+
+/**
  * Scan gate (§9.3). Servable when:
- *   - a persistent per-file override is set (false-positive clear) — anyone; OR
  *   - scan_status is clean/skipped; OR
+ *   - the served version has its own scan override (false-positive clear,
+ *     bin_asset_versions.scan_override_at, #495) — anyone; OR
  *   - pending/error AND the caller acknowledged the risk AND (the org allows
  *     unscanned access OR the caller is admin/SuperUser); OR
  *   - infected AND the caller is admin/SuperUser AND acknowledged the risk
  *     (transient inspection only — regular users never reach infected).
  * Otherwise a 409 ConflictError. See the plan's serving-gate diagram.
+ *
+ * bin_assets.scan_override_at is NOT consulted: it is a deprecated mirror (0383).
  */
-function assertServable(asset: AssetRow, opts: ServeOpts = {}): void {
-  if (asset.scan_override_at) return;
+async function assertServable(asset: AssetRow, opts: ServeOpts = {}): Promise<void> {
   const status = asset.scan_status;
   if (status === 'clean' || status === 'skipped') return;
+  if (await currentVersionOverridden(asset)) return;
 
   const ack = opts.acknowledgeRisk === true;
   if (status === 'pending' || status === 'error') {
@@ -625,7 +643,7 @@ export async function streamAssetDownload(
   opts: ServeOpts = {},
 ): Promise<{ stream: NodeJS.ReadableStream; contentType: string; size: number; filename: string }> {
   const asset = await getAsset(assetId, orgId);
-  assertServable(asset, opts);
+  await assertServable(asset, opts);
   const { objectKey, contentType } = resolveServeTarget(asset, variant);
   const r = await getMediaDriver().getStream(objectKey);
   return { stream: r.stream, contentType: contentType || r.contentType, size: r.size, filename: asset.name };
@@ -645,7 +663,7 @@ export async function statServable(
   opts: ServeOpts = {},
 ): Promise<{ total: number; contentType: string; filename: string }> {
   const asset = await getAsset(assetId, orgId);
-  assertServable(asset, opts);
+  await assertServable(asset, opts);
   const { objectKey, contentType } = resolveServeTarget(asset, variant);
   const stat = await getMediaDriver().stat(objectKey);
   if (!stat) throw new NotFoundError('Object not found in storage');
@@ -666,7 +684,7 @@ export async function streamAssetRange(
   opts: ServeOpts = {},
 ): Promise<{ stream: NodeJS.ReadableStream; contentType: string; size: number; total: number; filename: string }> {
   const asset = await getAsset(assetId, orgId);
-  assertServable(asset, opts);
+  await assertServable(asset, opts);
   const { objectKey, contentType } = resolveServeTarget(asset, variant);
   const driver = getMediaDriver();
   if (!driver.getRange) {
@@ -696,7 +714,7 @@ export async function presignAssetDownload(
   if (!asset.current_version_id || !asset.object_key) {
     throw new NotFoundError('Asset has no uploaded content yet');
   }
-  assertServable(asset, opts);
+  await assertServable(asset, opts);
   const driver = getMediaDriver();
   if (!driver.presignGet) {
     throw new StorageError('Active media provider does not support presigned reads');

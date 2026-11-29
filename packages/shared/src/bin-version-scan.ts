@@ -23,6 +23,9 @@
  *          v.id AS version_id, v.asset_id AS version_asset_id, v.scan_status AS version_scan_status
  *     FROM bin_assets a LEFT JOIN bin_asset_versions v ON v.id = <the version to read>
  *
+ * A caller whose policy honours an admin scan override also selects
+ * `v.scan_override_at AS version_scan_override_at`: the override belongs to one version (#495).
+ *
  * Pure (no node imports), so it is safe in the browser-facing barrel.
  */
 
@@ -38,6 +41,13 @@ export interface BinVersionScanRow {
   version_asset_id: string | null;
   /** bin_asset_versions.scan_status: the verdict for THESE bytes. */
   version_scan_status: string | null;
+  /**
+   * bin_asset_versions.scan_override_at: an admin's "false positive, serve it anyway" for THESE
+   * bytes (#495). Only ever the version's own column, never bin_assets.scan_override_at (a
+   * deprecated mirror). Honoured only under a policy with `acceptOverride`; a caller that does not
+   * select it gets no override.
+   */
+  version_scan_override_at?: string | Date | null;
 }
 
 /** The version a caller wants to read, in the org it acts for. */
@@ -74,17 +84,23 @@ export interface BinReadPolicy {
    * inspected) may be read. Bin's own serving gate accepts it; Bursar's spec 5.8 does not.
    */
   acceptSkipped: boolean;
+  /**
+   * Whether an admin scan override recorded on the version being read (#495) makes it readable
+   * whatever its verdict. Bin's own serving gate and Bay's guest links honour it; Bursar does not.
+   */
+  acceptOverride: boolean;
 }
 
 /** Bursar spec 5.8: only `clean` bytes are read (attach and the worker's pinned reads). */
-export const BURSAR_BIN_READ_POLICY: BinReadPolicy = Object.freeze({ acceptSkipped: false });
+export const BURSAR_BIN_READ_POLICY: BinReadPolicy = Object.freeze({ acceptSkipped: false, acceptOverride: false });
 
 /**
- * Bin's own serving rule (§9.3): `clean`, or `skipped` when the deployment switched scanning off.
- * Bulwark and Burn extraction and Bay's guest media read under it, so turning the scanner off does
- * not stop them, and nothing pending, infected or failed is ever read.
+ * Bin's own serving rule (§9.3): `clean`, or `skipped` when the deployment switched scanning off,
+ * or an admin override recorded on that exact version. Bulwark and Burn extraction and Bay's guest
+ * media read under it, so turning the scanner off does not stop them, and nothing pending, infected
+ * or failed is ever read unless an admin overrode that version.
  */
-export const BIN_SERVE_READ_POLICY: BinReadPolicy = Object.freeze({ acceptSkipped: true });
+export const BIN_SERVE_READ_POLICY: BinReadPolicy = Object.freeze({ acceptSkipped: true, acceptOverride: true });
 
 /** Whether a verdict lets the bytes be read: `clean` always, `skipped` only when the policy says so. */
 export function binVerdictReadable(verdict: string | null | undefined, policy: BinReadPolicy): boolean {
@@ -92,13 +108,32 @@ export function binVerdictReadable(verdict: string | null | undefined, policy: B
   return verdict === 'skipped' && policy.acceptSkipped;
 }
 
-/** The one "may this Bin version be read" check: the version's own verdict under the caller's policy. */
+/**
+ * Whether the wanted version carries its own admin scan override that the policy honours. The
+ * override is read from the version row the verdict came from, so it can only ever cover the bytes
+ * of the version it was granted for (#495); a missing or foreign version has none.
+ */
+function versionOverrideApplies(
+  row: BinVersionScanRow | null | undefined,
+  verdict: BinVersionVerdict,
+  policy: BinReadPolicy,
+): boolean {
+  if (!policy.acceptOverride || verdict === 'not_found' || !row) return false;
+  const at = row.version_scan_override_at;
+  return at !== null && at !== undefined && at !== '';
+}
+
+/**
+ * The one "may this Bin version be read" check: the version's own verdict under the caller's
+ * policy, or the version's own override where the policy honours one.
+ */
 export function isBinVersionReadable(
   row: BinVersionScanRow | null | undefined,
   want: BinVersionWanted,
   policy: BinReadPolicy,
 ): boolean {
-  return binVerdictReadable(binVersionVerdict(row, want), policy);
+  const verdict = binVersionVerdict(row, want);
+  return binVerdictReadable(verdict, policy) || versionOverrideApplies(row, verdict, policy);
 }
 
 /**
@@ -112,6 +147,6 @@ export function binVersionReadAction(
   policy: BinReadPolicy,
 ): 'read' | 'wait' | 'refuse' {
   const verdict = binVersionVerdict(row, want);
-  if (binVerdictReadable(verdict, policy)) return 'read';
+  if (binVerdictReadable(verdict, policy) || versionOverrideApplies(row, verdict, policy)) return 'read';
   return verdict === 'pending' ? 'wait' : 'refuse';
 }
