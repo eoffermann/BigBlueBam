@@ -1,6 +1,7 @@
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import {
+  BULWARK_EXTRACT_JOB_OPTS,
   BULWARK_EXTRACT_OBLIGATIONS_QUEUE,
   BULWARK_FIRE_ON_EVENT_QUEUE,
   type BulwarkExtractObligationsJobData,
@@ -55,10 +56,7 @@ export async function enqueueExtraction(
   try {
     await getExtractQueue().add('extract', data, {
       deduplication: { id: `bulwark:extract:${data.org_id}:${data.contract_id}`, ttl: 30_000 },
-      attempts: 5,
-      backoff: { type: 'exponential', delay: 30_000 },
-      removeOnComplete: 1000,
-      removeOnFail: 2000,
+      ...BULWARK_EXTRACT_JOB_OPTS,
     });
     return true;
   } catch {

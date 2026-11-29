@@ -19,6 +19,7 @@ import {
 import { orgAndProjectScope, canAccessContractProject } from '../lib/project-scope.js';
 import { resolveCounterpartyGoldenId } from '../lib/braid-resolve.client.js';
 import { enqueueExtraction } from '../lib/queue.js';
+import { type PublicContract, toPublicContract } from '../lib/contract-public.js';
 import { getSettings } from './settings.service.js';
 import { NotFoundError, ProjectScopeError } from '../lib/errors.js';
 import type { Viewer } from './types.js';
@@ -57,7 +58,7 @@ export async function listContracts(viewer: Viewer, opts: ListContractsOpts) {
   const page = hasMore ? rows.slice(0, opts.limit) : rows;
   const last = page[page.length - 1];
   return {
-    data: page,
+    data: page.map(toPublicContract),
     next_cursor: hasMore && last ? encodeCursor(last.created_at, last.id) : null,
   };
 }
@@ -100,7 +101,7 @@ export async function getContractWithRollup(viewer: Viewer, id: string) {
     .where(eq(bulwarkObligations.contract_id, id))
     .orderBy(bulwarkObligations.created_at);
   return {
-    ...contract,
+    ...toPublicContract(contract),
     obligations,
     rollup: {
       obligations: obligationRollup ?? { total: 0, pending: 0, armed: 0 },
@@ -147,7 +148,7 @@ async function upsertEntityLink(
 export async function createContract(
   viewer: Viewer,
   input: BulwarkCreateContractInput,
-): Promise<ContractRow> {
+): Promise<PublicContract> {
   const settings = await getSettings(viewer.org_id);
   const timezone = input.timezone ?? settings.default_timezone;
 
@@ -202,14 +203,14 @@ export async function createContract(
   }
 
   await enqueueExtraction({ org_id: viewer.org_id, contract_id: contract.id });
-  return contract;
+  return toPublicContract(contract);
 }
 
 export async function updateContract(
   viewer: Viewer,
   id: string,
   input: BulwarkUpdateContractInput,
-): Promise<ContractRow> {
+): Promise<PublicContract> {
   const contract = await loadScopedContract(viewer, id);
   // If the caller is moving the contract to a different project, they must be able to act on
   // the CURRENT project (already checked by loadScopedContract) AND the target project.
@@ -236,7 +237,7 @@ export async function updateContract(
     .set(patch)
     .where(and(eq(bulwarkContracts.organization_id, viewer.org_id), eq(bulwarkContracts.id, id)))
     .returning();
-  return row as ContractRow;
+  return toPublicContract(row as ContractRow);
 }
 
 // Delete a tracked contract (not the Bin asset). Cascades obligations and deadlines via the
@@ -250,8 +251,8 @@ export async function deleteContract(viewer: Viewer, id: string): Promise<void> 
 
 // Re-run extraction. Hash-skip is conditional and evaluated in the worker (ST6); here we
 // just re-enqueue after the Bin preflight (done in the route).
-export async function reExtract(viewer: Viewer, id: string): Promise<ContractRow> {
+export async function reExtract(viewer: Viewer, id: string): Promise<PublicContract> {
   const contract = await loadScopedContract(viewer, id);
   await enqueueExtraction({ org_id: viewer.org_id, contract_id: contract.id });
-  return contract;
+  return toPublicContract(contract);
 }

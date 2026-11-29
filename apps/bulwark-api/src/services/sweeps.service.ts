@@ -45,12 +45,12 @@ function rows<T>(raw: unknown): T[] {
 
 
 // ─── Org enumeration (shared) ───────────────────────────────────────────────
+// A cross-org read, so it goes through the SECURITY DEFINER function from migration 0367: a plain
+// SELECT here runs with no org bound and, under BBB_RLS_ENFORCE=1 with a NOBYPASSRLS role, every
+// bulwark_* policy hides every row, so the list came back empty and each sweep did nothing (#432).
+// The function returns org ids only; the per-org work then runs inside withOrgScope.
 export async function orgsWithBulwarkData(): Promise<string[]> {
-  const res = await db.execute(sql`
-    SELECT DISTINCT organization_id FROM bulwark_contracts
-    UNION
-    SELECT DISTINCT organization_id FROM bulwark_ingest_events
-  `);
+  const res = await db.execute(sql`SELECT bulwark_engine_org_ids() AS organization_id`);
   return rows<{ organization_id: string }>(res).map((r) => r.organization_id);
 }
 

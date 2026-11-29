@@ -89,6 +89,48 @@ export async function releaseExtractionClaim(
   return rows(res).length > 0;
 }
 
+/**
+ * Orgs holding an extraction claim older than the lease (#432 re-drive). A cross-org read, so it
+ * goes through the migration 0367 definer function, which returns org ids only.
+ */
+export async function orgsWithStaleExtractionClaims(
+  exec: ClaimExecutor,
+  leaseMs = EXTRACTION_CLAIM_LEASE_MS,
+): Promise<string[]> {
+  const res = await exec.execute(sql`SELECT bulwark_stale_extraction_org_ids(${seconds(leaseMs)}) AS organization_id`);
+  return rows<{ organization_id: string }>(res).map((r) => r.organization_id);
+}
+
+export interface StaleExtractionClaim {
+  contract_id: string;
+  claimed_at: string;
+}
+
+/**
+ * One org's contracts whose extraction claim went stale: the holder stopped heartbeating (bulwark-api
+ * died or was redeployed mid-run), so nothing will finish the extraction or re-queue it. Run inside
+ * the org's scope. Oldest first, bounded so one tick never enqueues an unbounded batch.
+ */
+export async function listStaleExtractionClaims(
+  exec: ClaimExecutor,
+  orgId: string,
+  leaseMs = EXTRACTION_CLAIM_LEASE_MS,
+  limit = 100,
+): Promise<StaleExtractionClaim[]> {
+  const res = await exec.execute(sql`
+    SELECT id, extraction_claimed_at FROM bulwark_contracts
+     WHERE organization_id = ${orgId}
+       AND extraction_claim_token IS NOT NULL
+       AND extraction_claimed_at < now() - (${seconds(leaseMs)} || ' seconds')::interval
+     ORDER BY extraction_claimed_at
+     LIMIT ${limit}
+  `);
+  return rows<{ id: string; extraction_claimed_at: string | Date }>(res).map((r) => ({
+    contract_id: r.id,
+    claimed_at: new Date(r.extraction_claimed_at).toISOString(),
+  }));
+}
+
 /** The contract's claim state, for the in-progress answer. Null when the contract does not exist. */
 export async function extractionClaimState(
   exec: ClaimExecutor,

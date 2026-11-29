@@ -254,11 +254,14 @@ import {
   BULWARK_PROPOSAL_RECONCILE_QUEUE,
   BULWARK_GATE_RECONCILE_QUEUE,
   BULWARK_RETENTION_QUEUE,
+  BULWARK_EXTRACT_REDRIVE_QUEUE,
   type BulwarkExtractObligationsJobData,
   type BulwarkFireOnEventJobData,
   type BulwarkSweepJobData,
 } from '@bigbluebam/shared';
 import { processBulwarkExtractJob } from './jobs/bulwark-extract.job.js';
+import { processBulwarkExtractRedriveJob } from './jobs/bulwark-extract-redrive.job.js';
+import { postBulwark } from './jobs/bulwark-shared.js';
 import {
   processBulwarkFireOnEventJob,
   bulwarkFireOnEventDlq,
@@ -2534,6 +2537,28 @@ const bulwarkRetentionQueue = makeQueue<BulwarkSweepJobData>(BULWARK_RETENTION_Q
 bulwarkRetentionQueue
   .upsertJobScheduler('bulwark-retention-daily', { pattern: '50 4 * * *' }, withRetention({ name: 'sweep', data: {} }))
   .catch((err) => logger.error({ err }, 'Failed to register bulwark-retention scheduler'));
+
+// Stale-extraction re-drive: every 5 min (#432). Re-enqueues extractions whose claim went stale
+// because bulwark-api stopped mid-run, onto the extract queue.
+const bulwarkExtractQueue = makeQueue<BulwarkExtractObligationsJobData>(BULWARK_EXTRACT_OBLIGATIONS_QUEUE);
+const bulwarkExtractRedriveWorker = new Worker<BulwarkSweepJobData>(
+  BULWARK_EXTRACT_REDRIVE_QUEUE,
+  async (job: Job<BulwarkSweepJobData>) => {
+    await processBulwarkExtractRedriveJob(job, logger, { post: postBulwark, queue: bulwarkExtractQueue });
+  },
+  { ...connection, concurrency: 1 },
+);
+bulwarkExtractRedriveWorker.on('completed', (job) => {
+  logger.info({ jobId: job.id, queue: BULWARK_EXTRACT_REDRIVE_QUEUE }, 'Job completed');
+});
+bulwarkExtractRedriveWorker.on('failed', (job, err) => {
+  logger.error({ jobId: job?.id, queue: BULWARK_EXTRACT_REDRIVE_QUEUE, err }, 'Job failed');
+  void recordWorkerError({ queueName: BULWARK_EXTRACT_REDRIVE_QUEUE, jobId: job?.id, jobName: job?.name, err: err as Error });
+});
+const bulwarkExtractRedriveQueue = makeQueue<BulwarkSweepJobData>(BULWARK_EXTRACT_REDRIVE_QUEUE);
+bulwarkExtractRedriveQueue
+  .upsertJobScheduler('bulwark-extract-redrive-5min', { pattern: '*/5 * * * *' }, withRetention({ name: 'redrive', data: {} }))
+  .catch((err) => logger.error({ err }, 'Failed to register bulwark-extract-redrive scheduler'));
 
 // ─── Burn (contract-consumption monitor) engine ────────────────────────────
 // 10 job families + the claim reaper = 11 queues (Burn spec §8.1). Each job is a thin HTTP caller

@@ -115,6 +115,43 @@ export interface BulwarkExtractObligationsJobData {
 }
 
 /**
+ * Retry and retention for every bulwark-extract-obligations job, whoever enqueues it (bulwark-api on
+ * register and re-extract, the worker's stale-claim re-drive), so the two producers cannot drift.
+ */
+export const BULWARK_EXTRACT_JOB_OPTS = {
+  attempts: 5,
+  backoff: { type: 'exponential' as const, delay: 30_000 },
+  removeOnComplete: 1000,
+  removeOnFail: 2000,
+};
+
+/**
+ * Stale-claim re-drive (#432). A contract whose extraction claim went stale lost its holder
+ * (bulwark-api died or was redeployed mid-run), so it would stay `running` until someone
+ * re-extracted by hand. A five-minute tick asks bulwark-api for those contracts and re-enqueues each
+ * one, the bastion-evaluate-tick-5min pattern.
+ */
+export const BULWARK_EXTRACT_REDRIVE_QUEUE = 'bulwark-extract-redrive';
+
+/** One contract the re-drive tick re-enqueues: its org, its id and when its stale claim was taken. */
+export interface BulwarkStaleExtraction {
+  org_id: string;
+  contract_id: string;
+  claimed_at: string;
+}
+
+/**
+ * The jobId for a re-driven extraction. BullMQ forbids ':' in a custom jobId, so this is dash-joined.
+ * Deterministic in the stale claim: a tick that runs again before the job claims the contract adds
+ * the same id and BullMQ drops the duplicate, and a later stale claim (a new claimed_at) gets a new id.
+ */
+export function bulwarkExtractRedriveJobId(contractId: string, claimedAt: string): string {
+  const ms = Date.parse(claimedAt);
+  if (!Number.isFinite(ms)) throw new Error(`bulwarkExtractRedriveJobId: claimed_at is not a timestamp: ${claimedAt}`);
+  return `bulwark-extract-redrive-${contractId}-${ms}`;
+}
+
+/**
  * The extraction call's shared facts (#426), read by BOTH the bulwark-api run-extraction route and
  * the worker's bulwark-extract job so they cannot drift:
  * - the request body cap: the route's Fastify bodyLimit (the 1 MiB default 413'd any large

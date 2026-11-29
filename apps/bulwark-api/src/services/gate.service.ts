@@ -1,6 +1,7 @@
 import Redis from 'ioredis';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
+import { withOrgScope } from '../db/org-scope.js';
 import { env } from '../env.js';
 
 // The per-org, per-binding dispatch gate (spec §6 / STJ3 / STK4). The set
@@ -90,16 +91,17 @@ export async function rebuildGate(orgId: string): Promise<number> {
 }
 
 // Rebuild every org's gate (boot + cadence entry point). Returns the number of orgs processed.
+// The org list comes from the migration 0367 definer function (a plain cross-org SELECT sees no
+// rows under a NOBYPASSRLS role), and each org's rebuild reads its obligations inside that org's
+// scope (#432).
 export async function rebuildAllGates(): Promise<{ orgs: number; members: number }> {
-  const raw = await db.execute(sql`
-    SELECT DISTINCT organization_id FROM bulwark_obligations WHERE is_armed
-  `);
+  const raw = await db.execute(sql`SELECT bulwark_armed_org_ids() AS organization_id`);
   const rows = (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])) as Array<{
     organization_id: string;
   }>;
   let members = 0;
   for (const r of rows) {
-    const n = await rebuildGate(r.organization_id);
+    const n = await withOrgScope(r.organization_id, () => rebuildGate(r.organization_id));
     if (n > 0) members += n;
   }
   return { orgs: rows.length, members };

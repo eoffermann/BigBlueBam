@@ -1,0 +1,136 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+
+// #432: the internal engine routes carry no session, so nothing bound app.current_org_id for them
+// and under BBB_RLS_ENFORCE=1 every engine read zero rows. Each route now runs its per-org work
+// inside withOrgScope(org). This checks, route by route, that the engine runs INSIDE the scope of
+// the org it is working on (the DB-backed proof against a NOBYPASSRLS role is
+// engines-rls-enforce.db.test.ts).
+
+const SECRET = 's'.repeat(32);
+let currentScope: string | null = null;
+const scopes: string[] = [];
+
+// The scope the engine observed when it ran.
+const seen = (label: string) =>
+  vi.fn(async (..._args: unknown[]) => ({ label, scope: currentScope }));
+
+const runExtraction = seen('extraction');
+const writeIngestEvent = seen('ingest');
+const drainIngestEvent = seen('drain');
+const radarSweep = seen('radar');
+const stateReconcile = seen('reconcile');
+const retentionSweep = seen('retention');
+const rebuildGate = vi.fn(async () => (currentScope ? 1 : 0));
+const handleProposalDecided = seen('proposal');
+const listStaleExtractionClaims = vi.fn(async (_db: unknown, orgId: string) =>
+  currentScope === orgId ? [{ contract_id: `c-${orgId}`, claimed_at: '2026-11-29T10:00:00.000Z' }] : [],
+);
+
+vi.mock('../src/env.js', () => ({ env: { INTERNAL_SERVICE_SECRET: 's'.repeat(32) } }));
+vi.mock('../src/db/index.js', () => ({ db: {} }));
+vi.mock('../src/db/org-scope.js', () => ({
+  withOrgScope: async (orgId: string, fn: () => Promise<unknown>) => {
+    scopes.push(orgId);
+    const outer = currentScope;
+    currentScope = orgId;
+    try {
+      return await fn();
+    } finally {
+      currentScope = outer;
+    }
+  },
+}));
+vi.mock('../src/services/extraction.service.js', () => ({ runExtraction }));
+vi.mock('../src/services/ingest.service.js', () => ({ writeIngestEvent }));
+vi.mock('../src/services/firing.service.js', () => ({ drainIngestEvent }));
+vi.mock('../src/subscriptions/proposal-decided.js', () => ({ handleProposalDecided }));
+vi.mock('../src/services/sweeps.service.js', () => ({
+  orgsWithBulwarkData: vi.fn(async () => ['org-1', 'org-2']),
+  radarSweep,
+  stateReconcile,
+  retentionSweep,
+}));
+vi.mock('../src/services/gate.service.js', () => ({ rebuildGate, rebuildAllGates: vi.fn() }));
+vi.mock('../src/lib/extraction-claim.js', () => ({
+  orgsWithStaleExtractionClaims: vi.fn(async () => ['org-1', 'org-2']),
+  listStaleExtractionClaims,
+}));
+
+const ORG = '11111111-1111-4111-8111-111111111111';
+
+describe('bulwark internal engine routes bind the org (#432)', () => {
+  let app: FastifyInstance;
+  beforeAll(async () => {
+    const Fastify = (await import('fastify')).default;
+    const internalRoutes = (await import('../src/routes/internal.routes.js')).default;
+    app = Fastify();
+    await app.register(internalRoutes, { prefix: '/v1' });
+    await app.ready();
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+  beforeEach(() => {
+    scopes.length = 0;
+  });
+
+  const post = (url: string, payload: unknown) =>
+    app.inject({
+      method: 'POST',
+      url,
+      headers: { 'content-type': 'application/json', 'x-internal-secret': SECRET },
+      payload: JSON.stringify(payload),
+    });
+
+  it('runs every org of a sweep inside that org', async () => {
+    for (const [url, engine] of [
+      ['/v1/internal/radar-sweep', radarSweep],
+      ['/v1/internal/state-reconcile', stateReconcile],
+      ['/v1/internal/retention', retentionSweep],
+    ] as const) {
+      engine.mockClear();
+      const res = await post(url, {});
+      expect(res.statusCode).toBe(200);
+      const results = res.json().data.results as Array<{ org_id: string; result: { scope: string } }>;
+      expect(results.map((r) => [r.org_id, r.result.scope])).toEqual([
+        ['org-1', 'org-1'],
+        ['org-2', 'org-2'],
+      ]);
+    }
+  });
+
+  it('binds the org of a single-org engine call', async () => {
+    const extraction = await post('/v1/internal/run-extraction', {
+      org_id: ORG,
+      contract_id: 'c',
+      source_text: 'text',
+      source_doc_hash: 'h',
+    });
+    expect(extraction.json().data.scope).toBe(ORG);
+
+    const drain = await post('/v1/internal/drain-event', { org_id: ORG, ingest_event_id: 'e' });
+    expect(drain.json().data.scope).toBe(ORG);
+
+    const gate = await post('/v1/internal/gate-reconcile', { organization_id: ORG });
+    expect(gate.json().data).toEqual({ orgs: 1, members: 1 });
+
+    const decided = await post('/v1/internal/proposal-decided', { payload: { proposal: { id: 'p' }, org: { id: ORG } } });
+    expect(decided.json().data.scope).toBe(ORG);
+    expect(scopes).toEqual([ORG, ORG, ORG, ORG]);
+  });
+
+  it('lists stale extraction claims org by org, inside each org', async () => {
+    const res = await post('/v1/internal/extraction-redrive', {});
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.contracts).toEqual([
+      { org_id: 'org-1', contract_id: 'c-org-1', claimed_at: '2026-11-29T10:00:00.000Z' },
+      { org_id: 'org-2', contract_id: 'c-org-2', claimed_at: '2026-11-29T10:00:00.000Z' },
+    ]);
+  });
+
+  it('refuses the re-drive route without the internal secret', async () => {
+    const res = await app.inject({ method: 'POST', url: '/v1/internal/extraction-redrive', payload: {} });
+    expect(res.statusCode).toBe(401);
+  });
+});

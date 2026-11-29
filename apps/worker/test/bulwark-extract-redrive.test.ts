@@ -1,0 +1,58 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Job } from 'bullmq';
+import type { Logger } from 'pino';
+import { BULWARK_EXTRACT_JOB_OPTS, type BulwarkSweepJobData, bulwarkExtractRedriveJobId } from '@bigbluebam/shared';
+import { processBulwarkExtractRedriveJob } from '../src/jobs/bulwark-extract-redrive.job.js';
+
+// #432: an extraction whose bulwark-api process died mid-run kept its contract `running` with a
+// stale claim and nothing re-queued it. The five-minute re-drive tick asks bulwark-api for those
+// contracts and re-enqueues each with a deterministic, colon-free jobId.
+
+const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as Logger;
+const job = { id: 'tick-1', data: {} } as unknown as Job<BulwarkSweepJobData>;
+
+const stale = [
+  { org_id: 'org-a', contract_id: '11111111-1111-4111-8111-111111111111', claimed_at: '2026-11-29T10:00:00.000Z' },
+  { org_id: 'org-b', contract_id: '22222222-2222-4222-8222-222222222222', claimed_at: '2026-11-29T10:01:30.500Z' },
+];
+
+describe('bulwark-extract-redrive tick (#432)', () => {
+  it('re-enqueues every stale-claimed contract on the extract queue with a deterministic jobId', async () => {
+    const post = vi.fn(async () => ({ ok: true, status: 200, data: { data: { contracts: stale } } }));
+    const add = vi.fn(async () => undefined);
+    const n = await processBulwarkExtractRedriveJob(job, logger, { post, queue: { add } as never });
+
+    expect(n).toBe(2);
+    expect(post).toHaveBeenCalledWith('/v1/internal/extraction-redrive', {}, 60_000);
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(add).toHaveBeenNthCalledWith(
+      1,
+      'extract',
+      { org_id: 'org-a', contract_id: stale[0]?.contract_id },
+      { jobId: `bulwark-extract-redrive-${stale[0]?.contract_id}-${Date.parse('2026-11-29T10:00:00.000Z')}`, ...BULWARK_EXTRACT_JOB_OPTS },
+    );
+    for (const call of add.mock.calls as unknown as Array<[string, unknown, { jobId: string }]>) {
+      expect(call[2].jobId).not.toContain(':');
+    }
+  });
+
+  it('builds the same jobId on a second tick for the same stale claim, and a new one for a newer claim', () => {
+    const id = stale[0]?.contract_id ?? '';
+    expect(bulwarkExtractRedriveJobId(id, '2026-11-29T10:00:00.000Z')).toBe(
+      bulwarkExtractRedriveJobId(id, '2026-11-29T10:00:00.000Z'),
+    );
+    expect(bulwarkExtractRedriveJobId(id, '2026-11-29T10:00:00.000Z')).not.toBe(
+      bulwarkExtractRedriveJobId(id, '2026-11-29T10:20:00.000Z'),
+    );
+    expect(() => bulwarkExtractRedriveJobId(id, 'not a time')).toThrow();
+  });
+
+  it('enqueues nothing when no claim is stale, and passes a scoped org through', async () => {
+    const post = vi.fn(async () => ({ ok: true, status: 200, data: { data: { contracts: [] } } }));
+    const add = vi.fn(async () => undefined);
+    const scoped = { id: 'tick-2', data: { organization_id: 'org-a' } } as unknown as Job<BulwarkSweepJobData>;
+    expect(await processBulwarkExtractRedriveJob(scoped, logger, { post, queue: { add } as never })).toBe(0);
+    expect(post).toHaveBeenCalledWith('/v1/internal/extraction-redrive', { organization_id: 'org-a' }, 60_000);
+    expect(add).not.toHaveBeenCalled();
+  });
+});

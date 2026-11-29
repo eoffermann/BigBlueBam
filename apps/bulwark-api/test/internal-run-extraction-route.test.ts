@@ -21,6 +21,12 @@ vi.mock('../src/services/sweeps.service.js', () => ({
   retentionSweep: vi.fn(),
 }));
 vi.mock('../src/services/gate.service.js', () => ({ rebuildGate: vi.fn(), rebuildAllGates: vi.fn() }));
+vi.mock('../src/db/index.js', () => ({ db: {} }));
+vi.mock('../src/db/org-scope.js', () => ({ withOrgScope: (_orgId: string, fn: () => Promise<unknown>) => fn() }));
+vi.mock('../src/lib/extraction-claim.js', () => ({
+  listStaleExtractionClaims: vi.fn(async () => []),
+  orgsWithStaleExtractionClaims: vi.fn(async () => []),
+}));
 
 const { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES } = await import('@bigbluebam/shared');
 

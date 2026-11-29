@@ -3,7 +3,7 @@ import { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES, bulwarkIngestEventSchema } fro
 import { createInternalSecretGuard } from '@bigbluebam/service-health';
 import { env } from '../env.js';
 import { writeIngestEvent } from '../services/ingest.service.js';
-import { handleProposalDecided } from '../subscriptions/proposal-decided.js';
+import { type ProposalDecidedEnvelope, handleProposalDecided } from '../subscriptions/proposal-decided.js';
 import { drainIngestEvent } from '../services/firing.service.js';
 import { runExtraction } from '../services/extraction.service.js';
 import {
@@ -13,6 +13,9 @@ import {
   retentionSweep,
 } from '../services/sweeps.service.js';
 import { rebuildGate, rebuildAllGates } from '../services/gate.service.js';
+import { db } from '../db/index.js';
+import { withOrgScope } from '../db/org-scope.js';
+import { listStaleExtractionClaims, orgsWithStaleExtractionClaims } from '../lib/extraction-claim.js';
 
 // The suite-wide internal-route guard (#252, @bigbluebam/service-health): constant-time compare,
 // fails CLOSED with no secret configured, direct private-network peers only.
@@ -21,6 +24,10 @@ const requireInternalSecret = createInternalSecretGuard({ secrets: () => [env.IN
 // Run a per-org engine over one org (when body.organization_id is set) or every org with
 // Bulwark data, aggregating a summary. Each (org) is wrapped log-and-continue so one bad org
 // never aborts the sweep (spec §4.5).
+//
+// These routes carry no session, so nothing binds app.current_org_id for them. Every org's work
+// runs inside withOrgScope (#432); without it, under BBB_RLS_ENFORCE=1 with a NOBYPASSRLS role,
+// every engine read zero rows and reported success.
 async function sweepAllOrgs<T>(
   fastify: FastifyInstance,
   label: string,
@@ -36,7 +43,7 @@ async function sweepAllOrgs<T>(
     const orgStarted = Date.now();
     fastify.log.info({ label, orgId, org: i + 1, of: orgIds.length }, `bulwark ${label}: org ${i + 1}/${orgIds.length}`);
     try {
-      results.push({ org_id: orgId, result: await run(orgId) });
+      results.push({ org_id: orgId, result: await withOrgScope(orgId, () => run(orgId)) });
       fastify.log.info(
         { label, orgId, org: i + 1, of: orgIds.length, orgMs: Date.now() - orgStarted },
         `bulwark ${label}: org ${i + 1}/${orgIds.length} done`,
@@ -73,7 +80,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         },
       });
     }
-    const result = await writeIngestEvent(parsed.data);
+    const result = await withOrgScope(parsed.data.org_id, () => writeIngestEvent(parsed.data));
     request.log.info(
       {
         org_id: parsed.data.org_id,
@@ -116,13 +123,19 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         },
       });
     }
-    const result = await runExtraction({
-      orgId: body.org_id,
-      contractId: body.contract_id,
-      sourceText: body.source_text,
-      sourceDocHash: body.source_doc_hash,
-      providerIdOverride: body.provider_id ?? undefined,
-    });
+    const orgId = body.org_id;
+    const contractId = body.contract_id;
+    const sourceText = body.source_text;
+    const sourceDocHash = body.source_doc_hash;
+    const result = await withOrgScope(orgId, () =>
+      runExtraction({
+        orgId,
+        contractId,
+        sourceText,
+        sourceDocHash,
+        providerIdOverride: body.provider_id ?? undefined,
+      }),
+    );
     if (result.status === 'not_found') {
       return reply.status(404).send({
         error: { code: 'NOT_FOUND', message: 'Contract not found', details: [], request_id: request.id },
@@ -146,7 +159,8 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         },
       });
     }
-    const result = await drainIngestEvent(body.org_id, body.ingest_event_id);
+    const { org_id: orgId, ingest_event_id: ingestEventId } = body;
+    const result = await withOrgScope(orgId, () => drainIngestEvent(orgId, ingestEventId));
     return reply.send({ data: result });
   });
 
@@ -173,11 +187,35 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     if (!requireInternalSecret(request, reply)) return reply;
     const scope = (request.body as { organization_id?: string } | undefined)?.organization_id;
     if (scope) {
-      const members = await rebuildGate(scope);
+      const members = await withOrgScope(scope, () => rebuildGate(scope));
       return reply.send({ data: { orgs: 1, members } });
     }
     const summary = await rebuildAllGates();
     return reply.send({ data: summary });
+  });
+
+  // Stale-claim re-drive (#432). A contract whose extraction claim went stale lost its holder
+  // (bulwark-api died or was redeployed mid-run) and would stay `running` until someone
+  // re-extracted it by hand. The worker's five-minute bulwark-extract-redrive tick calls this and
+  // re-enqueues each contract returned; the stale claim is reclaimable, so the new job runs.
+  fastify.post('/internal/extraction-redrive', async (request, reply) => {
+    if (!requireInternalSecret(request, reply)) return reply;
+    const scope = (request.body as { organization_id?: string } | undefined)?.organization_id;
+    const orgIds = scope ? [scope] : await orgsWithStaleExtractionClaims(db);
+    const contracts: Array<{ org_id: string; contract_id: string; claimed_at: string }> = [];
+    for (const orgId of orgIds) {
+      try {
+        const stale = await withOrgScope(orgId, () => listStaleExtractionClaims(db, orgId));
+        for (const s of stale) contracts.push({ org_id: orgId, ...s });
+      } catch (err) {
+        fastify.log.error({ err, orgId }, 'bulwark extraction-redrive: org failed');
+      }
+    }
+    fastify.log.info(
+      { orgs: orgIds.length, contracts: contracts.length },
+      `bulwark extraction-redrive: ${contracts.length} contract(s) with a stale extraction claim`,
+    );
+    return reply.send({ data: { contracts } });
   });
 
   // Scheduled retention (spec §4.5 / STJ7): purge discharged deadlines + inbox past the coupled
@@ -193,7 +231,12 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   fastify.post('/internal/proposal-decided', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
     try {
-      const result = await handleProposalDecided(request.body as never);
+      const envelope = (request.body ?? {}) as ProposalDecidedEnvelope;
+      const orgId = envelope.payload?.org?.id ?? envelope.org_id;
+      // No org means the handler ignores the event without a query; otherwise bind it (#432).
+      const result = orgId
+        ? await withOrgScope(orgId, () => handleProposalDecided(envelope))
+        : await handleProposalDecided(envelope);
       return { data: result };
     } catch (err) {
       request.log.error({ err }, 'bulwark proposal-decided handler failed');
