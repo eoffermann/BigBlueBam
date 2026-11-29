@@ -16,6 +16,10 @@ import { randomUUID } from 'node:crypto';
  * (scripts/ci/create-rls-probe-role.sql). Skips without them; fails in CI.
  */
 
+// bursar-api has no vitest config, so the 5 s / 10 s defaults would apply; a DB round-trip plus
+// loading the db module can exceed them on a loaded runner.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const ADMIN_URL = process.env.DATABASE_URL;
 const PROBE_URL = process.env.RLS_PROBE_DATABASE_URL;
 const IN_CI = process.env.CI === 'true' || process.env.CI === '1';
