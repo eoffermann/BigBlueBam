@@ -31,6 +31,7 @@ import {
 import nodemailer from 'nodemailer';
 import { assertSafeSmtpTarget } from '@bigbluebam/egress-guard';
 import { API_KEY_SCOPES } from '@bigbluebam/auth-core';
+import { staleWriteFields, staleWriteError } from '@bigbluebam/shared';
 import { systemSettings } from '../db/schema/system-settings.js';
 import { env } from '../env.js';
 import {
@@ -73,14 +74,25 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     '/org',
     { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
+      // `settings` is a JSON Merge Patch (RFC 7396, deep), not a replacement:
+      // unsent keys are kept, nested objects merge, `null` removes a key (#444).
       const schema = z.object({
         name: z.string().max(255).optional(),
         logo_url: z.string().url().nullable().optional(),
         settings: z.record(z.unknown()).optional(),
+        ...staleWriteFields,
       });
       const data = schema.parse(request.body);
 
-      const org = await orgService.updateOrganization(request.user!.org_id, data);
+      let org: Awaited<ReturnType<typeof orgService.updateOrganization>>;
+      try {
+        org = await orgService.updateOrganization(request.user!.org_id, data);
+      } catch (err) {
+        if (err instanceof orgService.OrgStaleWriteError) {
+          return reply.status(409).send(staleWriteError(request.id, err.currentUpdatedAt));
+        }
+        throw err;
+      }
       // Drop the Redis-cached copy so the next reader picks up new settings.
       orgService.invalidateOrgCache(request.user!.org_id, fastify.redis);
       if (!org) {
@@ -196,8 +208,10 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         secure: data.secure,
       };
 
+      // Merge patch of just the smtp key: every other settings key is left to
+      // the locked merge in updateOrganization, not rewritten from a cached read.
       await orgService.updateOrganization(request.user!.org_id, {
-        settings: { ...existingSettings, smtp: nextSmtp },
+        settings: { smtp: nextSmtp },
       });
       orgService.invalidateOrgCache(request.user!.org_id, fastify.redis);
       // Drop the per-org SMTP resolver cache so the next send sees the change
@@ -233,11 +247,9 @@ export default async function orgRoutes(fastify: FastifyInstance) {
           error: { code: 'NOT_FOUND', message: 'Organization not found', details: [], request_id: request.id },
         });
       }
-      const existingSettings = (org.settings ?? {}) as Record<string, unknown>;
-      // Drop the smtp key entirely so resolution falls back to the platform.
-      const { smtp: _removed, ...rest } = existingSettings;
-      void _removed;
-      await orgService.updateOrganization(request.user!.org_id, { settings: rest });
+      // Drop the smtp key entirely so resolution falls back to the platform
+      // (a merge-patch null removes the key and leaves every other one alone).
+      await orgService.updateOrganization(request.user!.org_id, { settings: { smtp: null } });
       orgService.invalidateOrgCache(request.user!.org_id, fastify.redis);
       clearOrgSmtpConfigCache(request.user!.org_id);
       request.log.info(

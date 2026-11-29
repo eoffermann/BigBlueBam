@@ -2,7 +2,6 @@ import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { organizations } from '../db/schema/organizations.js';
 import { systemSettings } from '../db/schema/system-settings.js';
 import { requireAuth } from '../plugins/auth.js';
 import * as orgService from '../services/org.service.js';
@@ -148,31 +147,16 @@ export default async function launchpadRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
+      // updateOrganization applies `settings` as a locked JSON merge patch, so
+      // only launchpad_apps is touched (an array replaces; null removes the key).
+      const org = await orgService.updateOrganization(request.user!.org_id, {
+        settings: { launchpad_apps: parsed.data.apps },
+      });
       if (!org) {
         return reply.status(404).send({
           error: { code: 'NOT_FOUND', message: 'Organization not found', details: [], request_id: request.id },
         });
       }
-
-      const currentSettings =
-        org.settings && typeof org.settings === 'object'
-          ? { ...(org.settings as Record<string, unknown>) }
-          : {};
-
-      if (parsed.data.apps === null) {
-        delete currentSettings.launchpad_apps;
-      } else {
-        currentSettings.launchpad_apps = parsed.data.apps;
-      }
-
-      // Bypass the typed updateOrganization helper because its `settings`
-      // argument replaces the whole object; we want a shallow merge of just
-      // the launchpad_apps key.
-      await db
-        .update(organizations)
-        .set({ settings: currentSettings, updated_at: new Date() })
-        .where(eq(organizations.id, request.user!.org_id));
 
       orgService.invalidateOrgCache(request.user!.org_id, fastify.redis);
 

@@ -2791,7 +2791,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
   },
   {
     "mcp_tool": "platform_update_org",
-    "description": "SuperUser only. Update an organization. Renaming regenerates the slug. settings is a shallow JSONB replacement - pass the full object you want stored.",
+    "description": "SuperUser only. Update an organization. Renaming regenerates the slug. settings is a PATCH, not a replacement: it is applied as a deep JSON merge patch (RFC 7396), so send only the keys you want to change. Keys you omit (smtp, permissions, other apps' settings) are kept, nested objects merge key by key, arrays and scalars replace, and an explicit null removes that key.",
     "source": "bam",
     "parameters": [
       {
@@ -2821,7 +2821,14 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "type": "object",
         "required": false,
         "nullable": false,
-        "description": "Full JSONB replacement for organizations.settings."
+        "description": "Deep JSON merge patch for organizations.settings: only the keys sent change; null removes a key."
+      },
+      {
+        "name": "expected_updated_at",
+        "type": "string",
+        "required": false,
+        "nullable": false,
+        "description": "Optional stale-write guard: the org updated_at you last read. If the org changed since, the update is rejected with 409 STALE_WRITE."
       }
     ]
   },
