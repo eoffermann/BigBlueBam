@@ -3,6 +3,7 @@ import { and, eq, desc } from 'drizzle-orm';
 import {
   BULWARK_EXTRACTION_CHUNK_CHARS,
   BULWARK_EXTRACTION_CHUNK_OVERLAP_CHARS,
+  LLM_CALL_TIMEOUT_MAX_MS,
   bulwarkCitedSpanSchema,
   type BulwarkObligationType,
 } from '@bigbluebam/shared';
@@ -13,7 +14,7 @@ import {
   bulwarkExtractionRuns,
   bulwarkObligations,
 } from '../db/schema/index.js';
-import { internalLlmChat } from '../lib/internal-llm.client.js';
+import { type InternalLlmFailure, internalLlmChat } from '../lib/internal-llm.client.js';
 import {
   claimExtraction,
   extractionClaimState,
@@ -167,9 +168,11 @@ const EXTRACTION_SYSTEM =
 async function extractChunk(
   providerId: string | null,
   chunk: Chunk,
+  onFailure?: (kind: InternalLlmFailure) => void,
 ): Promise<RawObligationCandidate[]> {
   if (!providerId) return [];
   const res = await internalLlmChat({
+    onFailure,
     providerId,
     messages: [
       { role: 'system', content: EXTRACTION_SYSTEM },
@@ -282,12 +285,30 @@ async function runClaimedExtraction(args: RunExtractionArgs, claimToken: string)
     lastRun.status === 'succeeded' &&
     lastRun.source_doc_hash === sourceDocHash
   ) {
+    log.info(
+      { orgId, contractId, runId: lastRun.id },
+      'bulwark-extract: document unchanged since the last successful extraction; skipping',
+    );
     return { status: 'skipped', obligations_extracted: 0, low_confidence_count: 0, run_id: lastRun.id };
   }
 
   const settings = await getSettings(orgId);
   const providerId = args.providerIdOverride ?? settings.llm_provider_id;
   const chunks = chunkText(sourceText);
+  // #428: say up front how long this can take; each chunk is one AI call.
+  log.info(
+    {
+      orgId,
+      contractId,
+      chunks: chunks.length,
+      textChars: sourceText.length,
+      llmConfigured: !!providerId,
+      maxPerChunkMs: LLM_CALL_TIMEOUT_MAX_MS,
+    },
+    providerId
+      ? `bulwark-extract: starting extraction of ${chunks.length} chunk(s), one AI call each (often 10-20 s, at most ${Math.round(LLM_CALL_TIMEOUT_MAX_MS / 1000)} s per chunk)`
+      : 'bulwark-extract: starting extraction with no AI provider configured; no obligations will be found',
+  );
 
   // A run row still 'running' here belongs to a holder whose claim went stale (this call holds
   // the claim now, so no live run exists). Close it so the audit trail does not show two runs.
@@ -368,10 +389,28 @@ async function extractIntoRun(ctx: {
   }
   const verified: Verified[] = [];
   let failed = false;
+  // Chunks whose AI call failed (timeout / throttled / provider error). internalLlmChat answers
+  // null rather than throwing, which used to make such a chunk look like "no obligations here"
+  // and let the run report succeeded (#428). They are logged, and the run ends partial (or
+  // failed when every chunk failed) so it is not hash-skipped next time.
+  let llmFailedChunks = 0;
+  const started = Date.now();
 
   for (const chunk of chunks) {
+    const chunkStarted = Date.now();
     try {
-      const candidates = await extractChunk(providerId, chunk);
+      const failure: { kind: InternalLlmFailure | null } = { kind: null };
+      const candidates = await extractChunk(providerId, chunk, (kind) => {
+        failure.kind = kind;
+      });
+      const llmFailure = failure.kind;
+      if (llmFailure) {
+        llmFailedChunks++;
+        log.warn(
+          { orgId, contractId, runId, chunk: chunk.index + 1, of: chunks.length, llmFailure, chunkMs: Date.now() - chunkStarted },
+          `bulwark-extract: chunk ${chunk.index + 1}/${chunks.length} AI call failed (${llmFailure}); its obligations are missing from this run`,
+        );
+      }
       for (const c of candidates) {
         if (!c || typeof c.title !== 'string' || typeof c.obligation_type !== 'string') continue;
         const isVerified = verifyCitation(sourceText, c);
@@ -387,7 +426,24 @@ async function extractIntoRun(ctx: {
         .update(bulwarkExtractionRuns)
         .set({ last_processed_chunk: chunk.index })
         .where(eq(bulwarkExtractionRuns.id, runId));
-    } catch {
+      log.info(
+        {
+          orgId,
+          contractId,
+          runId,
+          chunk: chunk.index + 1,
+          of: chunks.length,
+          candidates: candidates.length,
+          chunkMs: Date.now() - chunkStarted,
+          elapsedMs: Date.now() - started,
+        },
+        `bulwark-extract: chunk ${chunk.index + 1}/${chunks.length} done`,
+      );
+    } catch (err) {
+      log.warn(
+        { orgId, contractId, runId, chunk: chunk.index + 1, of: chunks.length, err, elapsedMs: Date.now() - started },
+        `bulwark-extract: chunk ${chunk.index + 1}/${chunks.length} failed; stopping this run`,
+      );
       failed = true;
       break;
     }
@@ -495,11 +551,10 @@ async function extractIntoRun(ctx: {
     }
   }
 
-  const finalStatus: 'succeeded' | 'partial' | 'failed' = failed
-    ? verified.length > 0
-      ? 'partial'
-      : 'failed'
-    : 'succeeded';
+  let finalStatus: 'succeeded' | 'partial' | 'failed';
+  if (failed) finalStatus = verified.length > 0 ? 'partial' : 'failed';
+  else if (llmFailedChunks > 0) finalStatus = llmFailedChunks === chunks.length ? 'failed' : 'partial';
+  else finalStatus = 'succeeded';
 
   await db
     .update(bulwarkExtractionRuns)
@@ -542,6 +597,21 @@ async function extractIntoRun(ctx: {
     orgId,
     undefined,
     'system',
+  );
+
+  log.info(
+    {
+      orgId,
+      contractId,
+      runId,
+      status: finalStatus,
+      chunks: chunks.length,
+      llmFailedChunks,
+      obligationsExtracted: extracted,
+      lowConfidence,
+      elapsedMs: Date.now() - started,
+    },
+    `bulwark-extract: extraction ${finalStatus} (${extracted} obligation(s) from ${chunks.length} chunk(s))`,
   );
 
   return {

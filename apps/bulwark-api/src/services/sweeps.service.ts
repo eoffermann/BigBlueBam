@@ -79,6 +79,10 @@ export interface RadarSweepResult {
 }
 
 const PENDING_DRAIN_AGE_MS = 2 * 60 * 1000;
+// Progress cadence for the radar and state-reconcile loops (#428): a line every N items, plus a
+// start and a completion line with elapsed time, like batchedInboxPurge's per-batch lines.
+const RADAR_PROGRESS_EVERY = 100;
+const RECONCILE_PROGRESS_EVERY = 200;
 
 export async function radarSweep(orgId: string): Promise<RadarSweepResult> {
   const result: RadarSweepResult = {
@@ -111,6 +115,9 @@ export async function radarSweep(orgId: string): Promise<RadarSweepResult> {
     return held;
   };
 
+  const started = Date.now();
+  log.info({ orgId }, 'bulwark-radar: sweep starting');
+
   try {
     const settings = await getSettings(orgId);
     const lead = settings.radar_lead_times as RadarLeadTimes;
@@ -127,10 +134,19 @@ export async function radarSweep(orgId: string): Promise<RadarSweepResult> {
         ),
       )
       .limit(500);
-    for (const p of pending) {
+    if (pending.length > 0) {
+      log.info({ orgId, pending: pending.length }, 'bulwark-radar: draining inbox events whose enqueue was lost');
+    }
+    for (const [i, p] of pending.entries()) {
       if (!(await keepLease())) return result;
       const r = await drainIngestEvent(orgId, p.id).catch(() => null);
       if (r?.processed) result.drained++;
+      if ((i + 1) % RADAR_PROGRESS_EVERY === 0) {
+        log.info(
+          { orgId, drainedSoFar: i + 1, of: pending.length, elapsedMs: Date.now() - started },
+          'bulwark-radar: inbox drain progress',
+        );
+      }
     }
 
     // 4. Calendar obligations (before risk so freshly-armed clocks are scanned this tick).
@@ -165,8 +181,20 @@ export async function radarSweep(orgId: string): Promise<RadarSweepResult> {
       draftBudget = Math.max(0, Math.min(draftBudget, settings.notice_llm_daily_cap - draftedToday));
     }
 
+    log.info(
+      { orgId, openDeadlines: openDeadlines.length, draftBudget, elapsedMs: Date.now() - started },
+      'bulwark-radar: scanning open deadlines',
+    );
+    let scanned = 0;
     for (const { d, c, o } of openDeadlines) {
       if (!(await keepLease())) return result;
+      scanned++;
+      if (scanned % RADAR_PROGRESS_EVERY === 0) {
+        log.info(
+          { orgId, scanned, of: openDeadlines.length, ...result, elapsedMs: Date.now() - started },
+          'bulwark-radar: deadline scan progress',
+        );
+      }
       const dueMs = new Date(d.due_at).getTime();
       const hoursRemaining = (dueMs - now) / 3_600_000;
 
@@ -234,7 +262,17 @@ export async function radarSweep(orgId: string): Promise<RadarSweepResult> {
           (severity === 'high' || severity === 'critical') &&
           d.notice_status === 'none'
         ) {
-          const drafted = await draftNotice(orgId, d.id).catch(() => ({ drafted: false }));
+          // One AI call; log its duration so a slow provider is visible mid-sweep (#428).
+          const draftStarted = Date.now();
+          log.info({ orgId, deadlineId: d.id, severity }, 'bulwark-radar: drafting a notice (one AI call)');
+          const drafted = await draftNotice(orgId, d.id).catch((err) => {
+            log.warn({ orgId, deadlineId: d.id, err }, 'bulwark-radar: notice draft failed');
+            return { drafted: false };
+          });
+          log.info(
+            { orgId, deadlineId: d.id, drafted: drafted.drafted, draftMs: Date.now() - draftStarted },
+            'bulwark-radar: notice draft finished',
+          );
           if (drafted.drafted) {
             result.drafted++;
             draftBudget--;
@@ -252,6 +290,7 @@ export async function radarSweep(orgId: string): Promise<RadarSweepResult> {
       VALUES (${orgId}, now())
       ON CONFLICT (organization_id) DO UPDATE SET last_radar_sweep_at = now()
     `);
+    log.info({ orgId, ...result, elapsedMs: Date.now() - started }, 'bulwark-radar: sweep complete');
   } finally {
     // Same-token release in one statement; a failure here only delays the next sweep until the
     // lease expires, so it is logged rather than thrown over the sweep's own outcome.
@@ -503,6 +542,8 @@ export interface StateReconcileResult {
 
 export async function stateReconcile(orgId: string): Promise<StateReconcileResult> {
   const result: StateReconcileResult = { armed: 0, obligations_scanned: 0 };
+  const started = Date.now();
+  log.info({ orgId }, 'bulwark-state-reconcile: starting');
 
   // Armed, event-bound obligations whose binding is a state-reflecting type.
   const stateKeys = new Set(STATE_BINDINGS.map((b) => `${b.source}:${b.event_type}`));
@@ -517,8 +558,18 @@ export async function stateReconcile(orgId: string): Promise<StateReconcileResul
       ),
     )
     .limit(2000);
+  log.info(
+    { orgId, armedObligations: obligations.length, elapsedMs: Date.now() - started },
+    'bulwark-state-reconcile: checking armed obligations against source state',
+  );
 
-  for (const { o, c } of obligations) {
+  for (const [i, { o, c }] of obligations.entries()) {
+    if ((i + 1) % RECONCILE_PROGRESS_EVERY === 0) {
+      log.info(
+        { orgId, checked: i + 1, of: obligations.length, ...result, elapsedMs: Date.now() - started },
+        'bulwark-state-reconcile: progress',
+      );
+    }
     const binding = bulwarkEventBindingSchema.safeParse(o.event_binding);
     if (!binding.success) continue;
     const b = binding.data;
@@ -578,7 +629,10 @@ export async function stateReconcile(orgId: string): Promise<StateReconcileResul
   }
 
   // Rebuild the Redis gate from the authoritative table on the same cadence (STJ3).
-  await rebuildGate(orgId).catch(() => {});
+  await rebuildGate(orgId).catch((err) =>
+    log.warn({ orgId, err }, 'bulwark-state-reconcile: gate rebuild failed; the next gate-reconcile retries it'),
+  );
+  log.info({ orgId, ...result, elapsedMs: Date.now() - started }, 'bulwark-state-reconcile: complete');
   return result;
 }
 

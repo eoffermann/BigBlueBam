@@ -189,6 +189,30 @@ describe('bulwark extraction claim (#426)', () => {
     expect(h.fake.claims.get(CONTRACT)).toEqual({ token: null, claimedAt: null });
   });
 
+  it('#428: logs a start line with the chunk count, a line per chunk, and a completion line', async () => {
+    const n = chunkText(TEXT).length;
+    await runExtraction(args);
+    const start = h.logs.find((l) => l.msg.startsWith('bulwark-extract: starting extraction'));
+    expect(start?.obj).toMatchObject({ contractId: CONTRACT, chunks: n });
+    const perChunk = h.logs.filter((l) => /^bulwark-extract: chunk \d+\/\d+ done$/.test(l.msg));
+    expect(perChunk.map((l) => l.obj.chunk)).toEqual(Array.from({ length: n }, (_, i) => i + 1));
+    expect(perChunk[0]?.obj.elapsedMs).toEqual(expect.any(Number));
+    const done = h.logs.at(-1);
+    expect(done?.msg).toMatch(/^bulwark-extract: extraction succeeded/);
+    expect(done?.obj).toMatchObject({ status: 'succeeded', elapsedMs: expect.any(Number) });
+  });
+
+  it('#428: a chunk whose AI call failed is logged with its kind and the run ends partial', async () => {
+    h.llm.mockImplementationOnce(async (a: { onFailure?: (k: string) => void }) => {
+      a.onFailure?.('timeout');
+      return null;
+    });
+    const r = await runExtraction(args);
+    expect(r.status).toBe('partial');
+    const warn = h.logs.find((l) => l.level === 'warn' && l.msg.includes('AI call failed'));
+    expect(warn?.obj).toMatchObject({ chunk: 1, llmFailure: 'timeout' });
+  });
+
   it('the worker and the engine count the same chunks', () => {
     for (const n of [0, 1, 5999, 6000, 6001, 11_200, 11_201, 100_000, 1_234_567]) {
       expect(bulwarkExtractionChunkCount(n)).toBe(chunkText('x'.repeat(n)).length);

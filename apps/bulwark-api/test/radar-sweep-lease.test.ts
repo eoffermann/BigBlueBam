@@ -157,6 +157,36 @@ describe('bulwark radar sweep lease (#425)', () => {
     expect(h.fake.statements.slice(before).some((s) => s.includes('last_radar_sweep_at = now()'))).toBe(false);
   });
 
+  it('#428: logs a start line, progress through the deadline scan, and a completion line with elapsed time', async () => {
+    const future = new Date(Date.now() + 365 * 86_400_000).toISOString();
+    const deadlines = Array.from({ length: 250 }, (_, i) => ({
+      d: { id: `d-${i}`, due_at: future, notice_status: 'none' },
+      c: { id: 'c-1', project_id: null },
+      o: { id: `o-${i}`, obligation_type: 'other' },
+    }));
+    h.selectResults = [[], [], deadlines, []]; // pending, calendar, open deadlines, compliance
+    await radarSweep(ORG);
+    const msgs = h.logs.map((l) => l.msg);
+    expect(msgs[0]).toBe('bulwark-radar: sweep starting');
+    expect(msgs).toContain('bulwark-radar: scanning open deadlines');
+    const progress = h.logs.filter((l) => l.msg === 'bulwark-radar: deadline scan progress');
+    expect(progress.map((l) => l.obj.scanned)).toEqual([100, 200]);
+    const done = h.logs.find((l) => l.msg === 'bulwark-radar: sweep complete');
+    expect(done?.obj).toMatchObject({ orgId: ORG, elapsedMs: expect.any(Number) });
+  });
+
+  it('#428: stateReconcile logs start, progress, and completion', async () => {
+    const { stateReconcile } = await import('../src/services/sweeps.service.js');
+    const obligations = Array.from({ length: 450 }, (_, i) => ({ o: { id: `o-${i}`, event_binding: null }, c: { id: 'c-1' } }));
+    h.selectResults = [obligations];
+    await stateReconcile(ORG);
+    const msgs = h.logs.map((l) => l.msg);
+    expect(msgs[0]).toBe('bulwark-state-reconcile: starting');
+    expect(h.logs.filter((l) => l.msg === 'bulwark-state-reconcile: progress').map((l) => l.obj.checked)).toEqual([200, 400]);
+    expect(h.logs.at(-1)?.msg).toBe('bulwark-state-reconcile: complete');
+    expect(h.logs.at(-1)?.obj.elapsedMs).toEqual(expect.any(Number));
+  });
+
   it('every lease step is ONE statement (nothing to split across pooled connections)', async () => {
     const before = h.fake.statements.length;
     const t = must(await lease.acquireRadarLease(h.fake, ORG));

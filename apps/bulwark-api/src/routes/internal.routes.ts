@@ -27,16 +27,29 @@ async function sweepAllOrgs<T>(
   scopeOrg: string | undefined,
   run: (orgId: string) => Promise<T>,
 ): Promise<{ orgs: number; results: Array<{ org_id: string; result: T | null }> }> {
+  const started = Date.now();
   const orgIds = scopeOrg ? [scopeOrg] : await orgsWithBulwarkData();
+  fastify.log.info({ label, orgs: orgIds.length }, `bulwark ${label}: starting over ${orgIds.length} org(s)`);
   const results: Array<{ org_id: string; result: T | null }> = [];
-  for (const orgId of orgIds) {
+  for (const [i, orgId] of orgIds.entries()) {
+    // #428: one line per org as it goes, so a stall inside one org is visible (orgs run serially).
+    const orgStarted = Date.now();
+    fastify.log.info({ label, orgId, org: i + 1, of: orgIds.length }, `bulwark ${label}: org ${i + 1}/${orgIds.length}`);
     try {
       results.push({ org_id: orgId, result: await run(orgId) });
+      fastify.log.info(
+        { label, orgId, org: i + 1, of: orgIds.length, orgMs: Date.now() - orgStarted },
+        `bulwark ${label}: org ${i + 1}/${orgIds.length} done`,
+      );
     } catch (err) {
       fastify.log.error({ err, orgId, label }, `bulwark ${label}: org failed`);
       results.push({ org_id: orgId, result: null });
     }
   }
+  fastify.log.info(
+    { label, orgs: orgIds.length, failed: results.filter((r) => r.result === null).length, elapsedMs: Date.now() - started },
+    `bulwark ${label}: complete`,
+  );
   return { orgs: orgIds.length, results };
 }
 
