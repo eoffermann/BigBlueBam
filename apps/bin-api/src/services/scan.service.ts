@@ -188,8 +188,9 @@ export async function setScanOverride(
         FOR UPDATE
       `),
     );
-    if (locked.length === 0) throw new NotFoundError('Asset not found');
-    const versionId = locked[0]!.current_version_id;
+    const asset = locked[0];
+    if (!asset) throw new NotFoundError('Asset not found');
+    const versionId = asset.current_version_id;
     if (!versionId) throw new ConflictError('Asset has no uploaded content to override');
     if (opts.versionId && opts.versionId !== versionId) {
       throw new ConflictError('A newer version of this file was uploaded. Review it before overriding.');
@@ -210,7 +211,8 @@ export async function setScanOverride(
         RETURNING scan_override_at, scan_overridden_by, scan_override_reason, scan_status
       `),
     );
-    if (updated.length === 0) throw new NotFoundError('Asset version not found');
+    const v = updated[0];
+    if (!v) throw new NotFoundError('Asset version not found');
 
     // Expand/contract mirror (0383): the asset columns follow the current version's override.
     await tx.execute(sql`
@@ -221,12 +223,11 @@ export async function setScanOverride(
       WHERE id = ${assetId} AND org_id = ${orgId}
     `);
 
-    const v = updated[0]!;
     await tx.execute(sql`
       INSERT INTO bin_scan_override_audit
         (org_id, asset_id, version_id, action, actor_id, impersonator_id, reason, scan_status)
       VALUES (${orgId}, ${assetId}, ${versionId}, ${allow ? 'grant' : 'revoke'}, ${userId},
-              ${opts.impersonatorId ?? null}, ${reason}, ${v.scan_status ?? locked[0]!.scan_status})
+              ${opts.impersonatorId ?? null}, ${reason}, ${v.scan_status ?? asset.scan_status})
     `);
 
     return {
