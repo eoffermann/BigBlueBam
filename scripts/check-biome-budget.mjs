@@ -22,10 +22,12 @@
  * longer linted by Biome) fails until --update drops it.
  * A workspace under apps/ or packages/ that holds TypeScript but has no Biome
  * `lint` script fails too (issue #429); there are no exemptions (issue #445).
+ * So does one whose Biome lint does not cover every top-level directory that
+ * holds TypeScript, test/ included (issue #454).
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -42,17 +44,64 @@ function log(msg) {
   process.stdout.write(`[biome-budget +${secs}s] ${msg}\n`);
 }
 
-/** True when the workspace has TypeScript sources in src/, test/, or at its top level. */
-function hasTypeScript(dir) {
-  const isTs = (f) => /\.(ts|tsx|mts|cts)$/.test(f) && !f.endsWith('.d.ts') && !/\.config\.[mc]?ts$/.test(f);
-  if (readdirSync(dir).some(isTs)) return true;
-  return ['src', 'test'].some((sub) => existsSync(join(dir, sub)));
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'coverage', '.turbo']);
+const isTs = (f) => /\.(ts|tsx|mts|cts)$/.test(f) && !f.endsWith('.d.ts');
+
+/** True when `dir` holds a TypeScript file at any depth (build output and deps excluded). */
+function dirHasTypeScript(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name) && dirHasTypeScript(join(dir, entry.name))) return true;
+    } else if (isTs(entry.name)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-/** Workspace packages whose `lint` script is a Biome command, plus workspaces missing one. */
+/**
+ * The top-level directories of a workspace that hold TypeScript (src/, test/, ...), plus '.'
+ * when TypeScript sits at the top level itself (tool config such as vite.config.ts and
+ * vitest.workspace.ts is not counted).
+ */
+export function typeScriptDirs(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name) && dirHasTypeScript(join(dir, entry.name))) out.push(entry.name);
+    } else if (isTs(entry.name) && !/\.(config|workspace)\.[mc]?ts$/.test(entry.name)) {
+      if (!out.includes('.')) out.push('.');
+    }
+  }
+  return out.sort();
+}
+
+/**
+ * The paths a `biome <command> <paths...> [--flags]` script lints, normalized relative to the
+ * workspace: './src' -> 'src', '.' or './' -> '' (the whole workspace).
+ */
+export function lintedPaths(args) {
+  return args
+    .slice(1)
+    .filter((a) => !a.startsWith('-'))
+    .map((a) => a.replaceAll('\\', '/').replace(/^\.(\/|$)/, '').replace(/\/+$/, ''));
+}
+
+/** The TypeScript directories (from typeScriptDirs) that none of the linted paths cover (#454). */
+export function uncoveredDirs(tsDirs, paths) {
+  const covers = (p, d) => p === '' || p === d || (d !== '.' && d.startsWith(`${p}/`));
+  return tsDirs.filter((d) => !paths.some((p) => covers(p, d)));
+}
+
+/**
+ * Workspace packages whose `lint` script is a Biome command, plus workspaces missing one, plus
+ * workspaces whose Biome lint skips a directory that holds TypeScript (issue #454: every lint was
+ * `biome check ./src`, so ~560 test files were never linted while this check passed).
+ */
 function discoverPackages() {
   const pkgs = [];
   const unlinted = [];
+  const partial = [];
   for (const group of ['apps', 'packages']) {
     const base = join(ROOT, group);
     for (const dir of readdirSync(base).sort()) {
@@ -60,14 +109,18 @@ function discoverPackages() {
       if (!existsSync(pj)) continue;
       const pkg = JSON.parse(readFileSync(pj, 'utf8'));
       const lint = pkg.scripts?.lint;
+      const tsDirs = typeScriptDirs(join(base, dir));
       if (!lint || !/^biome\s/.test(lint)) {
-        if (hasTypeScript(join(base, dir))) unlinted.push(`${group}/${dir}`);
+        if (tsDirs.length) unlinted.push(`${group}/${dir}`);
         continue;
       }
-      pkgs.push({ name: pkg.name, dir: join(base, dir), args: lint.split(/\s+/).slice(1) });
+      const args = lint.split(/\s+/).slice(1);
+      const missed = uncoveredDirs(tsDirs, lintedPaths(args));
+      if (missed.length) partial.push(`${group}/${dir} ("${lint}") does not lint: ${missed.join(', ')}`);
+      pkgs.push({ name: pkg.name, dir: join(base, dir), args });
     }
   }
-  return { pkgs, unlinted };
+  return { pkgs, unlinted, partial };
 }
 
 /** Run the package's Biome command with the JSON reporter; resolve to its warning count. */
@@ -121,14 +174,16 @@ async function main() {
     console.error(`Biome not installed at ${BIOME_BIN}; run pnpm install first.`);
     process.exit(1);
   }
-  const { pkgs, unlinted } = discoverPackages();
+  const { pkgs, unlinted, partial } = discoverPackages();
   // Issue #429: a TypeScript workspace with no Biome lint script silently drops out of CI
   // lint. There is no exemption list (#445 linted the last five): every such workspace fails.
-  if (unlinted.length) {
+  // Issue #454: so does a lint script that skips a TypeScript directory (test/ above all).
+  if (unlinted.length || partial.length) {
     for (const w of unlinted) {
       console.error(`FAIL: ${w} has TypeScript but no Biome "lint" script, so CI never lints it.`);
     }
-    console.error('Add "lint": "biome check ./src" (see any apps/* package.json).');
+    for (const w of partial) console.error(`FAIL: ${w}, so CI never lints that TypeScript.`);
+    console.error('Lint every TypeScript directory, e.g. "lint": "biome check ./src ./test" (see any apps/* package.json).');
     process.exit(1);
   }
   log(`running Biome in ${pkgs.length} package(s), ${CONCURRENCY} at a time (takes a minute or two)`);
@@ -193,7 +248,11 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-main().catch((e) => {
-  console.error(e instanceof Error ? e.message : e);
-  process.exit(1);
-});
+// Run only when invoked as a script, so scripts/lib/biome-lint-coverage.test.mjs can import the
+// coverage helpers.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => {
+    console.error(e instanceof Error ? e.message : e);
+    process.exit(1);
+  });
+}
