@@ -4,6 +4,7 @@ import {
   reassertBinAssetReadableForRead,
   type BinAssetAccessDeps,
   type BinAssetRow,
+  type BinVersionRow,
 } from '../src/lib/bin-asset-access.js';
 import { AssetAccessError } from '../src/lib/errors.js';
 
@@ -18,14 +19,28 @@ const ASSET = 'ast-4444-4444-4444-444444444444';
 const V1 = 'ver-1111-1111-1111-111111111111';
 const V2 = 'ver-2222-2222-2222-222222222222';
 
-function deps(asset: BinAssetRow | null, canAccess = true): {
+/**
+ * The fake Bin. Each version carries its OWN verdict (#493); unless a test says otherwise, a
+ * version's verdict is the asset's scan_status (what migration 0382's trigger keeps true for the
+ * current version).
+ */
+function deps(
+  asset: BinAssetRow | null,
+  canAccess = true,
+  versions: Record<string, BinVersionRow['scan_status']> = {},
+): {
   d: BinAssetAccessDeps;
   loadAsset: ReturnType<typeof vi.fn>;
   canAccessFn: ReturnType<typeof vi.fn>;
 } {
   const loadAsset = vi.fn(async () => asset);
+  const loadVersion = vi.fn(async (id: string): Promise<BinVersionRow | null> => {
+    if (!asset) return null;
+    if (id in versions) return { id, asset_id: asset.id, scan_status: versions[id] ?? null };
+    return id === V1 || id === V2 ? { id, asset_id: asset.id, scan_status: asset.scan_status } : null;
+  });
   const canAccessFn = vi.fn(async () => canAccess);
-  return { d: { loadAsset, canAccess: canAccessFn }, loadAsset, canAccessFn };
+  return { d: { loadAsset, loadVersion, canAccess: canAccessFn }, loadAsset, canAccessFn };
 }
 
 /**
@@ -138,5 +153,41 @@ describe('reassertBinAssetReadableForRead (worker read)', () => {
     const { bin_asset_version_id } = await reassertBinAssetReadableForRead(d, ORG, ASSET, V1);
     expect(bin_asset_version_id).toBe(V1);
     expect(bin_asset_version_id).not.toBe(V2);
+  });
+
+  // #493: the asset-level scan_status describes the CURRENT version (V2). The pinned V1 is judged
+  // by its own verdict, whatever V2's is.
+  it('#493 the asset moved on to a clean V2 but the pinned V1 was never scanned: read refuses', async () => {
+    const { d } = deps({ id: ASSET, org_id: ORG, scan_status: 'clean', current_version_id: V2 }, true, {
+      [V1]: 'pending',
+      [V2]: 'clean',
+    });
+    await expect(reassertBinAssetReadableForRead(d, ORG, ASSET, V1)).rejects.toBeInstanceOf(AssetAccessError);
+  });
+
+  it('#493 the pinned V1 was infected, the newer V2 is clean: read refuses', async () => {
+    const { d } = deps({ id: ASSET, org_id: ORG, scan_status: 'clean', current_version_id: V2 }, true, {
+      [V1]: 'infected',
+      [V2]: 'clean',
+    });
+    await expect(reassertBinAssetReadableForRead(d, ORG, ASSET, V1)).rejects.toBeInstanceOf(AssetAccessError);
+  });
+
+  it('#493 the pinned V1 is clean while the newer V2 is still pending: V1 is read', async () => {
+    const { d } = deps({ id: ASSET, org_id: ORG, scan_status: 'pending', current_version_id: V2 }, true, {
+      [V1]: 'clean',
+      [V2]: 'pending',
+    });
+    await expect(reassertBinAssetReadableForRead(d, ORG, ASSET, V1)).resolves.toEqual({ bin_asset_version_id: V1 });
+  });
+
+  it('#493 a pinned version with no recorded verdict, or of another asset, is refused', async () => {
+    const asset = { id: ASSET, org_id: ORG, scan_status: 'clean', current_version_id: V2 };
+    await expect(reassertBinAssetReadableForRead(deps(asset, true, { [V1]: null }).d, ORG, ASSET, V1)).rejects.toBeInstanceOf(
+      AssetAccessError,
+    );
+    const foreign = deps(asset);
+    foreign.d.loadVersion = async (id) => ({ id, asset_id: 'ast-other', scan_status: 'clean' });
+    await expect(reassertBinAssetReadableForRead(foreign.d, ORG, ASSET, V1)).rejects.toBeInstanceOf(AssetAccessError);
   });
 });

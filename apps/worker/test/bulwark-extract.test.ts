@@ -16,8 +16,18 @@ import {
 const execute = vi.fn();
 const getObjectBuffer = vi.fn();
 // #447: jobs bind their org through utils/org-scope; run it as a pass-through over the fake db.
-vi.mock('../src/utils/org-scope.js', async () =>
-  (await import('./fixtures/org-scope-passthrough.js')).orgScopePassthrough());
+// The org the job bound, so the fake contract row's Bin asset is in the job's own org (#493).
+const scope = vi.hoisted(() => ({ org: '' }));
+vi.mock('../src/utils/org-scope.js', async () => {
+  const base = (await import('./fixtures/org-scope-passthrough.js')).orgScopePassthrough();
+  return {
+    ...base,
+    withOrgScope: async <T>(org: string, fn: () => Promise<T>): Promise<T> => {
+      scope.org = org;
+      return fn();
+    },
+  };
+});
 vi.mock('../src/utils/db.js', () => ({ getDb: () => ({ execute }) }));
 vi.mock('../src/utils/storage.js', () => ({ getObjectBuffer: (k: string) => getObjectBuffer(k) }));
 
@@ -82,8 +92,20 @@ const STATUS = '/v1/internal/extraction-status';
 const NOT_STARTED = '/v1/internal/extraction-not-started';
 const notStartedOk = { status: 200, body: { data: { recorded: true, marked_failed: true, cleared_pending_version: true } } };
 
+/** The contract row the job reads: its Bin asset's current version, with that version's own verdict (#493). */
+const contractRow = (versionScanStatus: string | null = 'clean', assetOrg = ORG) => ({
+  bin_asset_id: 'a-1',
+  object_key: 'contracts/c-1.txt',
+  content_type: 'text/plain',
+  asset_id: 'a-1',
+  asset_org_id: assetOrg,
+  version_id: 'v-1',
+  version_asset_id: 'a-1',
+  version_scan_status: versionScanStatus,
+});
+
 beforeEach(() => {
-  execute.mockResolvedValue([{ bin_asset_id: 'a-1', object_key: 'contracts/c-1.txt', content_type: 'text/plain' }]);
+  execute.mockImplementation(async () => [contractRow('clean', scope.org)]);
   getObjectBuffer.mockResolvedValue(Buffer.from('Section 12.3 Notice within 7 days. '.repeat(500)));
 });
 afterEach(() => {
@@ -446,6 +468,36 @@ describe('bulwark-extract job: exits before the start are reported (#465)', () =
     expect(calls.map((c) => c.path)).toEqual([NOT_STARTED]);
     expectReported(calls, 'no_file');
     expect(getObjectBuffer).not.toHaveBeenCalled();
+  });
+
+  // #493: the document used to be read with no scan check at all.
+  it('a version still waiting for its virus scan is never read: retried quietly, nothing reported', async () => {
+    execute.mockResolvedValue([contractRow('pending')]);
+    const { post, calls } = poster({});
+    const e = await processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep }).catch((x) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(UnrecoverableError);
+    expect(calls).toEqual([]);
+    expect(getObjectBuffer).not.toHaveBeenCalled();
+  });
+
+  it('an infected or failed scan, or a version with no verdict, is never read: reported not_clean', async () => {
+    for (const verdict of ['infected', 'error', null]) {
+      getObjectBuffer.mockClear();
+      execute.mockResolvedValue([contractRow(verdict)]);
+      const { post, calls } = poster({ [NOT_STARTED]: [notStartedOk] });
+      await expect(processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep })).resolves.toBeUndefined();
+      expectReported(calls, 'not_clean');
+      expect(getObjectBuffer).not.toHaveBeenCalled();
+    }
+  });
+
+  it('skipped (scanning switched off) is read, as Bin itself serves it', async () => {
+    execute.mockResolvedValue([contractRow('skipped')]);
+    const { post, calls } = poster({ [START]: [{ status: 400 }], [NOT_STARTED]: [notStartedOk] });
+    await processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep }).catch(() => undefined);
+    expect(getObjectBuffer).toHaveBeenCalledWith('contracts/c-1.txt');
+    expect(calls[0]?.path).toBe(START);
   });
 
   it('a file storage says does not exist: retried quietly, reported unreadable on the last attempt only', async () => {

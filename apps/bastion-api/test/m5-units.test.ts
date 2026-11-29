@@ -123,14 +123,28 @@ describe('Bin scan-state mapping and the attach gate (spec 3.3)', () => {
   });
 
   const ORG = 'org-a';
-  const deps = (over: Partial<{ org: string; scan: string; version: string | null; missing: boolean }> = {}): BinLookups => ({
+  // `versionScan` is the version row's own verdict (#493); by default the asset's (what migration
+  // 0382's trigger keeps true for the current version).
+  const deps = (
+    over: Partial<{ org: string; scan: string; version: string | null; missing: boolean; versionScan: string | null }> = {},
+  ): BinLookups => ({
     async loadAsset(id: string) {
       if (over.missing) return null;
       return { id, org_id: over.org ?? ORG, scan_status: over.scan ?? 'clean', current_version_id: over.version === undefined ? 'v1' : over.version };
     },
     async loadVersion(id: string) {
-      return { id, asset_id: 'asset-1', object_key: 'bin/x', size: 10, content_type: 'application/pdf' };
+      const scan_status = over.versionScan === undefined ? (over.scan ?? 'clean') : over.versionScan;
+      return { id, asset_id: 'asset-1', object_key: 'bin/x', size: 10, content_type: 'application/pdf', scan_status };
     },
+  });
+
+  it('#493 the decision is the pinned version own verdict, never the asset-level one', async () => {
+    // The asset row says clean, but the version being pinned has not been scanned: wait, never copy.
+    expect((await readBinAssetForEvidence(deps({ scan: 'clean', versionScan: 'pending' }), ORG, 'asset-1')).decision).toEqual({ action: 'wait' });
+    // No verdict recorded for the version: wait, never copy unscanned bytes.
+    expect((await readBinAssetForEvidence(deps({ scan: 'clean', versionScan: null }), ORG, 'asset-1')).decision).toEqual({ action: 'wait' });
+    const r = await recheckPinnedAsset(deps({ scan: 'clean', versionScan: 'infected' }), ORG, 'asset-1', 'v1');
+    expect(r).toMatchObject({ kind: 'decided', decision: { action: 'block', blocked_reason: 'infected' } });
   });
 
   it('the read step refuses a missing, foreign or version-less asset with the same 404', async () => {

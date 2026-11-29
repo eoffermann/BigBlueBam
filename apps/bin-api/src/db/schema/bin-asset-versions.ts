@@ -32,6 +32,11 @@ export const binAssetVersions = pgTable(
     size: bigint('size', { mode: 'number' }).notNull(),
     integrity: varchar('integrity', { length: 255 }),
     content_type: varchar('content_type', { length: 255 }).notNull(),
+    // The AV verdict for THESE bytes (0382, #493): pending | clean | infected | error | skipped.
+    // Kept equal to bin_assets.scan_status while this version is current (a trigger copies it),
+    // and frozen once the asset moves on. NULL = superseded before verdicts were kept per version.
+    // Readers outside bin-api judge a version with isBinVersionReadable (@bigbluebam/shared).
+    scan_status: varchar('scan_status', { length: 20 }).default('pending'),
     uploaded_by: uuid('uploaded_by')
       .notNull()
       .references(() => users.id),

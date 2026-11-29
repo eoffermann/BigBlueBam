@@ -78,7 +78,8 @@ function fakeWorld(opts: { scan?: string; canAccess?: BinCanAccess } = {}) {
       return { ...asset };
     },
     async loadVersion(id) {
-      return { id, asset_id: ASSET, object_key: 'bin/rescue-plan.csv', size: CSV.length, content_type: 'text/csv' };
+      // The current version carries the asset's verdict (migration 0382's trigger, #493).
+      return { id, asset_id: ASSET, object_key: 'bin/rescue-plan.csv', size: CSV.length, content_type: 'text/csv', scan_status: asset.scan_status };
     },
   };
   const answerAccess: BinCanAccess = opts.canAccess ?? (async () => true);

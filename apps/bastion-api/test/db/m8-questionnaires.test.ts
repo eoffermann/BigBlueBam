@@ -290,7 +290,14 @@ describe.skipIf(!DATABASE_URL)('M8 questionnaires (live database)', () => {
     const version = '00000000-0000-4000-8000-00000000b002';
     const bin: BinLookups = {
       loadAsset: async () => ({ id: asset, org_id: s.org, scan_status: 'clean', current_version_id: version }),
-      loadVersion: async () => ({ id: version, asset_id: asset, object_key: 'uploads/howell.xlsx', size: bytes.length, content_type: 'application/octet-stream' }),
+      loadVersion: async () => ({
+        id: version,
+        asset_id: asset,
+        object_key: 'uploads/howell.xlsx',
+        size: bytes.length,
+        content_type: 'application/octet-stream',
+        scan_status: 'clean',
+      }),
     };
     const d = qdeps(s.engine, { bin, bucket });
     const created = (await createQuestionnaire(d, owner, { title: 'Howell xlsx', source: { kind: 'bin_asset', bin_asset_id: asset } })).data as unknown as { id: string; format: string; row_count: number };
@@ -307,8 +314,17 @@ describe.skipIf(!DATABASE_URL)('M8 questionnaires (live database)', () => {
     expect(item!.confidence_band).toBe('low');
     expect(Number(item!.dropped_citation_count)).toBeGreaterThan(0);
 
-    // A Bin file still being scanned is refused, plainly.
-    const pending = qdeps(s.engine, { bin: { ...bin, loadAsset: async () => ({ id: asset, org_id: s.org, scan_status: 'pending', current_version_id: version }) }, bucket });
+    // A Bin file still being scanned is refused, plainly. The verdict is the version's own (#493).
+    const pending = qdeps(s.engine, {
+      bin: {
+        loadAsset: async () => ({ id: asset, org_id: s.org, scan_status: 'pending', current_version_id: version }),
+        loadVersion: async () => {
+          const v = await bin.loadVersion(version);
+          return v ? { ...v, scan_status: 'pending' } : null;
+        },
+      },
+      bucket,
+    });
     await expect(createQuestionnaire(pending, owner, { title: 'x', source: { kind: 'bin_asset', bin_asset_id: asset } })).rejects.toMatchObject({ code: 'FILE_NOT_SCANNED_YET' });
   });
 
@@ -561,7 +577,14 @@ describe.skipIf(!DATABASE_URL)('M8 questionnaires (live database)', () => {
     const version = '00000000-0000-4000-8000-00000000c002';
     const bin: BinLookups = {
       loadAsset: async () => ({ id: asset, org_id: s.org, scan_status: 'clean', current_version_id: version }),
-      loadVersion: async () => ({ id: version, asset_id: asset, object_key: 'uploads/two.xlsx', size: bytes.length, content_type: 'application/octet-stream' }),
+      loadVersion: async () => ({
+        id: version,
+        asset_id: asset,
+        object_key: 'uploads/two.xlsx',
+        size: bytes.length,
+        content_type: 'application/octet-stream',
+        scan_status: 'clean',
+      }),
     };
     const d = qdeps(s.engine, { bin, bucket });
     const q = (await createQuestionnaire(d, owner, { title: 'Two sheets', source: { kind: 'bin_asset', bin_asset_id: asset } })).data as unknown as {

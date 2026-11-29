@@ -373,7 +373,9 @@ export async function processBinAvScanJob(
     const verdict = result.verdict;
     // Only the bytes that were scanned get the verdict (#484): if a new version replaced them
     // while the scan ran, the new upload stays pending for its own scan. A storage-cap verdict
-    // also records the cap and when to check the object again (#485).
+    // also records the cap and when to check the object again (#485). Migration 0382's trigger
+    // copies the verdict onto the version row this CAS names (current_version_id), in the same
+    // statement, so the verdict stays with these exact bytes after the asset moves on (#493).
     const capColumns = capped
       ? sql`, scan_attempts = ${STORAGE_DEFER_CAP}, scan_next_attempt_at = ${new Date(Date.now() + STORAGE_RECOVERY_CHECK_MS).toISOString()}::timestamptz`
       : sql``;

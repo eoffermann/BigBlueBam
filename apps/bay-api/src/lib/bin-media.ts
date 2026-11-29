@@ -10,6 +10,7 @@
 //
 // Only clean/skipped assets are ever served (mirrors Bin's §9.3 gate).
 
+import { BIN_SERVE_READ_POLICY, binVerdictReadable } from '@bigbluebam/shared';
 import { requireEnvBootstrapDriver, type StorageDriver } from '@bigbluebam/storage';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
@@ -57,8 +58,12 @@ function resolveTarget(
   // safe-by-default states OR a persistent per-file override (false-positive
   // clear, set by an admin/SuperUser) extend servability here. Risk-ack and
   // admin-inspect deliberately do NOT apply on the guest path.
-  const servable =
-    row.scan_status === 'clean' || row.scan_status === 'skipped' || row.scan_override_at != null;
+  //
+  // Bay serves the asset's CURRENT bytes (object_key and its proxy/poster), and the asset row's
+  // scan_status is the verdict of exactly that version (bin-av-scan writes it with a
+  // compare-and-set on current_version_id, #484), read in the same row, so the asset-level verdict
+  // is the right one here. It is judged by the one shared rule (#493).
+  const servable = binVerdictReadable(row.scan_status, BIN_SERVE_READ_POLICY) || row.scan_override_at != null;
   if (!servable) return null;
   if (variant === 'proxy') {
     if (!row.proxy_object_key) return null;

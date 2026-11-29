@@ -4,8 +4,8 @@
  * file is the thin driver it will register.
  *
  * The job resolves the request's source text - inline `source_text` from the job payload, or the
- * PINNED Bin version's bytes it reads itself (spec 5.8 read-time re-assertion: org + scan_status
- * clean) and best-effort text-extracts - then POLLS bursar-api's async-start engine one chunk per
+ * PINNED Bin version's bytes it reads itself (spec 5.8 read-time re-assertion: org + the pinned
+ * version's own scan_status clean, isBinVersionReadable, #493) and best-effort text-extracts - then POLLS bursar-api's async-start engine one chunk per
  * call until the run is `done`. Bounded to one chunk per invocation is enforced server-side; the
  * poll loop here just re-drives the same run_id. A 409 (claimed by another worker) or a lost run
  * ends this attempt; the reaper recovers a wedged run.
@@ -17,7 +17,12 @@ import { createHash } from 'node:crypto';
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import type { BursarDeriveScopeJobData } from '@bigbluebam/shared';
+import {
+  BURSAR_BIN_READ_POLICY,
+  isBinVersionReadable,
+  type BinVersionScanRow,
+  type BursarDeriveScopeJobData,
+} from '@bigbluebam/shared';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { postBursar } from './bursar-shared.js';
@@ -62,14 +67,15 @@ export async function processBursarDeriveScopeJob(
     // bursar_requests is RLS-protected: read it with the job's org bound (#447).
     const row = await withOrgScope(organization_id, async () =>
       rows<{
+        bin_asset_id: string | null;
         bin_asset_version_id: string | null;
         object_key: string | null;
         content_type: string | null;
-        scan_status: string | null;
-        asset_org: string | null;
-      }>(
+      } & BinVersionScanRow>(
         await orgDb().execute(sql`
-          SELECT r.bin_asset_version_id, v.object_key, v.content_type, a.scan_status, a.org_id AS asset_org
+          SELECT r.bin_asset_id, r.bin_asset_version_id, v.object_key, v.content_type,
+                 a.id AS asset_id, a.org_id AS asset_org_id,
+                 v.id AS version_id, v.asset_id AS version_asset_id, v.scan_status AS version_scan_status
             FROM bursar_requests r
             LEFT JOIN bin_asset_versions v ON v.id = r.bin_asset_version_id
             LEFT JOIN bin_assets a ON a.id = r.bin_asset_id
@@ -82,8 +88,20 @@ export async function processBursarDeriveScopeJob(
       logger.warn({ jobId: job.id, request_id }, 'bursar-derive-scope: no pinned Bin version / object key; nothing to derive');
       return;
     }
-    if (row.asset_org !== organization_id || row.scan_status !== 'clean') {
-      logger.warn({ jobId: job.id, request_id, scan_status: row.scan_status }, 'bursar-derive-scope: Bin re-assertion failed; not reading bytes');
+    // The pinned version's own verdict, never the asset's (#493).
+    if (
+      !row.bin_asset_id ||
+      !row.bin_asset_version_id ||
+      !isBinVersionReadable(
+        row,
+        { orgId: organization_id, assetId: row.bin_asset_id, versionId: row.bin_asset_version_id },
+        BURSAR_BIN_READ_POLICY,
+      )
+    ) {
+      logger.warn(
+        { jobId: job.id, request_id, version_scan_status: row.version_scan_status },
+        'bursar-derive-scope: Bin re-assertion failed; not reading bytes',
+      );
       return;
     }
     logger.info({ jobId: job.id, object_key: row.object_key }, 'bursar-derive-scope: reading pinned Bin bytes');

@@ -34,10 +34,17 @@ export function binLookups(tx: Tx): BinLookups {
         : null;
     },
     async loadVersion(versionId) {
-      const rows = await tx`SELECT id, asset_id, object_key, size, content_type FROM bin_asset_versions WHERE id = ${versionId} LIMIT 1`;
+      const rows = await tx`SELECT id, asset_id, object_key, size, content_type, scan_status FROM bin_asset_versions WHERE id = ${versionId} LIMIT 1`;
       const r = rows[0];
       return r
-        ? { id: String(r.id), asset_id: String(r.asset_id), object_key: String(r.object_key), size: Number(r.size), content_type: String(r.content_type) }
+        ? {
+            id: String(r.id),
+            asset_id: String(r.asset_id),
+            object_key: String(r.object_key),
+            size: Number(r.size),
+            content_type: String(r.content_type),
+            scan_status: (r.scan_status as string | null) ?? null,
+          }
         : null;
     },
   };

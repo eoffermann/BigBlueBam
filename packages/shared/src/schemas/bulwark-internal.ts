@@ -75,9 +75,11 @@ export type BulwarkExtractionCapacityDetail = z.infer<typeof bulwarkExtractionCa
  * - unreadable: storage answered on every attempt that the object does not exist (deleted or
  *   purged). Never sent for a storage outage, which the worker retries without reporting (#469);
  * - too_large: the extracted text is over BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES;
- * - rejected: run-extraction refused the start with a 4xx that no retry can change.
+ * - rejected: run-extraction refused the start with a 4xx that no retry can change;
+ * - not_clean: the document's current Bin version did not pass the virus scan (infected, or the
+ *   scan failed), so its bytes are never read (#493). A scan still to come is retried, not reported.
  */
-export const BulwarkExtractionNotStartedReason = z.enum(['no_file', 'unreadable', 'too_large', 'rejected']);
+export const BulwarkExtractionNotStartedReason = z.enum(['no_file', 'unreadable', 'too_large', 'rejected', 'not_clean']);
 export type BulwarkExtractionNotStartedReason = z.infer<typeof BulwarkExtractionNotStartedReason>;
 
 export const bulwarkExtractionNotStartedRequestSchema = z.object({

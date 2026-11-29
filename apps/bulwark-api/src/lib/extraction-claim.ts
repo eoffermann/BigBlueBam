@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
-import { LLM_CALL_TIMEOUT_MAX_MS } from '@bigbluebam/shared';
+import { LLM_CALL_TIMEOUT_MAX_MS, type BulwarkExtractionNotStartedReason } from '@bigbluebam/shared';
 
 // The per-contract extraction claim (#426).
 //
@@ -290,9 +290,13 @@ export async function listStrandedExtractions(
 // and clears the waiting version it covered (recorded at or before the job was created), so the
 // re-drive has nothing left to queue. A person's re-extract clears the reason.
 
-export type ExtractionNotStartedReason = 'no_file' | 'unreadable' | 'too_large' | 'rejected';
+// The shared request contract's reason list, so a reason the worker can send always has words here.
+export type ExtractionNotStartedReason = BulwarkExtractionNotStartedReason;
 
 const NOT_STARTED_WHY: Record<ExtractionNotStartedReason, string> = {
+  // #493: the worker reads a document only once its current Bin version passed the virus scan.
+  not_clean:
+    'the document file did not pass the virus scan in Bin (it was flagged, or the scan failed). Upload a clean copy of the document in Bin',
   no_file: 'the document has no stored file in Bin. Upload the document again in Bin',
   // #469: reported only when storage positively answered that the file does not exist; an outage is
   // retried by the worker and never reported, so this wording can name the real cause.

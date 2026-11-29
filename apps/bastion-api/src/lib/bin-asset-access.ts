@@ -7,7 +7,9 @@
 //   4. it has a materialized current version to pin.
 //
 // Any refusal is a 404 ("We could not find that file in Bin"), so existence is not confirmable.
-// Unlike Bursar, scan state is NOT a refusal here: Bastion maps it (spec 3.3 table) to copy now,
+// The scan state is the PINNED version's own verdict (bin_asset_versions.scan_status, judged by the
+// shared binVersionVerdict, #493), never the asset-level one. Unlike Bursar, scan state is NOT a
+// refusal here: Bastion maps it (spec 3.3 table) to copy now,
 // wait, or block, and the caller records the outcome on the manual-evidence row.
 //
 // Three steps, so no can_access wait ever holds a transaction open (#293, #441, #446):
@@ -24,7 +26,7 @@
 //
 // Pure and dependency-injected: no env, no db, so the refusal cases are unit-testable.
 
-import { BASTION_BIN_SCAN_OUTCOME, type BastionBinScanStatus } from '@bigbluebam/shared';
+import { BASTION_BIN_SCAN_OUTCOME, binVersionVerdict, type BastionBinScanStatus } from '@bigbluebam/shared';
 import { ConflictError, NotFoundError, UnavailableError } from './errors.js';
 
 export interface BinAssetRow {
@@ -40,6 +42,27 @@ export interface BinVersionRow {
   object_key: string;
   size: number;
   content_type: string;
+  /** The AV verdict for THESE bytes (bin_asset_versions.scan_status, #493); null = none recorded. */
+  scan_status: string | null;
+}
+
+/**
+ * The scan decision for the version being pinned or copied, from that version's OWN verdict via the
+ * shared isBinVersionReadable rules (#493), never the asset's: the asset-level scan_status
+ * describes whichever version is current now. A version with no recorded verdict waits.
+ */
+function versionDecision(asset: BinAssetRow, version: BinVersionRow): ScanDecision {
+  const verdict = binVersionVerdict(
+    {
+      asset_id: asset.id,
+      asset_org_id: asset.org_id,
+      version_id: version.id,
+      version_asset_id: version.asset_id,
+      version_scan_status: version.scan_status,
+    },
+    { orgId: asset.org_id, assetId: asset.id, versionId: version.id },
+  );
+  return scanDecision(verdict);
 }
 
 /** Bin rows read through a transaction. No canAccess here, on purpose (#446). */
@@ -92,7 +115,7 @@ export async function readBinAssetForEvidence(lookups: BinLookups, orgId: string
   if (!asset.current_version_id) throw new NotFoundError(NOT_FOUND);
   const version = await lookups.loadVersion(asset.current_version_id);
   if (!version || version.asset_id !== asset.id) throw new NotFoundError(NOT_FOUND);
-  return { asset, version, decision: scanDecision(asset.scan_status) };
+  return { asset, version, decision: versionDecision(asset, version) };
 }
 
 /**
@@ -152,5 +175,5 @@ export async function recheckPinnedAsset(
   if (asset.current_version_id !== pinnedVersionId) return { kind: 'changed' };
   const version = await deps.loadVersion(pinnedVersionId);
   if (!version || version.asset_id !== asset.id) return { kind: 'gone' };
-  return { kind: 'decided', version, decision: scanDecision(asset.scan_status) };
+  return { kind: 'decided', version, decision: versionDecision(asset, version) };
 }

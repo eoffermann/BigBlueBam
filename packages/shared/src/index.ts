@@ -12,6 +12,8 @@ export * from './launchpad-apps.js';
 export * from './visibility-entity-types.js';
 // What a pasted Bin / Bolt / Beacon link names (#232, #239): the SPA and bastion-api read links alike.
 export * from './suite-links.js';
+// Whether one exact Bin version may be read: its own AV verdict, never the asset's (#493). Pure.
+export * from './bin-version-scan.js';
 export * from './bolt-graph.js';
 export * from './bolt-graph-shape.js';
 export * from './bolt-automation-versions/index.js';

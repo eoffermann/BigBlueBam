@@ -9,15 +9,21 @@
  * extraction, segmentation, parse_quality, lexicons, structural matching, the two §4.3 counters)
  * and persists. NO LLM: Stage 1 is entirely deterministic.
  *
- * Byte path (spec 5.8): re-assert org_id + scan_status='clean' immediately before the read and read
- * the PINNED bin_asset_version_id, NEVER current_version_id (a failed re-assertion refuses to read).
+ * Byte path (spec 5.8): re-assert org_id + the PINNED version's own scan_status='clean' immediately
+ * before the read (isBinVersionReadable, #493) and read the PINNED bin_asset_version_id, NEVER
+ * current_version_id (a failed re-assertion refuses to read).
  * The malicious-document ceiling (MAX_DOC_BYTES) is enforced here before forwarding and again in the
  * engine. Progress logging before the byte read, before the parse handoff, with elapsed-ms context.
  */
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import type { BursarParseOfferJobData } from '@bigbluebam/shared';
+import {
+  BURSAR_BIN_READ_POLICY,
+  isBinVersionReadable,
+  type BinVersionScanRow,
+  type BursarParseOfferJobData,
+} from '@bigbluebam/shared';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { postBursar } from './bursar-shared.js';
@@ -57,12 +63,12 @@ export async function processBursarParseOfferJob(
       bin_asset_version_id: string | null;
       object_key: string | null;
       content_type: string | null;
-      scan_status: string | null;
-      asset_org: string | null;
-    }>(
+    } & BinVersionScanRow>(
       await orgDb().execute(sql`
         SELECT o.request_id, o.source_format, o.bin_asset_id, o.bin_asset_version_id,
-               v.object_key, v.content_type, a.scan_status, a.org_id AS asset_org
+               v.object_key, v.content_type,
+               a.id AS asset_id, a.org_id AS asset_org_id,
+               v.id AS version_id, v.asset_id AS version_asset_id, v.scan_status AS version_scan_status
           FROM bursar_offers o
           LEFT JOIN bin_asset_versions v ON v.id = o.bin_asset_version_id
           LEFT JOIN bin_assets a ON a.id = o.bin_asset_id
@@ -82,10 +88,19 @@ export async function processBursarParseOfferJob(
       logger.warn({ jobId: job.id, offer_id }, 'bursar-parse-offer: no inline text and no pinned Bin version; nothing to parse');
       return;
     }
-    // §5.8 read-time re-assertion: org must match and the asset must be clean-scanned RIGHT NOW.
-    if (offer.asset_org !== organization_id || offer.scan_status !== 'clean') {
+    // §5.8 read-time re-assertion: org must match and THE PINNED VERSION must be clean-scanned
+    // RIGHT NOW. Its own verdict, never the asset's: once the asset moves on, the asset's verdict
+    // describes the newer bytes, not the pinned ones read here (#493).
+    if (
+      !offer.bin_asset_id ||
+      !isBinVersionReadable(
+        offer,
+        { orgId: organization_id, assetId: offer.bin_asset_id, versionId: offer.bin_asset_version_id },
+        BURSAR_BIN_READ_POLICY,
+      )
+    ) {
       logger.warn(
-        { jobId: job.id, offer_id, scan_status: offer.scan_status },
+        { jobId: job.id, offer_id, version_scan_status: offer.version_scan_status },
         'bursar-parse-offer: Bin re-assertion failed; not reading bytes',
       );
       return;

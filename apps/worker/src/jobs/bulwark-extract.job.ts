@@ -2,8 +2,9 @@
  * Bulwark obligation-extraction (Bulwark spec §4.1 / §9.2). Event-driven queue consumer.
  *
  * Enqueued by bulwark-api's POST /contracts + /contracts/:id/extract with { org_id, contract_id }.
- * The worker owns the Bin BYTE path (spec §9.2): it resolves the contract's bin.asset object key
- * from the shared DB, reads the bytes via @bigbluebam/storage (exactly like bin-transcode /
+ * The worker owns the Bin BYTE path (spec §9.2): it resolves the contract's bin.asset current
+ * version from the shared DB, reads it only once that version passed the AV scan
+ * (isBinVersionReadable under Bin's serving rule, #493), reads the bytes via @bigbluebam/storage (exactly like bin-transcode /
  * bin-av-scan), extracts text (PDF text layer best-effort; a scanned/image-only PDF yields ~zero
  * text and the engine flags it), computes source_doc_hash, and POSTs the text to bulwark-api's
  * /v1/internal/run-extraction, which runs the checkpointed LLM-extraction engine (chunk, verify
@@ -24,6 +25,9 @@ import { DelayedError, type Job, UnrecoverableError } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import {
+  BIN_SERVE_READ_POLICY,
+  binVersionReadAction,
+  type BinVersionScanRow,
   BULWARK_EXTRACT_JOB_OPTS,
   BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
   LLM_CALL_TIMEOUT_MAX_MS,
@@ -153,11 +157,14 @@ async function startExtraction(
 
   // bulwark_contracts is RLS-protected: read it with the job's org bound (#447).
   const contract = await withOrgScope(org_id, async () =>
-    rows<{ bin_asset_id: string; object_key: string | null; content_type: string | null }>(
+    rows<{ bin_asset_id: string; object_key: string | null; content_type: string | null } & BinVersionScanRow>(
       await orgDb().execute(sql`
-        SELECT c.bin_asset_id, a.object_key, a.content_type
+        SELECT c.bin_asset_id, v.object_key, v.content_type,
+               a.id AS asset_id, a.org_id AS asset_org_id,
+               v.id AS version_id, v.asset_id AS version_asset_id, v.scan_status AS version_scan_status
           FROM bulwark_contracts c
           LEFT JOIN bin_assets a ON a.id = c.bin_asset_id
+          LEFT JOIN bin_asset_versions v ON v.id = a.current_version_id
          WHERE c.id = ${contract_id} AND c.organization_id = ${org_id}
          LIMIT 1
       `),
@@ -173,6 +180,27 @@ async function startExtraction(
       'bulwark-extract: bin asset has no object key; cannot read bytes (skipping)',
     );
     await reportNotStarted(job, logger, io, 'no_file');
+    return null;
+  }
+  // #493: the contract's current Bin version must have passed the AV scan (or scanning is off)
+  // before its bytes are read; it used to be read with no scan check at all. A scan still to come
+  // is an ordinary retry with nothing reported (a job that runs out of attempts leaves the contract
+  // pending for the #464 re-drive); an infected or failed scan is reported and never read.
+  const scan = binVersionReadAction(
+    contract,
+    { orgId: org_id, assetId: contract.bin_asset_id, versionId: contract.version_id ?? '' },
+    BIN_SERVE_READ_POLICY,
+  );
+  if (scan === 'wait') {
+    logger.info({ jobId: job.id, contract_id }, 'bulwark-extract: the document has not been virus-scanned yet; retrying after backoff');
+    throw new Error('bulwark-extract: the Bin file is still waiting for its virus scan');
+  }
+  if (scan === 'refuse') {
+    logger.warn(
+      { jobId: job.id, contract_id, version_scan_status: contract.version_scan_status },
+      'bulwark-extract: the document did not pass the virus scan; not reading it',
+    );
+    await reportNotStarted(job, logger, io, 'not_clean');
     return null;
   }
 

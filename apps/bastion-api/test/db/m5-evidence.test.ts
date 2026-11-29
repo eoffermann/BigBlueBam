@@ -139,7 +139,11 @@ function evidenceDepsFor(engine: EngineDeps, bin: FakeBin, runs: QueuedRun[]): E
       },
       async loadVersion(id) {
         const v = bin.versions.get(id);
-        return v ? { id, ...v } : null;
+        if (!v) return null;
+        // A version's own verdict (#493): the asset's while it is current (migration 0382's
+        // trigger), none recorded otherwise.
+        const a = bin.assets.get(v.asset_id);
+        return { id, ...v, scan_status: a?.current_version_id === id ? a.scan_status : null };
       },
     }),
     canAccess: async () => true,

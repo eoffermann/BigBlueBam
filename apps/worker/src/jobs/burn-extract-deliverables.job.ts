@@ -2,8 +2,9 @@
  * Burn deliverable-extraction (spec 4.1 / 8.1). Event-driven queue consumer, enqueued by
  * burn-api's POST /v1/engagements (with a bin_asset_id) and /v1/engagements/:id/extract.
  *
- * The worker owns the Bin BYTE path: it resolves the engagement's bin.asset object key from the
- * shared DB, reads the bytes via @bigbluebam/storage (like bulwark-extract / bin-transcode),
+ * The worker owns the Bin BYTE path: it resolves the engagement's bin.asset current version from
+ * the shared DB, reads its bytes only once that version passed the AV scan (isBinVersionReadable
+ * under Bin's serving rule, #493), reads the bytes via @bigbluebam/storage (like bulwark-extract / bin-transcode),
  * best-effort text-extracts, computes source_doc_hash, and POSTs the text to burn-api's
  * /v1/internal/run-extraction, which runs the checkpointed LLM-extraction engine (chunk, verify
  * cited spans, dedup-key upsert). NO advisory lock is held across the LLM call (spec 4.0); a
@@ -16,7 +17,12 @@ import { createHash } from 'node:crypto';
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import type { BurnExtractDeliverablesJobData } from '@bigbluebam/shared';
+import {
+  BIN_SERVE_READ_POLICY,
+  binVersionReadAction,
+  type BinVersionScanRow,
+  type BurnExtractDeliverablesJobData,
+} from '@bigbluebam/shared';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { postBurn } from './burn-shared.js';
@@ -52,11 +58,14 @@ export async function processBurnExtractDeliverablesJob(
 
   // burn_engagements is RLS-protected: read it with the job's org bound (#447).
   const eng = await withOrgScope(organization_id, async () =>
-    rows<{ bin_asset_id: string | null; object_key: string | null; content_type: string | null }>(
+    rows<{ bin_asset_id: string | null; object_key: string | null; content_type: string | null } & BinVersionScanRow>(
       await orgDb().execute(sql`
-        SELECT e.bin_asset_id, a.object_key, a.content_type
+        SELECT e.bin_asset_id, v.object_key, v.content_type,
+               a.id AS asset_id, a.org_id AS asset_org_id,
+               v.id AS version_id, v.asset_id AS version_asset_id, v.scan_status AS version_scan_status
           FROM burn_engagements e
           LEFT JOIN bin_assets a ON a.id = e.bin_asset_id
+          LEFT JOIN bin_asset_versions v ON v.id = a.current_version_id
          WHERE e.id = ${engagement_id} AND e.organization_id = ${organization_id}
          LIMIT 1
       `),
@@ -68,6 +77,25 @@ export async function processBurnExtractDeliverablesJob(
   }
   if (!eng.bin_asset_id || !eng.object_key) {
     logger.warn({ jobId: job.id, engagement_id }, 'burn-extract-deliverables: no bin asset / object key; nothing to extract');
+    return;
+  }
+  // #493: the SOW's current version must have passed the AV scan (or scanning is off) before its
+  // bytes are read; it used to be read with no scan check at all. A scan still to come is retried
+  // (BullMQ backoff); an infected or failed one is never read.
+  const action = binVersionReadAction(
+    eng,
+    { orgId: organization_id, assetId: eng.bin_asset_id, versionId: eng.version_id ?? '' },
+    BIN_SERVE_READ_POLICY,
+  );
+  if (action === 'wait') {
+    logger.info({ jobId: job.id, engagement_id }, 'burn-extract-deliverables: the SOW has not been virus-scanned yet; retrying after backoff');
+    throw new Error('burn-extract-deliverables: the Bin file is still waiting for its virus scan');
+  }
+  if (action === 'refuse') {
+    logger.warn(
+      { jobId: job.id, engagement_id, version_scan_status: eng.version_scan_status },
+      'burn-extract-deliverables: the SOW did not pass the virus scan; not reading it',
+    );
     return;
   }
 
