@@ -172,21 +172,13 @@ async function commitVersion(
   asset: AssetRow,
 ) {
   const text = encode(data, dialect);
-  const result = await assetService.uploadVersionBytes(assetId, orgId, userId, Buffer.from(text, 'utf8'), {
+  // Trusted derived artifact: clean is written in the same UPDATE that makes this version
+  // current, so no other version (a raw upload completed concurrently) can inherit it (#489).
+  return assetService.uploadVersionBytes(assetId, orgId, userId, Buffer.from(text, 'utf8'), {
     filename: asset.name,
     content_type: asset.content_type ?? 'application/octet-stream',
+    trustedDerived: true,
   });
-  // Trusted derived artifact — mark clean now (only if still pending).
-  await db
-    .update(binAssets)
-    .set({ scan_status: 'clean' })
-    .where(and(eq(binAssets.id, assetId), eq(binAssets.scan_status, 'pending')));
-  // Reflect the clean state in the returned asset (uploadVersionBytes captured
-  // it as 'pending' before this flip), so the mutation response is accurate.
-  if (result.asset && result.asset.scan_status === 'pending') {
-    result.asset.scan_status = 'clean';
-  }
-  return result;
 }
 
 export interface RowPatch {

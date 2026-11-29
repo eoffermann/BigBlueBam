@@ -472,13 +472,20 @@ export async function completeVersion(versionId: string, orgId: string) {
  * in one call. Equivalent to presignVersionUpload + the client PUT +
  * completeVersion, but the bytes traverse the API so no browser-reachable
  * provider endpoint is required.
+ *
+ * `trustedDerived` is for bytes the server produced itself from an asset that was
+ * already clean (the structured-data editor's re-serialization, D-8): the version
+ * is marked clean in the SAME statement that makes it current. A separate
+ * follow-up UPDATE could only be guarded by scan_status, and a raw upload
+ * completed between the two statements would then be marked clean unscanned
+ * (#489, the #484 pattern). Never set it for user-supplied bytes.
  */
 export async function uploadVersionBytes(
   assetId: string,
   orgId: string,
   userId: string,
   body: Buffer,
-  opts: { filename?: string; content_type?: string } = {},
+  opts: { filename?: string; content_type?: string; trustedDerived?: boolean } = {},
 ) {
   const asset = await getAsset(assetId, orgId);
   const driver = getMediaDriver();
@@ -516,7 +523,7 @@ export async function uploadVersionBytes(
       size: stat.size,
       integrity: stat.integrity,
       content_type: contentType,
-      scan_status: 'pending',
+      scan_status: opts.trustedDerived === true ? 'clean' : 'pending',
       // New bytes get a fresh set of scan attempts (#482).
       scan_attempts: 0,
       scan_next_attempt_at: null,

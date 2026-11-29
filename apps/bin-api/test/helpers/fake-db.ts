@@ -143,10 +143,13 @@ export function createFakeDb() {
               const done = deferred(async () => {
                 const rows = [...rowsOf(t).values()].filter(matcher(c));
                 for (const r of rows) Object.assign(r, s);
-                const event = { table: getTableName(t), set: s, rows: rows.map((r) => ({ ...r })) };
+                // RETURNING reports the rows as this statement wrote them, not as a later
+                // statement (a hook) leaves them.
+                const written = rows.map((r) => ({ ...r }));
+                const event = { table: getTableName(t), set: s, rows: written };
                 updates.push(event);
                 if (hooks.afterUpdate) await hooks.afterUpdate(event);
-                return rows;
+                return written;
               });
               return Object.assign(done, {
                 returning: (f?: Fields) => done.then((rows) => rows.map((r) => pick(r, f))),
