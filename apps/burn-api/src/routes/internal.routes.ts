@@ -14,6 +14,7 @@ import { env } from '../env.js';
 import * as precheck from '../services/precheck.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { runExtraction } from '../services/engines/extraction.engine.js';
+import { redriveStrandedExtractions } from '../services/engines/extraction-redrive.engine.js';
 import { attributeAllPending } from '../services/engines/attribution.engine.js';
 import { runVarianceSweep } from '../services/engines/variance.engine.js';
 import { runRevalue } from '../services/engines/revaluation.engine.js';
@@ -239,8 +240,15 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     engineRoute(request, reply, (orgId) => refreshRollups(orgId, request.log)));
   fastify.post('/internal/engines/retention', (request, reply) =>
     engineRoute(request, reply, (orgId) => runRetention(orgId, request.log)));
+  // The 5-minute tick also re-drives stranded extractions (#500): engagements whose SOW scan
+  // resolved after their job gave up, or whose first job never reached the engine. The reaper's
+  // work is committed first; the re-drive's own failure (Redis down) fails the call so the
+  // worker retries it, and re-running the reaper is harmless.
   fastify.post('/internal/engines/claim-reap', (request, reply) =>
-    engineRoute(request, reply, (orgId) => runClaimReaper(orgId, request.log)));
+    engineRoute(request, reply, async (orgId) => {
+      const reaped = await runClaimReaper(orgId, request.log);
+      return { ...reaped, extraction_redrive: await redriveStrandedExtractions(orgId, request.log) };
+    }));
   fastify.post('/internal/engines/proposal-reconcile', (request, reply) =>
     engineRoute(request, reply, (orgId) => reconcileProposals(orgId, request.log)));
   fastify.post('/internal/engines/calibration-recompute', (request, reply) =>

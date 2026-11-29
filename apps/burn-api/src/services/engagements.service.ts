@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { preflightAccess, preflightMany } from '@bigbluebam/shared/visibility-client';
 import type {
   BurnEngagementCreate,
@@ -14,6 +14,7 @@ import {
   burnEngagementProjects,
   burnEngagementRollups,
   burnDeliverables,
+  burnExtractionRuns,
   projectMemberships,
 } from '../db/schema/index.js';
 import { ConflictError, NotFoundError, ProjectScopeError, ValidationFailure } from '../lib/errors.js';
@@ -142,6 +143,26 @@ export async function getEngagement(viewer: Viewer, id: string) {
       )
       .limit(1);
 
+    // The latest extraction run, so the page can say why there is no ledger (#500): a SOW that
+    // failed its virus scan, or a job that gave up before the engine ran, leaves a failed run
+    // with a plain-language reason.
+    const [lastRun] = await tx
+      .select({
+        status: burnExtractionRuns.status,
+        error: burnExtractionRuns.error,
+        started_at: burnExtractionRuns.started_at,
+        finished_at: burnExtractionRuns.finished_at,
+      })
+      .from(burnExtractionRuns)
+      .where(
+        and(
+          eq(burnExtractionRuns.organization_id, viewer.org_id),
+          eq(burnExtractionRuns.engagement_id, id),
+        ),
+      )
+      .orderBy(desc(burnExtractionRuns.started_at))
+      .limit(1);
+
     let binAssetId: string | null = row.bin_asset_id;
     let hiddenByPermissions = 0;
     if (binAssetId) {
@@ -158,6 +179,7 @@ export async function getEngagement(viewer: Viewer, id: string) {
         bin_asset_id: binAssetId,
         project_ids: projectIds,
         rollup: rollup ?? null,
+        last_extraction: lastRun ?? null,
         hidden_by_permissions: hiddenByPermissions,
       },
     };

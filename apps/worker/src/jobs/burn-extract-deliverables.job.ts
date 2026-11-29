@@ -12,9 +12,17 @@
  *
  * Idempotent: the engine hash-skips an unchanged doc after a succeeded run. Bounded retry/backoff
  * via BullMQ attempts.
+ *
+ * #500: a SOW whose virus scan is still pending is a deferral, not a failure. The job marks the
+ * engagement `awaiting_scan` and puts itself back (moveToDelayed + DelayedError), which spends no
+ * attempt and writes no system_errors row, for up to BURN_SCAN_WAIT_WINDOW_MS per stretch. If the
+ * job still gives up, the engagement stays `awaiting_scan` and burn-api's claim-reap tick
+ * re-queues it once the scan resolves (extraction-redrive.engine.ts). A SOW that fails the scan,
+ * or a job that ends before the engine ever ran, records a `failed` run with a plain-language
+ * reason the engagement page shows.
  */
 import { createHash } from 'node:crypto';
-import type { Job } from 'bullmq';
+import { DelayedError, type Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import {
@@ -48,9 +56,103 @@ function extractText(buf: Buffer, contentType: string | null): string {
   return out.join(' ');
 }
 
+/**
+ * #500: how long one stretch of waiting for the SOW's virus scan may last. Each check-back is a
+ * deferral that spends no attempt. Past this the job throws once (one attempt, BullMQ backoff) and
+ * the next attempt starts a fresh stretch; a job that runs out of attempts leaves the engagement
+ * `awaiting_scan` for the claim-reap re-drive.
+ */
+export const BURN_SCAN_WAIT_WINDOW_MS = 6 * 60 * 60_000;
+const SCAN_RECHECK_MIN_MS = 30_000;
+const SCAN_RECHECK_MAX_MS = 5 * 60_000;
+
+/** How long to wait before the next scan check: 30 s doubling per deferral, at most 5 min. */
+export function scanRecheckDelayMs(deferrals: number): number {
+  return Math.min(SCAN_RECHECK_MAX_MS, SCAN_RECHECK_MIN_MS * 2 ** Math.min(deferrals, 10));
+}
+
+/** The reason an engagement shows when its SOW did not pass the virus scan (#500). */
+export function notCleanReason(scanStatus: string | null | undefined): string {
+  if (scanStatus === 'infected') {
+    return 'The contract file was flagged by the virus scan, so it was not read. Upload a clean copy to Bin, then press Re-extract.';
+  }
+  if (scanStatus === 'error') {
+    return 'The virus scan of the contract file failed, so it was not read. Rescan or re-upload the file in Bin, then press Re-extract.';
+  }
+  return 'The contract file could not be confirmed safe by the virus scan, so it was not read. Rescan or re-upload the file in Bin, then press Re-extract.';
+}
+
+type ExtractJob = Pick<Job<BurnExtractDeliverablesJobData>, 'id' | 'data' | 'attemptsMade' | 'updateData'> &
+  Partial<Pick<Job<BurnExtractDeliverablesJobData>, 'moveToDelayed'>>;
+
+/**
+ * Record a `failed` run with a reason the engagement page shows, unless the latest run already
+ * says exactly that (a re-extract of the same unreadable file adds no new row). Runs inside the
+ * caller's org scope.
+ */
+async function recordNotStarted(organizationId: string, engagementId: string, status: string, reason: string): Promise<void> {
+  await orgDb().execute(sql`
+    INSERT INTO burn_extraction_runs (organization_id, engagement_id, status, error, finished_at)
+    SELECT ${organizationId}, ${engagementId}, 'failed', ${reason}, now()
+     WHERE COALESCE((
+       SELECT r.status || ':' || COALESCE(r.error, '') FROM burn_extraction_runs r
+        WHERE r.organization_id = ${organizationId} AND r.engagement_id = ${engagementId}
+        ORDER BY r.started_at DESC LIMIT 1
+     ), '') <> ${`failed:${reason}`}
+  `);
+  await orgDb().execute(sql`
+    UPDATE burn_engagements SET extraction_status = ${status}, updated_at = now()
+     WHERE id = ${engagementId} AND organization_id = ${organizationId}
+       AND extraction_status IS DISTINCT FROM ${status}
+  `);
+}
+
+/**
+ * The SOW's scan is still pending (#500). Mark the engagement `awaiting_scan` so the page says so,
+ * then put the job back to look again later. A deferral spends no attempt and is not a failure,
+ * so no system_errors row is written for it. Past the window (or with no lock token to defer
+ * with) the job throws once, an ordinary retry.
+ */
+async function waitForScan(job: ExtractJob, logger: Logger, token: string | undefined): Promise<never> {
+  const { organization_id, engagement_id } = job.data;
+  await withOrgScope(organization_id, () =>
+    orgDb().execute(sql`
+      UPDATE burn_engagements SET extraction_status = 'awaiting_scan', updated_at = now()
+       WHERE id = ${engagement_id} AND organization_id = ${organization_id}
+         AND extraction_status NOT IN ('awaiting_scan', 'not_applicable')
+    `),
+  );
+  const now = Date.now();
+  const since = job.data.scan_wait_since ?? now;
+  const deferrals = job.data.scan_deferrals ?? 0;
+  if (token && typeof job.moveToDelayed === 'function' && now - since < BURN_SCAN_WAIT_WINDOW_MS) {
+    const delayMs = scanRecheckDelayMs(deferrals);
+    logger.info(
+      { jobId: job.id, engagement_id, deferral: deferrals + 1, waitingMs: now - since, delayMs },
+      'burn-extract-deliverables: the SOW has not been virus-scanned yet; checking again later',
+    );
+    await job.updateData({ ...job.data, scan_wait_since: since, scan_deferrals: deferrals + 1 });
+    await job.moveToDelayed(now + delayMs, token);
+    throw new DelayedError();
+  }
+  // End this stretch: one attempt spent, BullMQ backoff, and the next attempt waits afresh.
+  if (job.data.scan_wait_since !== undefined) {
+    const { scan_wait_since: _s, scan_deferrals: _d, ...rest } = job.data;
+    await job.updateData(rest);
+  }
+  logger.info(
+    { jobId: job.id, engagement_id, deferrals, waitingMs: now - since },
+    'burn-extract-deliverables: the SOW is still waiting for its virus scan; retrying after backoff',
+  );
+  throw new Error(
+    `burn-extract-deliverables: the Bin file is still waiting for its virus scan after ${Math.round((now - since) / 60_000)} min`,
+  );
+}
+
 export async function processBurnExtractDeliverablesJob(
-  job: Job<BurnExtractDeliverablesJobData>,
+  job: ExtractJob,
   logger: Logger,
+  token?: string,
 ): Promise<void> {
   const { organization_id, engagement_id } = job.data;
   const started = Date.now();
@@ -80,24 +182,37 @@ export async function processBurnExtractDeliverablesJob(
     return;
   }
   // #493: the SOW's current version must have passed the AV scan (or scanning is off) before its
-  // bytes are read; it used to be read with no scan check at all. A scan still to come is retried
-  // (BullMQ backoff); an infected or failed one is never read.
+  // bytes are read; it used to be read with no scan check at all. #500: a scan still to come is a
+  // deferral that spends no attempt; an infected or failed one is never read and says why.
   const action = binVersionReadAction(
     eng,
     { orgId: organization_id, assetId: eng.bin_asset_id, versionId: eng.version_id ?? '' },
     BIN_SERVE_READ_POLICY,
   );
   if (action === 'wait') {
-    logger.info({ jobId: job.id, engagement_id }, 'burn-extract-deliverables: the SOW has not been virus-scanned yet; retrying after backoff');
-    throw new Error('burn-extract-deliverables: the Bin file is still waiting for its virus scan');
+    return waitForScan(job, logger, token);
   }
   if (action === 'refuse') {
+    const reason = notCleanReason(eng.version_scan_status);
+    await withOrgScope(organization_id, () => recordNotStarted(organization_id, engagement_id, 'not_clean', reason));
     logger.warn(
       { jobId: job.id, engagement_id, version_scan_status: eng.version_scan_status },
-      'burn-extract-deliverables: the SOW did not pass the virus scan; not reading it',
+      'burn-extract-deliverables: the SOW did not pass the virus scan; not reading it (reason recorded on the engagement)',
     );
     return;
   }
+
+  // The scan gate passed: the engagement is no longer waiting on it (#500). An engagement that
+  // already has a ledger goes back to `extracted`, so an unchanged-hash skip leaves it right.
+  await withOrgScope(organization_id, () =>
+    orgDb().execute(sql`
+      UPDATE burn_engagements
+         SET extraction_status = CASE WHEN extracted_at IS NOT NULL THEN 'extracted' ELSE 'pending' END,
+             updated_at = now()
+       WHERE id = ${engagement_id} AND organization_id = ${organization_id}
+         AND extraction_status IN ('awaiting_scan', 'not_clean')
+    `),
+  );
 
   logger.info({ jobId: job.id, object_key: eng.object_key }, 'burn-extract-deliverables: reading bin bytes');
   const buf = await getObjectBuffer(eng.object_key);
@@ -119,7 +234,11 @@ export async function processBurnExtractDeliverablesJob(
  * within the retry budget) would sit `partial` forever, reading to the operator as "still
  * extracting". Flip the latest running/partial run for the engagement to `failed` with the
  * error so it surfaces as needing attention (a manual /extract re-enqueues a fresh run).
- * Best-effort and never throws.
+ *
+ * #500: a job that gave up before the engine ever ran has no run to flip. It now records a
+ * `failed` run with the reason, so the engagement says why there is no ledger, except when the
+ * engagement is `awaiting_scan`: that one is still waiting for its virus scan, says so, and is
+ * re-queued by the claim-reap re-drive once the scan resolves. Best-effort and never throws.
  */
 export async function burnExtractDeliverablesDlq(
   data: BurnExtractDeliverablesJobData,
@@ -127,26 +246,47 @@ export async function burnExtractDeliverablesDlq(
   logger: Logger,
 ): Promise<void> {
   try {
+    const message = String(err?.message ?? 'extraction failed after retries').slice(0, 400);
     // burn_extraction_runs is RLS-protected: the give-up write runs with the job's org bound.
-    await withOrgScope(data.organization_id, () =>
-      orgDb().execute(sql`
-        UPDATE burn_extraction_runs
-           SET status = 'failed',
-               error = ${String(err?.message ?? 'extraction failed after retries').slice(0, 500)},
-               finished_at = now()
-         WHERE id = (
-           SELECT id FROM burn_extraction_runs
-            WHERE organization_id = ${data.organization_id}
-              AND engagement_id = ${data.engagement_id}
-              AND status IN ('running', 'partial')
-            ORDER BY started_at DESC
-            LIMIT 1
-         )
-      `),
-    );
+    const outcome = await withOrgScope(data.organization_id, async () => {
+      const flipped = rows<{ id: string }>(
+        await orgDb().execute(sql`
+          UPDATE burn_extraction_runs
+             SET status = 'failed',
+                 error = ${message},
+                 finished_at = now()
+           WHERE id = (
+             SELECT id FROM burn_extraction_runs
+              WHERE organization_id = ${data.organization_id}
+                AND engagement_id = ${data.engagement_id}
+                AND status IN ('running', 'partial')
+              ORDER BY started_at DESC
+              LIMIT 1
+           )
+          RETURNING id
+        `),
+      );
+      if (flipped.length > 0) return 'marked_run_failed' as const;
+      const eng = rows<{ extraction_status: string }>(
+        await orgDb().execute(sql`
+          SELECT extraction_status FROM burn_engagements
+           WHERE id = ${data.engagement_id} AND organization_id = ${data.organization_id}
+           LIMIT 1
+        `),
+      )[0];
+      if (!eng) return 'engagement_gone' as const;
+      if (eng.extraction_status === 'awaiting_scan') return 'left_awaiting_scan' as const;
+      await recordNotStarted(
+        data.organization_id,
+        data.engagement_id,
+        eng.extraction_status === 'pending' ? 'failed' : eng.extraction_status,
+        `Extraction could not start after several tries (${message}). Press Re-extract to try again.`,
+      );
+      return 'recorded_not_started' as const;
+    });
     logger.error(
-      { organization_id: data.organization_id, engagement_id: data.engagement_id },
-      'burn-extract-deliverables: DLQ give-up, marked latest run failed',
+      { organization_id: data.organization_id, engagement_id: data.engagement_id, outcome },
+      `burn-extract-deliverables: DLQ give-up (${outcome})`,
     );
   } catch (e) {
     logger.error({ err: e, engagement_id: data.engagement_id }, 'burn-extract-deliverables: DLQ handler failed');

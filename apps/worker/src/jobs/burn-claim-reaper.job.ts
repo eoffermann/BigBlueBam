@@ -1,4 +1,7 @@
-/** Burn burn-claim-reaper (spec 8.1). Thin caller to burn-api's engine route. */
+/**
+ * Burn burn-claim-reaper (spec 8.1). Thin caller to burn-api's engine route, which also re-drives
+ * stranded deliverable extractions (#500, extraction-redrive.engine.ts).
+ */
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import type { BurnSweepJobData } from '@bigbluebam/shared';

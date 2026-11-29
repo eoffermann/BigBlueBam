@@ -252,6 +252,13 @@ export const BURN_EXTRACT_DELIVERABLES_QUEUE = 'burn-extract-deliverables';
 export interface BurnExtractDeliverablesJobData {
   organization_id: string;
   engagement_id: string;
+  /**
+   * #500: set by the worker while the SOW's Bin version waits for its virus scan. When the
+   * current stretch of waiting began (epoch ms) and how many times the job was put back to
+   * check again. A deferral spends no BullMQ attempt; the stretch is bounded by elapsed time.
+   */
+  scan_wait_since?: number;
+  scan_deferrals?: number;
 }
 
 export const BURN_ATTRIBUTE_BATCH_QUEUE = 'burn-attribute-batch';

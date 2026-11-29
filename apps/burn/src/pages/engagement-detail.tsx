@@ -9,7 +9,9 @@ import {
   useVariances,
   useWorkItems,
   useConfirmEnvelope,
+  useExtractDeliverables,
   type DeliverableRow,
+  type EngagementDetail,
   type WorkItemRow,
 } from '@/hooks/use-burn';
 import { PageHeader, Card, LoadingState, ErrorState, EmptyState, Btn } from '@/components/primitives';
@@ -105,6 +107,7 @@ export function EngagementDetailPage({ engagementId, onNavigate }: Props) {
       {/* Deliverable ledger */}
       <section className="mb-6">
         <h2 className="text-sm font-semibold text-zinc-700 dark:text-zinc-200 mb-3">Deliverable ledger</h2>
+        <ExtractionNotice engagement={eng} />
         {deliverables.isLoading ? (
           <LoadingState />
         ) : (deliverables.data?.data.length ?? 0) === 0 ? (
@@ -182,6 +185,48 @@ export function EngagementDetailPage({ engagementId, onNavigate }: Props) {
           </Card>
         )}
       </section>
+    </div>
+  );
+}
+
+/**
+ * Why the ledger is empty or stale (#500): the contract file is still waiting for its virus scan,
+ * it failed the scan, or the extraction could not start. The reason comes from the latest
+ * extraction run, written in plain language by the worker.
+ */
+function ExtractionNotice({ engagement }: { engagement: EngagementDetail }) {
+  const canWrite = useCan('burn.engagement.write');
+  const extract = useExtractDeliverables();
+  const last = engagement.last_extraction ?? null;
+
+  if (engagement.extraction_status === 'awaiting_scan') {
+    return (
+      <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+        Waiting for the virus scan of the contract file. Deliverables are extracted automatically once the scan finishes.
+      </div>
+    );
+  }
+
+  const failed = engagement.extraction_status === 'not_clean' || last?.status === 'failed';
+  if (!failed) return null;
+  const reason =
+    last?.status === 'failed' && last.error
+      ? last.error
+      : 'The contract file did not pass its virus scan, so it was not read. Upload a clean copy to Bin, then press Re-extract.';
+
+  return (
+    <div className="mb-3 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-200">
+      <div className="flex-1">
+        <div className="font-medium">Deliverables were not extracted</div>
+        <p className="mt-0.5">{reason}</p>
+        {extract.isSuccess && <p className="mt-1 text-xs">Re-extract queued.</p>}
+        {extract.isError && <p className="mt-1 text-xs">Could not queue the re-extract. Try again in a moment.</p>}
+      </div>
+      {canWrite && engagement.bin_asset_id && (
+        <Btn size="sm" onClick={() => extract.mutate(engagement.id)} disabled={extract.isPending}>
+          Re-extract
+        </Btn>
+      )}
     </div>
   );
 }

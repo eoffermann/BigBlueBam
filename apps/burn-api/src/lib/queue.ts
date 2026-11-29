@@ -57,6 +57,22 @@ export async function enqueueExtraction(data: BurnExtractDeliverablesJobData): P
   }
 }
 
+/** The job states in which an extraction job is still going to run (#500, as Bulwark's #464). */
+const LIVE_JOB_STATES = ['waiting', 'delayed', 'active', 'prioritized', 'paused', 'waiting-children'] as const;
+
+/**
+ * The engagements that already have an extraction job that will run: one deferring on a pending
+ * virus scan sits in `delayed`, one between attempts too. The re-drive skips these so it never
+ * queues a second job for the same engagement. Throws when Redis is unreachable, so the re-drive
+ * enqueues nothing rather than enqueuing blind.
+ */
+export async function liveExtractionEngagementIds(): Promise<Set<string>> {
+  const jobs = await getExtractQueue().getJobs([...LIVE_JOB_STATES]);
+  const out = new Set<string>();
+  for (const j of jobs) if (j?.data?.engagement_id) out.add(j.data.engagement_id);
+  return out;
+}
+
 export async function closeBurnQueues(): Promise<void> {
   await extractQueue?.close().catch(() => {});
   extractQueue = null;
