@@ -16,6 +16,12 @@ test('CLAUDE.md tells worker-job authors to bind the org (withOrgScope / orgDb) 
   assert.match(text, /worker-rls-org-binding\.test\.mjs/, 'CLAUDE.md must name the guard that enforces it');
 });
 
+test('CLAUDE.md points agent-policy gate reads at the shared reader (#478)', () => {
+  const text = read('CLAUDE.md');
+  assert.match(text, /readAgentPolicyGateRow/, 'CLAUDE.md must name the shared gate reader');
+  assert.match(text, /agent-policy-gate-read\.ts/, 'CLAUDE.md must name the shared reader module');
+});
+
 test('no guide tells readers to run the removed pnpm format script', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.equal(pkg.scripts?.format, undefined, 'the root format script was removed in #454');
