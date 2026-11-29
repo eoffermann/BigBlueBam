@@ -1,7 +1,7 @@
 /**
  * Bulwark fire-on-event drain (Bulwark spec §4.2). Event-driven queue consumer.
  *
- * A THIN caller (spec §9.2): enqueued by bulwark-api's /internal/events inbox write with
+ * A THIN caller (spec §9.2): enqueued by bulwark-api's /v1/internal/events inbox write with
  * { org_id, ingest_event_id }, it POSTs /v1/internal/drain-event to bulwark-api, which loads the
  * durably-inboxed event, matches it against armed obligations, evaluates each entity_filter
  * FAIL-CLOSED (S5), computes the timezone-anchored due_at, and arms at-most-once via the
@@ -25,9 +25,9 @@ export async function processBulwarkFireOnEventJob(
   const started = Date.now();
   logger.info(
     { jobId: job.id, org_id, ingest_event_id, attempt: job.attemptsMade + 1 },
-    'bulwark-fire-on-event: starting (POST /internal/drain-event)',
+    'bulwark-fire-on-event: starting (POST /v1/internal/drain-event)',
   );
-  const res = await postBulwark('/internal/drain-event', { org_id, ingest_event_id });
+  const res = await postBulwark('/v1/internal/drain-event', { org_id, ingest_event_id });
   logger.info(
     { jobId: job.id, org_id, ingest_event_id, result: res.data, elapsedMs: Date.now() - started },
     'bulwark-fire-on-event: done',

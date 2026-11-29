@@ -20,8 +20,8 @@ export async function processBulwarkGateReconcileJob(
 ): Promise<void> {
   const started = Date.now();
   const scope = job.data?.organization_id;
-  logger.info({ jobId: job.id, scope }, 'bulwark-gate-reconcile: starting (POST /internal/gate-reconcile)');
-  const res = await postBulwark('/internal/gate-reconcile', scope ? { organization_id: scope } : {}, 60_000);
+  logger.info({ jobId: job.id, scope }, 'bulwark-gate-reconcile: starting (POST /v1/internal/gate-reconcile)');
+  const res = await postBulwark('/v1/internal/gate-reconcile', scope ? { organization_id: scope } : {}, 60_000);
   logger.info(
     { jobId: job.id, summary: res.data, elapsedMs: Date.now() - started },
     'bulwark-gate-reconcile: done',

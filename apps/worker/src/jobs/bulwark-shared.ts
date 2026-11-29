@@ -3,6 +3,11 @@
 // lives in one place (bulwark-api), mirroring how braid-proposal-reconcile drives braid-api's
 // single executor. Guarded by INTERNAL_SERVICE_SECRET; a missing secret fails the call. Reads
 // process.env directly (like the braid jobs) so no loadEnv() plumbing is needed per job.
+//
+// BULWARK_API_INTERNAL_URL is the container-internal base (http://bulwark-api:4021) and the /v1
+// PREFIX IS REQUIRED on every path: bulwark-api mounts its internal routes under /v1, so callers
+// pass '/v1/internal/<route>' (the burn/bursar convention). A bare '/internal/...' answers 404
+// (#424); scripts/lib/worker-internal-routes.test.mjs fails on one.
 
 export function bulwarkInternalUrl(): string {
   return (process.env.BULWARK_API_INTERNAL_URL ?? 'http://bulwark-api:4021').replace(/\/+$/, '');

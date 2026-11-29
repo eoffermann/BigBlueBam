@@ -21,8 +21,8 @@ export async function processBulwarkRetentionJob(
 ): Promise<void> {
   const started = Date.now();
   const scope = job.data?.organization_id;
-  logger.info({ jobId: job.id, scope }, 'bulwark-retention: starting (POST /internal/retention)');
-  const res = await postBulwark('/internal/retention', scope ? { organization_id: scope } : {}, 120_000);
+  logger.info({ jobId: job.id, scope }, 'bulwark-retention: starting (POST /v1/internal/retention)');
+  const res = await postBulwark('/v1/internal/retention', scope ? { organization_id: scope } : {}, 120_000);
   logger.info(
     { jobId: job.id, summary: res.data, elapsedMs: Date.now() - started },
     'bulwark-retention: done',

@@ -24,8 +24,8 @@ export async function processBulwarkStateReconcileJob(
 ): Promise<void> {
   const started = Date.now();
   const scope = job.data?.organization_id;
-  logger.info({ jobId: job.id, scope }, 'bulwark-state-reconcile: starting (POST /internal/state-reconcile)');
-  const res = await postBulwark('/internal/state-reconcile', scope ? { organization_id: scope } : {}, 120_000);
+  logger.info({ jobId: job.id, scope }, 'bulwark-state-reconcile: starting (POST /v1/internal/state-reconcile)');
+  const res = await postBulwark('/v1/internal/state-reconcile', scope ? { organization_id: scope } : {}, 120_000);
   logger.info(
     { jobId: job.id, summary: res.data, elapsedMs: Date.now() - started },
     'bulwark-state-reconcile: done',
