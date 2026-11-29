@@ -73,7 +73,7 @@ export function ContractDetailPage({ contractId, onNavigate }: Props) {
           </div>
           {c.extraction_status === 'failed' && c.extraction_error && (
             // #452: why extraction was paused, in plain words, with the way out (the Extract button).
-            <p role="status" className="mt-2 text-sm text-amber-700 dark:text-amber-400">
+            <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">
               {c.extraction_error}
             </p>
           )}
