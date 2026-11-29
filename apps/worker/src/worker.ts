@@ -14,6 +14,7 @@ import { processSprintCloseJob, type SprintCloseJobData } from './jobs/sprint-cl
 import { processExportJob, type ExportJobData } from './jobs/export.job.js';
 import { processBanterNotificationJob, type BanterNotificationJobData } from './jobs/banter-notification.job.js';
 import { processBanterRetentionJob, type BanterRetentionJobData } from './jobs/banter-retention.job.js';
+import { processBanterUploadSweepJob, type BanterUploadSweepJobData } from './jobs/banter-upload-sweep.job.js';
 import { processBackupJob, type BackupJobData } from './jobs/backup-database.job.js';
 import { processRestoreJob, type RestoreJobData } from './jobs/restore-database.job.js';
 import { processBanterTranscriptionJob, type BanterTranscriptionJobData } from './jobs/banter-transcription.job.js';
@@ -630,6 +631,39 @@ banterRetentionQueue
     withRetention({ name: 'daily-retention', data: {} }),
   )
   .catch((err) => logger.error({ err }, 'Failed to register banter retention scheduler'));
+
+// Banter abandoned-upload sweep (#501): staging objects and never-posted uploads whose grant
+// has lapsed and that no attachment row names. Bounded per run; see the job for the rule.
+const banterUploadSweepWorker = new Worker<BanterUploadSweepJobData>(
+  'banter-upload-sweep',
+  async (job: Job<BanterUploadSweepJobData>) => {
+    await processBanterUploadSweepJob(job, logger);
+  },
+  { ...connection, concurrency: 1 },
+);
+
+banterUploadSweepWorker.on('completed', (job) => {
+  logger.info({ jobId: job.id, queue: 'banter-upload-sweep' }, 'Job completed');
+});
+
+banterUploadSweepWorker.on('failed', (job, err) => {
+  logger.error({ jobId: job?.id, queue: 'banter-upload-sweep', err }, 'Job failed');
+  void recordWorkerError({
+    queueName: 'banter-upload-sweep',
+    jobId: job?.id,
+    jobName: job?.name,
+    err: err as Error,
+  });
+});
+
+const banterUploadSweepQueue = makeQueue('banter-upload-sweep');
+banterUploadSweepQueue
+  .upsertJobScheduler(
+    'banter-upload-sweep-daily',
+    { pattern: '30 1 * * *' }, // 1:30 AM daily, after banter-retention
+    withRetention({ name: 'daily-upload-sweep', data: {} }),
+  )
+  .catch((err) => logger.error({ err }, 'Failed to register banter upload sweep scheduler'));
 
 // Helpdesk task-create worker (HB-23 — async fallback for ticket→task creation)
 const helpdeskTaskCreateWorker = new Worker<HelpdeskTaskCreateJobData>(
@@ -2979,6 +3013,7 @@ logger.info(
       'export',
       'banter-notifications',
       'banter-retention',
+      'banter-upload-sweep',
       'banter-transcription',
       'banter-scheduled-post',
       'helpdesk-task-create',
