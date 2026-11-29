@@ -100,6 +100,12 @@ detail into public issues (#63, #64, #70). The sensitive issue bodies were redac
 underlying bugs fixed fast, and the exposure is recorded in the HUMAN_SETUP doc. This is a
 recurring reviewer-agent behavior (also seen on Braid #60/#62) worth a durable fix.
 
+**Post-build design amendments (2026-11-29, #439).** Two spec decisions changed after the
+build and the APP_DESIGN spec now records both (its "Changelog - 2026-11-29"): ST6 chunk resume
+was dropped (`last_processed_chunk` is progress only; a re-run restarts from chunk 0; duplicate
+runs are prevented by the per-contract extraction claim, #426), and ST5's per-org advisory lock
+was replaced by a row lease on `bulwark_org_settings` (#425).
+
 ## main -> branch sync
 
 `suite-brainstorm` was current with `main` (migration tip 0233 at cycle start); the sync was

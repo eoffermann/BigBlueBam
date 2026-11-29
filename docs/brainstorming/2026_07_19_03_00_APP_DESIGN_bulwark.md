@@ -270,7 +270,7 @@ Indexes: `(organization_id, contract_id)`, `(organization_id, chase_status)`, `(
 
 Indexes: `(organization_id, vendor_tier_id)`, `(organization_id, validity_status)`, `(organization_id, collection_status)`, `(organization_id, expires_at)`, `(organization_id, doc_type)`, `(chase_proposal_id)`.
 
-**`bulwark_extraction_runs`** - audit + chunk checkpoint (ST6).
+**`bulwark_extraction_runs`** - audit + per-chunk progress (ST6, amended 2026-11-29: progress only, not a resume point; see the 2026-11-29 changelog).
 
 | Column | Type | Notes |
 | --- | --- | --- |
@@ -279,7 +279,7 @@ Indexes: `(organization_id, vendor_tier_id)`, `(organization_id, validity_status
 | `contract_id` | uuid NOT NULL | FK ON DELETE CASCADE |
 | `status` | varchar(16) NOT NULL DEFAULT `'running'` | `running` \| `succeeded` \| `partial` \| `failed` |
 | `chunk_count` | integer | |
-| `last_processed_chunk` | integer NOT NULL DEFAULT -1 | checkpoint: a retry resumes at `last_processed_chunk + 1` (ST6) |
+| `last_processed_chunk` | integer NOT NULL DEFAULT -1 | progress only: the last chunk this run finished. NOT a resume point: every new run restarts from chunk 0, because ordinals (and so `dedup_key`s) are assigned across all chunks' candidates in memory (amended 2026-11-29, #426) |
 | `source_doc_hash` | varchar(64) | the hash this run processed |
 | `obligations_extracted` | integer NOT NULL DEFAULT 0 | |
 | `low_confidence_count` | integer NOT NULL DEFAULT 0 | |
@@ -395,8 +395,8 @@ Both engines run as BullMQ workers in `apps/worker`, matching `braid-*.job.ts` /
 
 **Pipeline:**
 1. **Preflight + fetch.** The worker re-checks `preflightAccess(created_by, 'bin.asset', bin_asset_id)` (S3), then reads bytes via `@bigbluebam/storage` `getStream` (Section 9.2 commits the byte path). Extract text (PDF text layer; scanned docs yield zero obligations and are flagged, Section 12). Compute `source_doc_hash`.
-2. **Hash-skip is conditional (ST6).** Skip only when `source_doc_hash` is unchanged AND the last `bulwark_extraction_runs.status='succeeded'`. A `partial`/`failed` prior run never skips; it resumes.
-3. **Chunk + checkpoint.** Overlapping page/section-anchored chunks. A run persists `last_processed_chunk`; a retry resumes at the next chunk (ST6). Per-chunk progress logged via `@bigbluebam/logging` (flushed).
+2. **Hash-skip is conditional (ST6).** Skip only when `source_doc_hash` is unchanged AND the last `bulwark_extraction_runs.status='succeeded'`. A `partial`/`failed` prior run never skips; the next run re-extracts the whole document from chunk 0 (amended 2026-11-29: there is no chunk resume, so a re-run of a partial extraction pays for every chunk again; this is a deliberate trade for stable `dedup_key`s).
+3. **Claim, chunk, progress (amended 2026-11-29, #426 / #432 / #434).** The run claims the contract row first (`extraction_claim_token` + `extraction_claimed_at`, migration 0366, `apps/bulwark-api/src/lib/extraction-claim.ts`): one statement, a random token, heartbeated after every chunk, reclaimable once older than the lease (twice the LLM-call ceiling). A second call for the same document while the claim is live starts nothing and answers `in_progress`; a call for a different document (a newer version of the asset) answers a retryable `409 EXTRACTION_BUSY` and runs after the live run releases the claim (the claim stores `extraction_claim_doc_hash`, migration 0370, #436). The start call answers at once with the run id (202) and the chunk loop runs inside bulwark-api; the worker polls the run row. A claim whose holder died (stale) is re-driven by the five-minute `bulwark-extract-redrive` tick. Overlapping page/section-anchored chunks; the run records `last_processed_chunk` as progress only. Per-chunk progress logged via `@bigbluebam/logging` (flushed).
 4. **Extract per chunk.** Call `POST /internal/llm/chat` with the untrusted chunk fenced in a delimited DATA block (S8), demanding strict JSON. Parse and Zod-validate; drop malformed rows.
 5. **Deterministic post-processing.**
    - **Verify the citation (D7):** check `source_text.slice(char_start, char_end)` fuzzy-matches `quote`; snap or mark `verified=false` and force `pending_review`. Verified offsets tied to `source_doc_hash`.
@@ -431,7 +431,7 @@ Idempotency/retry/backoff/DLQ mirror extraction. Capture-the-version discipline:
 
 ### 4.3 The deadline-radar sweep (also the pending-inbox drain, STJ2)
 
-Queue `bulwark-radar-sweep`, every 15 minutes. Per org, under a **per-org advisory lock** (ST5):
+Queue `bulwark-radar-sweep`, every 15 minutes. Per org, under a **per-org row lease** on `bulwark_org_settings` (ST5, amended 2026-11-29 for #425: `radar_lease_token` + `radar_lease_expires_at`, migration 0365, `apps/bulwark-api/src/lib/sweep-lease.ts`; claimed, renewed and released by single statements with a random token, so pool routing cannot leak it, and a crashed sweep frees it when the lease expires. The original session advisory lock leaked through the connection pool and skipped every later sweep for the org):
 0. **Pending-inbox drain (STJ2).** Scan `bulwark_ingest_events WHERE status='pending' AND received_at < now() - interval` and re-enqueue / directly run the firing logic, so an inbox row whose BullMQ enqueue was lost (a Redis hiccup) is still processed. The radar is the named owner of the scheduled pending-drain.
 1. **Approaching / risk.** Scan `open` deadlines by `due_at`; map hours-remaining to `severity` via `radar_lead_times`; upsert `waiver_risk` `ON CONFLICT DO NOTHING`. Emit `deadline.approaching` / `waiver.risk_detected`.
 2. **Auto-draft, CAS-guarded and capped (ST5 / S6 / D5).** Only when `auto_draft_notices` (off by default), the obligation type is `notice`, the risk reached `high`, and the caps are not exhausted. CAS `UPDATE bulwark_notice_deadlines SET notice_status='drafted' WHERE id=$1 AND notice_status='none' RETURNING id`; only the winner drafts. Render ONLY `subject`+`body_markdown`, insert an `agent_proposals` row with a refs-only `proposed_payload` (SM2), set `notice_proposal_id`, emit `notice.drafted`. Beyond the caps, flag and defer.
@@ -462,7 +462,7 @@ Queue `bulwark-coi-chase`, daily 04:30. Per org:
 | --- | --- | --- |
 | `bulwark-extract-obligations` | event-driven | Bin bytes -> chunk (checkpointed) -> llm-provider -> verified-cited obligations by `dedup_key`; supersession-aware. |
 | `bulwark-fire-on-event` | event-driven (inbox drain) | entity_filter fail-closed, timezone-anchored `due_at`, at-most-once arm. |
-| `bulwark-radar-sweep` | every 15 min | Pending-inbox drain (STJ2), risk detection, CAS-guarded capped auto-draft, missed detection, calendar/recurring obligations; per-org advisory lock. |
+| `bulwark-radar-sweep` | every 15 min | Pending-inbox drain (STJ2), risk detection, CAS-guarded capped auto-draft, missed detection, calendar/recurring obligations; per-org row lease (amended 2026-11-29, #425). |
 | `bulwark-state-reconcile` | every 30 min | Re-derive clocks from queryable source state for state-reflecting bindings (STJ1); rebuild the Redis gate (STJ3). |
 | `bulwark-coi-chase` | daily 04:30 | Flow-down recompute (ascending tiers), validity sweep, transactional chase drafts. |
 | `bulwark-proposal-reconcile` | every 10 min | At-least-once send bridge + expired-proposal re-draft. |
@@ -713,7 +713,7 @@ Only `bulwark.contract.delete` is manifest-destructive (BP7); the reject/waive c
 | Org scoping + RLS posture | `app.current_org_id` GUC (`0116_*`), `rls-boot.ts`, `basis-api/src/plugins/rls.ts`, `BBB_RLS_ENFORCE` | Bulwark table policies + app-level org-scoping tests |
 | Permissions (hand-authored satellite pattern) | `scripts/generate-permission-manifest.mjs`, `scripts/build-permission-codegen.mjs` (writes `packages/permissions/src/generated/permissions.ts`), `check-permission-catalog.mjs`, `build-permission-delta.mjs`, `0233_braid_builtin_group_defaults.sql` | 12 `bulwark.*` rows + custom-tiered built-in defaults |
 | MCP registration + policy gate | `register-tool.ts` (incl. `/v1/agent-policies/:id/check`), `dedupe-tools.ts` client | 15 `bulwark_*` handlers |
-| Worker retry/backoff/DLQ + capture-the-version + advisory lock + rescan + retention | `braid-*.job.ts`, `basis-metric-snapshot.job.ts` (scheduler `worker.ts:673-679`), `bond-stale-deals.job.ts:127-138`, `agent-webhook-dispatch.job.ts`/`-dlq.job.ts`, `basis-retention-sweep.job.ts` | extraction (checkpointed) / inbox-drain firing / radar (locked, capped, pending-drain) / state-reconcile / chase / proposal-reconcile / retention |
+| Worker retry/backoff/DLQ + capture-the-version + per-org row lease (was "advisory lock" until #425, 2026-11-29) + rescan + retention | `braid-*.job.ts`, `basis-metric-snapshot.job.ts` (scheduler `worker.ts:673-679`), `bond-stale-deals.job.ts:127-138`, `agent-webhook-dispatch.job.ts`/`-dlq.job.ts`, `basis-retention-sweep.job.ts` | extraction (claimed, progress-tracked) / inbox-drain firing / radar (leased, capped, pending-drain) / state-reconcile / chase / proposal-reconcile / retention |
 | High-churn partitioning pattern | `0220_blip_entries_partitioned.sql` | `bulwark_ingest_events` monthly-partition fast-follow |
 | Launchpad + nginx + frontend Dockerfile + services.mjs + marketing site | braid/basis wiring, `gen-railway-configs.mjs`, `packages/ui/launchpad.tsx`, `site/` | one new app id `bulwark`, `shield-check` icon, a marketing section |
 | Suite UI shell + Bureau widget + test stubs | `@bigbluebam/ui`, `@bigbluebam/bureau-client`, `@bigbluebam/db-stubs` | Bulwark SPA pages only |
@@ -816,3 +816,10 @@ Final cap round. Best-practices and infrastructure came back clean of majors. Ev
 **Infrastructure (nits, no major)**
 - [infrastructure] IK1 ACCEPT (NIT): 9.2 worker compose bullet reworded "confirm present" (already added by Braid at `docker-compose.yml:258`). Section 9.2. (from review round 3)
 - [infrastructure] IK2 ACCEPT (NIT): 9.5 notes two of the three MCP-URL backfills (`BASIS_API_URL`/`BRAID_API_URL`) are unrelated pre-existing fixes, not Bulwark scope creep. Section 9.5. (from review round 3)
+
+## Changelog - 2026-11-29 (post-build amendment, #439)
+
+The spec is amended to match the shipped code on two decisions the post-build fixes changed. Later reviews judge the code against this text, so it must not tell a builder to restore either original.
+
+- **ST6 chunk resume is dropped (#426).** `bulwark_extraction_runs.last_processed_chunk` is progress only. A run that stops part-way is not resumed: ordinals, and so `dedup_key`s, are assigned across all chunks' candidates in memory, so a resume point would mint different keys. Every new run re-reads the whole document from chunk 0. This is a deliberate cost decision: a re-run of a `partial` extraction pays for every chunk again, in exchange for stable dedup keys. Duplicate spend is prevented instead by the per-contract extraction claim (migration 0366, `lib/extraction-claim.ts`): a second call for the same document while a run is live starts nothing. With #434 the start call answers at once and the worker polls the run row; with #437 a worker retry follows the run it started instead of starting another; a stale claim (bulwark-api died mid-run) is re-driven by the five-minute `bulwark-extract-redrive` tick (#432). Sections 3.1 (`bulwark_extraction_runs`) and 4.1 steps 2-3.
+- **ST5's per-org advisory lock is replaced by a row lease (#425).** The radar sweep's session advisory lock was taken and released through the connection pool, so the unlock ran on another connection, the lock leaked, and every later sweep for that org was skipped. The guard is now a row lease on `bulwark_org_settings` (`radar_lease_token`, `radar_lease_expires_at`; migration 0365, `lib/sweep-lease.ts`): single statements with a random token, renewed by the holder, freed on expiry. Sections 4.3, 4.5 (jobs table) and 11 (reuse ledger).
