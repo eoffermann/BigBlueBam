@@ -26,7 +26,7 @@ vi.mock('node:child_process', () => ({
     const child = new EventEmitter() as EventEmitter & { stderr: EventEmitter; kill: () => void };
     child.stderr = new EventEmitter();
     child.kill = () => undefined;
-    void writeFile(args[args.length - 1]!, Buffer.from('mp4')).then(() => child.emit('close', 0));
+    void writeFile(String(args.at(-1)), Buffer.from('mp4')).then(() => child.emit('close', 0));
     return child;
   }),
 }));

@@ -48,8 +48,8 @@ describe('recordSystemError (#483)', () => {
     });
     expect(executed).toHaveLength(1);
     const [row] = executed;
-    expect(row!.text).toMatch(/^INSERT INTO system_errors/);
-    const strings = row!.params.filter((p): p is string => typeof p === 'string');
+    expect(row?.text).toMatch(/^INSERT INTO system_errors/);
+    const strings = row?.params.filter((p): p is string => typeof p === 'string') ?? [];
     expect(strings).toContain('r'.repeat(SYSTEM_ERROR_LIMITS.route));
     expect(strings).toContain('C'.repeat(SYSTEM_ERROR_LIMITS.errorCode));
     expect(strings).toContain('m'.repeat(SYSTEM_ERROR_LIMITS.message));
@@ -61,7 +61,7 @@ describe('recordSystemError (#483)', () => {
   it('without throttleMs every call is written', async () => {
     const { db, executed } = fakeDb();
     await recordSystemError(db as never, { route: 'bin-av-scan', errorCode: 'AV_SCAN_ERROR', message: 'x' });
-    expect(executed[0]!.text).not.toMatch(/NOT EXISTS/);
+    expect(executed[0]?.text).not.toMatch(/NOT EXISTS/);
   });
 
   it('with throttleMs the insert skips a recent row for the same route and code', async () => {
@@ -74,8 +74,8 @@ describe('recordSystemError (#483)', () => {
       throttleMs: 60 * 60_000,
     });
     const [row] = executed;
-    expect(row!.text).toMatch(/WHERE NOT EXISTS \( SELECT 1 FROM system_errors WHERE service = 'worker' AND route IS NOT DISTINCT FROM \$\d+ AND error_code IS NOT DISTINCT FROM \$\d+ AND created_at > \$\d+::timestamptz \)/);
-    const since = row!.params.find((p) => typeof p === 'string' && /^\d{4}-\d\d-\d\dT/.test(p)) as string;
+    expect(row?.text).toMatch(/WHERE NOT EXISTS \( SELECT 1 FROM system_errors WHERE service = 'worker' AND route IS NOT DISTINCT FROM \$\d+ AND error_code IS NOT DISTINCT FROM \$\d+ AND created_at > \$\d+::timestamptz \)/);
+    const since = row?.params?.find((p) => typeof p === 'string' && /^\d{4}-\d\d-\d\dT/.test(p)) as string;
     const age = before - new Date(since).getTime();
     expect(age).toBeGreaterThanOrEqual(60 * 60_000 - 1000);
     expect(age).toBeLessThanOrEqual(60 * 60_000 + 1000);
@@ -95,6 +95,6 @@ describe('recordWorkerError (#483)', () => {
     const err = Object.assign(new Error('boom'), { code: 550 });
     await recordWorkerError({ queueName: 'email', jobId: 7, jobName: 'send', err });
     expect(executed).toHaveLength(1);
-    expect(executed[0]!.params).toEqual(expect.arrayContaining(['email/send', '550', 'boom']));
+    expect(executed[0]?.params).toEqual(expect.arrayContaining(['email/send', '550', 'boom']));
   });
 });

@@ -396,11 +396,11 @@ describe('a storage-wide outage charges no attempts, and capped rows come back (
     // A literal, so the planner can use the 0380 partial index.
     expect(capSelect.text).toMatch(/scan_status = 'error' AND scan_attempts >= 11 /);
     const [back, wait] = updates(ex, 'bin_assets');
-    expect(back!.text).toMatch(/SET scan_status = 'pending', scan_attempts = 0, scan_next_attempt_at = NULL/);
-    expect(back!.text).toMatch(/object_key = \$\d+ AND current_version_id IS NOT DISTINCT FROM/);
-    expect(back!.params).toEqual(expect.arrayContaining(['c1', 'back', 'v1']));
-    expect(wait!.text).toMatch(/SET scan_next_attempt_at = \$1::timestamptz/);
-    expect(wait!.params).toEqual(expect.arrayContaining(['c2', 'still-bad']));
+    expect(back?.text).toMatch(/SET scan_status = 'pending', scan_attempts = 0, scan_next_attempt_at = NULL/);
+    expect(back?.text).toMatch(/object_key = \$\d+ AND current_version_id IS NOT DISTINCT FROM/);
+    expect(back?.params).toEqual(expect.arrayContaining(['c1', 'back', 'v1']));
+    expect(wait?.text).toMatch(/SET scan_next_attempt_at = \$1::timestamptz/);
+    expect(wait?.params).toEqual(expect.arrayContaining(['c2', 'still-bad']));
   });
 
   it('bin: a targeted scan does not run the recovery pass', async () => {
@@ -421,8 +421,8 @@ describe('a storage-wide outage charges no attempts, and capped rows come back (
     await processBlankFileProcessJob(job({}), logger);
     const [u] = updates(ex, 'blank_submissions');
     expect(updates(ex, 'blank_submissions')).toHaveLength(1);
-    expect(u!.text).toMatch(/^UPDATE blank_submissions SET file_processing_next_attempt_at = \$1::timestamptz WHERE/);
-    expect(u!.text).not.toMatch(/'failed'|file_processing_attempts =/);
+    expect(u?.text).toMatch(/^UPDATE blank_submissions SET file_processing_next_attempt_at = \$1::timestamptz WHERE/);
+    expect(u?.text).not.toMatch(/'failed'|file_processing_attempts =/);
     expect(codes(ex)).toEqual(['STORAGE_UNAVAILABLE']);
   });
 

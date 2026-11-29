@@ -74,8 +74,8 @@ describe('blip-timelapse job error text', () => {
     expect(JSON.stringify(failed?.params)).not.toContain('AccessDenied');
     const recorded = systemErrors(ex);
     expect(recorded).toHaveLength(1);
-    expect(recorded[0]!.params).toContain('TIMELAPSE_FRAMES_UNREADABLE');
-    expect(recorded[0]!.params.some((p) => typeof p === 'string' && p.includes(SECRET))).toBe(true);
+    expect(recorded[0]?.params).toContain('TIMELAPSE_FRAMES_UNREADABLE');
+    expect(recorded[0]?.params.some((p) => typeof p === 'string' && p.includes(SECRET))).toBe(true);
   }, 20_000);
 
   it('a build failure stores a plain message, not the raw error', async () => {
@@ -87,8 +87,8 @@ describe('blip-timelapse job error text', () => {
     expect(JSON.stringify(failed?.params)).not.toMatch(/bbb-no-such-ffmpeg|ENOENT/);
     const recorded = systemErrors(ex);
     expect(recorded).toHaveLength(1);
-    expect(recorded[0]!.params).toContain('TIMELAPSE_FAILED');
-    expect(recorded[0]!.params.some((p) => typeof p === 'string' && /bbb-no-such-ffmpeg/.test(p))).toBe(true);
+    expect(recorded[0]?.params).toContain('TIMELAPSE_FAILED');
+    expect(recorded[0]?.params.some((p) => typeof p === 'string' && /bbb-no-such-ffmpeg/.test(p))).toBe(true);
   });
 
   it('timelapseFramesMessage names counts, never error text', () => {
