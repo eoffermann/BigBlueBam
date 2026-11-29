@@ -1040,7 +1040,12 @@ services:
     build:
       context: .
       dockerfile: apps/bulwark-api/Dockerfile
+    # #463: on SIGTERM bulwark-api marks its in-flight background extractions interrupted
+    # within this grace. One value sets both the container's stop window and the process's
+    # STOP_GRACE_SECONDS (shared stop-grace.ts), so the two cannot disagree.
+    stop_grace_period: ${BULWARK_STOP_GRACE_SECONDS:-30}s
     environment:
+      - STOP_GRACE_SECONDS=${BULWARK_STOP_GRACE_SECONDS:-30}
       - DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-bigbluebam}
       - DATABASE_READ_URL=${DATABASE_READ_URL:-}
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
