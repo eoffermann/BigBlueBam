@@ -368,20 +368,74 @@ export const BULWARK_EXTRACTION_MAX_ABANDONS = 3;
 /** What a parked contract shows (contract detail page, MCP, REST). */
 export const EXTRACTION_PARKED_REASON = `Extraction stopped partway through ${BULWARK_EXTRACTION_MAX_ABANDONS} times in a row, so it was paused. The document may be too large or damaged. Click Extract on the contract to try again.`;
 
-/** Add `n` closed dead runs to the contract's count; answers the new count (null: no such contract). */
-export async function recordAbandonedRuns(
+// #463: which deaths count. A graceful stop (a deploy, a restart, a scale-in) marks its runs
+// 'interrupted' within the stop grace and they are never closed here, so they never count. What is
+// left is a run whose process died. When a process dies with several runs in flight, nothing says
+// which document killed it, and counting it against all of them parked innocent co-tenants. So the
+// rule is: a death counts only when the run was running alone. The first death of a contract that
+// was not confined (extraction_run_alone false) counts nothing and sets extraction_run_alone; from
+// then on its runs start only with the process to themselves (the run-extraction route takes the
+// exclusive slot), so each further death is that document's own and counts. A run that reaches its
+// end clears the flag and the count. A poisonous document is therefore parked after
+// BULWARK_EXTRACTION_MAX_ABANDONS deaths while alone (one more death than before, the one that
+// confined it), and a co-tenant of one costs a single solo run, never a park.
+
+export interface DeadRunsOutcome {
+  /** The streak after this call. */
+  count: number;
+  /** Whether these deaths counted (the dead run was confined to its process, so it ran alone). */
+  attributed: boolean;
+}
+
+/**
+ * Record `n` closed dead runs. Counted only when the contract was already confined to running alone;
+ * otherwise the contract is confined from now on and nothing is counted. Null: no such contract.
+ */
+export async function recordDeadRuns(
   exec: ClaimExecutor,
   orgId: string,
   contractId: string,
   n: number,
-): Promise<number | null> {
+): Promise<DeadRunsOutcome | null> {
   const res = await exec.execute(sql`
-    UPDATE bulwark_contracts SET extraction_abandon_count = extraction_abandon_count + ${n}
-     WHERE id = ${contractId} AND organization_id = ${orgId}
-    RETURNING extraction_abandon_count
+    UPDATE bulwark_contracts AS c
+       SET extraction_abandon_count = c.extraction_abandon_count + CASE WHEN was.extraction_run_alone THEN ${n} ELSE 0 END,
+           extraction_run_alone = true
+      FROM (SELECT id, extraction_run_alone FROM bulwark_contracts
+             WHERE id = ${contractId} AND organization_id = ${orgId}) AS was
+     WHERE c.id = was.id
+    RETURNING c.extraction_abandon_count, was.extraction_run_alone AS attributed
   `);
-  const row = rows<{ extraction_abandon_count: number | string }>(res)[0];
-  return row ? Number(row.extraction_abandon_count) : null;
+  const row = rows<{ extraction_abandon_count: number | string; attributed: boolean }>(res)[0];
+  return row ? { count: Number(row.extraction_abandon_count), attributed: row.attributed === true } : null;
+}
+
+/** Whether the contract's runs must start alone in their process (#463). False when there is no such contract. */
+export async function extractionRunsAlone(exec: ClaimExecutor, orgId: string, contractId: string): Promise<boolean> {
+  const res = await exec.execute(sql`
+    SELECT extraction_run_alone FROM bulwark_contracts WHERE id = ${contractId} AND organization_id = ${orgId}
+  `);
+  return rows<{ extraction_run_alone: boolean }>(res)[0]?.extraction_run_alone === true;
+}
+
+/**
+ * A graceful stop gives the claim up (#463): backdated past the lease, so the next re-drive tick (and
+ * any start) can take it at once, instead of waiting out the lease. Only while `token` holds it.
+ */
+export async function expireExtractionClaim(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+  token: string,
+  leaseMs = EXTRACTION_CLAIM_LEASE_MS,
+): Promise<boolean> {
+  const res = await exec.execute(sql`
+    UPDATE bulwark_contracts
+       SET extraction_claimed_at = now() - (${seconds(leaseMs) + 1} || ' seconds')::interval
+     WHERE id = ${contractId} AND organization_id = ${orgId} AND extraction_claim_token = ${token}
+    RETURNING id
+  `);
+  return rows(res).length > 0;
 }
 
 /**

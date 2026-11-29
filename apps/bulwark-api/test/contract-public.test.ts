@@ -30,6 +30,7 @@ const row: typeof bulwarkContracts.$inferSelect = {
   extraction_pending_at: new Date('2026-11-29T10:05:00Z'),
   extraction_abandon_count: 2,
   extraction_error: null,
+  extraction_run_alone: true,
   created_by: '55555555-5555-4555-8555-555555555555',
   created_at: new Date('2026-11-29T09:00:00Z'),
   updated_at: new Date('2026-11-29T10:00:00Z'),
@@ -44,6 +45,7 @@ describe('toPublicContract (#432)', () => {
     expect(pub).not.toHaveProperty('extraction_claim_doc_hash');
     expect(pub).not.toHaveProperty('extraction_pending_doc_hash');
     expect(pub).not.toHaveProperty('extraction_abandon_count');
+    expect(pub).not.toHaveProperty('extraction_run_alone'); // #463: engine state
     // #452: the parked reason is for people, so it stays on the public contract.
     expect(pub).toHaveProperty('extraction_error', null);
     expect(pub.id).toBe(row.id);

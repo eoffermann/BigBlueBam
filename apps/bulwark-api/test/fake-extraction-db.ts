@@ -69,6 +69,9 @@ export function createFakeExtractionDb(): FakeExtractionDb {
           self.deadRunningRows = 0;
           return closed;
         }
+        // A graceful stop marks its run interrupted (#463); it is no longer 'running', so a
+        // successor closes nothing for it.
+        if (st.set?.status === 'interrupted') return [{ id: 'interrupted-run' }];
         return [];
       }
       if (kind === 'update' && name === 'bulwark_contracts') {
@@ -77,7 +80,13 @@ export function createFakeExtractionDb(): FakeExtractionDb {
         const contractId = params[0] as string;
         const cur = self.fake.claims.get(contractId);
         if (!cur || !params.includes(cur.token)) return []; // claim guard
-        if (st.set && 'extraction_claim_token' in st.set) self.fake.claims.set(contractId, releasedClaim(cur));
+        if (st.set && 'extraction_claim_token' in st.set) {
+          const released = releasedClaim(cur);
+          // The finalize resets the streak and the confinement (#452, #463).
+          if (st.set.extraction_abandon_count === 0 && released.abandonCount !== undefined) released.abandonCount = 0;
+          if (st.set.extraction_run_alone === false && released.runAlone !== undefined) released.runAlone = false;
+          self.fake.claims.set(contractId, released);
+        }
         return [{ id: contractId }];
       }
       return [];

@@ -425,6 +425,15 @@ async function pollExtractionRun(
       { jobId: job.id, run_id: runId, poll, status: s.status, elapsedMs },
       `bulwark-extract: run ${runId} ${s.status}, chunk ${done}/${s.chunk_count ?? '?'}, ${s.obligations_extracted} obligation(s), elapsed ${Math.round(elapsedMs / 1000)} s`,
     );
+    if (s.status === 'interrupted') {
+      // #463: bulwark-api was stopping (a deploy or restart) and gave the run up; its claim was
+      // expired, so the stale-claim re-drive restarts it at its next tick. Not a failure.
+      logger.warn(
+        { jobId: job.id, org_id, contract_id, run_id: runId, elapsedMs },
+        'bulwark-extract: the run was interrupted because bulwark-api was stopping; the re-drive tick restarts it',
+      );
+      return;
+    }
     if (s.status !== 'running') {
       logger.info(
         { jobId: job.id, org_id, contract_id, run_id: runId, result: s, elapsedMs },

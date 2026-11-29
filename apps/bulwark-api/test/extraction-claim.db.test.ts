@@ -7,9 +7,12 @@ import {
   claimExtraction,
   clearPendingExtraction,
   extractionNotStartedText,
+  expireExtractionClaim,
+  extractionRunsAlone,
+  listStaleExtractionClaims,
   parkExtraction,
   recordExtractionNotStarted,
-  recordAbandonedRuns,
+  recordDeadRuns,
   extractionClaimState,
   heartbeatExtractionClaim,
   listPendingExtractions,
@@ -130,11 +133,17 @@ if (IN_CI && !usable) {
     expect(await orgsWithPendingExtractions(connB)).not.toContain(org);
   });
 
-  it('#452: abandoned runs are counted, and parking writes the reason only for the claim holder', async () => {
-    await a`UPDATE bulwark_contracts SET extraction_abandon_count = 0, extraction_error = NULL WHERE id = ${contract}`;
-    expect(await recordAbandonedRuns(connA, org, contract, 1)).toBe(1);
-    expect(await recordAbandonedRuns(connB, org, contract, 2)).toBe(3);
-    expect(await recordAbandonedRuns(connA, org, randomUUID(), 1)).toBeNull();
+  it('#452 / #463: a death confines the contract without counting; deaths while confined are counted; parking writes the reason only for the claim holder', async () => {
+    await a`UPDATE bulwark_contracts SET extraction_abandon_count = 0, extraction_error = NULL, extraction_run_alone = false WHERE id = ${contract}`;
+    expect(await extractionRunsAlone(connB, org, contract)).toBe(false);
+    // Not confined: it may have shared its process with the run that killed it. Not counted.
+    expect(await recordDeadRuns(connA, org, contract, 1)).toEqual({ count: 0, attributed: false });
+    expect(await extractionRunsAlone(connB, org, contract)).toBe(true);
+    // Confined: each death is its own.
+    expect(await recordDeadRuns(connA, org, contract, 1)).toEqual({ count: 1, attributed: true });
+    expect(await recordDeadRuns(connB, org, contract, 2)).toEqual({ count: 3, attributed: true });
+    expect(await recordDeadRuns(connA, org, randomUUID(), 1)).toBeNull();
+    expect(await extractionRunsAlone(connA, org, randomUUID())).toBe(false);
 
     const t1 = must(await claimExtraction(connA, org, contract));
     expect(await parkExtraction(connB, org, contract, randomUUID())).toBe(false); // not the holder
@@ -142,7 +151,19 @@ if (IN_CI && !usable) {
     const [row] = await a`SELECT extraction_status, extraction_error, extraction_abandon_count FROM bulwark_contracts WHERE id = ${contract}`;
     expect(row).toMatchObject({ extraction_status: 'failed', extraction_error: EXTRACTION_PARKED_REASON, extraction_abandon_count: 3 });
     expect(await releaseExtractionClaim(connA, org, contract, t1)).toBe(true);
-    await a`UPDATE bulwark_contracts SET extraction_abandon_count = 0, extraction_error = NULL, extraction_status = 'pending' WHERE id = ${contract}`;
+    await a`UPDATE bulwark_contracts SET extraction_abandon_count = 0, extraction_error = NULL, extraction_status = 'pending', extraction_run_alone = false WHERE id = ${contract}`;
+  });
+
+  it('#463: a graceful stop expires the claim for its holder only, so the re-drive lists it at once', async () => {
+    const t1 = must(await claimExtraction(connA, org, contract));
+    expect(await expireExtractionClaim(connB, org, contract, randomUUID())).toBe(false); // not the holder
+    expect((await listStaleExtractionClaims(connB, org)).map((s) => s.contract_id)).not.toContain(contract);
+    expect(await expireExtractionClaim(connB, org, contract, t1)).toBe(true);
+    expect((await listStaleExtractionClaims(connB, org)).map((s) => s.contract_id)).toContain(contract);
+    // The holder's token is kept (a successor takes it over as a stale claim).
+    expect((await extractionClaimState(connA, org, contract))?.held).toBe(true);
+    const t2 = must(await claimExtraction(connB, org, contract));
+    expect(await releaseExtractionClaim(connB, org, contract, t2)).toBe(true);
   });
 
   it('#465: a job that could not start records the reason, fails a never-extracted contract and clears the version it covered', async () => {

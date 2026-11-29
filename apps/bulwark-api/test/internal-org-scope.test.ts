@@ -62,6 +62,7 @@ vi.mock('../src/lib/extraction-claim.js', () => ({
       ? [{ contract_id: 'p-org-3', doc_hash: 'b'.repeat(64), pending_at: '2026-11-29T10:05:00.000Z' }]
       : [],
   ),
+  extractionRunsAlone: vi.fn(async () => false),
   orgsWithStrandedExtractions: vi.fn(async () => ['org-4']),
   listStrandedExtractions: vi.fn(async (_db: unknown, orgId: string) =>
     currentScope === orgId && orgId === 'org-4' ? [{ contract_id: 's-org-4', since: '2026-11-29T09:00:00.000Z' }] : [],
@@ -145,7 +146,8 @@ describe('bulwark internal engine routes bind the org (#432)', () => {
       requested_at: '2026-11-29T10:00:00.000Z',
     });
     expect(notStarted.json().data).toEqual({ recorded: true, marked_failed: true, cleared_pending_version: true });
-    expect(scopes).toEqual([ORG, ORG, ORG, ORG, ORG, ORG]);
+    // run-extraction opens two: the run-alone read (#463) and the start.
+    expect(scopes).toEqual([ORG, ORG, ORG, ORG, ORG, ORG, ORG]);
   });
 
   it('lists stale extraction claims org by org, inside each org', async () => {

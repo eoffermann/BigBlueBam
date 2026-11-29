@@ -38,10 +38,11 @@ import {
   orgsWithPendingExtractions,
   orgsWithStaleExtractionClaims,
   orgsWithStrandedExtractions,
+  extractionRunsAlone,
   recordExtractionNotStarted,
 } from '../lib/extraction-claim.js';
 import { DB_POOL_MAX } from '../db/pool-size.js';
-import { createExtractionSlots, extractionSlotLimit } from '../lib/extraction-slots.js';
+import { type ExtractionSlots, createExtractionSlots, extractionSlotLimit } from '../lib/extraction-slots.js';
 
 /** How long the worker is told to wait before retrying a start refused at the extraction cap (#450). */
 const EXTRACTION_CAPACITY_RETRY_AFTER_MS = 30_000;
@@ -110,9 +111,31 @@ async function sweepAllOrgs<T>(
 // live paths are /v1/internal/events and /v1/internal/proposal-decided. The bolt-api dispatch
 // hook (M6) POSTs to /v1/internal/events with the /v1 prefix present (Braid shipped a live 404
 // by targeting /internal/events without it - do NOT drop the /v1).
-export default async function internalRoutes(fastify: FastifyInstance) {
-  // #450: the per-process cap on background extractions, sized from the DB pool.
-  const extractionSlots = createExtractionSlots(extractionSlotLimit(env.BULWARK_MAX_CONCURRENT_EXTRACTIONS, DB_POOL_MAX));
+// #450: the per-process cap on background extractions, sized from the DB pool. One per process, so
+// the SIGTERM handler (server.ts) reaches the same runs the route started (#463).
+let processSlots: ExtractionSlots | null = null;
+function extractionSlotsForProcess(): ExtractionSlots {
+  if (!processSlots) processSlots = createExtractionSlots(extractionSlotLimit(env.BULWARK_MAX_CONCURRENT_EXTRACTIONS, DB_POOL_MAX));
+  return processSlots;
+}
+
+/**
+ * SIGTERM (#463): refuse new extraction starts and give every in-flight background run up within
+ * `budgetMs` (run row 'interrupted', claim expired so the next re-drive tick restarts it), so a
+ * deploy or restart is never counted as a crashing document.
+ */
+export async function stopBackgroundExtractions(budgetMs: number): Promise<{ interrupted: number; pending: number }> {
+  if (!processSlots) return { interrupted: 0, pending: 0 };
+  return processSlots.interruptAll(budgetMs);
+}
+
+export interface InternalRoutesOptions {
+  /** Tests pass their own; the server uses the one per-process set. */
+  extractionSlots?: ExtractionSlots;
+}
+
+export default async function internalRoutes(fastify: FastifyInstance, opts: InternalRoutesOptions = {}) {
+  const extractionSlots = opts.extractionSlots ?? extractionSlotsForProcess();
   fastify.log.info(
     { limit: extractionSlots.limit, poolMax: DB_POOL_MAX },
     `bulwark: at most ${extractionSlots.limit} background extraction(s) per process`,
@@ -176,11 +199,20 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     const requestedMs = body.requested_at ? Date.parse(body.requested_at) : Number.NaN;
     // #450: take a slot BEFORE claiming the contract. With none free the start answers a
     // retryable 429 and the worker backs off, so excess work waits in BullMQ, not in the pool.
-    const releaseSlot = extractionSlots.tryAcquire();
+    // #463: a contract confined to running alone needs the process to itself; a stopping process
+    // starts nothing (the worker defers and another replica takes it).
+    const alone = extractionSlots.closed()
+      ? false
+      : await withOrgScope(orgId, () => extractionRunsAlone(db, orgId, contractId));
+    const releaseSlot = extractionSlots.tryAcquire({ alone });
     if (!releaseSlot) {
       request.log.warn(
-        { orgId, contractId, active: extractionSlots.active(), limit: extractionSlots.limit },
-        'bulwark run-extraction: at the per-process extraction cap; asking the worker to retry later',
+        { orgId, contractId, alone, closing: extractionSlots.closed(), active: extractionSlots.active(), limit: extractionSlots.limit },
+        extractionSlots.closed()
+          ? 'bulwark run-extraction: this process is stopping; asking the worker to retry later'
+          : alone
+            ? 'bulwark run-extraction: this contract must run alone and other extractions are running; asking the worker to retry later'
+            : 'bulwark run-extraction: at the per-process extraction cap; asking the worker to retry later',
       );
       return reply
         .status(429)
@@ -252,13 +284,15 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     // The background run binds the org per database step itself (#450): it holds no connection
     // while it waits on the AI. Its slot is released when it ends, however it ends.
     const runId = begun.runId;
-    void begun
+    const done = begun
       .finish()
       .then(
         (r) => fastify.log.info({ orgId, contractId, runId, status: r.status }, 'bulwark run-extraction: background run finished'),
         (err) => fastify.log.error({ err, orgId, contractId, runId }, 'bulwark run-extraction: background run failed'),
       )
       .finally(releaseSlot);
+    // #463: reachable from SIGTERM until it ends.
+    extractionSlots.track(runId, begun.interrupt, done);
     const started = {
       status: 'started',
       run_id: runId,

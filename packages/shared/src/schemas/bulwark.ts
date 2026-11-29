@@ -153,7 +153,9 @@ export type BulwarkComplianceChaseStatus = z.infer<typeof BulwarkComplianceChase
 export const BulwarkIngestStatus = z.enum(['pending', 'processed', 'skipped']);
 export type BulwarkIngestStatus = z.infer<typeof BulwarkIngestStatus>;
 
-export const BulwarkExtractionRunStatus = z.enum(['running', 'succeeded', 'partial', 'failed']);
+// interrupted (#463): bulwark-api was stopping (a deploy or restart) and gave the run up on purpose;
+// the re-drive starts it again and it never counts toward the abandoned-run streak.
+export const BulwarkExtractionRunStatus = z.enum(['running', 'succeeded', 'partial', 'failed', 'interrupted']);
 export type BulwarkExtractionRunStatus = z.infer<typeof BulwarkExtractionRunStatus>;
 
 /* ------------------------------------------------------------------ */

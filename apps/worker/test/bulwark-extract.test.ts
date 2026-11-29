@@ -377,6 +377,15 @@ describe('bulwark-extract job', () => {
     expect(String(e2.message)).toContain('live');
   });
 
+  it('#463: a run interrupted by a bulwark-api shutdown ends the job without error, for the re-drive to restart', async () => {
+    const { post } = poster({ [STATUS]: [status('running'), status('interrupted')] });
+    await expect(
+      processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT, run_id: RUN }), logger, { post, sleep: noSleep }),
+    ).resolves.toBeUndefined();
+    const warns = vi.mocked(logger.warn).mock.calls.map((c) => String(c[1]));
+    expect(warns.some((m) => m.includes('interrupted because bulwark-api was stopping'))).toBe(true);
+  });
+
   it('#452: a parked answer ends the job without polling', async () => {
     const { post, calls } = poster({ [START]: [{ status: 200, body: { data: { status: 'parked', run_id: null, ...COUNTS } } }] });
     await processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep });
