@@ -15,8 +15,8 @@ export interface FakeLeaseDb {
   statements: string[];
   /** radar lease per org. */
   radar: Map<string, { token: string | null; expiresAt: number | null }>;
-  /** extraction claim per contract (#426). */
-  claims: Map<string, { token: string | null; claimedAt: number | null }>;
+  /** extraction claim per contract (#426), with the hash of the document being extracted (#436). */
+  claims: Map<string, { token: string | null; claimedAt: number | null; docHash?: string | null }>;
   now(): number;
   advance(ms: number): void;
   /** Fallback for any statement the fake does not model. */
@@ -74,11 +74,11 @@ export function fakeLeaseDb(): FakeLeaseDb {
 
       // ── extraction claim (lib/extraction-claim.ts). A contract absent from `claims` does not exist. ──
       if (text.includes('UPDATE bulwark_contracts') && text.includes('SET extraction_claim_token = $1')) {
-        const [token, contractId, , secs] = p as [string, string, string, number];
+        const [token, docHash, contractId, , secs] = p as [string, string | null, string, string, number];
         const cur = self.claims.get(contractId);
         if (!cur) return [];
         if (cur.token === null || cur.claimedAt === null || cur.claimedAt < clock - Number(secs) * 1000) {
-          self.claims.set(contractId, { token, claimedAt: clock });
+          self.claims.set(contractId, { token, claimedAt: clock, docHash });
           return [{ extraction_claim_token: token }];
         }
         return [];
@@ -92,7 +92,7 @@ export function fakeLeaseDb(): FakeLeaseDb {
         }
         return [];
       }
-      if (text.includes('UPDATE bulwark_contracts SET extraction_claim_token = NULL')) {
+      if (text.includes('UPDATE bulwark_contracts') && text.includes('SET extraction_claim_token = NULL')) {
         const [contractId, , token] = p as [string, string, string];
         const cur = self.claims.get(contractId);
         if (cur && cur.token === token) {
@@ -104,7 +104,13 @@ export function fakeLeaseDb(): FakeLeaseDb {
       if (text.includes('SELECT extraction_claim_token, extraction_claimed_at')) {
         const cur = self.claims.get(p[0] as string);
         return cur
-          ? [{ extraction_claim_token: cur.token, extraction_claimed_at: cur.claimedAt ? new Date(cur.claimedAt) : null }]
+          ? [
+              {
+                extraction_claim_token: cur.token,
+                extraction_claimed_at: cur.claimedAt ? new Date(cur.claimedAt) : null,
+                extraction_claim_doc_hash: cur.docHash ?? null,
+              },
+            ]
           : [];
       }
 

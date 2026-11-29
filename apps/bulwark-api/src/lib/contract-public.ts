@@ -8,7 +8,11 @@ type ContractRow = typeof bulwarkContracts.$inferSelect;
  * answers with (and so every MCP tool, which proxies REST) goes through toPublicContract, so a new
  * internal column is hidden by adding it here, in one place.
  */
-export const CONTRACT_INTERNAL_COLUMNS = ['extraction_claim_token', 'extraction_claimed_at'] as const;
+export const CONTRACT_INTERNAL_COLUMNS = [
+  'extraction_claim_token',
+  'extraction_claimed_at',
+  'extraction_claim_doc_hash',
+] as const;
 
 export type PublicContract = Omit<ContractRow, (typeof CONTRACT_INTERNAL_COLUMNS)[number]>;
 

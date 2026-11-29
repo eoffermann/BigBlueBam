@@ -40,6 +40,9 @@ export const bulwarkContracts = pgTable(
     // heartbeated per chunk, cleared when it finishes. See lib/extraction-claim.ts.
     extraction_claim_token: uuid('extraction_claim_token'),
     extraction_claimed_at: timestamp('extraction_claimed_at', { withTimezone: true }),
+    // The hash of the document the claim holder is extracting (#436, migration 0370), so a call
+    // for a different version is told to retry instead of being dropped as in_progress.
+    extraction_claim_doc_hash: varchar('extraction_claim_doc_hash', { length: 64 }),
     created_by: uuid('created_by')
       .notNull()
       .references(() => users.id),

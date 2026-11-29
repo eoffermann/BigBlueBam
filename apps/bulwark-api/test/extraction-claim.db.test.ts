@@ -81,6 +81,14 @@ if (IN_CI && !usable) {
     expect(await releaseExtractionClaim(connB, org, contract, t2)).toBe(true);
   });
 
+  it('#436: the claim records the document hash, and release clears it', async () => {
+    const h1 = 'b'.repeat(64);
+    const t1 = must(await claimExtraction(connA, org, contract, undefined, h1));
+    expect(await extractionClaimState(connB, org, contract)).toMatchObject({ held: true, docHash: h1 });
+    expect(await releaseExtractionClaim(connB, org, contract, t1)).toBe(true);
+    expect(await extractionClaimState(connB, org, contract)).toMatchObject({ held: false, docHash: null });
+  });
+
   it('an unknown contract has no claim state', async () => {
     expect(await claimExtraction(connA, org, randomUUID())).toBeNull();
     expect(await extractionClaimState(connA, org, randomUUID())).toBeNull();

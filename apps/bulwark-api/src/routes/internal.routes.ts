@@ -151,6 +151,18 @@ export default async function internalRoutes(fastify: FastifyInstance) {
           error: { code: 'NOT_FOUND', message: 'Contract not found', details: [], request_id: request.id },
         });
       }
+      if (begun.result.status === 'busy') {
+        // #436: a run of a different version of the document holds the claim. Retryable: the
+        // worker backs off and extracts this version once that run releases the claim.
+        return reply.status(409).send({
+          error: {
+            code: 'EXTRACTION_BUSY',
+            message: 'Another version of this contract is being extracted; retry after it finishes',
+            details: [{ run_id: begun.result.run_id }],
+            request_id: request.id,
+          },
+        });
+      }
       return reply.send({ data: begun.result });
     }
     // The request's org scope is released when this answers, so the background run binds its own.

@@ -218,8 +218,19 @@ export interface RunExtractionResult {
   //   is that run's, when its row exists yet.
   // already_ran: a run of this document already ended (partial or failed) after this request was
   //   made; run_id is that run (#437).
+  // busy: the claim is held by a run of a DIFFERENT document (another version); this call started
+  //   nothing and must be retried once that run releases the claim (#436).
   // not_found: no such contract in the org.
-  status: 'succeeded' | 'partial' | 'failed' | 'skipped' | 'in_progress' | 'not_found' | 'started' | 'already_ran';
+  status:
+    | 'succeeded'
+    | 'partial'
+    | 'failed'
+    | 'skipped'
+    | 'in_progress'
+    | 'not_found'
+    | 'started'
+    | 'already_ran'
+    | 'busy';
   obligations_extracted: number;
   low_confidence_count: number;
   run_id: string | null;
@@ -256,17 +267,28 @@ class ExtractionClaimLostError extends Error {
 // whole run hit Node fetch's 300 s headers timeout on any contract of a few chunks. runExtraction is
 // the same thing awaited in one call.
 export async function beginExtraction(args: RunExtractionArgs): Promise<BeginExtractionResult> {
-  const { orgId, contractId } = args;
+  const { orgId, contractId, sourceDocHash } = args;
   const empty = { obligations_extracted: 0, low_confidence_count: 0, run_id: null };
 
-  let token = await claimExtraction(db, orgId, contractId);
+  let token = await claimExtraction(db, orgId, contractId, EXTRACTION_CLAIM_LEASE_MS, sourceDocHash);
   if (!token) {
     const state = await extractionClaimState(db, orgId, contractId);
     if (!state) return { started: false, result: { status: 'not_found', ...empty } };
     // The holder may have released between the claim attempt and the read; try once more.
-    if (!state.held) token = await claimExtraction(db, orgId, contractId);
+    if (!state.held) token = await claimExtraction(db, orgId, contractId, EXTRACTION_CLAIM_LEASE_MS, sourceDocHash);
     if (!token) {
       const live = await latestRunningRunId(orgId, contractId);
+      // #436: the live run is extracting a DIFFERENT document (an older or newer version of the
+      // asset). Answering in_progress would drop this call as a duplicate and the contract would
+      // end up extracted from the superseded version; answer busy so the caller retries once the
+      // claim is released, and then extracts this version.
+      if (state.docHash && state.docHash !== sourceDocHash) {
+        log.warn(
+          { orgId, contractId, claimedAt: state.claimedAt, runId: live },
+          'bulwark-extract: another version of this contract is being extracted; this one must retry after it',
+        );
+        return { started: false, result: { status: 'busy', ...empty, run_id: live } };
+      }
       log.warn(
         { orgId, contractId, claimedAt: state.claimedAt, runId: live },
         'bulwark-extract: another extraction of this contract is in progress; not starting a second run',
@@ -742,6 +764,7 @@ async function extractIntoRun(ctx: {
       status: 'active',
       extraction_claim_token: null,
       extraction_claimed_at: null,
+      extraction_claim_doc_hash: null,
       updated_at: new Date(),
     })
     .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)))

@@ -25,6 +25,7 @@ const row: typeof bulwarkContracts.$inferSelect = {
   source_doc_hash: null,
   extraction_claim_token: '44444444-4444-4444-8444-444444444444',
   extraction_claimed_at: new Date('2026-11-29T10:00:00Z'),
+  extraction_claim_doc_hash: 'a'.repeat(64),
   created_by: '55555555-5555-4555-8555-555555555555',
   created_at: new Date('2026-11-29T09:00:00Z'),
   updated_at: new Date('2026-11-29T10:00:00Z'),
@@ -36,6 +37,7 @@ describe('toPublicContract (#432)', () => {
     for (const k of CONTRACT_INTERNAL_COLUMNS) expect(pub).not.toHaveProperty(k);
     expect(pub).not.toHaveProperty('extraction_claim_token');
     expect(pub).not.toHaveProperty('extraction_claimed_at');
+    expect(pub).not.toHaveProperty('extraction_claim_doc_hash');
     expect(pub.id).toBe(row.id);
     expect(pub.extraction_status).toBe('running');
     expect(pub.bin_asset_id).toBe(row.bin_asset_id);

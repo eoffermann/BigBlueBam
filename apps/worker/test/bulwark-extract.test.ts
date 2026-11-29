@@ -146,6 +146,26 @@ describe('bulwark-extract job', () => {
     expect(warns.some((m) => m.includes('re-drive tick'))).toBe(true);
   });
 
+  it('#436: a 409 (another version is being extracted) waits and then starts this version', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
+    const { post, calls } = poster({
+      [START]: [{ status: 409 }, { status: 409 }, { status: 202, body: { data: { status: 'started', run_id: RUN } } }],
+      [STATUS]: [status('succeeded')],
+    });
+    await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
+    expect(calls.map((c) => c.path)).toEqual([START, START, START, STATUS]);
+    expect(job.data.run_id).toBe(RUN);
+  });
+
+  it('#436: a 409 that outlasts the wait is a retryable failure, never success and never unrecoverable', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
+    const { post } = poster({ [START]: Array.from({ length: 500 }, () => ({ status: 409 })) });
+    const err = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(UnrecoverableError);
+    expect(job.updateData).not.toHaveBeenCalled();
+  });
+
   it('a 4xx start is not retried (UnrecoverableError); a 5xx still is', async () => {
     const a = poster({ [START]: [{ status: 404 }] });
     await expect(

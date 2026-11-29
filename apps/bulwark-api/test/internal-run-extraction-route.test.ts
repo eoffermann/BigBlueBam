@@ -90,6 +90,13 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
     expect((await post(body(10))).statusCode).toBe(404);
   });
 
+  it('#436: answers a retryable 409 EXTRACTION_BUSY while another version holds the claim', async () => {
+    beginExtraction.mockResolvedValueOnce(done('busy', 'r-v1'));
+    const res = await post(body(10));
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatchObject({ code: 'EXTRACTION_BUSY', details: [{ run_id: 'r-v1' }] });
+  });
+
   it('answers 202 started at once and runs the extraction in the background, in its own org scope', async () => {
     let release!: () => void;
     const finished = new Promise<void>((r) => {

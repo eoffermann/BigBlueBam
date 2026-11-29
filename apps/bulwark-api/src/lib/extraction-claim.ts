@@ -38,17 +38,22 @@ function seconds(ms: number): number {
   return Math.max(1, Math.ceil(ms / 1000));
 }
 
-/** Claim a contract for extraction. Answers the claim token, or null when the claim is held or the contract does not exist. */
+/**
+ * Claim a contract for extraction. Answers the claim token, or null when the claim is held or the
+ * contract does not exist. `docHash` is the hash of the document this run extracts (#436); it is
+ * stored on the claim so a call for a different version can be told apart from a duplicate.
+ */
 export async function claimExtraction(
   exec: ClaimExecutor,
   orgId: string,
   contractId: string,
   leaseMs = EXTRACTION_CLAIM_LEASE_MS,
+  docHash: string | null = null,
 ): Promise<string | null> {
   const token = randomUUID();
   const res = await exec.execute(sql`
     UPDATE bulwark_contracts
-       SET extraction_claim_token = ${token}, extraction_claimed_at = now()
+       SET extraction_claim_token = ${token}, extraction_claim_doc_hash = ${docHash}, extraction_claimed_at = now()
      WHERE id = ${contractId} AND organization_id = ${orgId}
        AND (extraction_claim_token IS NULL
             OR extraction_claimed_at IS NULL
@@ -82,7 +87,8 @@ export async function releaseExtractionClaim(
   token: string,
 ): Promise<boolean> {
   const res = await exec.execute(sql`
-    UPDATE bulwark_contracts SET extraction_claim_token = NULL, extraction_claimed_at = NULL
+    UPDATE bulwark_contracts
+       SET extraction_claim_token = NULL, extraction_claimed_at = NULL, extraction_claim_doc_hash = NULL
      WHERE id = ${contractId} AND organization_id = ${orgId} AND extraction_claim_token = ${token}
     RETURNING id
   `);
@@ -136,15 +142,20 @@ export async function extractionClaimState(
   exec: ClaimExecutor,
   orgId: string,
   contractId: string,
-): Promise<{ held: boolean; claimedAt: string | null } | null> {
+): Promise<{ held: boolean; claimedAt: string | null; docHash: string | null } | null> {
   const res = await exec.execute(sql`
-    SELECT extraction_claim_token, extraction_claimed_at FROM bulwark_contracts
+    SELECT extraction_claim_token, extraction_claimed_at, extraction_claim_doc_hash FROM bulwark_contracts
      WHERE id = ${contractId} AND organization_id = ${orgId}
   `);
-  const row = rows<{ extraction_claim_token: string | null; extraction_claimed_at: string | Date | null }>(res)[0];
+  const row = rows<{
+    extraction_claim_token: string | null;
+    extraction_claimed_at: string | Date | null;
+    extraction_claim_doc_hash: string | null;
+  }>(res)[0];
   if (!row) return null;
   return {
     held: row.extraction_claim_token !== null,
     claimedAt: row.extraction_claimed_at ? new Date(row.extraction_claimed_at).toISOString() : null,
+    docHash: row.extraction_claim_doc_hash ?? null,
   };
 }

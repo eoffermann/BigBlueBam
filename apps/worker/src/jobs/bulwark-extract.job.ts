@@ -161,13 +161,35 @@ async function startExtraction(job: ExtractJob, logger: Logger, io: Required<Ext
   }
 
   const chunks = bulwarkExtractionChunkCount(sourceText.length);
-  for (let attempt = 1; attempt <= EXTRACT_START_MAX_TRIES; attempt++) {
+  // #436: while another version's run holds the claim, wait here (about as long as a run of this
+  // size takes) before handing the job back to BullMQ's backoff.
+  const busyMaxWaits = Math.ceil(extractionCallTimeoutMs(sourceText.length) / EXTRACT_POLL_INTERVAL_MS);
+  let busyWaits = 0;
+  let startingWaits = 0;
+  for (;;) {
     let res: Awaited<ReturnType<typeof postBulwark>>;
     try {
       // The start answers at once (the run continues in bulwark-api); the bound covers uploading
       // a large contract body, not the extraction.
       res = await io.post('/v1/internal/run-extraction', body, EXTRACT_START_TIMEOUT_MS);
     } catch (err) {
+      if (err instanceof BulwarkHttpError && err.status === 409) {
+        // Another version of this contract is being extracted. Not done and not a failure: this
+        // version must run after it, so wait, then retry (never UnrecoverableError, and never
+        // reported as success).
+        busyWaits += 1;
+        if (busyWaits > busyMaxWaits) {
+          throw new Error(
+            'bulwark-extract: another version of this contract is still being extracted; retrying after backoff',
+          );
+        }
+        logger.info(
+          { jobId: job.id, busyWaits, busyMaxWaits },
+          'bulwark-extract: another version of this contract is being extracted; waiting to extract this one after it',
+        );
+        await io.sleep(EXTRACT_POLL_INTERVAL_MS);
+        continue;
+      }
       // A 4xx (unknown contract, rejected body) is the same on every attempt: do not retry it.
       if (err instanceof BulwarkHttpError && err.status >= 400 && err.status < 500) {
         throw new UnrecoverableError(err.message);
@@ -193,7 +215,11 @@ async function startExtraction(job: ExtractJob, logger: Logger, io: Required<Ext
     if (status === 'in_progress') {
       // The claim is held but its run row is not written yet (the holder is between claim and
       // insert): ask again shortly.
-      logger.info({ jobId: job.id, attempt }, 'bulwark-extract: another extraction is starting; asking again shortly');
+      startingWaits += 1;
+      if (startingWaits >= EXTRACT_START_MAX_TRIES) {
+        throw new Error('bulwark-extract: another extraction kept the contract claimed without a run row; retrying later');
+      }
+      logger.info({ jobId: job.id, startingWaits }, 'bulwark-extract: another extraction is starting; asking again shortly');
       await io.sleep(EXTRACT_POLL_INTERVAL_MS);
       continue;
     }
@@ -202,7 +228,6 @@ async function startExtraction(job: ExtractJob, logger: Logger, io: Required<Ext
     logger.info({ jobId: job.id, org_id, contract_id, result: data }, `bulwark-extract: nothing to run (${status ?? 'no status'})`);
     return null;
   }
-  throw new Error('bulwark-extract: another extraction kept the contract claimed without a run row; retrying later');
 }
 
 const EXTRACT_START_TIMEOUT_MS = 120_000;

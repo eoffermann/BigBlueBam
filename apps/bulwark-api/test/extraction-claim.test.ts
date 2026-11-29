@@ -267,6 +267,33 @@ describe('bulwark extraction claim (#426)', () => {
     expect(h.runsInserted).toBe(1);
   });
 
+  it('#436: a claim held for another version of the document answers busy, not in_progress, and starts nothing', async () => {
+    h.fake.claims.set(CONTRACT, { token: 'v1-run', claimedAt: h.fake.now(), docHash: 'b'.repeat(64) });
+    const r = await runExtraction(args); // args carries the v2 hash 'a' * 64
+    expect(r.status).toBe('busy');
+    expect(h.runsInserted).toBe(0);
+    expect(h.llm).not.toHaveBeenCalled();
+    expect(h.fake.claims.get(CONTRACT)?.token).toBe('v1-run'); // the v1 run keeps its claim
+
+    // Once the v1 run releases the claim, the retry claims it for v2 and extracts.
+    h.fake.claims.set(CONTRACT, { token: null, claimedAt: null });
+    const retry = await runExtraction(args);
+    expect(retry.status).toBe('succeeded');
+    expect(h.contractUpdates.some((u) => u.source_doc_hash === args.sourceDocHash && u.extraction_status === 'extracted')).toBe(true);
+  });
+
+  it('#436: a claim held for the same document is still a duplicate (in_progress)', async () => {
+    h.fake.claims.set(CONTRACT, { token: 'same-run', claimedAt: h.fake.now(), docHash: args.sourceDocHash });
+    expect((await runExtraction(args)).status).toBe('in_progress');
+  });
+
+  it('#436: the claim records the hash of the document being extracted', async () => {
+    const begun = await beginExtraction(args);
+    expect(begun.started).toBe(true);
+    expect(h.fake.claims.get(CONTRACT)?.docHash).toBe(args.sourceDocHash);
+    if (begun.started) await begun.finish();
+  });
+
   it('the worker and the engine count the same chunks', () => {
     for (const n of [0, 1, 5999, 6000, 6001, 11_200, 11_201, 100_000, 1_234_567]) {
       expect(bulwarkExtractionChunkCount(n)).toBe(chunkText('x'.repeat(n)).length);
