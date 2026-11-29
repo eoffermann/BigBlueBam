@@ -21,8 +21,11 @@ import {
   DEFAULT_PRESIGN_PUT_TTL_SECONDS,
   StagedObjectChangedError,
   materializeStagedObject,
+  withStorageTimeout,
   type StorageDriver,
 } from '@bigbluebam/storage';
+
+export { StagedObjectTooLargeError } from '@bigbluebam/storage';
 import { BANTER_UPLOAD_PREFIX } from './attachment-download.js';
 
 /** Where presigned PUTs land. Never served (isServableAttachmentKey accepts only BANTER_UPLOAD_PREFIX). */
@@ -52,16 +55,39 @@ export class StagedUploadChangedError extends Error {
  * grant this post just claimed, inside the message transaction (the claim serializes concurrent
  * posts of one key). A key with nothing staged (a direct upload, or a legacy key) is left alone.
  */
-export async function materializeStagedUploads(driver: StorageDriver, keys: readonly string[]): Promise<void> {
+export async function materializeStagedUploads(
+  driver: StorageDriver,
+  keys: readonly string[],
+  opts: { maxBytes?: number } = {},
+): Promise<Map<string, number>> {
+  // #496: the real size of each key's object, for the attachment row. The client-declared
+  // size_bytes is only a fallback for a key with nothing stored.
+  const sizes = new Map<string, number>();
   for (const key of keys) {
     const stagingKey = banterStagingKey(key);
     if (!stagingKey) continue;
     try {
       // The shared promotion (#498). Write-once: an object already at the final key is kept.
-      await materializeStagedObject(driver, { stagingKey, finalKey: key, keepExistingFinal: true });
+      // #496: a staged object over the org's maximum file size is refused (and deleted) before
+      // anything is copied, so it never reaches a served key.
+      const result = await materializeStagedObject(driver, {
+        stagingKey,
+        finalKey: key,
+        keepExistingFinal: true,
+        maxBytes: opts.maxBytes,
+      });
+      if (result.outcome !== 'not_staged') {
+        sizes.set(key, result.final.size);
+        continue;
+      }
+      // A direct upload (or a presigned one promoted by an earlier attempt): its size is the
+      // object's, not what the client says.
+      const direct = await withStorageTimeout('stat', driver.stat(key));
+      if (direct) sizes.set(key, direct.size);
     } catch (err) {
       if (err instanceof StagedObjectChangedError) throw new StagedUploadChangedError(key);
       throw err;
     }
   }
+  return sizes;
 }

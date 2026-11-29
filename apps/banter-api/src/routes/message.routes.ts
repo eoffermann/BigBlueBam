@@ -44,7 +44,8 @@ import {
 import { enqueueFeedFanin } from '../services/feed-queue.js';
 import { BANTER_UPLOAD_PREFIX, attachmentDownloadUrl } from '../lib/attachment-download.js';
 import { claimAttachmentKeys } from '../lib/upload-grants.js';
-import { StagedUploadChangedError, materializeStagedUploads } from '../lib/staged-uploads.js';
+import { StagedObjectTooLargeError, StagedUploadChangedError, materializeStagedUploads } from '../lib/staged-uploads.js';
+import { getOrgMaxFileSizeBytes } from '../lib/file-limits.js';
 import { getBanterStorageDriver } from '../lib/storage-driver.js';
 
 /** Thrown inside the post transaction to roll the grant claim back (issue #168). */
@@ -592,6 +593,7 @@ export default async function messageRoutes(fastify: FastifyInstance) {
         size: number;
         url: string;
       }> = [];
+      let realSizes = new Map<string, number>();
       try {
         await db.transaction(async (tx) => {
           if (body.attachments && body.attachments.length > 0) {
@@ -609,7 +611,13 @@ export default async function messageRoutes(fastify: FastifyInstance) {
             // Move them to the write-once final key now, for the keys this post just claimed (the
             // claim serializes concurrent posts of one key). A failure rolls the claim back.
             const storage = result.claimed.length > 0 ? getBanterStorageDriver() : null;
-            if (storage) await materializeStagedUploads(storage, result.claimed);
+            if (storage) {
+              // #496: the staged object's real size is checked against the org limit before it
+              // is copied, and the attachment rows record what was actually stored.
+              realSizes = await materializeStagedUploads(storage, result.claimed, {
+                maxBytes: await getOrgMaxFileSizeBytes(user.org_id),
+              });
+            }
           }
 
           [message] = await tx
@@ -640,7 +648,7 @@ export default async function messageRoutes(fastify: FastifyInstance) {
                   uploader_id: user.id,
                   filename: a.filename,
                   content_type: a.content_type,
-                  size_bytes: a.size_bytes,
+                  size_bytes: realSizes.get(a.key) ?? a.size_bytes,
                   storage_key: a.key,
                 })),
               )
@@ -695,6 +703,19 @@ export default async function messageRoutes(fastify: FastifyInstance) {
               message:
                 'One or more attachments were not uploaded by you for this message. Upload the file again and attach the new upload.',
               details: err.rejected.map((key) => ({ field: 'attachments', issue: 'not_your_upload', key })),
+              request_id: request.id,
+            },
+          });
+        }
+        if (err instanceof StagedObjectTooLargeError) {
+          // #496: the presigned PUT carried more than the org allows. The staged object is
+          // already deleted and nothing was posted; the grant is intact (the transaction rolled
+          // back), so a smaller upload to a new presigned URL can be attached.
+          return reply.status(413).send({
+            error: {
+              code: 'FILE_TOO_LARGE',
+              message: `An attached file is ${err.size} bytes, over this workspace's maximum of ${err.maxBytes} bytes. Upload a smaller file.`,
+              details: [{ field: 'attachments', issue: 'too_large', key: err.finalKey, max_size_bytes: err.maxBytes }],
               request_id: request.id,
             },
           });

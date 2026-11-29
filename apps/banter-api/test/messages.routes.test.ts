@@ -68,19 +68,32 @@ vi.mock('../src/lib/upload-grants.js', () => ({
 }));
 
 // #493: the claimed keys' staged presigned bytes are moved to their final key inside the post.
-const { materializeStagedUploads, StagedUploadChangedError, fakeStore } = vi.hoisted(() => ({
-  materializeStagedUploads: vi.fn(async () => undefined),
+const { materializeStagedUploads, StagedUploadChangedError, StagedObjectTooLargeError, fakeStore } = vi.hoisted(() => ({
+  materializeStagedUploads: vi.fn(async (..._a: unknown[]) => new Map<string, number>()),
   StagedUploadChangedError: class StagedUploadChangedError extends Error {
     constructor(readonly key: string) {
       super('changed');
     }
   },
+  StagedObjectTooLargeError: class StagedObjectTooLargeError extends Error {
+    constructor(
+      readonly finalKey: string,
+      readonly size: number,
+      readonly maxBytes: number,
+    ) {
+      super('too large');
+    }
+  },
   fakeStore: { name: 'fake-store' },
 }));
 vi.mock('../src/lib/staged-uploads.js', () => ({
-  materializeStagedUploads: (...a: unknown[]) => materializeStagedUploads(...(a as [])),
+  materializeStagedUploads: (...a: unknown[]) => materializeStagedUploads(...a),
   StagedUploadChangedError,
+  StagedObjectTooLargeError,
 }));
+// #496: the org's maximum file size, checked against the staged object's real size at post time.
+const ORG_MAX_BYTES = 25 * 1024 * 1024;
+vi.mock('../src/lib/file-limits.js', () => ({ getOrgMaxFileSizeBytes: async () => ORG_MAX_BYTES }));
 vi.mock('../src/lib/storage-driver.js', () => ({ getBanterStorageDriver: () => fakeStore }));
 
 import messageRoutes from '../src/routes/message.routes.js';
@@ -399,7 +412,7 @@ describe('POST message is one transaction: grant claim + message + attachments (
     const app = await buildApp();
     const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
     expect(res.statusCode).toBe(201);
-    expect(materializeStagedUploads).toHaveBeenCalledWith(fakeStore, [key]);
+    expect(materializeStagedUploads).toHaveBeenCalledWith(fakeStore, [key], { maxBytes: ORG_MAX_BYTES });
     expect(tx.outcome).toBe('committed');
     await app.close();
   });
@@ -416,6 +429,35 @@ describe('POST message is one transaction: grant claim + message + attachments (
     expect(tx.outcome).toBe('rolled_back');
     const rt = await import('../src/services/realtime.js');
     expect(rt.broadcastToChannel).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('#496: an over-limit staged upload is a 413 in the error envelope and posts nothing', async () => {
+    materializeStagedUploads.mockRejectedValueOnce(new StagedObjectTooLargeError(key, 5_000_000_000, ORG_MAX_BYTES) as never);
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
+    const tx = makeTx();
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(413);
+    expect(res.json().error).toMatchObject({ code: 'FILE_TOO_LARGE' });
+    expect(res.json().error.details[0]).toMatchObject({ issue: 'too_large', key, max_size_bytes: ORG_MAX_BYTES });
+    expect(tx.handle.insert).not.toHaveBeenCalled();
+    const rt = await import('../src/services/realtime.js');
+    expect(rt.broadcastToChannel).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('#496: the attachment row records the stored object size, not the client-declared size_bytes', async () => {
+    materializeStagedUploads.mockResolvedValueOnce(new Map([[key, 734]]));
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
+    const tx = makeTx();
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(201);
+    const attachmentRows = tx.values[1] as Array<Record<string, unknown>>;
+    expect(attachmentRows[0]!.size_bytes).toBe(734);
     await app.close();
   });
 

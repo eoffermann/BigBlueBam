@@ -61,7 +61,12 @@ vi.mock('../src/lib/upload-grants.js', () => ({
 vi.mock('../src/middleware/channel-auth.js', () => ({ requireChannelMember: async () => undefined }));
 
 import fileRoutes from '../src/routes/file.routes.js';
-import { BANTER_PRESIGN_PUT_TTL_SECONDS, StagedUploadChangedError, materializeStagedUploads } from '../src/lib/staged-uploads.js';
+import {
+  BANTER_PRESIGN_PUT_TTL_SECONDS,
+  StagedObjectTooLargeError,
+  StagedUploadChangedError,
+  materializeStagedUploads,
+} from '../src/lib/staged-uploads.js';
 
 /** An in-memory store whose presigned PUT URLs, like S3's, accept any number of PUTs until expiry. */
 function presigningStore(): InMemoryStorageDriver & { putViaUrl(url: string, body: string): Promise<void> } {
@@ -166,6 +171,35 @@ describe('Banter presigned uploads write a staging key (#493)', () => {
     await store.put(key, Buffer.from('1204'));
     await materializeStagedUploads(store, [key]);
     expect((await store.getStream(key)).size).toBe(4);
+  });
+
+  it('#496: an over-limit staged object is refused before anything is copied, and is deleted', async () => {
+    // The presign declared 20 bytes; the PUT carried far more (nothing binds Content-Length).
+    const p = await presign();
+    const stagingKey = p.key.replace('banter/uploads/', 'banter/staging/');
+    await store.putViaUrl(p.upload_url, 'x'.repeat(4096));
+    const copies: string[] = [];
+    const realCopy = store.copyTo?.bind(store);
+    store.copyTo = async (dest, src, o) => {
+      copies.push(dest);
+      return realCopy?.(dest, src, o);
+    };
+    const err = await materializeStagedUploads(store, [p.key], { maxBytes: 1024 }).catch((e) => e);
+    expect(err).toBeInstanceOf(StagedObjectTooLargeError);
+    expect(err).toMatchObject({ size: 4096, maxBytes: 1024, finalKey: p.key });
+    expect(copies).toEqual([]);
+    expect(await store.stat(p.key)).toBeNull();
+    expect(await store.stat(stagingKey)).toBeNull();
+  });
+
+  it('#496: returns the real stored size for presigned and direct uploads, whatever the client declared', async () => {
+    const p = await presign(); // declared size_bytes: 20
+    await store.putViaUrl(p.upload_url, 'Rescue flare seen at dusk, bearing 270');
+    const direct = 'banter/uploads/0000-coconut-count.csv';
+    await store.put(direct, Buffer.from('1204'));
+    const sizes = await materializeStagedUploads(store, [p.key, direct], { maxBytes: 1024 });
+    expect(sizes.get(p.key)).toBe(38);
+    expect(sizes.get(direct)).toBe(4);
   });
 
   it('bytes swapped between the inspection and the copy refuse the post; nothing lands at the final key', async () => {

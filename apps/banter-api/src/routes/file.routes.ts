@@ -6,23 +6,16 @@ import { StorageNotConfiguredError, getBanterStorageDriver, isNotFoundError } fr
 import { and, eq } from 'drizzle-orm';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireChannelMember } from '../middleware/channel-auth.js';
-import { getBanterSettingsCached } from '../services/settings-cache.js';
+import { getOrgMaxFileSizeBytes } from '../lib/file-limits.js';
 import { db } from '../db/index.js';
 import { banterMessageAttachments, banterMessages } from '../db/schema/index.js';
 import { dispositionFor, isServableAttachmentKey } from '../lib/attachment-download.js';
 import { originalChannelForKey, recordUploadGrant } from '../lib/upload-grants.js';
 import { BANTER_PRESIGN_PUT_TTL_SECONDS, banterStagingKey } from '../lib/staged-uploads.js';
 
-const DEFAULT_MAX_FILE_SIZE_MB = 25;
 // Absolute cap: the multipart plugin needs a static ceiling. Org-specific
 // limits are enforced below via the max_file_size_mb setting.
 const ABSOLUTE_MAX_FILE_SIZE = 500 * 1024 * 1024; // 500MB hard ceiling
-
-async function getOrgMaxFileSizeBytes(orgId: string): Promise<number> {
-  const settings = await getBanterSettingsCached(orgId);
-  const mb = settings?.max_file_size_mb ?? DEFAULT_MAX_FILE_SIZE_MB;
-  return mb * 1024 * 1024;
-}
 
 const BLOCKED_MIME_TYPES = ['image/svg+xml'];
 const ALLOWED_MIME_PREFIXES = ['image/', 'audio/', 'video/'];
