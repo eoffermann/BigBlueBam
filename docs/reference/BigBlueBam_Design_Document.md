@@ -2197,7 +2197,7 @@ BigBlueBam is **Docker-native from day one.** The minimal deployment is a single
 | **worker** | `bigbluebam/worker` | BullMQ background job processor (email, notifications, exports, analytics rollups) | 512MB RAM, 1 CPU | Horizontal (BullMQ concurrency) |
 | **postgres** | `postgres:16-alpine` | Primary database | 1GB RAM, 1 CPU | Vertical → managed service |
 | **redis** | `redis:7-alpine` | Cache, sessions, pubsub, job queue | 256MB RAM, 0.25 CPU | Vertical → managed service |
-| **minio** | `minio/minio` | S3-compatible object storage for attachments | 256MB RAM, 0.25 CPU | Replace with S3/R2 in cloud |
+| **minio** | `pgsty/minio` (pinned by release tag and digest in `docker-compose.yml`; upstream `minio/minio` is no longer published) | S3-compatible object storage for attachments | 256MB RAM, 0.25 CPU | Replace with S3/R2 in cloud |
 
 ### 20.3 Docker Compose — Minimal Deployment
 
@@ -2258,7 +2258,7 @@ services:
 
   minio:
     <<: *common
-    image: minio/minio:latest
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-bigbluebam}
