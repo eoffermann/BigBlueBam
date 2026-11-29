@@ -1,71 +1,181 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from 'pino';
 import { UnrecoverableError } from 'bullmq';
-import { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES, LLM_CALL_TIMEOUT_MAX_MS } from '@bigbluebam/shared';
+import {
+  BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
+  LLM_CALL_TIMEOUT_MAX_MS,
+  type BulwarkExtractObligationsJobData,
+} from '@bigbluebam/shared';
 
-// #426: the bulwark-extract job used a fixed 120 s deadline (a long contract always overran it,
-// and the engine kept running while BullMQ retried), retried a 4xx five times, and posted bodies
-// the route could never accept. Now: the deadline is sized from the chunk count, an in_progress
-// answer (the engine's claim) completes the job without starting anything, and a 4xx or an
-// oversized body fails once.
+// #426: the call deadline is sized from the chunk count, a 4xx or an oversized body fails once.
+// #434: the job no longer holds one request open for the whole run (Node fetch cut it at 300 s):
+// the start answers at once with the run id, which is saved on the job, and the job polls the run
+// row. #437: a retry polls the saved run instead of starting again, and the start carries the job's
+// creation time so the engine can answer already_ran.
 
 const execute = vi.fn();
 const getObjectBuffer = vi.fn();
 vi.mock('../src/utils/db.js', () => ({ getDb: () => ({ execute }) }));
 vi.mock('../src/utils/storage.js', () => ({ getObjectBuffer: (k: string) => getObjectBuffer(k) }));
 
-const { processBulwarkExtractJob, extractionCallTimeoutMs } = await import('../src/jobs/bulwark-extract.job.js');
+const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE } = await import(
+  '../src/jobs/bulwark-extract.job.js'
+);
+const { BulwarkHttpError } = await import('../src/jobs/bulwark-shared.js');
 
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as Logger;
-const job = { id: 'j1', attemptsMade: 1, data: { org_id: 'org-1', contract_id: 'c-1' } } as never;
+const RUN = '33333333-3333-4333-8333-333333333333';
+const CREATED = Date.parse('2026-11-29T10:00:00.000Z');
 
-function answer(status: number, body: unknown) {
-  return vi.fn(async () => ({ ok: status < 300, status, json: async () => body }));
+function makeJob(data: BulwarkExtractObligationsJobData) {
+  const job = {
+    id: 'j1',
+    attemptsMade: 0,
+    timestamp: CREATED,
+    data: { ...data },
+    updateData: vi.fn(async (d: BulwarkExtractObligationsJobData) => {
+      job.data = d;
+    }),
+  };
+  return job;
 }
 
+type Answer = { status: number; body?: unknown } | Error;
+// A stand-in for postBulwark that answers each call from a per-path script.
+function poster(script: Record<string, Answer[]>) {
+  const calls: Array<{ path: string; body: Record<string, unknown>; timeoutMs?: number }> = [];
+  const post = vi.fn(async (path: string, body: Record<string, unknown>, timeoutMs?: number) => {
+    calls.push({ path, body, timeoutMs });
+    const next = script[path]?.shift();
+    if (!next) throw new Error(`unexpected call to ${path}`);
+    if (next instanceof Error) throw next;
+    if (next.status >= 300) throw new BulwarkHttpError(path, next.status);
+    return { ok: true, status: next.status, data: next.body };
+  });
+  return { post, calls };
+}
+const status = (s: string, extra: Record<string, unknown> = {}) => ({
+  status: 200,
+  body: {
+    data: {
+      run_id: RUN,
+      status: s,
+      chunk_count: 3,
+      last_processed_chunk: 1,
+      obligations_extracted: 2,
+      low_confidence_count: 0,
+      error: null,
+      live: true,
+      ...extra,
+    },
+  },
+});
+const noSleep = async () => {};
+const START = '/v1/internal/run-extraction';
+const STATUS = '/v1/internal/extraction-status';
+
 beforeEach(() => {
-  vi.stubEnv('INTERNAL_SERVICE_SECRET', 's'.repeat(32));
   execute.mockResolvedValue([{ bin_asset_id: 'a-1', object_key: 'contracts/c-1.txt', content_type: 'text/plain' }]);
   getObjectBuffer.mockResolvedValue(Buffer.from('Section 12.3 Notice within 7 days. '.repeat(500)));
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
   vi.mocked(logger.info).mockClear();
+  vi.mocked(logger.warn).mockClear();
   execute.mockReset();
   getObjectBuffer.mockReset();
 });
 
-describe('bulwark-extract job (#426)', () => {
-  it('sizes the call deadline from the chunk count, never below 120 s', () => {
+describe('bulwark-extract job', () => {
+  it('sizes the run deadline from the chunk count, never below 120 s (#426)', () => {
     expect(extractionCallTimeoutMs(100)).toBe(Math.max(120_000, LLM_CALL_TIMEOUT_MAX_MS + 15_000 + 60_000));
-    // ~100k chars is 20 chunks: far beyond the old fixed 120 s.
     expect(extractionCallTimeoutMs(100_000)).toBe(20 * (LLM_CALL_TIMEOUT_MAX_MS + 15_000) + 60_000);
   });
 
-  it('an in_progress answer completes the job without error and says so', async () => {
-    const f = answer(200, { data: { status: 'in_progress', obligations_extracted: 0 } });
-    vi.stubGlobal('fetch', f);
-    await expect(processBulwarkExtractJob(job, logger)).resolves.toBeUndefined();
-    expect(f).toHaveBeenCalledTimes(1);
-    const msgs = vi.mocked(logger.info).mock.calls.map((c) => c[1]);
-    expect(msgs).toContain('bulwark-extract: an extraction of this contract is already running; nothing started');
+  it('starts the run, saves its id on the job, and polls until it ends (#434)', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
+    const { post, calls } = poster({
+      [START]: [{ status: 202, body: { data: { status: 'started', run_id: RUN } } }],
+      [STATUS]: [status('running'), status('running'), status('succeeded')],
+    });
+    await expect(processBulwarkExtractJob(job, logger, { post, sleep: noSleep })).resolves.toBeUndefined();
+    expect(job.updateData).toHaveBeenCalledWith({ org_id: 'org-1', contract_id: 'c-1', run_id: RUN });
+    expect(calls.map((c) => c.path)).toEqual([START, STATUS, STATUS, STATUS]);
+    // Every call is short: none waits on the whole extraction (the old call sized its deadline from
+    // the chunk count and hit the 300 s headers timeout).
+    for (const c of calls) expect(c.timeoutMs ?? 0).toBeLessThanOrEqual(120_000);
+    expect(calls[0]?.body.requested_at).toBe(new Date(CREATED).toISOString());
+    const msgs = vi.mocked(logger.info).mock.calls.map((c) => String(c[1]));
+    expect(msgs.some((m) => m.includes('chunk 2/3'))).toBe(true);
+    expect(msgs).toContain('bulwark-extract: done (succeeded)');
   });
 
-  it('a 4xx is not retried (UnrecoverableError); a 5xx still is', async () => {
-    vi.stubGlobal('fetch', answer(404, { error: { code: 'NOT_FOUND' } }));
-    await expect(processBulwarkExtractJob(job, logger)).rejects.toBeInstanceOf(UnrecoverableError);
-    vi.stubGlobal('fetch', answer(503, {}));
-    const err = await processBulwarkExtractJob(job, logger).catch((e) => e);
+  it('#437: a retry polls the saved run and never posts the start again, even when it ended partial', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1', run_id: RUN });
+    const { post, calls } = poster({ [STATUS]: [status('partial')] });
+    await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
+    expect(calls.map((c) => c.path)).toEqual([STATUS]);
+    expect(getObjectBuffer).not.toHaveBeenCalled();
+  });
+
+  it('follows a run that is already going instead of starting another', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
+    const { post, calls } = poster({
+      [START]: [{ status: 200, body: { data: { status: 'in_progress', run_id: RUN } } }],
+      [STATUS]: [status('failed')],
+    });
+    await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
+    expect(calls.map((c) => c.path)).toEqual([START, STATUS]);
+    expect(job.updateData).toHaveBeenCalledWith(expect.objectContaining({ run_id: RUN }));
+  });
+
+  it('ends without polling when the engine skipped or a run already answered this job', async () => {
+    for (const s of ['skipped', 'already_ran']) {
+      const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
+      const { post, calls } = poster({ [START]: [{ status: 200, body: { data: { status: s, run_id: RUN } } }] });
+      await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
+      expect(calls.map((c) => c.path)).toEqual([START]);
+      expect(job.updateData).not.toHaveBeenCalled();
+    }
+  });
+
+  it('ends without error when the run stopped without finishing (bulwark-api went away)', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1', run_id: RUN });
+    const { post } = poster({ [STATUS]: [status('running', { live: false })] });
+    await expect(processBulwarkExtractJob(job, logger, { post, sleep: noSleep })).resolves.toBeUndefined();
+    const warns = vi.mocked(logger.warn).mock.calls.map((c) => String(c[1]));
+    expect(warns.some((m) => m.includes('re-drive tick'))).toBe(true);
+  });
+
+  it('a 4xx start is not retried (UnrecoverableError); a 5xx still is', async () => {
+    const a = poster({ [START]: [{ status: 404 }] });
+    await expect(
+      processBulwarkExtractJob(makeJob({ org_id: 'o', contract_id: 'c' }), logger, { post: a.post, sleep: noSleep }),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    const b = poster({ [START]: [{ status: 503 }] });
+    const err = await processBulwarkExtractJob(makeJob({ org_id: 'o', contract_id: 'c' }), logger, {
+      post: b.post,
+      sleep: noSleep,
+    }).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(UnrecoverableError);
   });
 
+  it('repeated poll failures throw a retryable error; the retry resumes the same run', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1', run_id: RUN });
+    const failures = Array.from({ length: EXTRACT_TRANSIENT_MAX_CONSECUTIVE }, () => new TypeError('fetch failed'));
+    const { post } = poster({ [STATUS]: failures });
+    const err = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(UnrecoverableError);
+    expect(job.data.run_id).toBe(RUN);
+  });
+
   it('a body over the route limit fails once without calling bulwark-api', async () => {
     getObjectBuffer.mockResolvedValue(Buffer.alloc(BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES + 10, 'a'));
-    const f = answer(200, {});
-    vi.stubGlobal('fetch', f);
-    await expect(processBulwarkExtractJob(job, logger)).rejects.toBeInstanceOf(UnrecoverableError);
-    expect(f).not.toHaveBeenCalled();
+    const { post } = poster({});
+    await expect(
+      processBulwarkExtractJob(makeJob({ org_id: 'o', contract_id: 'c' }), logger, { post, sleep: noSleep }),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(post).not.toHaveBeenCalled();
   });
 });

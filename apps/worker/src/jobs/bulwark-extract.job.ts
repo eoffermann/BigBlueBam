@@ -12,8 +12,12 @@
  * Idempotent: the engine hash-skips an unchanged doc after a succeeded run and upserts on the
  * stable dedup_key, so a re-run never orphans an armed clock. Bounded retry + backoff via BullMQ.
  * The engine claims the contract (#426), so a retry while an extraction is still running answers
- * in_progress and starts nothing; the call deadline is sized from the chunk count, and a 4xx or an
- * oversized body fails once (UnrecoverableError) instead of retrying.
+ * in_progress and starts nothing; a 4xx or an oversized body fails once (UnrecoverableError).
+ *
+ * Start-and-poll (#434): the start call answers at once with the run id and the extraction runs
+ * inside bulwark-api; this job polls POST /v1/internal/extraction-status every 15 s, logging the
+ * chunk count each time, until the run ends. It used to hold one request open for the whole run,
+ * which Node fetch's 300 s headers timeout cut off on any contract of a few chunks.
  */
 import { createHash } from 'node:crypto';
 import { type Job, UnrecoverableError } from 'bullmq';
@@ -55,13 +59,54 @@ function extractText(buf: Buffer, contentType: string | null): string {
   return out.join(' ');
 }
 
+export const EXTRACT_POLL_INTERVAL_MS = 15_000;
+export const EXTRACT_TRANSIENT_MAX_CONSECUTIVE = 6;
+/** How many times the start call may answer in_progress before the live run's row exists. */
+export const EXTRACT_START_MAX_TRIES = 8;
+
+export interface ExtractJobDeps {
+  post?: typeof postBulwark;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+type ExtractJob = Pick<Job<BulwarkExtractObligationsJobData>, 'id' | 'data' | 'attemptsMade' | 'timestamp' | 'updateData'>;
+
+/**
+ * Start (or rejoin) the contract's extraction, then poll its run row until it ends (#434).
+ *
+ * The run id is saved on the job (updateData) as soon as the engine names it, so a BullMQ retry of
+ * this job polls that run instead of posting the start again. Together with requested_at (the job's
+ * creation time), which makes the engine answer already_ran for a run of this document that ended
+ * after the job was created, a retry can never start a second full extraction (#437).
+ */
 export async function processBulwarkExtractJob(
-  job: Job<BulwarkExtractObligationsJobData>,
+  job: ExtractJob,
   logger: Logger,
+  deps: ExtractJobDeps = {},
 ): Promise<void> {
   const { org_id, contract_id } = job.data;
+  const io: Required<ExtractJobDeps> = { post: deps.post ?? postBulwark, sleep: deps.sleep ?? realSleep };
   const started = Date.now();
   logger.info({ jobId: job.id, org_id, contract_id, attempt: job.attemptsMade + 1 }, 'bulwark-extract: starting');
+
+  let runId = job.data.run_id ?? null;
+  if (runId) {
+    logger.info({ jobId: job.id, run_id: runId }, 'bulwark-extract: retry of a job whose run already started; polling that run');
+  } else {
+    const begun = await startExtraction(job, logger, io);
+    if (begun === null) return;
+    runId = begun;
+    await job.updateData({ ...job.data, run_id: runId });
+  }
+  await pollExtractionRun(job, logger, io, runId, started);
+}
+
+// Read the bytes, post the start, and answer the run id to poll (null when there is nothing to
+// poll: the job is done).
+async function startExtraction(job: ExtractJob, logger: Logger, io: Required<ExtractJobDeps>): Promise<string | null> {
+  const { org_id, contract_id } = job.data;
 
   const db = getDb();
   const contract = rows<{ bin_asset_id: string; object_key: string | null; content_type: string | null }>(
@@ -75,14 +120,14 @@ export async function processBulwarkExtractJob(
   )[0];
   if (!contract) {
     logger.warn({ jobId: job.id, contract_id }, 'bulwark-extract: contract not found; skipping');
-    return;
+    return null;
   }
   if (!contract.object_key) {
     logger.warn(
       { jobId: job.id, contract_id, bin_asset_id: contract.bin_asset_id },
       'bulwark-extract: bin asset has no object key; cannot read bytes (skipping)',
     );
-    return;
+    return null;
   }
 
   logger.info({ jobId: job.id, object_key: contract.object_key }, 'bulwark-extract: reading bin bytes');
@@ -98,7 +143,14 @@ export async function processBulwarkExtractJob(
     'bulwark-extract: text extracted; invoking engine (POST /v1/internal/run-extraction)',
   );
 
-  const body = { org_id, contract_id, source_text: sourceText, source_doc_hash: sourceDocHash };
+  const body = {
+    org_id,
+    contract_id,
+    source_text: sourceText,
+    source_doc_hash: sourceDocHash,
+    // The job's creation time: a run of this document that ended after it answered this job (#437).
+    requested_at: new Date(job.timestamp).toISOString(),
+  };
   // A body over the route's cap can never be accepted; fail once with the reason instead of
   // retrying a 413 five times (#426). Same constant as the route's bodyLimit.
   const bodyBytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
@@ -109,44 +161,144 @@ export async function processBulwarkExtractJob(
   }
 
   const chunks = bulwarkExtractionChunkCount(sourceText.length);
-  const timeoutMs = extractionCallTimeoutMs(sourceText.length);
-  logger.info(
-    { jobId: job.id, chunks, timeoutMs },
-    `bulwark-extract: waiting on the engine (${chunks} chunk(s), one AI call each; deadline ${Math.round(timeoutMs / 1000)} s)`,
-  );
-
-  let res: Awaited<ReturnType<typeof postBulwark>>;
-  try {
-    res = await postBulwark('/v1/internal/run-extraction', body, timeoutMs);
-  } catch (err) {
-    // A 4xx (unknown contract, rejected body) is the same on every attempt: do not retry it.
-    if (err instanceof BulwarkHttpError && err.status >= 400 && err.status < 500) {
-      throw new UnrecoverableError(err.message);
+  for (let attempt = 1; attempt <= EXTRACT_START_MAX_TRIES; attempt++) {
+    let res: Awaited<ReturnType<typeof postBulwark>>;
+    try {
+      // The start answers at once (the run continues in bulwark-api); the bound covers uploading
+      // a large contract body, not the extraction.
+      res = await io.post('/v1/internal/run-extraction', body, EXTRACT_START_TIMEOUT_MS);
+    } catch (err) {
+      // A 4xx (unknown contract, rejected body) is the same on every attempt: do not retry it.
+      if (err instanceof BulwarkHttpError && err.status >= 400 && err.status < 500) {
+        throw new UnrecoverableError(err.message);
+      }
+      throw err;
     }
-    throw err;
+    const data = (res.data as { data?: { status?: string; run_id?: string | null } } | undefined)?.data;
+    const status = data?.status;
+    const runId = data?.run_id ?? null;
+    if (status === 'started' && runId) {
+      logger.info(
+        { jobId: job.id, run_id: runId, chunks },
+        `bulwark-extract: extraction started (${chunks} chunk(s), one AI call each, often 10-20 s per chunk); polling every ${EXTRACT_POLL_INTERVAL_MS / 1000} s`,
+      );
+      return runId;
+    }
+    if (status === 'in_progress' && runId) {
+      // A duplicate (or a retry that lost the start answer) of an extraction that is running:
+      // follow that run to its end instead of starting another.
+      logger.info({ jobId: job.id, run_id: runId }, 'bulwark-extract: an extraction of this contract is already running; following it');
+      return runId;
+    }
+    if (status === 'in_progress') {
+      // The claim is held but its run row is not written yet (the holder is between claim and
+      // insert): ask again shortly.
+      logger.info({ jobId: job.id, attempt }, 'bulwark-extract: another extraction is starting; asking again shortly');
+      await io.sleep(EXTRACT_POLL_INTERVAL_MS);
+      continue;
+    }
+    // skipped (unchanged since a successful run) or already_ran (a run of this document ended
+    // after this job was created): nothing to start or wait for.
+    logger.info({ jobId: job.id, org_id, contract_id, result: data }, `bulwark-extract: nothing to run (${status ?? 'no status'})`);
+    return null;
   }
-  const status = (res.data as { data?: { status?: string } } | undefined)?.data?.status;
-  if (status === 'in_progress') {
-    // A retry (or duplicate) of an extraction that is still running: the engine's claim made this
-    // call a no-op, and the running extraction finishes on its own.
+  throw new Error('bulwark-extract: another extraction kept the contract claimed without a run row; retrying later');
+}
+
+const EXTRACT_START_TIMEOUT_MS = 120_000;
+const EXTRACT_STATUS_TIMEOUT_MS = 30_000;
+
+interface RunStatus {
+  run_id: string;
+  status: string;
+  chunk_count: number | null;
+  last_processed_chunk: number;
+  obligations_extracted: number;
+  low_confidence_count: number;
+  error: string | null;
+  live: boolean;
+}
+
+// Poll the run row until the run ends, stops without finishing, or runs past its deadline.
+async function pollExtractionRun(
+  job: ExtractJob,
+  logger: Logger,
+  io: Required<ExtractJobDeps>,
+  runId: string,
+  started: number,
+): Promise<void> {
+  const { org_id, contract_id } = job.data;
+  let transient = 0;
+  let deadlineMs: number | null = null;
+  for (let poll = 1; ; poll++) {
+    let res: Awaited<ReturnType<typeof postBulwark>>;
+    try {
+      res = await io.post('/v1/internal/extraction-status', { org_id, contract_id, run_id: runId }, EXTRACT_STATUS_TIMEOUT_MS);
+    } catch (err) {
+      if (err instanceof BulwarkHttpError && err.status === 404) {
+        logger.warn({ jobId: job.id, run_id: runId }, 'bulwark-extract: the run is gone; ending');
+        return;
+      }
+      if (err instanceof BulwarkHttpError && err.status >= 400 && err.status < 500) {
+        throw new UnrecoverableError(err.message);
+      }
+      transient += 1;
+      if (transient >= EXTRACT_TRANSIENT_MAX_CONSECUTIVE) {
+        // Thrown so BullMQ retries; the retry polls this same run (its id is on the job).
+        throw new Error(`bulwark-extract: status poll failed ${transient} times in a row (last: ${(err as Error).message})`);
+      }
+      logger.warn({ jobId: job.id, run_id: runId, transient, err: (err as Error).message }, 'bulwark-extract: status poll failed; trying again');
+      await io.sleep(EXTRACT_POLL_INTERVAL_MS);
+      continue;
+    }
+    transient = 0;
+    const s = (res.data as { data?: RunStatus } | undefined)?.data;
+    if (!s) throw new Error('bulwark-extract: status answer had no run');
+    const elapsedMs = Date.now() - started;
+    if (deadlineMs === null) deadlineMs = extractionDeadlineMsForChunks(s.chunk_count ?? 1);
+    const done = Math.max(0, s.last_processed_chunk + 1);
     logger.info(
-      { jobId: job.id, org_id, contract_id, elapsedMs: Date.now() - started },
-      'bulwark-extract: an extraction of this contract is already running; nothing started',
+      { jobId: job.id, run_id: runId, poll, status: s.status, elapsedMs },
+      `bulwark-extract: run ${runId} ${s.status}, chunk ${done}/${s.chunk_count ?? '?'}, ${s.obligations_extracted} obligation(s), elapsed ${Math.round(elapsedMs / 1000)} s`,
     );
-    return;
+    if (s.status !== 'running') {
+      logger.info(
+        { jobId: job.id, org_id, contract_id, run_id: runId, result: s, elapsedMs },
+        `bulwark-extract: done (${s.status})`,
+      );
+      return;
+    }
+    if (!s.live) {
+      // bulwark-api stopped mid-run; the stale claim frees itself and the re-drive tick
+      // (bulwark-extract-redrive) re-enqueues the contract.
+      logger.warn(
+        { jobId: job.id, run_id: runId, elapsedMs },
+        'bulwark-extract: the run stopped without finishing (bulwark-api went away); the re-drive tick re-enqueues it',
+      );
+      return;
+    }
+    if (elapsedMs > deadlineMs) {
+      logger.warn(
+        { jobId: job.id, run_id: runId, elapsedMs, deadlineMs },
+        'bulwark-extract: the run is still going past its expected time; it continues in bulwark-api, ending this job',
+      );
+      return;
+    }
+    await io.sleep(EXTRACT_POLL_INTERVAL_MS);
   }
-  logger.info(
-    { jobId: job.id, org_id, contract_id, result: res.data, elapsedMs: Date.now() - started },
-    'bulwark-extract: done',
-  );
 }
 
 /**
- * The worker's deadline for one run-extraction call, sized from the chunk count (#426). The engine
- * makes one AI call per chunk, each bounded by the proxy's ceiling, so a long contract needs far
- * more than the fixed 120 s this used to allow (and a timed-out call kept running server-side).
+ * How long a run of `chunks` chunks can be expected to take: one AI call per chunk, each bounded by
+ * the proxy's ceiling, plus that chunk's writes, plus a margin. The poll gives up waiting (the run
+ * keeps going) past this.
  */
-export function extractionCallTimeoutMs(textChars: number): number {
+export function extractionDeadlineMsForChunks(chunks: number): number {
   const perChunkMs = LLM_CALL_TIMEOUT_MAX_MS + 15_000; // the AI call plus that chunk's writes
-  return Math.max(120_000, bulwarkExtractionChunkCount(textChars) * perChunkMs + 60_000);
+  return Math.max(120_000, chunks * perChunkMs + 60_000);
+}
+
+/** The same deadline sized from the contract text (#426). */
+export function extractionCallTimeoutMs(textChars: number): number {
+  return extractionDeadlineMsForChunks(bulwarkExtractionChunkCount(textChars));
 }

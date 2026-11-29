@@ -216,15 +216,29 @@ if (IN_CI && !usable) {
     expect(mine.map((c) => c.contract_id)).toEqual([staleContract]);
   });
 
-  it('run-extraction finds the contract and records a run', async () => {
+  it('run-extraction finds the contract, starts a run, and the background run finishes in scope', async () => {
     const res = await post('/v1/internal/run-extraction', {
       org_id: org,
       contract_id: contract,
       source_text: 'Section 12.3: the Subcontractor shall give written notice within 7 days.',
       source_doc_hash: 'a'.repeat(64),
     });
-    expect(res.statusCode).not.toBe(404);
-    const runs = await admin`SELECT status FROM bulwark_extraction_runs WHERE contract_id = ${contract}`;
-    expect(runs).toHaveLength(1);
+    expect(res.statusCode).toBe(202);
+    const runId = res.json().data.run_id as string;
+    // The background run binds its own org scope (the request's is released when the route
+    // answers); with no AI provider configured it finishes at once, writing the contract status.
+    await vi.waitFor(
+      async () => {
+        const [run] = await admin`SELECT status FROM bulwark_extraction_runs WHERE id = ${runId}`;
+        expect(run?.status).toBe('succeeded');
+      },
+      { timeout: 20_000, interval: 250 },
+    );
+    const [c] = await admin`SELECT extraction_status, extraction_claim_token FROM bulwark_contracts WHERE id = ${contract}`;
+    expect(c).toMatchObject({ extraction_status: 'extracted', extraction_claim_token: null });
+
+    const polled = await post('/v1/internal/extraction-status', { org_id: org, contract_id: contract, run_id: runId });
+    expect(polled.statusCode).toBe(200);
+    expect(polled.json().data).toMatchObject({ run_id: runId, status: 'succeeded' });
   });
 });

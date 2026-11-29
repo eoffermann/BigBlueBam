@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   contractUpdates: [] as Array<Record<string, unknown>>,
   llm: vi.fn(),
   logs: [] as Array<{ level: string; obj: Record<string, unknown>; msg: string }>,
+  selectRows: [] as unknown[],
 }));
 
 // A drizzle builder stand-in that applies each select/insert/update to the fake, rendering the
@@ -29,7 +30,7 @@ function builder(kind: 'select' | 'insert' | 'update', initialTable?: unknown) {
   };
   const resolve = async (): Promise<unknown[]> => {
     const name = st.table ? getTableName(st.table as never) : '';
-    if (kind === 'select') return []; // no prior run
+    if (kind === 'select') return h.selectRows; // the prior runs (none unless a test sets them)
     if (kind === 'insert' && name === 'bulwark_extraction_runs') {
       h.runsInserted++;
       return [{ id: `run-${h.runsInserted}` }];
@@ -96,7 +97,7 @@ vi.mock('@bigbluebam/shared', async (orig) => ({
   publishBoltEvent: async () => undefined,
 }));
 
-const { runExtraction, chunkText } = await import('../src/services/extraction.service.js');
+const { runExtraction, beginExtraction, chunkText } = await import('../src/services/extraction.service.js');
 const { EXTRACTION_CLAIM_LEASE_MS } = await import('../src/lib/extraction-claim.js');
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -119,6 +120,7 @@ beforeEach(() => {
   h.runUpdates = [];
   h.contractUpdates = [];
   h.logs = [];
+  h.selectRows = [];
   h.llm.mockReset();
   h.llm.mockImplementation(async () => ({ content: '[]' }));
 });
@@ -211,6 +213,58 @@ describe('bulwark extraction claim (#426)', () => {
     expect(r.status).toBe('partial');
     const warn = h.logs.find((l) => l.level === 'warn' && l.msg.includes('AI call failed'));
     expect(warn?.obj).toMatchObject({ chunk: 1, llmFailure: 'timeout' });
+  });
+
+  it('#434: begin answers with the run id before any AI call; finish runs the chunks and releases the claim', async () => {
+    const begun = await beginExtraction(args);
+    expect(begun.started).toBe(true);
+    if (!begun.started) throw new Error('expected a started run');
+    expect(begun.runId).toBe('run-1');
+    expect(h.llm).not.toHaveBeenCalled();
+    expect(h.fake.claims.get(CONTRACT)?.token).not.toBeNull(); // held while the run is pending
+
+    // A duplicate start while it runs starts nothing.
+    expect((await beginExtraction(args)).started).toBe(false);
+
+    const r = await begun.finish();
+    expect(r.status).toBe('succeeded');
+    expect(h.llm).toHaveBeenCalledTimes(chunkText(TEXT).length);
+    expect(h.fake.claims.get(CONTRACT)).toEqual({ token: null, claimedAt: null });
+  });
+
+  it('#437: a run of the same document that ended after the request answers it; no second extraction', async () => {
+    const requestedAt = new Date('2026-11-29T10:00:00Z');
+    h.selectRows = [
+      {
+        id: 'run-old',
+        status: 'partial',
+        source_doc_hash: args.sourceDocHash,
+        started_at: new Date('2026-11-29T10:00:05Z'),
+        obligations_extracted: 2,
+        low_confidence_count: 1,
+      },
+    ];
+    const r = await runExtraction({ ...args, requestedAt });
+    expect(r).toMatchObject({ status: 'already_ran', run_id: 'run-old', obligations_extracted: 2 });
+    expect(h.runsInserted).toBe(0);
+    expect(h.llm).not.toHaveBeenCalled();
+    expect(h.fake.claims.get(CONTRACT)).toEqual({ token: null, claimedAt: null });
+  });
+
+  it('#437: a partial run from before the request (a genuine re-extract) runs again', async () => {
+    h.selectRows = [
+      {
+        id: 'run-old',
+        status: 'partial',
+        source_doc_hash: args.sourceDocHash,
+        started_at: new Date('2026-11-29T09:00:00Z'),
+        obligations_extracted: 2,
+        low_confidence_count: 0,
+      },
+    ];
+    const r = await runExtraction({ ...args, requestedAt: new Date('2026-11-29T10:00:00Z') });
+    expect(r.status).toBe('succeeded');
+    expect(h.runsInserted).toBe(1);
   });
 
   it('the worker and the engine count the same chunks', () => {

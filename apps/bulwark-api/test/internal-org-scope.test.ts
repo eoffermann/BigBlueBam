@@ -15,7 +15,8 @@ const scopes: string[] = [];
 const seen = (label: string) =>
   vi.fn(async (..._args: unknown[]) => ({ label, scope: currentScope }));
 
-const runExtraction = seen('extraction');
+const beginExtraction = vi.fn(async () => ({ started: false, result: { label: 'extraction', scope: currentScope } }));
+const extractionRunStatus = seen('status');
 const writeIngestEvent = seen('ingest');
 const drainIngestEvent = seen('drain');
 const radarSweep = seen('radar');
@@ -41,7 +42,7 @@ vi.mock('../src/db/org-scope.js', () => ({
     }
   },
 }));
-vi.mock('../src/services/extraction.service.js', () => ({ runExtraction }));
+vi.mock('../src/services/extraction.service.js', () => ({ beginExtraction, extractionRunStatus }));
 vi.mock('../src/services/ingest.service.js', () => ({ writeIngestEvent }));
 vi.mock('../src/services/firing.service.js', () => ({ drainIngestEvent }));
 vi.mock('../src/subscriptions/proposal-decided.js', () => ({ handleProposalDecided }));
@@ -109,6 +110,9 @@ describe('bulwark internal engine routes bind the org (#432)', () => {
     });
     expect(extraction.json().data.scope).toBe(ORG);
 
+    const polled = await post('/v1/internal/extraction-status', { org_id: ORG, contract_id: 'c', run_id: 'r' });
+    expect(polled.json().data.scope).toBe(ORG);
+
     const drain = await post('/v1/internal/drain-event', { org_id: ORG, ingest_event_id: 'e' });
     expect(drain.json().data.scope).toBe(ORG);
 
@@ -117,7 +121,7 @@ describe('bulwark internal engine routes bind the org (#432)', () => {
 
     const decided = await post('/v1/internal/proposal-decided', { payload: { proposal: { id: 'p' }, org: { id: ORG } } });
     expect(decided.json().data.scope).toBe(ORG);
-    expect(scopes).toEqual([ORG, ORG, ORG, ORG]);
+    expect(scopes).toEqual([ORG, ORG, ORG, ORG, ORG]);
   });
 
   it('lists stale extraction claims org by org, inside each org', async () => {

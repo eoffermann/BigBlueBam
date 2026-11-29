@@ -112,6 +112,11 @@ export const BULWARK_EXTRACT_OBLIGATIONS_QUEUE = 'bulwark-extract-obligations';
 export interface BulwarkExtractObligationsJobData {
   org_id: string;
   contract_id: string;
+  /**
+   * Set by the worker once the engine names the run this job started or follows (#434), so a
+   * BullMQ retry polls that run instead of posting the start again.
+   */
+  run_id?: string;
 }
 
 /**

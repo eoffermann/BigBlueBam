@@ -5,7 +5,7 @@ import { env } from '../env.js';
 import { writeIngestEvent } from '../services/ingest.service.js';
 import { type ProposalDecidedEnvelope, handleProposalDecided } from '../subscriptions/proposal-decided.js';
 import { drainIngestEvent } from '../services/firing.service.js';
-import { runExtraction } from '../services/extraction.service.js';
+import { beginExtraction, extractionRunStatus } from '../services/extraction.service.js';
 import {
   orgsWithBulwarkData,
   radarSweep,
@@ -104,6 +104,12 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // Fastify's 1 MiB default (which 413'd a large contract on every retry). The engine claims the
   // contract, so a worker retry of a call that is still running answers 200 { status:
   // 'in_progress' } and starts nothing; an unknown contract is a 404 the worker does not retry.
+  //
+  // #434: start-and-return. The route claims the contract, prepares the run and answers 202
+  // { status: 'started', run_id } at once; the chunk loop runs in the background in its own org
+  // scope, and the worker polls /internal/extraction-status. Holding the request open for the
+  // whole run hit Node fetch's 300 s headers timeout on any contract of a few chunks. 200 answers
+  // (skipped, in_progress, already_ran) started nothing.
   fastify.post('/internal/run-extraction', { bodyLimit: BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES }, async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
     const body = (request.body ?? {}) as {
@@ -112,6 +118,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       source_text?: string;
       source_doc_hash?: string;
       provider_id?: string | null;
+      requested_at?: string | null;
     };
     if (!body.org_id || !body.contract_id || typeof body.source_text !== 'string' || !body.source_doc_hash) {
       return reply.status(400).send({
@@ -127,21 +134,60 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     const contractId = body.contract_id;
     const sourceText = body.source_text;
     const sourceDocHash = body.source_doc_hash;
-    const result = await withOrgScope(orgId, () =>
-      runExtraction({
+    const requestedMs = body.requested_at ? Date.parse(body.requested_at) : Number.NaN;
+    const begun = await withOrgScope(orgId, () =>
+      beginExtraction({
         orgId,
         contractId,
         sourceText,
         sourceDocHash,
         providerIdOverride: body.provider_id ?? undefined,
+        requestedAt: Number.isFinite(requestedMs) ? new Date(requestedMs) : null,
       }),
     );
-    if (result.status === 'not_found') {
-      return reply.status(404).send({
-        error: { code: 'NOT_FOUND', message: 'Contract not found', details: [], request_id: request.id },
+    if (!begun.started) {
+      if (begun.result.status === 'not_found') {
+        return reply.status(404).send({
+          error: { code: 'NOT_FOUND', message: 'Contract not found', details: [], request_id: request.id },
+        });
+      }
+      return reply.send({ data: begun.result });
+    }
+    // The request's org scope is released when this answers, so the background run binds its own.
+    const runId = begun.runId;
+    void withOrgScope(orgId, begun.finish).then(
+      (r) => fastify.log.info({ orgId, contractId, runId, status: r.status }, 'bulwark run-extraction: background run finished'),
+      (err) => fastify.log.error({ err, orgId, contractId, runId }, 'bulwark run-extraction: background run failed'),
+    );
+    return reply.status(202).send({
+      data: { status: 'started', run_id: runId, obligations_extracted: 0, low_confidence_count: 0 },
+    });
+  });
+
+  // The worker's poll of a started extraction (#434): the run's progress and outcome. `live` is
+  // false when the run row says running but its claim is gone or stale (bulwark-api stopped
+  // mid-run); the stale-claim re-drive tick re-enqueues such a contract.
+  fastify.post('/internal/extraction-status', async (request, reply) => {
+    if (!requireInternalSecret(request, reply)) return reply;
+    const body = (request.body ?? {}) as { org_id?: string; contract_id?: string; run_id?: string };
+    if (!body.org_id || !body.contract_id || !body.run_id) {
+      return reply.status(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'org_id, contract_id, run_id are required',
+          details: [],
+          request_id: request.id,
+        },
       });
     }
-    return reply.send({ data: result });
+    const { org_id: orgId, contract_id: contractId, run_id: runId } = body;
+    const status = await withOrgScope(orgId, () => extractionRunStatus(orgId, contractId, runId));
+    if (!status) {
+      return reply.status(404).send({
+        error: { code: 'NOT_FOUND', message: 'Extraction run not found', details: [], request_id: request.id },
+      });
+    }
+    return reply.send({ data: status });
   });
 
   // Drain one durably-inboxed event against armed obligations (spec §4.2). Idempotent via the
