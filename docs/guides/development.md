@@ -98,8 +98,8 @@ graph TD
 | `pnpm typecheck` | Run `tsc --noEmit` across all packages |
 | `pnpm test` | Run all tests (Vitest) |
 | `pnpm test:unit` | Run unit tests only |
-| `pnpm format` | Format all files with Biome |
-| `pnpm check` | Biome check with auto-fix |
+| `pnpm format` | Biome format (a no-op: the formatter is disabled in `biome.json`, issue #429) |
+| `pnpm check` | Biome check, applying safe lint fixes |
 
 ### Filtering
 
@@ -632,13 +632,16 @@ describe('Widget API', () => {
 
 ### Biome (Formatter + Linter)
 
-BigBlueBam uses [Biome](https://biomejs.dev/) for formatting and linting. Configuration is in `biome.json` at the repository root.
+BigBlueBam uses [Biome](https://biomejs.dev/) for linting. Configuration is in `biome.json` at the repository root. The Biome formatter and import sorting are disabled repo-wide (issue #429): the code base was never kept Biome-formatted, so formatting it would be one huge unrelated diff. Keep the surrounding style by hand.
 
 ```bash
-# Format all files
-pnpm format
+# Lint every workspace (apps/* and packages/*)
+pnpm lint
 
-# Check and auto-fix
+# Fail if any workspace's warning count moved off scripts/biome-warning-budget.json
+pnpm check:biome-budget
+
+# Apply Biome's safe lint fixes
 pnpm check
 ```
 

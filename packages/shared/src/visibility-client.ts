@@ -207,7 +207,8 @@ export interface PreflightBatchOptions {
  *
  * The deadline also bounds a batch already in flight: a check that never answers cannot hold
  * the caller past the deadline. Its id is simply not confirmed, which is the fail-closed outcome.
- * A check that throws is a deny.
+ * A check that throws is a deny. Both are reported through onDegraded, so a caller can tell an
+ * unanswered id from a refused one (#438).
  */
 export async function preflightManyWith(
   check: PreflightCheck,
@@ -247,7 +248,12 @@ export async function preflightManyWith(
       Promise.all(
         batch.map(async (id) => ({
           id,
-          ok: await check(askerUserId, entityType, id).catch(() => false),
+          ok: await check(askerUserId, entityType, id).catch((err: unknown) => {
+            // A throw is not an answer: deny, and say it was degraded so a caller that must not
+            // persist an unanswered verdict (#438) can tell it from a real refusal.
+            reportDegraded(opts, 'transport_error', entityType, err instanceof Error ? err.message : 'check threw');
+            return false;
+          }),
         })),
       ),
       expired,

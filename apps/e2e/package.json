@@ -5,6 +5,7 @@
   "description": "End-to-end testing suite for BigBlueBam apps",
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "lint": "biome check ./src",
     "test": "echo 'E2E tests require a live stack; run `pnpm test:e2e` at the repo root instead.' && exit 0",
     "test:playwright": "playwright test",
     "test:b3": "playwright test --project=b3",

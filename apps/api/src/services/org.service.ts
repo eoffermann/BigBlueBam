@@ -16,6 +16,8 @@ import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { reconcileOrgApiKeys, resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
 import { generatePassword } from './password-generator.service.js';
+import { isStaleWrite } from '@bigbluebam/shared';
+import { applyJsonMergePatch } from '../lib/json-merge-patch.js';
 
 export async function getOrganization(orgId: string) {
   const [org] = await db
@@ -69,24 +71,78 @@ export function invalidateOrgCache(orgId: string, redis?: Redis) {
   }
 }
 
+/**
+ * Thrown by updateOrganization when the caller sent `expected_updated_at` and
+ * the row changed since then. Routes map it to the standard 409 STALE_WRITE
+ * envelope (staleWriteError from @bigbluebam/shared).
+ */
+export class OrgStaleWriteError extends Error {
+  constructor(public readonly currentUpdatedAt: Date) {
+    super('Organization changed since it was loaded');
+    this.name = 'OrgStaleWriteError';
+  }
+}
+
+export interface UpdateOrganizationInput {
+  name?: string;
+  slug?: string;
+  plan?: string;
+  logo_url?: string | null;
+  /**
+   * A JSON Merge Patch (RFC 7396, deep) applied to organizations.settings:
+   * keys not sent are kept, nested objects merge recursively, `null` removes
+   * a key, arrays and scalars replace. See lib/json-merge-patch.ts. This is
+   * never a whole-object replacement (#444).
+   */
+  settings?: Record<string, unknown>;
+  /** Optional optimistic guard: 409 if the row's updated_at differs. */
+  expected_updated_at?: string;
+}
+
+type OrgDbLike = Pick<typeof db, 'transaction'>;
+
+/**
+ * Update an organization. The settings merge runs inside one transaction that
+ * locks the row (SELECT ... FOR UPDATE), so two concurrent patches of different
+ * keys serialize and both survive; the stale check runs under the same lock.
+ */
 export async function updateOrganization(
   orgId: string,
-  data: { name?: string; logo_url?: string | null; settings?: Record<string, unknown> },
+  data: UpdateOrganizationInput,
+  database: OrgDbLike = db,
 ) {
-  const updateValues: Record<string, unknown> = { updated_at: new Date() };
-  if (data.name !== undefined) updateValues.name = data.name;
-  if (data.logo_url !== undefined) updateValues.logo_url = data.logo_url;
-  if (data.settings !== undefined) updateValues.settings = data.settings;
+  const org = await database.transaction(async (tx) => {
+    const [current] = await tx
+      .select({ settings: organizations.settings, updated_at: organizations.updated_at })
+      .from(organizations)
+      .where(eq(organizations.id, orgId))
+      .for('update');
+    if (!current) return null;
 
-  const [org] = await db
-    .update(organizations)
-    .set(updateValues)
-    .where(eq(organizations.id, orgId))
-    .returning();
+    if (isStaleWrite(data.expected_updated_at, current.updated_at)) {
+      throw new OrgStaleWriteError(current.updated_at);
+    }
+
+    const updateValues: Record<string, unknown> = { updated_at: new Date() };
+    if (data.name !== undefined) updateValues.name = data.name;
+    if (data.slug !== undefined) updateValues.slug = data.slug;
+    if (data.plan !== undefined) updateValues.plan = data.plan;
+    if (data.logo_url !== undefined) updateValues.logo_url = data.logo_url;
+    if (data.settings !== undefined) {
+      updateValues.settings = applyJsonMergePatch(current.settings, data.settings);
+    }
+
+    const [updated] = await tx
+      .update(organizations)
+      .set(updateValues)
+      .where(eq(organizations.id, orgId))
+      .returning();
+    return updated ?? null;
+  });
 
   invalidateOrgCache(orgId);
 
-  return org ?? null;
+  return org;
 }
 
 export async function listOrgMembers(orgId: string) {

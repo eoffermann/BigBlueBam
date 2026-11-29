@@ -29,7 +29,7 @@ function builder(kind: 'select' | 'insert' | 'update', initialTable?: unknown) {
     table: initialTable,
   };
   const resolve = async (): Promise<unknown[]> => {
-    const name = st.table ? getTableName(st.table as never) : '';
+    const name: string = st.table ? getTableName(st.table as Parameters<typeof getTableName>[0]) : '';
     if (kind === 'select') return h.selectRows; // the prior runs (none unless a test sets them)
     if (kind === 'insert' && name === 'bulwark_extraction_runs') {
       h.runsInserted++;

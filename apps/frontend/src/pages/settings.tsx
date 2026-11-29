@@ -617,9 +617,19 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
 
   const updatePermissions = useMutation({
     mutationFn: (perms: OrgPermissions) => {
-      const existingSettings = (orgRes?.data?.settings ?? {}) as Record<string, unknown>;
+      // PATCH /org applies `settings` as a deep JSON merge patch (#444), so send
+      // only the permission keys that differ from what was loaded. Every other
+      // settings key (smtp, launchpad_apps, other apps') and every untouched
+      // permission stays as stored, even if another admin changed it meanwhile.
+      const stored = (orgRes?.data?.settings?.permissions ?? {}) as Record<string, unknown>;
+      const changed: Partial<OrgPermissions> = {};
+      for (const key of Object.keys(perms) as (keyof OrgPermissions)[]) {
+        if (JSON.stringify(perms[key]) !== JSON.stringify(stored[key])) {
+          Object.assign(changed, { [key]: perms[key] });
+        }
+      }
       return api.patch<ApiResponse<OrgData>>('/org', {
-        settings: { ...existingSettings, permissions: perms },
+        settings: { permissions: changed },
       });
     },
     onSuccess: () => {

@@ -43,7 +43,8 @@ export async function repositoryProjects(tx: Tx, orgId: string, names: string[])
  * viewer and, reading for a person, the asker too, #414): deduped, bounded fan-out, one aggregate
  * deadline (#427). Pass opts.deadlineAt to share the ceiling with the read's citation pass. A
  * project not confirmed in time counts as not visible (fail closed). Pure apart from canAccess,
- * for tests.
+ * for tests. Read repositoryProjects inside the transaction and call this after it commits: no
+ * can_access wait with a transaction open (#293, #441).
  */
 export async function nameVisibility(
   canAccess: CanAccessFn,
@@ -63,17 +64,6 @@ export async function nameVisibility(
     if (!projects.some((pid) => may({ entity_type: 'bam.project', entity_id: pid }))) hidden.add(name);
   }
   return (name: string) => !hidden.has(String(name).toLowerCase());
-}
-
-/** repositoryProjects + nameVisibility in one call. */
-export async function populationVisibility(
-  tx: Tx,
-  canAccess: CanAccessFn,
-  viewer: Viewer,
-  names: string[],
-  opts: CitationBatchOptions = {},
-): Promise<NameVisible> {
-  return nameVisibility(canAccess, viewer, names, await repositoryProjects(tx, viewer.org_id, names), opts);
 }
 
 /** Every population member name a snapshot row carries (checked, unlisted, summary.repos). */

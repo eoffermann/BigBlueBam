@@ -20,6 +20,8 @@
  * A package with no baseline entry fails until it is added with --update, and a
  * baseline entry that matches no discovered package (renamed, removed, or no
  * longer linted by Biome) fails until --update drops it.
+ * A workspace under apps/ or packages/ that holds TypeScript but has no Biome
+ * `lint` script fails too (issue #429); there are no exemptions (issue #445).
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -40,9 +42,17 @@ function log(msg) {
   process.stdout.write(`[biome-budget +${secs}s] ${msg}\n`);
 }
 
-/** Workspace packages whose `lint` script is a Biome command. */
+/** True when the workspace has TypeScript sources in src/, test/, or at its top level. */
+function hasTypeScript(dir) {
+  const isTs = (f) => /\.(ts|tsx|mts|cts)$/.test(f) && !f.endsWith('.d.ts') && !/\.config\.[mc]?ts$/.test(f);
+  if (readdirSync(dir).some(isTs)) return true;
+  return ['src', 'test'].some((sub) => existsSync(join(dir, sub)));
+}
+
+/** Workspace packages whose `lint` script is a Biome command, plus workspaces missing one. */
 function discoverPackages() {
   const pkgs = [];
+  const unlinted = [];
   for (const group of ['apps', 'packages']) {
     const base = join(ROOT, group);
     for (const dir of readdirSync(base).sort()) {
@@ -50,11 +60,14 @@ function discoverPackages() {
       if (!existsSync(pj)) continue;
       const pkg = JSON.parse(readFileSync(pj, 'utf8'));
       const lint = pkg.scripts?.lint;
-      if (!lint || !/^biome\s/.test(lint)) continue;
+      if (!lint || !/^biome\s/.test(lint)) {
+        if (hasTypeScript(join(base, dir))) unlinted.push(`${group}/${dir}`);
+        continue;
+      }
       pkgs.push({ name: pkg.name, dir: join(base, dir), args: lint.split(/\s+/).slice(1) });
     }
   }
-  return pkgs;
+  return { pkgs, unlinted };
 }
 
 /** Run the package's Biome command with the JSON reporter; resolve to its warning count. */
@@ -108,7 +121,16 @@ async function main() {
     console.error(`Biome not installed at ${BIOME_BIN}; run pnpm install first.`);
     process.exit(1);
   }
-  const pkgs = discoverPackages();
+  const { pkgs, unlinted } = discoverPackages();
+  // Issue #429: a TypeScript workspace with no Biome lint script silently drops out of CI
+  // lint. There is no exemption list (#445 linted the last five): every such workspace fails.
+  if (unlinted.length) {
+    for (const w of unlinted) {
+      console.error(`FAIL: ${w} has TypeScript but no Biome "lint" script, so CI never lints it.`);
+    }
+    console.error('Add "lint": "biome check ./src" (see any apps/* package.json).');
+    process.exit(1);
+  }
   log(`running Biome in ${pkgs.length} package(s), ${CONCURRENCY} at a time (takes a minute or two)`);
   const current = await measureAll(pkgs);
   const baseline = existsSync(BASELINE_FILE) ? JSON.parse(readFileSync(BASELINE_FILE, 'utf8')) : {};

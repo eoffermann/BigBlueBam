@@ -29,6 +29,7 @@ import type { LlmPermits } from '../lib/llm-permits.js';
 import { BASTION_LLM_CALLS } from '../library/llm-call-settings.js';
 import {
   AI_REASONS,
+  CITATIONS_UNCONFIRMED_REASON,
   type BandReason,
   type BandResult,
   bandAnswer,
@@ -231,10 +232,24 @@ export async function citableKeys(
   cands: DraftCandidate[],
   opts: CitationBatchOptions = {},
 ): Promise<Set<string>> {
+  return (await citableKeysChecked(canAccess, readers, cands, opts)).keys;
+}
+
+/**
+ * citableKeys plus whether the pass was degraded (#438): a deadline or error left a citation
+ * unanswered, so a missing key may mean "not answered" rather than "may not see". The engine
+ * must not band a row on a degraded pass; it leaves the row undrafted for a later retry.
+ */
+export async function citableKeysChecked(
+  canAccess: CanAccess,
+  readers: { id: string; asker_id?: string | null },
+  cands: DraftCandidate[],
+  opts: CitationBatchOptions = {},
+): Promise<{ keys: Set<string>; degraded: boolean }> {
   const refs = cands.flatMap((c) => c.refs);
-  if (refs.length === 0) return new Set();
+  if (refs.length === 0) return { keys: new Set(), degraded: false };
   const may = await readersMayMany(canAccess, readers, refs, opts);
-  return new Set(refs.filter(may).map((r) => `${r.entity_type}:${r.entity_id}`));
+  return { keys: new Set(refs.filter(may).map((r) => `${r.entity_type}:${r.entity_id}`)), degraded: may.degraded };
 }
 
 /** Band one question given the model's answer (or null), with the hard rules applied. */
@@ -696,6 +711,7 @@ async function runSlice(d: AutofillDeps, q: QRow, f: QFence): Promise<void> {
   // and answers that came back unusable (cut off or unreadable, banded with that reason).
   let aiFailed = 0;
   let unusable = 0;
+  let citationsUnconfirmed = 0;
   let i = 0;
   while (i < items.length) {
     const it = items[i] as (typeof items)[number];
@@ -711,11 +727,43 @@ async function runSlice(d: AutofillDeps, q: QRow, f: QFence): Promise<void> {
     const suspect = scanLabel(question).suspected;
     const cands = await orgTx(d.engine.sql, orgId, (tx) => retrieveCandidates(tx, orgId, question, ctx));
 
+    // One batched pass per row under its own deadline; verdicts confirmed earlier in the slice are
+    // reused (#427). A whole-slice deadline would expire during the AI calls and hide every later
+    // row. Asked before the AI so a degraded pass spends no AI call.
+    const access = asker
+      ? await citableKeysChecked(d.canAccess, { id: asker }, [...cands, ...libraryControlCandidates(cands, ctx)], { log: d.engine.log, cache: accessCache })
+      : { keys: new Set<string>(), degraded: false };
+    if (access.degraded) {
+      // #438: an unanswered citation is not a missing one. Banding now would draft the row as if
+      // its evidence did not exist and set confidence_band, so it would never be drafted again.
+      // Treat it like a failed AI call: the row stays undrafted, back off, try the same row again.
+      citationsUnconfirmed += 1;
+      const streak = await recordAiFailure(d, q, f, 'can_access did not confirm every citation in time');
+      d.engine.log.warn(
+        { questionnaire_id: q.id, item_id: it.id, streak },
+        `bastion-autofill: could not confirm who may see this row's evidence (${streak} in a row); the row stays undrafted and is tried again`,
+      );
+      if (streak >= AUTOFILL_MAX_AI_FAILURES) {
+        await orgTx(d.engine.sql, orgId, (tx) => parkQuestionnaire(tx, orgId, q.id, JSON.stringify([CITATIONS_UNCONFIRMED_REASON])));
+        d.engine.log.warn(
+          { questionnaire_id: q.id },
+          `bastion-autofill: questionnaire '${q.title}': citations could not be confirmed ${streak} times in a row; the undrafted rows go to review as "Needs an expert". Ask for new drafts when the suite is answering again.`,
+        );
+        return;
+      }
+      const wait = aiRetryDelayMs(streak);
+      if (Date.now() - sliceStart + wait > cutoff) break; // the next slice tries again
+      await waitWithHeartbeat(d, q, f, wait);
+      continue; // the same row
+    }
+    const visible = access.keys;
+
     let response: DraftResponse | null = null;
     let aiReason: BandReason | null = null;
     let aiReached = false;
     // use_ai false (#271): no AI call; the bander still reuses library answers and applies the hard rules.
-    if (q.autofill_use_ai !== false && ctx.providerId && cands.length > 0) {
+    const aiAsked = q.autofill_use_ai !== false && !!ctx.providerId && cands.length > 0;
+    if (aiAsked && ctx.providerId) {
       const messages = buildDraftMessages({ question, section: (it.section as string | null) ?? null, answer_kind: answerKind, candidates: cands });
       const out = await askAi(d, orgId, ctx.providerId, messages, sliceStart, cutoff, {
         heartbeat: () => heartbeat(d, q, f),
@@ -769,11 +817,6 @@ async function runSlice(d: AutofillDeps, q: QRow, f: QFence): Promise<void> {
         response = out.response;
       }
     }
-    // One batched pass per row under its own deadline; verdicts confirmed earlier in the slice are
-    // reused (#427). A whole-slice deadline would expire during the AI calls and hide every later row.
-    const visible = asker
-      ? await citableKeys(d.canAccess, { id: asker }, [...cands, ...libraryControlCandidates(cands, ctx)], { log: d.engine.log, cache: accessCache })
-      : new Set<string>();
     let b = bandWithContext(question, answerKind, cands, response, visible, ctx);
     if (aiReason) b = withAiReason(b, aiReason);
 
@@ -789,7 +832,7 @@ async function runSlice(d: AutofillDeps, q: QRow, f: QFence): Promise<void> {
         UPDATE bastion_questionnaires
            SET rows_done = ${n.done}, high_count = ${n.high}, medium_count = ${n.medium}, low_count = ${n.low},
                injection_suspected = injection_suspected OR ${suspect}, heartbeat_at = ${d.engine.now()},
-               ai_failure_streak = CASE WHEN ${aiReached} THEN 0 ELSE ai_failure_streak END
+               ai_failure_streak = CASE WHEN ${aiReached || !aiAsked} THEN 0 ELSE ai_failure_streak END
          WHERE id = ${q.id} AND organization_id = ${orgId} AND claimed_by = ${f.claimant} AND slice_token = ${f.token} AND status = 'answering'
         RETURNING id`;
       if (!upd[0]) throw new ClaimLostError();
@@ -800,7 +843,7 @@ async function runSlice(d: AutofillDeps, q: QRow, f: QFence): Promise<void> {
     d.engine.log.info(
       { questionnaire_id: q.id },
       `bastion-autofill: questionnaire '${q.title}' rows ${counts.done}/${counts.total} (high ${counts.high}, medium ${counts.medium}, low ${counts.low}; ` +
-        `this slice: ${aiFailed} failed AI calls, ${unusable} unusable AI answers) elapsed_ms=${Date.now() - sliceStart}`,
+        `this slice: ${aiFailed} failed AI calls, ${unusable} unusable AI answers, ${citationsUnconfirmed} citation checks not answered) elapsed_ms=${Date.now() - sliceStart}`,
     );
   }
 
