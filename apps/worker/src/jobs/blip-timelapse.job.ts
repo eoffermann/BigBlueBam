@@ -10,7 +10,9 @@
  *   2. Queries the ordered capture-bearing entries (capture_count > 0).
  *   3. Downloads the selected full images (object_key refs) to a temp dir. A
  *      frame that cannot be read is retried, then skipped and counted; only a
- *      run where no frame can be read fails (#481).
+ *      run where no frame can be read fails (#481). Each read is time-bounded,
+ *      and a run of failing frames stops the job (#486); a video that skipped
+ *      frames is `ready` with a warning in `error` that counts them.
  *   4. Runs ffmpeg to assemble an MP4 at the chosen per-frame duration, padding
  *      mixed orientations to a common canvas (max_dimension ceiling).
  *   5. PUTs the MP4 to storage, sets the job to ready with the video ref +
@@ -35,7 +37,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { publishBoltEvent, type BlipTimelapseJobData } from '@bigbluebam/shared';
-import { StorageNotConfiguredError } from '@bigbluebam/storage';
+import { StorageNotConfiguredError, withStorageTimeout } from '@bigbluebam/storage';
 import { getDb } from '../utils/db.js';
 import { getObjectBuffer, putObjectBuffer } from '../utils/storage.js';
 import { recordSystemError } from '../utils/record-error.js';
@@ -100,6 +102,12 @@ export const FRAME_READ_ATTEMPTS = 3;
 const FRAME_RETRY_DELAYS_MS = [250, 1_000];
 /** Progress line every this many frames, so a long download is visibly alive. */
 const FRAME_PROGRESS_EVERY = 100;
+/** One frame read waits at most this long (#486). Without it a black-holed connection waited for
+ *  the socket timeout on every read, for every frame, with the queue's one slot held. */
+export const FRAME_READ_TIMEOUT_MS = 10_000;
+/** Frames in a row that fail every read before the run stops (#486): storage is down, not one
+ *  frame, so reading on would only hold the queue (concurrency 1) for hours. */
+export const FRAME_FAILURE_BREAKER = 10;
 
 export interface FrameDownloadResult {
   frameCount: number;
@@ -113,6 +121,20 @@ export interface FrameDownloadResult {
 interface FrameDownloadOptions {
   read?: (key: string) => Promise<Buffer | null>;
   retryDelaysMs?: number[];
+  readTimeoutMs?: number;
+  breakerAfter?: number;
+}
+
+/** FRAME_FAILURE_BREAKER frames in a row could not be read; the run stops (#486). */
+export class TimelapseStorageUnavailableError extends Error {
+  constructor(
+    readonly framesHandled: number,
+    readonly total: number,
+    readonly lastError: string | null,
+  ) {
+    super(`storage stopped answering after ${framesHandled} of ${total} frames: ${lastError ?? 'storage error'}`);
+    this.name = 'TimelapseStorageUnavailableError';
+  }
 }
 
 /**
@@ -120,7 +142,9 @@ interface FrameDownloadOptions {
  * and the frame was skipped; since then it throws, and one transient error on one frame of a long
  * run failed the whole timelapse for good (#481). Each frame read is now retried a bounded number
  * of times and then skipped and counted. Storage not being configured is not per-frame and is
- * thrown at once.
+ * thrown at once. Each read is bounded by FRAME_READ_TIMEOUT_MS, and FRAME_FAILURE_BREAKER frames
+ * failing in a row throws TimelapseStorageUnavailableError instead of skipping through the rest
+ * of the run (#486).
  */
 export async function downloadTimelapseFrames(
   objectKeys: string[],
@@ -130,7 +154,10 @@ export async function downloadTimelapseFrames(
 ): Promise<FrameDownloadResult> {
   const read = opts.read ?? getObjectBuffer;
   const delays = opts.retryDelaysMs ?? FRAME_RETRY_DELAYS_MS;
+  const timeoutMs = opts.readTimeoutMs ?? FRAME_READ_TIMEOUT_MS;
+  const breakerAfter = opts.breakerAfter ?? FRAME_FAILURE_BREAKER;
   const out: FrameDownloadResult = { frameCount: 0, framesMissing: 0, framesFailed: 0, lastError: null };
+  let failedInARow = 0;
   const started = Date.now();
   logger.info({ frames: objectKeys.length }, `blip-timelapse: downloading ${objectKeys.length} frames`);
   for (const [i, key] of objectKeys.entries()) {
@@ -138,7 +165,7 @@ export async function downloadTimelapseFrames(
     let failed = false;
     for (let attempt = 1; ; attempt++) {
       try {
-        buf = await read(key);
+        buf = await withStorageTimeout('get', read(key), timeoutMs);
         failed = false;
         break;
       } catch (err) {
@@ -151,13 +178,24 @@ export async function downloadTimelapseFrames(
     }
     if (failed) {
       out.framesFailed += 1;
+      failedInARow += 1;
       logger.warn(
-        { frame: i, attempts: FRAME_READ_ATTEMPTS, err: out.lastError },
+        { frame: i, attempts: FRAME_READ_ATTEMPTS, failedInARow, err: out.lastError },
         'blip-timelapse: a frame could not be read after retries; skipping it',
       );
+      if (failedInARow >= breakerAfter) {
+        logger.warn(
+          { frame: i, total: objectKeys.length, failedInARow, elapsed_ms: Date.now() - started },
+          'blip-timelapse: frames keep failing in a row; storage looks down, so the run stops here',
+        );
+        throw new TimelapseStorageUnavailableError(i + 1, objectKeys.length, out.lastError);
+      }
     } else if (!buf) {
+      // Storage answered "no such object", so the run of failures is broken.
+      failedInARow = 0;
       out.framesMissing += 1;
     } else {
+      failedInARow = 0;
       await writeFile(join(dir, `frame_${String(out.frameCount).padStart(5, '0')}.jpg`), buf);
       out.frameCount += 1;
     }
@@ -186,6 +224,11 @@ export function timelapseFramesMessage(frames: FrameDownloadResult, total: numbe
   }
   if (skipped === 0) return null;
   return `Some frames could not be read from storage; ${skipped} of ${total} were skipped.`;
+}
+
+/** The job row's `error` when frames kept failing in a row and the run stopped (#486). */
+export function timelapseStoppedMessage(framesHandled: number, total: number): string {
+  return `Storage stopped answering while frames were read, so the timelapse was stopped after ${framesHandled} of ${total} frames. Try again later.`;
 }
 
 /** The job row's `error` for a failure that is not about the frames (ffmpeg, the upload). */
@@ -327,12 +370,15 @@ export async function processBlipTimelapseJob(
       sha256: createHash('sha256').update(mp4).digest('hex'),
     };
 
+    // A video that skipped frames is ready but says so (#486): the row's error carries a plain
+    // warning with the counts, so the gaps are visible instead of a silent `ready`.
+    const skippedWarning = timelapseFramesMessage(frames, objectKeys.length);
     await db.execute(sql`
       UPDATE blip_timelapse_jobs
       SET status = 'ready',
           frame_count = ${frameCount},
           video_asset_ref = ${JSON.stringify(videoAssetRef)}::jsonb,
-          error = NULL,
+          error = ${skippedWarning},
           completed_at = NOW()
       WHERE id = ${job_id}
     `);
@@ -363,19 +409,23 @@ export async function processBlipTimelapseJob(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error({ job_id, err: message }, 'blip-timelapse: failed');
+    const stopped = err instanceof TimelapseStorageUnavailableError ? err : null;
     await recordSystemError(db, {
       route: 'blip-timelapse',
-      errorCode: 'TIMELAPSE_FAILED',
+      errorCode: stopped ? 'TIMELAPSE_STORAGE_UNAVAILABLE' : 'TIMELAPSE_FAILED',
       message,
-      stack: err instanceof Error ? (err.stack ?? null) : null,
-      payload: { job_id, org_id, tracked_app_id },
+      stack: stopped || !(err instanceof Error) ? null : (err.stack ?? null),
+      payload: stopped
+        ? { job_id, org_id, tracked_app_id, frames_handled: stopped.framesHandled, frames: stopped.total }
+        : { job_id, org_id, tracked_app_id },
     });
     // Org users read this column: a plain message, never the raw error (ffmpeg output, storage
     // error text, object keys).
+    const userMessage = stopped ? timelapseStoppedMessage(stopped.framesHandled, stopped.total) : TIMELAPSE_BUILD_FAILED;
     await db
       .execute(sql`
         UPDATE blip_timelapse_jobs
-        SET status = 'failed', error = ${TIMELAPSE_BUILD_FAILED}, completed_at = NOW()
+        SET status = 'failed', error = ${userMessage}, completed_at = NOW()
         WHERE id = ${job_id}
       `)
       .catch(() => undefined);
