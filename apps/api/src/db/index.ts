@@ -1,6 +1,7 @@
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { sql } from 'drizzle-orm';
 import postgres from 'postgres';
+import { withOrgDrizzleTransaction } from '@bigbluebam/rls-connection';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { env } from '../env.js';
 import * as schema from './schema/index.js';
@@ -67,8 +68,8 @@ type OrgScopeTx = Parameters<Parameters<typeof poolDb.transaction>[0]>[0];
  * transaction.
  */
 export async function runInOrgScope<T>(orgId: string, fn: (tx: OrgScopeTx) => Promise<T>): Promise<T> {
-  return poolDb.transaction(async (tx) => {
-    await tx.execute(sql`select set_config('app.current_org_id', ${orgId}, true)`);
+  // The transaction-local binding lives once in @bigbluebam/rls-connection (#453).
+  return withOrgDrizzleTransaction<OrgScopeTx, T>(poolDb, sql, orgId, (tx) => {
     const store: RlsStore = { db: tx as unknown as PostgresJsDatabase<typeof schema>, reserved: null };
     return rlsStorage.run(store, () => fn(tx));
   });

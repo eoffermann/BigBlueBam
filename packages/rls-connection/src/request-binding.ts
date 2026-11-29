@@ -21,10 +21,21 @@ export interface RlsStorage<S> {
   getStore(): S | undefined;
 }
 
-export interface RequestRlsBindingOptions<S extends RequestRlsStore<unknown>> {
-  /** Service name, for the registration log line. */
+/** The logger calls the binding makes (a pino or Fastify logger fits). */
+export interface RlsLog {
+  info(msg: string): void;
+  warn(obj: object, msg: string): void;
+}
+
+/**
+ * What it takes to bind one org onto the service's `db` / `readDb` proxies. Shared by the
+ * per-request binding (requestRlsBinding) and the non-request one (withOrgBinding), so both reserve
+ * in the same order, under the same read-replica deadline and the same circuit breaker.
+ */
+export interface OrgBindingOptions<S extends RequestRlsStore<unknown>> {
+  /** Service name, for log lines. */
   service: string;
-  /** env.BBB_RLS_ENFORCE === true. When false nothing is reserved and no hook is added. */
+  /** env.BBB_RLS_ENFORCE === true. When false nothing is reserved. */
   enforce: boolean;
   storage: RlsStorage<S>;
   /** The write pool. */
@@ -40,20 +51,28 @@ export interface RequestRlsBindingOptions<S extends RequestRlsStore<unknown>> {
    * transaction support and the pool's options.
    */
   bindDb: (conn: postgres.Sql) => NonNullable<S['db']>;
-  /** The org to bind for this request, or null to bind none (org-gated tables then stay empty). */
-  resolveOrgId: (request: FastifyRequest) => string | null | Promise<string | null>;
   /**
-   * How long a request waits to reserve and bind a read-replica connection before it gives up and
+   * How long a bind waits to reserve and bind a read-replica connection before it gives up and
    * reads on the write connection (#377). Default 500 ms, far below the pools' 10 s connect_timeout.
    */
   readReserveTimeoutMs?: number;
   /**
    * After a read bind fails or times out, the replica is skipped for this long (reads go to the
-   * write connection) before one request probes it again (#377). Default 30 s.
+   * write connection) before one bind probes it again (#377). Default 30 s.
    */
   readBreakerCooldownMs?: number;
   /** Clock, for tests. */
   now?: () => number;
+}
+
+export interface RequestRlsBindingOptions<S extends RequestRlsStore<unknown>> extends OrgBindingOptions<S> {
+  /** The org to bind for this request, or null to bind none (org-gated tables then stay empty). */
+  resolveOrgId: (request: FastifyRequest) => string | null | Promise<string | null>;
+}
+
+export interface WithOrgBindingOptions<S extends RequestRlsStore<unknown>> extends OrgBindingOptions<S> {
+  /** Where breaker transitions are logged. Defaults to the console. */
+  log?: RlsLog;
 }
 
 export const DEFAULT_READ_RESERVE_TIMEOUT_MS = 500;
@@ -96,6 +115,165 @@ async function reserveWithin(
 }
 
 /**
+ * Read-replica circuit breaker (#377), one per read pool, so every binding of that pool in the
+ * process (the request plugin and any engine or background work) shares it. Closed (0): every bind
+ * tries the replica. Open (now < openUntil): reads go straight to the write connection. After the
+ * cooldown, exactly one bind probes; success closes it, failure re-opens it.
+ */
+interface ReadBreaker {
+  openUntil: number;
+  probing: boolean;
+}
+
+const readBreakers = new WeakMap<postgres.Sql, ReadBreaker>();
+
+function breakerFor(pool: postgres.Sql): ReadBreaker {
+  let b = readBreakers.get(pool);
+  if (!b) {
+    b = { openUntil: 0, probing: false };
+    readBreakers.set(pool, b);
+  }
+  return b;
+}
+
+interface BoundConnections {
+  reserved: postgres.ReservedSql;
+  readReserved: postgres.ReservedSql | null;
+}
+
+/**
+ * Reserve the org-bound connections for one unit of work: the replica first, under a short budget
+ * and the shared breaker, so a slow or dead replica never holds one of the write pool's
+ * connections while it times out (#377); then the write connection.
+ */
+async function bindOrg(
+  opts: OrgBindingOptions<RequestRlsStore<unknown>>,
+  orgId: string,
+  log: RlsLog,
+): Promise<BoundConnections> {
+  const { service, writeClient, readClient } = opts;
+  const readTimeoutMs = opts.readReserveTimeoutMs ?? DEFAULT_READ_RESERVE_TIMEOUT_MS;
+  const cooldownMs = opts.readBreakerCooldownMs ?? DEFAULT_READ_BREAKER_COOLDOWN_MS;
+  const now = opts.now ?? Date.now;
+
+  let readReserved: postgres.ReservedSql | null = null;
+  if (readClient !== undefined && readClient !== writeClient) {
+    const breaker = breakerFor(readClient);
+    const open = breaker.openUntil !== 0;
+    const skip = open && (now() < breaker.openUntil || breaker.probing);
+    if (!skip) {
+      if (open) breaker.probing = true;
+      try {
+        readReserved = await reserveWithin(readClient, orgId, readTimeoutMs);
+        if (open) {
+          breaker.openUntil = 0;
+          log.info(`${service} rls: read replica reachable again; read circuit closed`);
+        }
+      } catch (err) {
+        breaker.openUntil = now() + cooldownMs;
+        if (open) {
+          log.warn({ err }, `${service} rls: read replica probe failed; read circuit stays open`);
+        } else {
+          log.warn(
+            { err, cooldownMs },
+            `${service} rls: read connection bind failed; read circuit open, reads use the write connection`,
+          );
+        }
+      } finally {
+        if (open) breaker.probing = false;
+      }
+    }
+  }
+
+  let reserved: postgres.ReservedSql;
+  try {
+    reserved = await reserveOrgConnection(writeClient, orgId);
+  } catch (err) {
+    if (readReserved) await releaseOrgConnection(readReserved);
+    throw err;
+  }
+  return { reserved, readReserved };
+}
+
+/** Point `store` at the bound connections. */
+function fillStore(
+  store: RequestRlsStore<unknown>,
+  conns: BoundConnections,
+  hasRead: boolean,
+  bindDb: (conn: postgres.Sql) => unknown,
+): void {
+  store.reserved = conns.reserved;
+  store.db = bindDb(conns.reserved);
+  if (!hasRead) return;
+  if (conns.readReserved) {
+    store.readReserved = conns.readReserved;
+    store.readDb = bindDb(conns.readReserved);
+  } else {
+    // Same client, or the replica is unavailable: reads use the (already org-bound) write
+    // connection rather than an unbound pool connection that would return empty results as
+    // success (issue #106).
+    store.readReserved = null;
+    store.readDb = store.db;
+  }
+}
+
+/** Release whatever `store` holds and clear it. */
+async function clearStore(store: RequestRlsStore<unknown>, hasRead: boolean): Promise<void> {
+  const { reserved, readReserved } = store;
+  store.reserved = null;
+  store.db = null;
+  if (hasRead) {
+    store.readReserved = null;
+    store.readDb = null;
+  }
+  for (const conn of [reserved, readReserved]) {
+    if (conn) await releaseOrgConnection(conn);
+  }
+}
+
+function emptyStore<S extends RequestRlsStore<unknown>>(hasRead: boolean): S {
+  return (hasRead
+    ? { db: null, reserved: null, readDb: null, readReserved: null }
+    : { db: null, reserved: null }) as S;
+}
+
+const consoleLog: RlsLog = {
+  info: (msg) => console.info(msg),
+  warn: (obj, msg) => console.warn(msg, obj),
+};
+
+/**
+ * Run `fn` with the service's `db` / `readDb` proxies bound to `orgId`, for work that has no
+ * request to bind it: engine routes authenticated by a service secret, background runs, sweeps
+ * (#453). It is the same binding requestRlsBinding makes for a signed-in request (same reserve
+ * order, same read-replica deadline, the same per-pool circuit breaker, the same store shape), so
+ * code inside `fn` needs no per-query change.
+ *
+ * Enforce off (the default): nothing is reserved and `fn` runs on the pools, where app-level
+ * organization_id filters scope rows.
+ *
+ * The connections are held for the whole of `fn`; size the pool for the number of concurrent
+ * bindings.
+ */
+export async function withOrgBinding<S extends RequestRlsStore<unknown>, T>(
+  opts: WithOrgBindingOptions<S>,
+  orgId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!orgId) throw new Error(`${opts.service}: withOrgBinding called with no organization id`);
+  if (!opts.enforce) return fn();
+  const hasRead = opts.readClient !== undefined;
+  const conns = await bindOrg(opts as OrgBindingOptions<RequestRlsStore<unknown>>, orgId, opts.log ?? consoleLog);
+  const store = emptyStore<S>(hasRead);
+  fillStore(store, conns, hasRead, opts.bindDb);
+  try {
+    return await opts.storage.run(store, fn);
+  } finally {
+    await clearStore(store, hasRead);
+  }
+}
+
+/**
  * Row-level security request binding (#87), shared by every service whose policies read
  * current_setting('app.current_org_id') through a transparent `db` proxy (#365).
  *
@@ -115,18 +293,8 @@ async function reserveWithin(
 export function requestRlsBinding<S extends RequestRlsStore<unknown>>(
   opts: RequestRlsBindingOptions<S>,
 ): FastifyPluginAsync {
-  const { service, enforce, storage, writeClient, readClient, bindDb, resolveOrgId } = opts;
-  const hasRead = readClient !== undefined;
-  const separateRead = hasRead && readClient !== writeClient;
-  const readTimeoutMs = opts.readReserveTimeoutMs ?? DEFAULT_READ_RESERVE_TIMEOUT_MS;
-  const cooldownMs = opts.readBreakerCooldownMs ?? DEFAULT_READ_BREAKER_COOLDOWN_MS;
-  const now = opts.now ?? Date.now;
-
-  // Read-replica circuit breaker (#377), process-wide for this service. Closed (0): every request
-  // tries the replica. Open (now < openUntil): reads go straight to the write connection. After
-  // the cooldown, exactly one request probes; success closes it, failure re-opens it.
-  let breakerOpenUntil = 0;
-  let probing = false;
+  const { service, enforce, storage, bindDb, resolveOrgId } = opts;
+  const hasRead = opts.readClient !== undefined;
 
   return fp(async (fastify: FastifyInstance) => {
     if (!enforce) {
@@ -141,10 +309,7 @@ export function requestRlsBinding<S extends RequestRlsStore<unknown>>(
     // rest of the request inside storage's async context, so the store populated in preHandler is
     // visible to the route handler and to the release hooks.
     fastify.addHook('onRequest', (_request, _reply, done) => {
-      const store = (hasRead
-        ? { db: null, reserved: null, readDb: null, readReserved: null }
-        : { db: null, reserved: null }) as S;
-      storage.run(store, done);
+      storage.run(emptyStore<S>(hasRead), done);
     });
 
     fastify.addHook('preHandler', async (request: FastifyRequest) => {
@@ -156,71 +321,17 @@ export function requestRlsBinding<S extends RequestRlsStore<unknown>>(
       const orgId = await resolveOrgId(request);
       if (!orgId) return;
 
-      // The replica first, under a short budget, so a slow or dead replica never holds one of the
-      // write pool's connections while it times out (#377).
-      let readReserved: postgres.ReservedSql | null = null;
-      if (separateRead && readClient) {
-        const open = breakerOpenUntil !== 0;
-        const skip = open && (now() < breakerOpenUntil || probing);
-        if (!skip) {
-          if (open) probing = true;
-          try {
-            readReserved = await reserveWithin(readClient, orgId, readTimeoutMs);
-            if (open) {
-              breakerOpenUntil = 0;
-              fastify.log.info(`${service} rls: read replica reachable again; read circuit closed`);
-            }
-          } catch (err) {
-            breakerOpenUntil = now() + cooldownMs;
-            if (open) {
-              request.log.warn({ err }, `${service} rls: read replica probe failed; read circuit stays open`);
-            } else {
-              fastify.log.warn(
-                { err, cooldownMs },
-                `${service} rls: read connection bind failed; read circuit open, reads use the write connection`,
-              );
-            }
-          } finally {
-            if (open) probing = false;
-          }
-        }
-      }
-
-      let reserved: postgres.ReservedSql;
-      try {
-        reserved = await reserveOrgConnection(writeClient, orgId);
-      } catch (err) {
-        if (readReserved) await releaseOrgConnection(readReserved);
-        throw err;
-      }
-      store.reserved = reserved;
-      store.db = bindDb(reserved);
-      if (!hasRead) return;
-
-      if (readReserved) {
-        store.readReserved = readReserved;
-        store.readDb = bindDb(readReserved);
-      } else {
-        // Same client, or the replica is unavailable: reads use the (already org-bound) write
-        // connection rather than an unbound pool connection that would return empty results as
-        // success (issue #106).
-        store.readDb = store.db;
-      }
+      const log: RlsLog = {
+        info: (msg) => fastify.log.info(msg),
+        warn: (obj, msg) => request.log.warn(obj, msg),
+      };
+      const conns = await bindOrg(opts as OrgBindingOptions<RequestRlsStore<unknown>>, orgId, log);
+      fillStore(store, conns, hasRead, bindDb);
     });
 
     const release = async (): Promise<void> => {
       const store = storage.getStore() as RequestRlsStore<unknown> | undefined;
-      if (!store) return;
-      const { reserved, readReserved } = store;
-      store.reserved = null;
-      store.db = null;
-      if (hasRead) {
-        store.readReserved = null;
-        store.readDb = null;
-      }
-      for (const conn of [reserved, readReserved]) {
-        if (conn) await releaseOrgConnection(conn);
-      }
+      if (store) await clearStore(store, hasRead);
     };
 
     fastify.addHook('onResponse', release);

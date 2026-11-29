@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin';
 import type { FastifyInstance } from 'fastify';
 import { sql } from 'drizzle-orm';
+import { withOrgDrizzleTransaction } from '@bigbluebam/rls-connection';
 import { db, type DbTx } from '../db/index.js';
 import { env } from '../env.js';
 
@@ -60,11 +61,8 @@ export async function runInOrgScope<T>(
   fn: (tx: DbTx) => Promise<T>,
 ): Promise<T> {
   if (!orgId) throw new OrgScopeMissingError();
-  return db.transaction(async (tx) => {
-    // is_local=true is correct HERE and only here: we are inside a real transaction.
-    await tx.execute(sql`SELECT set_config('app.current_org_id', ${orgId}, true)`);
-    return fn(tx);
-  });
+  // The transaction-local binding lives once in @bigbluebam/rls-connection (#453).
+  return withOrgDrizzleTransaction<DbTx, T>(db, sql, orgId, fn);
 }
 
 declare module 'fastify' {

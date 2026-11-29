@@ -27,6 +27,7 @@ import type {
   BastionProposalCloseResult,
 } from '@bigbluebam/shared';
 import { BAM_OPEN_PHASE_SQL } from '@bigbluebam/shared';
+import { bindOrgInTransaction } from '@bigbluebam/rls-connection';
 import { db as defaultDb } from '../db/index.js';
 
 /** Seeded by migration 0274 (kind = 'service'; braid b1 ... bursar b4, Bastion b5). */
@@ -58,7 +59,8 @@ function only<T>(list: T[], what: string): T {
 }
 
 async function bindOrg(tx: Tx, orgId: string) {
-  await tx.execute(sql`SELECT set_config('app.current_org_id', ${orgId}, true)`);
+  // The transaction-local binding lives once in @bigbluebam/rls-connection (#453).
+  await bindOrgInTransaction(tx, sql, orgId);
 }
 
 async function lockKey(tx: Tx, key: string) {
