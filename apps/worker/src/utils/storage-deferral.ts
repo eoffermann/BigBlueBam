@@ -7,6 +7,14 @@
  * oldest-first pick and starve every newer upload. Each deferral now counts on the row and pushes
  * its next attempt out on a backoff; sweeps pick rows whose time has come, fewest deferrals first;
  * and at STORAGE_DEFER_CAP the row gets its terminal verdict with a system_errors row.
+ *
+ * The cap is meant for one object that cannot be read, not for storage being down for every row
+ * (#485): an overnight outage or a rotated secret used to fail every pending Bin upload and Blank
+ * submission for good. So a failed read is charged against a row only when storage demonstrably
+ * answered during that sweep (another row read, or the probe in storageAnswers succeeded). When
+ * it did not, the row waits STORAGE_OUTAGE_RETRY_MS uncharged and the sweep records a throttled
+ * outage row. Rows that did reach the cap are checked again every STORAGE_RECOVERY_CHECK_MS and go
+ * back to pending once their objects answer, so a cap reached during an outage heals by itself.
  */
 
 /** Failed reads before a row gets its terminal verdict: 11 deferrals waiting 1, 2, 4, 8, 16, 32
@@ -32,4 +40,27 @@ export function storageDeferral(previousAttempts: number, now: Date = new Date()
   if (attempts >= STORAGE_DEFER_CAP) return { kind: 'exhausted', attempts };
   const delay = Math.min(MAX_DEFER_DELAY_MS, 60_000 * 2 ** (attempts - 1));
   return { kind: 'defer', attempts, nextAttemptAt: new Date(now.getTime() + delay) };
+}
+
+/** While storage is down for the whole sweep, a row waits this long and is charged no attempt. */
+export const STORAGE_OUTAGE_RETRY_MS = 5 * 60_000;
+/** A row that reached the cap is checked this often for whether its objects read again. */
+export const STORAGE_RECOVERY_CHECK_MS = 60 * 60_000;
+/** Capped rows checked for recovery per sweep, so a backlog cannot make one sweep slow. */
+export const STORAGE_RECOVERY_BATCH = 10;
+/** A key no upload uses. A stat of it answers "not found" when storage is up, and throws when
+ *  storage is unreachable, refuses the credentials, or times out. */
+export const STORAGE_PROBE_KEY = '__bbb_storage_probe__/health';
+
+/**
+ * Whether storage answers at all: true when `probe` (a stat of STORAGE_PROBE_KEY) returns,
+ * whatever it returns; false when it throws, including when storage is not configured.
+ */
+export async function storageAnswers(probe: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await probe();
+    return true;
+  } catch {
+    return false;
+  }
 }

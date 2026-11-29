@@ -29,7 +29,10 @@
  * STORAGE_DEFER_CAP the asset is marked `error` with a system_errors row. A worker
  * with no storage settings records STORAGE_NOT_CONFIGURED instead of deferring
  * every row silently, and a sweep that deferred rows records AV_STORAGE_DEFERRED
- * (both at most hourly).
+ * (both at most hourly). A read failure is charged only when storage answered in
+ * that sweep (#485); when it answered for no asset, every failed asset waits
+ * uncharged and the sweep records STORAGE_UNAVAILABLE. Assets the cap failed are
+ * checked hourly and go back to pending once their object answers.
  */
 
 import net from 'node:net';
@@ -39,8 +42,17 @@ import { sql } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { getDb } from '../utils/db.js';
 import { StorageNotConfiguredError } from '@bigbluebam/storage';
-import { getObjectBuffer } from '../utils/storage.js';
-import { STORAGE_DEFER_CAP, SWEEP_ERROR_THROTTLE_MS, storageDeferral } from '../utils/storage-deferral.js';
+import { getObjectBuffer, statObject } from '../utils/storage.js';
+import {
+  STORAGE_DEFER_CAP,
+  STORAGE_OUTAGE_RETRY_MS,
+  STORAGE_PROBE_KEY,
+  STORAGE_RECOVERY_BATCH,
+  STORAGE_RECOVERY_CHECK_MS,
+  SWEEP_ERROR_THROTTLE_MS,
+  storageAnswers,
+  storageDeferral,
+} from '../utils/storage-deferral.js';
 import { recordSystemError } from '../utils/record-error.js';
 import { resolveAvConfig, type ResolvedAvConfig } from '../utils/av-config.js';
 
@@ -191,12 +203,70 @@ async function scanAsset(
   return { verdict: body.includes(EICAR_SIGNATURE) ? 'infected' : 'clean' };
 }
 
+/**
+ * Assets marked `error` by the storage cap (#485). The cap path writes scan_attempts =
+ * STORAGE_DEFER_CAP; rows capped before #485 kept the last deferral's count, one less. Inlined as
+ * a literal so the planner can use the partial index from migration 0380, whose predicate it
+ * must match.
+ */
+const CAPPED_BY_STORAGE = sql`scan_status = 'error' AND scan_attempts >= ${sql.raw(String(STORAGE_DEFER_CAP - 1))}`;
+
+/**
+ * Give assets the storage cap failed a way back (#485). Every STORAGE_RECOVERY_CHECK_MS a capped
+ * asset's object is stat'ed; once it answers, the asset goes back to pending with a fresh set of
+ * attempts and the sweep scans it. An object that still does not answer waits for the next check,
+ * so one that can never be read is not rescanned in a loop. Returns how many went back.
+ */
+async function recoverStorageCappedAssets(db: ReturnType<typeof getDb>, logger: Logger): Promise<number> {
+  const capped = rows<PendingAssetRow>(
+    await db.execute(sql`
+      SELECT id, object_key, current_version_id, scan_attempts FROM bin_assets
+      WHERE ${CAPPED_BY_STORAGE} AND object_key <> ''
+        AND (scan_next_attempt_at IS NULL OR scan_next_attempt_at <= now())
+      ORDER BY scan_next_attempt_at ASC NULLS FIRST
+      LIMIT ${STORAGE_RECOVERY_BATCH}
+    `),
+  );
+  let recovered = 0;
+  for (const asset of capped) {
+    const sameBytesCapped = sql`id = ${asset.id} AND ${CAPPED_BY_STORAGE}
+      AND object_key = ${asset.object_key}
+      AND current_version_id IS NOT DISTINCT FROM ${asset.current_version_id ?? null}`;
+    try {
+      await statObject(asset.object_key);
+    } catch (err) {
+      if (err instanceof StorageNotConfiguredError) return recovered;
+      await db.execute(sql`
+        UPDATE bin_assets
+           SET scan_next_attempt_at = ${new Date(Date.now() + STORAGE_RECOVERY_CHECK_MS).toISOString()}::timestamptz
+         WHERE ${sameBytesCapped}
+      `);
+      continue;
+    }
+    const back = rows<{ id: string }>(
+      await db.execute(sql`
+        UPDATE bin_assets
+           SET scan_status = 'pending', scan_attempts = 0, scan_next_attempt_at = NULL
+         WHERE ${sameBytesCapped}
+         RETURNING id
+      `),
+    );
+    recovered += back.length;
+  }
+  if (recovered > 0) {
+    logger.info({ recovered }, 'bin-av-scan: storage answers again; capped assets are back in the scan queue');
+  }
+  return recovered;
+}
+
 export async function processBinAvScanJob(
   job: Job<BinAvScanJobData>,
   env: Env,
   logger: Logger,
 ): Promise<void> {
   const db = getDb();
+  // A sweep (not a targeted run) first gives assets the storage cap failed a way back (#485).
+  if (!job.data?.asset_id) await recoverStorageCappedAssets(db, logger);
   const { asset_id, limit } = job.data ?? {};
   const cap = limit ?? 50;
 
@@ -230,12 +300,56 @@ export async function processBinAvScanJob(
   let infected = 0;
   let errored = 0;
   let deferred = 0;
+  let waitingOnOutage = 0;
   let superseded = 0;
   let lastStorageError: string | null = null;
+  // Rows whose read failed; charged or not once the sweep knows whether storage answered (#485).
+  const storageFailures: Array<{ asset: PendingAssetRow; message: string }> = [];
+  let storageAnswered = false;
+
+  /** Write a verdict onto the bytes that were scanned and record an error verdict (#484). */
+  const writeVerdict = async (asset: PendingAssetRow, result: ScanResult, capped = false): Promise<void> => {
+    const verdict = result.verdict;
+    // Only the bytes that were scanned get the verdict (#484): if a new version replaced them
+    // while the scan ran, the new upload stays pending for its own scan. A storage-cap verdict
+    // also records the cap and when to check the object again (#485).
+    const capColumns = capped
+      ? sql`, scan_attempts = ${STORAGE_DEFER_CAP}, scan_next_attempt_at = ${new Date(Date.now() + STORAGE_RECOVERY_CHECK_MS).toISOString()}::timestamptz`
+      : sql``;
+    const written = rows<{ id: string }>(
+      await db.execute(sql`
+        UPDATE bin_assets SET scan_status = ${verdict}${capColumns}
+        WHERE ${sameBytesStillPending(asset)}
+        RETURNING id
+      `),
+    );
+    if (written.length === 0) {
+      superseded += 1;
+      logger.info(
+        { assetId: asset.id, key: asset.object_key, verdict },
+        'bin-av-scan: the asset changed while it was scanned; discarding this verdict and leaving the new bytes pending',
+      );
+      return;
+    }
+    if (verdict === 'infected') infected += 1;
+    else if (verdict === 'error') {
+      errored += 1;
+      // A per-asset verdict (the queue's 'failed' listener only fires on a thrown job) is
+      // always written, never throttled.
+      await recordSystemError(db, {
+        route: 'bin-av-scan',
+        errorCode: result.errorCode ?? 'AV_SCAN_ERROR',
+        message: result.message ?? 'AV scan failed',
+        payload: { asset_id: asset.id, object_key: asset.object_key, mode: cfg.mode },
+      });
+    } else clean += 1;
+  };
+
   for (const asset of pending) {
     let result: ScanResult;
     try {
       result = await scanAsset(asset, cfg, logger);
+      if (cfg.mode !== 'off') storageAnswered = true;
     } catch (err) {
       if (err instanceof StorageNotConfiguredError) {
         // Every remaining asset needs the same missing storage. Not the assets' fault, so no
@@ -255,72 +369,80 @@ export async function processBinAvScanJob(
       }
       if (err instanceof StorageUnavailableError) {
         lastStorageError = err.message;
-        const next = storageDeferral(Number(asset.scan_attempts ?? 0));
-        if (next.kind === 'defer') {
-          deferred += 1;
-          // A new version uploaded meanwhile keeps its fresh attempts and no backoff (#484).
-          await db.execute(sql`
-            UPDATE bin_assets
-               SET scan_attempts = ${next.attempts}, scan_next_attempt_at = ${next.nextAttemptAt.toISOString()}::timestamptz
-             WHERE ${sameBytesStillPending(asset)}
-          `);
-          logger.warn(
-            { assetId: asset.id, key: asset.object_key, attempts: next.attempts, nextAttemptAt: next.nextAttemptAt, err: err.message },
-            'bin-av-scan: storage unavailable; leaving the asset pending and trying it again later',
-          );
-          continue;
-        }
-        logger.error(
-          { assetId: asset.id, key: asset.object_key, attempts: next.attempts, err: err.message },
-          'bin-av-scan: storage stayed unreadable for this asset; marking it error',
-        );
-        result = {
-          verdict: 'error',
-          errorCode: 'AV_STORAGE_RETRIES_EXHAUSTED',
-          message: `Storage could not be read for this file after ${STORAGE_DEFER_CAP} attempts over several hours: ${err.message}`,
-        };
-      } else {
-        result = {
-          verdict: 'error',
-          errorCode: 'AV_SCAN_THREW',
-          message: err instanceof Error ? err.message : String(err),
-        };
-        logger.error(
-          { assetId: asset.id, err: err instanceof Error ? err.message : String(err) },
-          'bin-av-scan: scan threw',
-        );
+        storageFailures.push({ asset, message: err.message });
+        continue;
       }
+      result = {
+        verdict: 'error',
+        errorCode: 'AV_SCAN_THREW',
+        message: err instanceof Error ? err.message : String(err),
+      };
+      logger.error(
+        { assetId: asset.id, err: err instanceof Error ? err.message : String(err) },
+        'bin-av-scan: scan threw',
+      );
     }
-    const verdict = result.verdict;
-    // Only the bytes that were scanned get the verdict (#484): if a new version replaced them
-    // while the scan ran, the new upload stays pending for its own scan.
-    const written = rows<{ id: string }>(
+    await writeVerdict(asset, result);
+  }
+
+  // A failed read counts against a row only when storage answered this sweep: another row read,
+  // or the probe stat came back. Otherwise storage is down for everyone, and an outage longer than
+  // the cap must not fail every pending upload for good (#485).
+  const storageUp =
+    storageFailures.length > 0 && (storageAnswered || (await storageAnswers(() => statObject(STORAGE_PROBE_KEY))));
+  for (const { asset, message } of storageFailures) {
+    if (!storageUp) {
+      waitingOnOutage += 1;
+      // No attempt is charged. A new version uploaded meanwhile is left alone (#484).
       await db.execute(sql`
-        UPDATE bin_assets SET scan_status = ${verdict}
-        WHERE ${sameBytesStillPending(asset)}
-        RETURNING id
-      `),
-    );
-    if (written.length === 0) {
-      superseded += 1;
-      logger.info(
-        { assetId: asset.id, key: asset.object_key, verdict },
-        'bin-av-scan: the asset changed while it was scanned; discarding this verdict and leaving the new bytes pending',
+        UPDATE bin_assets
+           SET scan_next_attempt_at = ${new Date(Date.now() + STORAGE_OUTAGE_RETRY_MS).toISOString()}::timestamptz
+         WHERE ${sameBytesStillPending(asset)}
+      `);
+      continue;
+    }
+    const next = storageDeferral(Number(asset.scan_attempts ?? 0));
+    if (next.kind === 'defer') {
+      deferred += 1;
+      // A new version uploaded meanwhile keeps its fresh attempts and no backoff (#484).
+      await db.execute(sql`
+        UPDATE bin_assets
+           SET scan_attempts = ${next.attempts}, scan_next_attempt_at = ${next.nextAttemptAt.toISOString()}::timestamptz
+         WHERE ${sameBytesStillPending(asset)}
+      `);
+      logger.warn(
+        { assetId: asset.id, key: asset.object_key, attempts: next.attempts, nextAttemptAt: next.nextAttemptAt, err: message },
+        'bin-av-scan: this asset could not be read while storage answered; leaving it pending and trying it again later',
       );
       continue;
     }
-    if (verdict === 'infected') infected += 1;
-    else if (verdict === 'error') {
-      errored += 1;
-      // A per-asset verdict (the queue's 'failed' listener only fires on a thrown job) is
-      // always written, never throttled.
-      await recordSystemError(db, {
-        route: 'bin-av-scan',
-        errorCode: result.errorCode ?? 'AV_SCAN_ERROR',
-        message: result.message ?? 'AV scan failed',
-        payload: { asset_id: asset.id, object_key: asset.object_key, mode: cfg.mode },
-      });
-    } else clean += 1;
+    logger.error(
+      { assetId: asset.id, key: asset.object_key, attempts: next.attempts, err: message },
+      'bin-av-scan: storage stayed unreadable for this asset; marking it error',
+    );
+    await writeVerdict(
+      asset,
+      {
+        verdict: 'error',
+        errorCode: 'AV_STORAGE_RETRIES_EXHAUSTED',
+        message: `Storage could not be read for this file after ${STORAGE_DEFER_CAP} attempts over several hours: ${message}`,
+      },
+      true,
+    );
+  }
+
+  if (waitingOnOutage > 0) {
+    logger.error(
+      { jobId: job.id, waiting: waitingOnOutage, err: lastStorageError },
+      'bin-av-scan: storage did not answer for any asset this sweep; no attempt is counted and the assets wait for storage to come back',
+    );
+    await recordSystemError(db, {
+      route: 'bin-av-scan',
+      errorCode: 'STORAGE_UNAVAILABLE',
+      message: `Storage did not answer for any Bin upload this sweep, so ${waitingOnOutage} upload(s) wait for their virus scan without using up their retries: ${lastStorageError ?? 'storage error'}`,
+      payload: { waiting: waitingOnOutage, candidates: pending.length, mode: cfg.mode },
+      throttleMs: SWEEP_ERROR_THROTTLE_MS,
+    });
   }
 
   if (deferred > 0) {
@@ -335,7 +457,7 @@ export async function processBinAvScanJob(
   }
 
   logger.info(
-    { jobId: job.id, candidates: pending.length, clean, infected, errored, deferred, superseded },
+    { jobId: job.id, candidates: pending.length, clean, infected, errored, deferred, waitingOnOutage, superseded },
     'bin-av-scan: sweep complete',
   );
 }

@@ -4,6 +4,8 @@ import type { Logger } from 'pino';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { StorageNotConfiguredError } from '@bigbluebam/storage';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 // #482: bin-av-scan and blank-file-process left a row pending forever on any storage error, with
 // no system_errors row, and an oldest-first pick let rows that never read starve newer uploads.
@@ -25,7 +27,7 @@ const { getDb } = await import('../src/utils/db.js');
 const storage = await import('../src/utils/storage.js');
 const { processBinAvScanJob } = await import('../src/jobs/bin-av-scan.job.js');
 const { processBlankFileProcessJob } = await import('../src/jobs/blank-file-process.job.js');
-const { STORAGE_DEFER_CAP, storageDeferral } = await import('../src/utils/storage-deferral.js');
+const { STORAGE_DEFER_CAP, STORAGE_PROBE_KEY, storageDeferral } = await import('../src/utils/storage-deferral.js');
 
 const dialect = new PgDialect();
 interface Executed {
@@ -36,9 +38,14 @@ interface Executed {
 /**
  * A db whose execute renders each drizzle query and answers SELECTs from `select`. An UPDATE
  * answers from `update`, which by default reports the row as written; returning [] stands for a
- * row that changed under the sweep (#484).
+ * row that changed under the sweep (#484). The recovery pass's SELECT of rows the storage cap
+ * failed answers from `capped` (#485), none by default.
  */
-function fakeDb(select: (text: string) => unknown[], update: (e: Executed) => unknown[] = () => [{ id: 'row' }]) {
+function fakeDb(
+  select: (text: string) => unknown[],
+  update: (e: Executed) => unknown[] = () => [{ id: 'row' }],
+  capped: () => unknown[] = () => [],
+) {
   const executed: Executed[] = [];
   const db = {
     execute: vi.fn(async (q: SQL) => {
@@ -46,6 +53,7 @@ function fakeDb(select: (text: string) => unknown[], update: (e: Executed) => un
       const flat = text.replace(/\s+/g, ' ').trim();
       const e = { text: flat, params };
       executed.push(e);
+      if (/^SELECT/i.test(flat) && /scan_status = 'error'|file_processing_status = 'failed'/.test(flat)) return capped();
       if (/^SELECT/i.test(flat)) return select(flat);
       if (/^UPDATE /i.test(flat)) return update(e);
       return [];
@@ -67,8 +75,21 @@ function first<T>(items: T[]): T {
   return item;
 }
 
+/** The sweep's pick of pending rows (the recovery pass's SELECT runs before it, #485). */
+const pick = (ex: Executed[]) => first(ex.filter((e) => /^SELECT/.test(e.text) && /status = 'pending'/.test(e.text))).text;
+/** Storage that fails reads of the given keys and answers everything else (the probe included). */
+const failingOnly =
+  (...keys: string[]) =>
+  async (key: string) => {
+    if (keys.includes(key)) throw outage();
+    return null;
+  };
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps implementations; storage behaviour is set per test.
+  vi.mocked(storage.getObjectBuffer).mockReset();
+  vi.mocked(storage.statObject).mockReset();
 });
 
 describe('storageDeferral backoff and cap (#482)', () => {
@@ -93,9 +114,9 @@ describe('bin-av-scan sweep (#482)', () => {
   it('picks rows whose backoff has passed, fewest deferrals first', async () => {
     const ex = fakeDb(() => []);
     await processBinAvScanJob(job({}), env, logger);
-    const pick = first(ex).text;
-    expect(pick).toMatch(/scan_next_attempt_at IS NULL OR scan_next_attempt_at <= now\(\)/);
-    expect(pick).toMatch(/ORDER BY scan_attempts ASC, created_at ASC/);
+    const text = pick(ex);
+    expect(text).toMatch(/scan_next_attempt_at IS NULL OR scan_next_attempt_at <= now\(\)/);
+    expect(text).toMatch(/ORDER BY scan_attempts ASC, created_at ASC/);
   });
 
   it('a storage error defers with a counted attempt and a later try, and the sweep records it', async () => {
@@ -257,14 +278,15 @@ describe('blank-file-process sweep (#482)', () => {
   it('picks rows whose backoff has passed, fewest deferrals first', async () => {
     const ex = fakeDb(() => []);
     await processBlankFileProcessJob(job({}), logger);
-    const pick = first(ex).text;
-    expect(pick).toMatch(/file_processing_next_attempt_at IS NULL OR file_processing_next_attempt_at <= now\(\)/);
-    expect(pick).toMatch(/ORDER BY file_processing_attempts ASC, submitted_at ASC/);
+    const text = pick(ex);
+    expect(text).toMatch(/file_processing_next_attempt_at IS NULL OR file_processing_next_attempt_at <= now\(\)/);
+    expect(text).toMatch(/ORDER BY file_processing_attempts ASC, submitted_at ASC/);
   });
 
   it('a storage error defers with a counted attempt and the sweep records it', async () => {
     const ex = fakeDb(() => [submission(0)]);
-    vi.mocked(storage.statObject).mockRejectedValue(outage());
+    // This object fails while storage answers the probe: a row-specific failure (#485).
+    vi.mocked(storage.statObject).mockImplementation(failingOnly('org/blank/rsvp.pdf') as never);
     await processBlankFileProcessJob(job({}), logger);
     const defer = first(updates(ex, 'blank_submissions'));
     expect(defer.text).toMatch(/SET file_processing_attempts = \$1, file_processing_next_attempt_at = \$2::timestamptz/);
@@ -274,11 +296,13 @@ describe('blank-file-process sweep (#482)', () => {
 
   it('at the cap the submission is failed with a reason and a system_errors row', async () => {
     const ex = fakeDb(() => [submission(STORAGE_DEFER_CAP - 1)]);
-    vi.mocked(storage.statObject).mockRejectedValue(outage());
+    vi.mocked(storage.statObject).mockImplementation(failingOnly('org/blank/rsvp.pdf') as never);
     await processBlankFileProcessJob(job({}), logger);
     const verdict = first(updates(ex, 'blank_submissions'));
     expect(verdict.text).toMatch(/file_processing_status = 'failed'/);
     expect(String(verdict.params[0])).toMatch(/after 12 attempts/);
+    // The submission's owners see a plain reason, never the storage error text.
+    expect(String(verdict.params[0])).not.toMatch(/reduce your request rate/);
     const recorded = systemErrors(ex);
     expect(recorded).toHaveLength(1);
     expect(first(recorded).params).toContain('BLANK_STORAGE_RETRIES_EXHAUSTED');
@@ -302,5 +326,133 @@ describe('blank-file-process sweep (#482)', () => {
     expect(verdict.text).toMatch(/file_processing_status = 'failed'/);
     expect(String(verdict.params[0])).toMatch(/not found in storage/);
     expect(systemErrors(ex)).toHaveLength(0);
+  });
+});
+
+describe('a storage-wide outage charges no attempts, and capped rows come back (#485)', () => {
+  /** The error code of each system_errors row (a throttled insert carries it twice). */
+  const codes = (ex: Executed[]) =>
+    systemErrors(ex).map((e) => [...new Set(e.params.filter((p) => typeof p === 'string' && /^[A-Z_]+$/.test(p)))].join());
+  const probed = () => vi.mocked(storage.statObject).mock.calls.some(([k]) => k === STORAGE_PROBE_KEY);
+
+  it('bin: when no asset reads and the probe fails, nothing is charged and nothing is capped', async () => {
+    const ex = fakeDb(() => [
+      { id: 'a1', object_key: 'k1', current_version_id: 'v1', scan_attempts: 3 },
+      { id: 'a2', object_key: 'k2', current_version_id: 'v2', scan_attempts: STORAGE_DEFER_CAP - 1 },
+    ]);
+    vi.mocked(storage.getObjectBuffer).mockRejectedValue(outage());
+    vi.mocked(storage.statObject).mockRejectedValue(outage());
+    await processBinAvScanJob(job({}), env, logger);
+    const written = updates(ex, 'bin_assets');
+    expect(written).toHaveLength(2);
+    for (const u of written) {
+      expect(u.text).toMatch(/^UPDATE bin_assets SET scan_next_attempt_at = \$1::timestamptz WHERE/);
+      expect(u.text).not.toMatch(/scan_attempts =|SET scan_status/);
+    }
+    expect(probed()).toBe(true);
+    expect(codes(ex)).toEqual(['STORAGE_UNAVAILABLE']);
+    expect(first(systemErrors(ex)).text).toMatch(/WHERE NOT EXISTS/);
+  });
+
+  it('bin: when another asset read this sweep, the failure is charged without a probe', async () => {
+    const ex = fakeDb(() => [
+      { id: 'a1', object_key: 'ok', current_version_id: 'v1', scan_attempts: 0 },
+      { id: 'a2', object_key: 'bad', current_version_id: 'v2', scan_attempts: 0 },
+    ]);
+    vi.mocked(storage.getObjectBuffer).mockImplementation(async (key: string) => {
+      if (key === 'bad') throw outage();
+      return Buffer.from('coconut census');
+    });
+    await processBinAvScanJob(job({}), env, logger);
+    const charged = updates(ex, 'bin_assets').find((u) => /SET scan_attempts = \$1/.test(u.text));
+    expect(charged?.params[0]).toBe(1);
+    expect(probed()).toBe(false);
+    expect(codes(ex)).toEqual(['AV_STORAGE_DEFERRED']);
+  });
+
+  it('bin: the cap verdict records the cap and when to check the object again', async () => {
+    const ex = fakeDb(() => [{ id: 'a1', object_key: 'k1', current_version_id: 'v1', scan_attempts: STORAGE_DEFER_CAP - 1 }]);
+    vi.mocked(storage.getObjectBuffer).mockRejectedValue(outage());
+    vi.mocked(storage.statObject).mockResolvedValue(null); // storage answers; only k1 fails
+    await processBinAvScanJob(job({}), env, logger);
+    const verdict = first(updates(ex, 'bin_assets'));
+    expect(verdict.text).toMatch(/SET scan_status = \$1, scan_attempts = \$2, scan_next_attempt_at = \$3::timestamptz/);
+    expect(verdict.params.slice(0, 2)).toEqual(['error', STORAGE_DEFER_CAP]);
+    expect(new Date(String(verdict.params[2])).getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('bin: a capped asset whose object answers again goes back to pending; one that does not waits', async () => {
+    const ex = fakeDb(
+      () => [],
+      () => [{ id: 'row' }],
+      () => [
+        { id: 'c1', object_key: 'back', current_version_id: 'v1', scan_attempts: STORAGE_DEFER_CAP },
+        { id: 'c2', object_key: 'still-bad', current_version_id: 'v2', scan_attempts: STORAGE_DEFER_CAP - 1 },
+      ],
+    );
+    vi.mocked(storage.statObject).mockImplementation(failingOnly('still-bad') as never);
+    await processBinAvScanJob(job({}), env, logger);
+    const capSelect = first(ex.filter((e) => /^SELECT/.test(e.text) && /scan_status = 'error'/.test(e.text)));
+    // A literal, so the planner can use the 0380 partial index.
+    expect(capSelect.text).toMatch(/scan_status = 'error' AND scan_attempts >= 11 /);
+    const [back, wait] = updates(ex, 'bin_assets');
+    expect(back!.text).toMatch(/SET scan_status = 'pending', scan_attempts = 0, scan_next_attempt_at = NULL/);
+    expect(back!.text).toMatch(/object_key = \$\d+ AND current_version_id IS NOT DISTINCT FROM/);
+    expect(back!.params).toEqual(expect.arrayContaining(['c1', 'back', 'v1']));
+    expect(wait!.text).toMatch(/SET scan_next_attempt_at = \$1::timestamptz/);
+    expect(wait!.params).toEqual(expect.arrayContaining(['c2', 'still-bad']));
+  });
+
+  it('bin: a targeted scan does not run the recovery pass', async () => {
+    const ex = fakeDb(() => []);
+    await processBinAvScanJob(job({ asset_id: 'a1' }), env, logger);
+    expect(ex.some((e) => /scan_status = 'error'/.test(e.text))).toBe(false);
+  });
+
+  const submission = (attempts: number, key = 'org/blank/rsvp.pdf') => ({
+    id: 's1',
+    attachments: [{ filename: 'rsvp.pdf', content_type: 'application/pdf', storage_key: key }],
+    file_processing_attempts: attempts,
+  });
+
+  it('blank: when storage answers nothing, no attempt is charged and the submission is not failed', async () => {
+    const ex = fakeDb(() => [submission(STORAGE_DEFER_CAP - 1)]);
+    vi.mocked(storage.statObject).mockRejectedValue(outage());
+    await processBlankFileProcessJob(job({}), logger);
+    const [u] = updates(ex, 'blank_submissions');
+    expect(updates(ex, 'blank_submissions')).toHaveLength(1);
+    expect(u!.text).toMatch(/^UPDATE blank_submissions SET file_processing_next_attempt_at = \$1::timestamptz WHERE/);
+    expect(u!.text).not.toMatch(/'failed'|file_processing_attempts =/);
+    expect(codes(ex)).toEqual(['STORAGE_UNAVAILABLE']);
+  });
+
+  it('blank: the cap failure is checked again later, and a capped submission whose objects answer goes back to pending', async () => {
+    const capped = fakeDb(() => [submission(STORAGE_DEFER_CAP - 1)]);
+    vi.mocked(storage.statObject).mockImplementation(failingOnly('org/blank/rsvp.pdf') as never);
+    await processBlankFileProcessJob(job({}), logger);
+    const verdict = first(updates(capped, 'blank_submissions'));
+    expect(verdict.text).toMatch(/file_processing_next_attempt_at = \$\d+::timestamptz/);
+
+    vi.mocked(storage.statObject).mockReset();
+    vi.mocked(storage.statObject).mockResolvedValue({ size: 3, contentType: 'application/pdf' });
+    const ex = fakeDb(
+      () => [],
+      () => [{ id: 's1' }],
+      () => [{ ...submission(STORAGE_DEFER_CAP), file_processing_attempts: STORAGE_DEFER_CAP }],
+    );
+    await processBlankFileProcessJob(job({}), logger);
+    const back = first(updates(ex, 'blank_submissions'));
+    expect(back.text).toMatch(/SET file_processing_status = 'pending', file_processing_error = NULL, file_processing_attempts = 0/);
+    expect(back.text).toMatch(/file_processing_status = 'failed' AND file_processing_attempts >= 12/);
+    expect(storage.statObject).toHaveBeenCalledWith('org/blank/rsvp.pdf');
+  });
+
+  it('migration 0380 indexes the same cap the worker uses', () => {
+    const migration = readFileSync(
+      fileURLToPath(new URL('../../../infra/postgres/migrations/0380_storage_cap_recovery_index.sql', import.meta.url)),
+      'utf8',
+    );
+    expect(migration).toContain(`WHERE scan_status = 'error' AND scan_attempts >= ${STORAGE_DEFER_CAP - 1};`);
+    expect(migration).toContain(`WHERE file_processing_status = 'failed' AND file_processing_attempts >= ${STORAGE_DEFER_CAP};`);
   });
 });
