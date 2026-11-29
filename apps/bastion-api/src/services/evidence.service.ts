@@ -43,7 +43,7 @@ import { type CitedRef, labelRefs, labelsFor } from '../lib/ref-labels.js';
 import { isAdminViewer, type Viewer } from './types.js';
 import { type CanAccess, userIsOrgAdmin } from './decisions.service.js';
 import { type CitationBatchOptions, citationDeadlineAt, readersMayMany } from '../lib/asker.js';
-import { type NameVisible, populationNames, populationVisibility } from '../lib/population-visibility.js';
+import { type NameVisible, nameVisibility, populationNames, repositoryProjects } from '../lib/population-visibility.js';
 import type { Served } from '../lib/served.js';
 
 
@@ -245,7 +245,9 @@ export async function listControlEvidence(
   canAccess: CanAccess,
   opts: CitationBatchOptions = {},
 ): Promise<Served<BastionEvidenceSnapshotListResponse>> {
-  return orgTx(deps.sql, viewer.org_id, async (tx) => {
+  // Read everything in the transaction, then ask can_access with it closed (#293, #441): a slow
+  // api must not hold a connection (a reserved one under BBB_RLS_ENFORCE=1) for the whole wait.
+  const read = await orgTx(deps.sql, viewer.org_id, async (tx) => {
     const c = await tx`SELECT id FROM bastion_controls WHERE organization_id = ${viewer.org_id} AND id = ${controlId}`;
     if (!c[0]) throw new NotFoundError('We could not find that control.');
     const after = q.cursor ? decodeIdCursor(q.cursor) : null;
@@ -278,18 +280,21 @@ export async function listControlEvidence(
     // Named chips for detail viewers (spec 6.2): "PR #42 in rescue-radio-firmware: ...", only for
     // refs that pass can_access for this reader.
     const allRefs = detail ? page.data.flatMap((r) => ((r as Record<string, unknown>).cited_refs as CitedRef[] | null) ?? []) : [];
-    const batch = evidenceBatch(deps, opts);
-    const visible = detail ? await visibleRefKeys(canAccess, viewer, allRefs, batch) : new Set<string>();
-    const names = detail ? await labelRefs(tx, viewer.org_id, allRefs.filter((r) => visible.has(refKey(r)))) : new Map<string, string>();
-    // Repository names pass the same project-membership rule as the PRs they come from (#250).
-    const visibleName = detail
-      ? await populationVisibility(tx, canAccess, viewer, page.data.flatMap((r) => populationNames(r as Record<string, unknown>)), batch)
-      : everyName;
-    return {
-      ...page,
-      data: page.data.map((r) => withVisibleRefs(r as Record<string, unknown>, detail, visible, names, visibleName)),
-    };
+    const popNames = detail ? page.data.flatMap((r) => populationNames(r as Record<string, unknown>)) : [];
+    // Labels for every ref; only the ones that pass can_access below are ever sent.
+    const names = detail ? await labelRefs(tx, viewer.org_id, allRefs) : new Map<string, string>();
+    const repoProjects = detail ? await repositoryProjects(tx, viewer.org_id, popNames) : new Map<string, string[]>();
+    return { page, detail, allRefs, popNames, names, repoProjects };
   });
+  const { page, detail, allRefs, popNames, names, repoProjects } = read;
+  const batch = evidenceBatch(deps, opts);
+  const visible = detail ? await visibleRefKeys(canAccess, viewer, allRefs, batch) : new Set<string>();
+  // Repository names pass the same project-membership rule as the PRs they come from (#250).
+  const visibleName = detail ? await nameVisibility(canAccess, viewer, popNames, repoProjects, batch) : everyName;
+  return {
+    ...page,
+    data: page.data.map((r) => withVisibleRefs(r as Record<string, unknown>, detail, visible, names, visibleName)),
+  };
 }
 
 export async function getEvidence(
@@ -299,18 +304,25 @@ export async function getEvidence(
   canAccess: CanAccess,
   opts: CitationBatchOptions = {},
 ): Promise<Served<BastionEvidenceSnapshotResponse>> {
-  return orgTx(deps.sql, viewer.org_id, async (tx) => {
+  // Read, commit, then ask can_access (#293, #441), as listControlEvidence.
+  const { row, detail, refs, names, repoProjects } = await orgTx(deps.sql, viewer.org_id, async (tx) => {
     const rows = await tx.unsafe(`SELECT ${SNAPSHOT_SELECT} FROM bastion_evidence_snapshots s WHERE s.organization_id = $1 AND s.id = $2`, [viewer.org_id, id]);
-    const row = rows[0] as Record<string, unknown> | undefined;
-    if (!row) throw new NotFoundError('We could not find that evidence.');
-    const detail = await detailAllowed(tx, viewer, row.control_id as string);
-    const refs = detail ? ((row.cited_refs as CitedRef[] | null) ?? []) : [];
-    const batch = evidenceBatch(deps, opts);
-    const visible = detail ? await visibleRefKeys(canAccess, viewer, refs, batch) : new Set<string>();
-    const names = detail ? await labelRefs(tx, viewer.org_id, refs.filter((r) => visible.has(refKey(r)))) : new Map<string, string>();
-    const visibleName = detail ? await populationVisibility(tx, canAccess, viewer, populationNames(row), batch) : everyName;
-    return { data: withVisibleRefs(row, detail, visible, names, visibleName) };
+    const found = rows[0] as Record<string, unknown> | undefined;
+    if (!found) throw new NotFoundError('We could not find that evidence.');
+    const open = await detailAllowed(tx, viewer, found.control_id as string);
+    const cited = open ? ((found.cited_refs as CitedRef[] | null) ?? []) : [];
+    return {
+      row: found,
+      detail: open,
+      refs: cited,
+      names: open ? await labelRefs(tx, viewer.org_id, cited) : new Map<string, string>(),
+      repoProjects: open ? await repositoryProjects(tx, viewer.org_id, populationNames(found)) : new Map<string, string[]>(),
+    };
   });
+  const batch = evidenceBatch(deps, opts);
+  const visible = detail ? await visibleRefKeys(canAccess, viewer, refs, batch) : new Set<string>();
+  const visibleName = detail ? await nameVisibility(canAccess, viewer, populationNames(row), repoProjects, batch) : everyName;
+  return { data: withVisibleRefs(row, detail, visible, names, visibleName) };
 }
 
 // ── Verification (spec 3.4) ──────────────────────────────────────────────────────────────

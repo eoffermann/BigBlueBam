@@ -760,20 +760,26 @@ async function applyApproval(tx: Tx, viewer: Viewer, r: Record<string, unknown>)
 }
 
 export async function markFixApplied(d: DecisionDeps, viewer: Viewer, id: string, body: BastionFixMarkApplied): Promise<BastionFixDraftResponse> {
-  await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
-    const r = (await tx`SELECT id, status, template FROM bastion_fix_drafts WHERE organization_id = ${viewer.org_id} AND id = ${id} FOR UPDATE`)[0];
+  const approvedFix = async (tx: Tx, lock: boolean) => {
+    const r = (await tx.unsafe(`SELECT id, status, template FROM bastion_fix_drafts WHERE organization_id = $1 AND id = $2 ${lock ? 'FOR UPDATE' : ''}`, [viewer.org_id, id]))[0];
     if (!r) throw new NotFoundError('We could not find that fix.');
     if (r.status !== 'approved') throw new ConflictError('Only an approved fix can be marked as done.', 'FIX_NOT_APPROVED');
+  };
+  // Read, then ask can_access with no transaction open, then lock and write (#293, #441).
+  const appliedId = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+    await approvedFix(tx, false);
     // A pasted Beacon link names the article by slug (#232); resolve it, then check it like an id.
-    const appliedId = body.applied_entity_slug
-      ? await beaconEntryIdBySlug(tx, viewer.org_id, body.applied_entity_slug)
-      : (body.applied_entity_id ?? null);
-    if (body.applied_entity_slug && !appliedId) throw new NotFoundError('We could not find what you made, or you cannot see it.');
-    if (body.applied_entity_type && appliedId) {
-      if (!(await d.canAccess(viewer.id, body.applied_entity_type, appliedId).catch(() => false))) {
-        throw new NotFoundError('We could not find what you made, or you cannot see it.');
-      }
+    return body.applied_entity_slug ? await beaconEntryIdBySlug(tx, viewer.org_id, body.applied_entity_slug) : (body.applied_entity_id ?? null);
+  });
+  if (body.applied_entity_slug && !appliedId) throw new NotFoundError('We could not find what you made, or you cannot see it.');
+  if (body.applied_entity_type && appliedId) {
+    if (!(await d.canAccess(viewer.id, body.applied_entity_type, appliedId).catch(() => false))) {
+      throw new NotFoundError('We could not find what you made, or you cannot see it.');
     }
+  }
+  await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+    // Status again: it can change between the check and the lock.
+    await approvedFix(tx, true);
     await tx`
       UPDATE bastion_fix_drafts SET status = 'applied', applied_entity_type = ${body.applied_entity_type ?? null},
              applied_entity_id = ${appliedId}
