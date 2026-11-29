@@ -9,13 +9,14 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "test:unit": "vitest run",
-    "lint": "biome check ./src"
+    "lint": "biome check ./src ./test"
   },
   "dependencies": {
     "@bigbluebam/auth-core": "workspace:*",
     "@bigbluebam/db-stubs": "workspace:*",
     "@bigbluebam/logging": "workspace:*",
     "@bigbluebam/permissions": "workspace:*",
+    "@bigbluebam/rls-connection": "workspace:*",
     "@bigbluebam/service-health": "workspace:*",
     "@bigbluebam/shared": "workspace:*",
     "@bigbluebam/storage": "workspace:*",

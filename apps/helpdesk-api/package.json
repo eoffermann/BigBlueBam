@@ -8,7 +8,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "lint": "biome check ./src"
+    "lint": "biome check ./src ./test"
   },
   "dependencies": {
     "@bigbluebam/auth-core": "workspace:*",

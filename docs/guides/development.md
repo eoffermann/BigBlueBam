@@ -98,7 +98,6 @@ graph TD
 | `pnpm typecheck` | Run `tsc --noEmit` across all packages |
 | `pnpm test` | Run all tests (Vitest) |
 | `pnpm test:unit` | Run unit tests only |
-| `pnpm format` | Biome format (a no-op: the formatter is disabled in `biome.json`, issue #429) |
 | `pnpm check` | Biome check, applying safe lint fixes |
 
 ### Filtering
@@ -632,7 +631,9 @@ describe('Widget API', () => {
 
 ### Biome (Formatter + Linter)
 
-BigBlueBam uses [Biome](https://biomejs.dev/) for linting. Configuration is in `biome.json` at the repository root. The Biome formatter and import sorting are disabled repo-wide (issue #429): the code base was never kept Biome-formatted, so formatting it would be one huge unrelated diff. Keep the surrounding style by hand.
+BigBlueBam uses [Biome](https://biomejs.dev/) for linting. Configuration is in `biome.json` at the repository root. The Biome formatter and import sorting are disabled repo-wide (issue #429): the code base was never kept Biome-formatted, so formatting it would be one huge unrelated diff. Keep the surrounding style by hand. There is no `pnpm format` script for the same reason (issue #454).
+
+Each workspace's `lint` script lints its source and its tests (`biome check ./src ./test`, or `./src` alone when there is no `test/`). `pnpm check:biome-budget` fails if a workspace's Biome lint leaves out any top-level directory that holds TypeScript (issue #454).
 
 ```bash
 # Lint every workspace (apps/* and packages/*)

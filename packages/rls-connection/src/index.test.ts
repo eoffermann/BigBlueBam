@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type postgres from 'postgres';
-import { NIL_ORG_ID, releaseOrgConnection, reserveOrgConnection, withReservedTransactions } from './index.js';
+import {
+  NIL_ORG_ID,
+  OrgIdMissingError,
+  releaseOrgConnection,
+  reserveOrgConnection,
+  withOrgDrizzleTransaction,
+  withOrgTransaction,
+  withReservedTransactions,
+} from './index.js';
 
 // A stand-in for a postgres.js ReservedSql: records every statement, tagged-template or unsafe.
 function fakeReserved(opts: { failGuc?: boolean } = {}) {
@@ -53,6 +61,47 @@ describe('withReservedTransactions', () => {
       }),
     ).rejects.toThrow('outer');
     expect(f.log).toEqual(['BEGIN', 'SAVEPOINT bbb_sp_1', 'ROLLBACK TO SAVEPOINT bbb_sp_1', 'ROLLBACK']);
+  });
+});
+
+describe('transaction-form org binding (#453)', () => {
+  it('withOrgTransaction opens the transaction, binds the org locally, then runs fn', async () => {
+    const f = fakeReserved();
+    const modes: unknown[] = [];
+    const client = {
+      begin: async (a: unknown, b?: unknown) => {
+        modes.push(typeof a === 'function' ? null : a);
+        const fn = (typeof a === 'function' ? a : b) as (tx: unknown) => Promise<unknown>;
+        return fn(f.reserved);
+      },
+    } as unknown as postgres.Sql;
+    const out = await withOrgTransaction(client, 'org-1', async (tx) => {
+      await tx`select 1`;
+      return 'ok';
+    });
+    expect(out).toBe('ok');
+    await withOrgTransaction(client, 'org-2', async () => null, { readOnly: true });
+    expect(modes).toEqual([null, 'read only']);
+    expect(f.log).toEqual([
+      "select set_config('app.current_org_id', <org-1>, true)",
+      'select 1',
+      "select set_config('app.current_org_id', <org-2>, true)",
+    ]);
+    await expect(withOrgTransaction(client, '', async () => 1)).rejects.toBeInstanceOf(OrgIdMissingError);
+  });
+
+  it('withOrgDrizzleTransaction binds through the caller sql tag inside db.transaction', async () => {
+    const executed: unknown[] = [];
+    const sqlTag = (strings: TemplateStringsArray, ...values: unknown[]) => ({ text: strings.join('?'), values });
+    const tx = { execute: async (q: unknown) => executed.push(q) };
+    const db = { transaction: async <R>(fn: (t: typeof tx) => Promise<R>) => fn(tx) };
+    const out = await withOrgDrizzleTransaction(db, sqlTag, 'org-1', async (t) => {
+      expect(t).toBe(tx);
+      return 7;
+    });
+    expect(out).toBe(7);
+    expect(executed).toEqual([{ text: "select set_config('app.current_org_id', ?, true)", values: ['org-1'] }]);
+    await expect(withOrgDrizzleTransaction(db, sqlTag, '', async () => 1)).rejects.toBeInstanceOf(OrgIdMissingError);
   });
 });
 
