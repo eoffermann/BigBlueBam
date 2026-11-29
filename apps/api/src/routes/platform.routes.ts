@@ -14,6 +14,8 @@ import { resolveOrgUserRoles, resolveUserOrgRole } from '../services/role-resolv
 import { seedDefaultPriorities } from '../services/priorities.service.js';
 import { requireAuth } from '../plugins/auth.js';
 import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
+import * as orgService from '../services/org.service.js';
+import { staleWriteFields, staleWriteError } from '@bigbluebam/shared';
 
 const IMPERSONATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -26,6 +28,7 @@ const updateOrgSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   plan: z.string().max(50).optional(),
   settings: z.record(z.unknown()).optional(),
+  ...staleWriteFields,
 });
 
 function slugify(text: string): string {
@@ -166,19 +169,23 @@ export default async function platformRoutes(fastify: FastifyInstance) {
       const user = request.user!;
       const body = updateOrgSchema.parse(request.body);
 
-      const updateData: Record<string, unknown> = { updated_at: new Date() };
-      if (body.name !== undefined) {
-        updateData.name = body.name;
-        updateData.slug = slugify(body.name);
+      // `settings` is a JSON Merge Patch (RFC 7396, deep) applied under a row
+      // lock by updateOrganization; it never replaces the whole object (#444).
+      let updated: Awaited<ReturnType<typeof orgService.updateOrganization>>;
+      try {
+        updated = await orgService.updateOrganization(id, {
+          ...(body.name !== undefined ? { name: body.name, slug: slugify(body.name) } : {}),
+          plan: body.plan,
+          settings: body.settings,
+          expected_updated_at: body.expected_updated_at,
+        });
+      } catch (err) {
+        if (err instanceof orgService.OrgStaleWriteError) {
+          return reply.status(409).send(staleWriteError(request.id, err.currentUpdatedAt));
+        }
+        throw err;
       }
-      if (body.plan !== undefined) updateData.plan = body.plan;
-      if (body.settings !== undefined) updateData.settings = body.settings;
-
-      const [updated] = await db
-        .update(organizations)
-        .set(updateData)
-        .where(eq(organizations.id, id))
-        .returning();
+      orgService.invalidateOrgCache(id, fastify.redis);
 
       if (!updated) {
         return reply.status(404).send({

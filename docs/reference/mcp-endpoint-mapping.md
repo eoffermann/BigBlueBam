@@ -350,7 +350,7 @@ MCP tool modules in scope: `me-tools`, `member-tools`, `user-resolver-tools`, `p
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
 | `GET /org` | `get_my_org` | Get current org + member/owner counts | `apps/frontend/src/lib/api/people.ts` |
-| `PATCH /org` | — _(skip: org settings/branding admin — conservative scope)_ | Update org name/logo/settings | `apps/frontend/src/pages/settings.tsx` |
+| `PATCH /org` | — _(skip: org settings/branding admin — conservative scope)_ | Update org name/logo; `settings` is a deep JSON merge patch (null removes a key); optional `expected_updated_at` 409 | `apps/frontend/src/pages/settings.tsx` |
 | `GET /org/smtp-settings` | — _(skip: org SMTP admin — secret-bearing config, password-masked, UI-only)_ | Read org SMTP override (masked) | `apps/frontend/src/components/settings/org-smtp-settings-form.tsx` |
 | `PUT /org/smtp-settings` | — _(skip: org SMTP admin — secret-bearing config, UI-only)_ | Set org SMTP override | `apps/frontend/src/components/settings/org-smtp-settings-form.tsx` |
 | `DELETE /org/smtp-settings` | — _(skip: org SMTP admin — secret-bearing config, UI-only)_ | Clear org SMTP override (revert to platform) | `apps/frontend/src/components/settings/org-smtp-settings-form.tsx` |
@@ -498,7 +498,7 @@ Covers `platform.routes.ts` (`/v1/platform/*`) and `superuser.routes.ts` (`/supe
 | `GET /v1/platform/orgs` | `platform_list_orgs` | List all orgs (member counts) | `apps/frontend/src/lib/api/superuser.ts` |
 | `POST /v1/platform/orgs` | `platform_create_org` | Create a new org | `apps/frontend/src/lib/api/superuser.ts` |
 | `GET /v1/platform/orgs/:id` | `platform_get_org` | Get org by id (member count) | `apps/frontend/src/lib/api/superuser.ts` |
-| `PATCH /v1/platform/orgs/:id` | `platform_update_org` | Update org (rename regenerates slug) | `apps/frontend/src/lib/api/superuser.ts` |
+| `PATCH /v1/platform/orgs/:id` | `platform_update_org` | Update org (rename regenerates slug; `settings` is a deep JSON merge patch, null removes a key; optional `expected_updated_at` 409) | `apps/frontend/src/lib/api/superuser.ts` |
 | `DELETE /v1/platform/orgs/:id` | `platform_delete_org` | Soft-delete an org | `apps/frontend/src/lib/api/superuser.ts` |
 | `GET /v1/platform/orgs/:id/members` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | List members of any org | `apps/frontend/src/lib/api/superuser.ts` |
 | `PATCH /v1/platform/users/:id/superuser` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | Toggle SuperUser flag | `apps/frontend/src/lib/api/superuser.ts` |
