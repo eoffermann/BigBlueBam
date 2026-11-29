@@ -5,8 +5,8 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { agentRunners } from '../db/schema/agent-runners.js';
 import { agentWebhookDeliveries } from '../db/schema/agent-webhook-deliveries.js';
-import { agentPolicies } from '../db/schema/agent-policies.js';
 import { checkUrl, type EgressCheckOptions, type UrlCheckResult } from '@bigbluebam/egress-guard';
+import { agentPolicyDecision } from '@bigbluebam/shared';
 
 /**
  * Registration-time check for an agent webhook URL. Uses the same
@@ -333,11 +333,11 @@ export interface MatchedRunner {
 
 /**
  * Find every webhook-enabled runner in an org whose event_filter matches
- * the given event, joined with the §15 agent_policies.enabled gate.
- * Runners with an agent policy row set to `enabled = false` are filtered
- * out, matching the requirement that delivery is gated by the kill
- * switch. Runners with NO policy row are kept (fail-open here is safe
- * because configure/rotate already checked cross-org identity).
+ * the given event and whose agent passes the §15 kill switch, decided by
+ * agentPolicyDecision (#461): a runner whose agent has no policy row, or a
+ * disabled one, gets nothing, as in the MCP gate. The row is the agent's
+ * one row, read through agent_policy_gate_row (migration 0374) so it is
+ * found whatever org the runner is registered in.
  *
  * Event matching: an entry of `*` in event_filter matches everything,
  * `bond:*` matches any bond event, `bond:deal.rotting` is exact.
@@ -355,10 +355,10 @@ export async function findSubscribedRunners(
       webhook_url: agentRunners.webhook_url,
       webhook_enabled: agentRunners.webhook_enabled,
       webhook_event_filter: agentRunners.webhook_event_filter,
-      agent_policy_enabled: agentPolicies.enabled,
+      // NULL when the agent has no policy row.
+      agent_policy_enabled: sql<boolean | null>`(SELECT g.enabled FROM agent_policy_gate_row(${agentRunners.user_id}) g)`,
     })
     .from(agentRunners)
-    .leftJoin(agentPolicies, eq(agentPolicies.agent_user_id, agentRunners.user_id))
     .where(
       and(
         eq(agentRunners.org_id, orgId),
@@ -369,11 +369,9 @@ export async function findSubscribedRunners(
   const matches: MatchedRunner[] = [];
   for (const r of rows) {
     if (r.webhook_url == null || r.webhook_url === '') continue;
-    // Policy gate: if a row exists and is disabled, skip. Null means "no
-    // row", which we treat as permissive here (agent simply never had a
-    // policy written yet; the dispatcher is not the place to enforce
-    // fail-closed the way the MCP gate is).
-    if (r.agent_policy_enabled === false) continue;
+    // §15 kill switch (#461): no row or a disabled row delivers nothing.
+    const policy = r.agent_policy_enabled == null ? null : { enabled: r.agent_policy_enabled };
+    if (!agentPolicyDecision('agent', policy, { any: true }).allowed) continue;
 
     const filter = r.webhook_event_filter as unknown;
     if (!Array.isArray(filter)) continue;
@@ -385,7 +383,7 @@ export async function findSubscribedRunners(
       org_id: r.org_id,
       webhook_url: r.webhook_url,
       webhook_enabled: r.webhook_enabled,
-      agent_policy_enabled: r.agent_policy_enabled ?? true,
+      agent_policy_enabled: true,
     });
   }
   return matches;

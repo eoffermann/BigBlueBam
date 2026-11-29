@@ -6,8 +6,10 @@
 //
 //   1. Loads active subscriptions for the channel from banter_agent_subscriptions.
 //   2. Evaluates each subscription's pattern_spec against the message content.
-//   3. Checks the §15 agent_policies row: enabled AND channel in
-//      channel_subscriptions. If either fails, drop silently.
+//   3. Checks the §15 agent_policies row with agentPolicyDecision from
+//      @bigbluebam/shared: the row must exist (a missing row fails closed,
+//      as in the MCP gate, #461), be enabled, and admit the channel. If
+//      not, drop silently.
 //   4. Runs can_access(subscriber_user_id, 'banter.channel', channel_id)
 //      via the api preflight route. If denied, drop silently and increment
 //      an internal counter.
@@ -31,6 +33,7 @@ import type Redis from 'ioredis';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import {
+  agentPolicyDecision,
   evaluateBanterPattern,
   publishBoltEvent,
   type BanterPatternSpec,
@@ -52,6 +55,7 @@ export const internalCounters = {
   events_non_message: 0,
   subs_matched: 0,
   dropped_policy_disabled: 0,
+  dropped_policy_missing: 0,
   dropped_policy_channel_not_subscribed: 0,
   dropped_can_access_denied: 0,
   dropped_can_access_error: 0,
@@ -99,11 +103,11 @@ interface ActiveSubscriptionRow {
 export interface PatternMatchDeps {
   /** Query active subs for a channel. */
   listActiveSubscriptions: (channelId: string) => Promise<ActiveSubscriptionRow[]>;
-  /** Look up §15 agent_policy row in the subscription's org. Null when the row is missing. */
-  loadAgentPolicy: (
-    agentUserId: string,
-    orgId: string,
-  ) => Promise<{ enabled: boolean; channel_subscriptions: string[] } | null>;
+  /**
+   * Look up the agent's one §15 agent_policies row, regardless of org (#461). Null when the row is
+   * missing, which agentPolicyDecision denies.
+   */
+  loadAgentPolicy: (agentUserId: string) => Promise<{ enabled: boolean; channel_subscriptions: string[] } | null>;
   /** Run the visibility preflight. Returns true when the subscriber can see the channel. */
   canAccessChannel: (subscriberUserId: string, channelId: string) => Promise<boolean>;
   /** Check + increment per-subscription hourly rate-limit; returns true when OK. */
@@ -176,21 +180,15 @@ export async function handleIncomingMessage(
       // Self-matches: don't fire when the author IS the subscriber.
       if (message.author_id === sub.subscriber_user_id) continue;
 
-      // 2. §15 agent_policy gate.
-      const policy = await deps.loadAgentPolicy(sub.subscriber_user_id, sub.org_id);
-      if (policy) {
-        if (!policy.enabled) {
-          internalCounters.dropped_policy_disabled += 1;
-          continue;
-        }
-        if (
-          Array.isArray(policy.channel_subscriptions) &&
-          policy.channel_subscriptions.length > 0 &&
-          !policy.channel_subscriptions.includes(sub.channel_id)
-        ) {
-          internalCounters.dropped_policy_channel_not_subscribed += 1;
-          continue;
-        }
+      // 2. §15 agent_policy gate: the one decision (#461). A subscriber is always an agent or
+      // service user (banter-api refuses anyone else), so a missing row denies, as in the MCP gate.
+      const policy = await deps.loadAgentPolicy(sub.subscriber_user_id);
+      const gate = agentPolicyDecision('agent', policy, { channel: sub.channel_id });
+      if (!gate.allowed) {
+        if (gate.reason === 'CHANNEL_NOT_SUBSCRIBED') internalCounters.dropped_policy_channel_not_subscribed += 1;
+        else if (gate.reason === 'POLICY_MISSING') internalCounters.dropped_policy_missing += 1;
+        else internalCounters.dropped_policy_disabled += 1;
+        continue;
       }
 
       // 3. Privacy preflight: can the subscriber see the channel?
@@ -334,28 +332,7 @@ export function buildProductionDeps(
       return rows;
     },
 
-    async loadAgentPolicy(agentUserId: string, orgId: string) {
-      // agent_policies is RLS-protected. Unbound, the §15 kill switch read no row under enforce
-      // and a disabled agent's matches went out as if it had no policy (#447).
-      const res = await withOrgScope(orgId, () =>
-        orgDb().execute(sql`
-          SELECT enabled, channel_subscriptions
-            FROM agent_policies
-           WHERE agent_user_id = ${agentUserId}
-        `),
-      );
-      const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
-        enabled: boolean;
-        channel_subscriptions: string[];
-      }>;
-      if (rows.length === 0) return null;
-      return {
-        enabled: rows[0]!.enabled === true,
-        channel_subscriptions: Array.isArray(rows[0]!.channel_subscriptions)
-          ? rows[0]!.channel_subscriptions
-          : [],
-      };
-    },
+    loadAgentPolicy: agentPolicyGateRow,
 
     async canAccessChannel(subscriberUserId: string, channelId: string) {
       // Post against the api's /v1/visibility/can_access endpoint. The
@@ -443,6 +420,32 @@ export function buildProductionDeps(
 
 function hourBucket(now: Date = new Date()): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}T${String(now.getUTCHours()).padStart(2, '0')}`;
+}
+
+/**
+ * The agent's one §15 agent_policies row, or null when it has none. The table is RLS-protected and
+ * keyed by agent alone: the row (owned by the agent's home org) is its kill switch in every org.
+ * The SECURITY DEFINER agent_policy_gate_row (migration 0374) reads it regardless of the bound org,
+ * so an agent subscribed outside its home org is gated by its row, not denied for want of one
+ * (#447, #461).
+ */
+async function agentPolicyGateRow(
+  agentUserId: string,
+): Promise<{ enabled: boolean; channel_subscriptions: string[] } | null> {
+  const res = await getDb().execute(sql`
+    SELECT enabled, channel_subscriptions
+      FROM agent_policy_gate_row(${agentUserId}::uuid)
+  `);
+  const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
+    enabled: boolean;
+    channel_subscriptions: string[] | null;
+  }>;
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    enabled: r.enabled === true,
+    channel_subscriptions: Array.isArray(r.channel_subscriptions) ? r.channel_subscriptions : [],
+  };
 }
 
 /** The org that owns a Banter channel (banter_channels is not RLS-protected), or null. */

@@ -9,11 +9,12 @@
  * (apps/worker/src/jobs/agent-webhook-dispatch.job.ts) picks up the row
  * and performs the actual outbound POST.
  *
- * Policy gating: the join against `agent_policies.enabled` filters out
- * runners whose policy row has been flipped off. Runners with NO policy
- * row pass (fail-open at the dispatcher level — the MCP tool gate is
- * still fail-closed on its own layer). This matches the plan's
- * "dispatcher gate reads agent_policies.enabled first" requirement.
+ * Policy gating: each runner's agent is held to the §15 kill switch by
+ * agentPolicyDecision from @bigbluebam/shared (#461), the decision the MCP
+ * tool gate uses: a runner whose agent has no policy row, or a disabled
+ * one, gets nothing. The row is the agent's one row, read through the
+ * SECURITY DEFINER agent_policy_gate_row (migration 0374) so it is found
+ * whatever org the runner is registered in.
  *
  * This hook is fire-and-forget from the ingest path's perspective: it
  * catches its own errors so the primary rule evaluation flow never
@@ -22,9 +23,10 @@
 
 import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Queue } from 'bullmq';
 import type Redis from 'ioredis';
+import { agentPolicyDecision } from '@bigbluebam/shared';
 import {
   pgTable,
   uuid,
@@ -49,11 +51,6 @@ const agentRunners = pgTable('agent_runners', {
   webhook_url: text('webhook_url'),
   webhook_enabled: boolean('webhook_enabled').notNull(),
   webhook_event_filter: jsonb('webhook_event_filter').notNull(),
-});
-
-const agentPolicies = pgTable('agent_policies', {
-  agent_user_id: uuid('agent_user_id').primaryKey(),
-  enabled: boolean('enabled').notNull(),
 });
 
 const agentWebhookDeliveries = pgTable('agent_webhook_deliveries', {
@@ -143,10 +140,10 @@ export async function dispatchToSubscribedRunners(
         webhook_url: agentRunners.webhook_url,
         webhook_enabled: agentRunners.webhook_enabled,
         webhook_event_filter: agentRunners.webhook_event_filter,
-        agent_policy_enabled: agentPolicies.enabled,
+        // NULL when the agent has no policy row.
+        agent_policy_enabled: sql<boolean | null>`(SELECT g.enabled FROM agent_policy_gate_row(${agentRunners.user_id}) g)`,
       })
       .from(agentRunners)
-      .leftJoin(agentPolicies, eq(agentPolicies.agent_user_id, agentRunners.user_id))
       .where(
         and(
           eq(agentRunners.org_id, input.orgId),
@@ -161,7 +158,9 @@ export async function dispatchToSubscribedRunners(
 
     for (const r of rows) {
       if (!r.webhook_url) continue;
-      if (r.agent_policy_enabled === false) continue; // §15 kill-switch
+      // §15 kill switch (#461): no row or a disabled row delivers nothing.
+      const policy = r.agent_policy_enabled == null ? null : { enabled: r.agent_policy_enabled };
+      if (!agentPolicyDecision('agent', policy, { any: true }).allowed) continue;
 
       const filter = r.webhook_event_filter as unknown;
       if (!Array.isArray(filter)) continue;

@@ -9,6 +9,7 @@ const { mockDb, mockRedis } = vi.hoisted(() => {
       insert: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
+      execute: vi.fn(),
     },
     mockRedis: {
       publish: vi.fn(),
@@ -113,6 +114,23 @@ function mockSelectLimit(rows: any[]) {
   mockDb.select.mockReturnValueOnce({ from });
 }
 
+// readAgentPolicyGateRow: db.execute(agent_policy_gate_row(...)) -> rows (#461)
+function mockGateRow(rows: Array<Record<string, unknown>>) {
+  mockDb.execute.mockResolvedValueOnce(rows);
+}
+
+function gateRow(overrides: Record<string, unknown> = {}) {
+  return {
+    org_id: ORG_A,
+    enabled: true,
+    allowed_tools: ['*'],
+    channel_subscriptions: [],
+    updated_at: new Date('2026-04-18T00:00:00Z'),
+    updated_by_name: 'Eddie',
+    ...overrides,
+  };
+}
+
 // listPolicies chain: select().from().leftJoin().leftJoin().where().orderBy() -> rows
 function mockSelectListPolicies(rows: any[]) {
   const orderBy = vi.fn().mockResolvedValue(rows);
@@ -200,29 +218,26 @@ describe('agent-policy allowlist matcher', () => {
 });
 
 // ---------- checkPolicy ----------
+// checkPolicy reads the agent's one row through agent_policy_gate_row (0374) and decides with
+// agentPolicyDecision from @bigbluebam/shared (#461).
 describe('checkPolicy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it('returns AGENT_DISABLED when no policy row exists', async () => {
-    mockSelectLimit([]); // getPolicy sees no rows
+    mockGateRow([]);
     const r = await checkPolicy(AGENT_USER, 'banter_post_message');
     expect(r.allowed).toBe(false);
     if (r.allowed === false) {
       expect(r.reason).toBe('AGENT_DISABLED');
       expect(r.contact).toBeNull();
+      expect(r.disabled_at).toBeNull();
     }
   });
 
   it('returns AGENT_DISABLED when policy.enabled is false', async () => {
-    mockSelectLimit([
-      {
-        policy: policyRow({ enabled: false }),
-        updater_id: HUMAN_USER,
-        updater_name: 'Eddie',
-      },
-    ]);
+    mockGateRow([gateRow({ enabled: false })]);
     const r = await checkPolicy(AGENT_USER, 'banter_post_message');
     expect(r.allowed).toBe(false);
     if (r.allowed === false) {
@@ -233,13 +248,7 @@ describe('checkPolicy', () => {
   });
 
   it('returns TOOL_NOT_ALLOWED when tool is not in the list', async () => {
-    mockSelectLimit([
-      {
-        policy: policyRow({ allowed_tools: ['banter_*'] }),
-        updater_id: HUMAN_USER,
-        updater_name: 'Eddie',
-      },
-    ]);
+    mockGateRow([gateRow({ allowed_tools: ['banter_*'] })]);
     const r = await checkPolicy(AGENT_USER, 'bond_get_deal');
     expect(r.allowed).toBe(false);
     if (r.allowed === false) {
@@ -249,27 +258,32 @@ describe('checkPolicy', () => {
   });
 
   it('returns allowed:true when tool matches glob', async () => {
-    mockSelectLimit([
-      {
-        policy: policyRow({ allowed_tools: ['banter_*'] }),
-        updater_id: HUMAN_USER,
-        updater_name: 'Eddie',
-      },
-    ]);
+    mockGateRow([gateRow({ allowed_tools: ['banter_*'] })]);
     const r = await checkPolicy(AGENT_USER, 'banter_post_message');
     expect(r.allowed).toBe(true);
   });
 
   it('returns allowed:true when allowed_tools contains "*"', async () => {
-    mockSelectLimit([
-      {
-        policy: policyRow({ allowed_tools: ['*'] }),
-        updater_id: HUMAN_USER,
-        updater_name: 'Eddie',
-      },
-    ]);
+    mockGateRow([gateRow({ allowed_tools: ['*'] })]);
     const r = await checkPolicy(AGENT_USER, 'any_random_tool');
     expect(r.allowed).toBe(true);
+  });
+
+  it('gates the agent by its home-org row while it acts in another org (#461)', async () => {
+    // The agent itself asks from ORG_B; its row lives in ORG_A and still applies.
+    mockGateRow([gateRow({ enabled: false })]);
+    const off = await checkPolicy(AGENT_USER, 'banter_post_message', { id: AGENT_USER, org_id: ORG_B });
+    expect(off).toMatchObject({ allowed: false, reason: 'AGENT_DISABLED', contact: 'Eddie' });
+    mockGateRow([gateRow()]);
+    expect(await checkPolicy(AGENT_USER, 'banter_post_message', { id: AGENT_USER, org_id: ORG_B })).toEqual({ allowed: true });
+  });
+
+  it("answers a third party outside the row's org as if there were no row", async () => {
+    mockGateRow([gateRow()]);
+    const r = await checkPolicy(AGENT_USER, 'banter_post_message', { id: HUMAN_USER, org_id: ORG_B });
+    expect(r).toEqual({ allowed: false, reason: 'AGENT_DISABLED', agent_user_id: AGENT_USER, disabled_at: null, contact: null });
+    mockGateRow([gateRow()]);
+    expect(await checkPolicy(AGENT_USER, 'banter_post_message', { id: HUMAN_USER, org_id: ORG_A })).toEqual({ allowed: true });
   });
 });
 
@@ -493,9 +507,7 @@ describe('agent-policy routes', () => {
 
   describe('POST /v1/agent-policies/:id/check', () => {
     it('returns { allowed: true } when tool matches', async () => {
-      mockSelectLimit([
-        { policy: policyRow({ allowed_tools: ['banter_*'] }), updater_id: HUMAN_USER, updater_name: 'Eddie' },
-      ]);
+      mockGateRow([gateRow({ allowed_tools: ['banter_*'] })]);
       const res = await app.inject({
         method: 'POST',
         url: `/v1/agent-policies/${AGENT_USER}/check?tool=banter_post_message`,
@@ -506,9 +518,7 @@ describe('agent-policy routes', () => {
     });
 
     it('returns TOOL_NOT_ALLOWED when mismatch', async () => {
-      mockSelectLimit([
-        { policy: policyRow({ allowed_tools: ['banter_*'] }), updater_id: HUMAN_USER, updater_name: 'Eddie' },
-      ]);
+      mockGateRow([gateRow({ allowed_tools: ['banter_*'] })]);
       const res = await app.inject({
         method: 'POST',
         url: `/v1/agent-policies/${AGENT_USER}/check?tool=bond_get_deal`,

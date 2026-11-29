@@ -263,7 +263,11 @@ const asJob = <T>(data: T): Job<T> => ({ id: `rls-${randomUUID()}`, data, attemp
     const subs = await deps.listActiveSubscriptions(channel);
     expect(subs.map((s) => s.id)).toEqual([subscription]);
     // Unbound, the §15 kill switch read no row and a disabled agent matched as if unrestricted.
-    expect(await deps.loadAgentPolicy(user, org)).toMatchObject({ enabled: false });
+    // The read goes through agent_policy_gate_row (0374), so it finds the row on the probe role
+    // with no org bound at all, as it must for an agent acting outside its home org (#461).
+    expect(await deps.loadAgentPolicy(user)).toMatchObject({ enabled: false });
+    // An agent with no row reads null, which the shared decision denies.
+    expect(await deps.loadAgentPolicy(randomUUID())).toBeNull();
     await deps.markMatched(subscription, org);
     const [s] = await admin`SELECT match_count FROM banter_agent_subscriptions WHERE id = ${subscription}`;
     expect(s?.match_count).toBe(1);

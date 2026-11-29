@@ -59,7 +59,7 @@
   "@bigbluebam/livekit-tokens": 0,
   "@bigbluebam/logging": 2,
   "@bigbluebam/mcp-server": 373,
-  "@bigbluebam/permissions": 9,
+  "@bigbluebam/permissions": 7,
   "@bigbluebam/rls-connection": 0,
   "@bigbluebam/service-health": 1,
   "@bigbluebam/shared": 31,
@@ -67,5 +67,5 @@
   "@bigbluebam/storage": 5,
   "@bigbluebam/structured-data": 8,
   "@bigbluebam/ui": 23,
-  "@bigbluebam/worker": 252
+  "@bigbluebam/worker": 249
 }

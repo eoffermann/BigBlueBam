@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape, ZodTypeAny, z } from 'zod';
 import type { Logger } from 'pino';
 import { TOOL_TO_PERMISSION } from '@bigbluebam/permissions';
+import { agentPolicyDecision, isAgentPolicyGated } from '@bigbluebam/shared';
 import type { ApiClient } from '../middleware/api-client.js';
 
 /**
@@ -199,15 +200,18 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
 
     const caller = await resolveCaller();
 
-    // Human callers are out of scope for policy checks. The allowlist is
-    // an agent/service surface only; humans get whatever their session
-    // scope permits and the /v1/... routes enforce their ACLs separately.
-    if (caller.kind === 'human') return { allowed: true };
+    // Who is gated, and what a missing row means, is the one shared
+    // decision (agentPolicyDecision, #461). Humans are not gated: they get
+    // whatever their session scope permits and the /v1/... routes enforce
+    // their ACLs separately.
+    if (!isAgentPolicyGated(caller.kind)) return { allowed: true };
 
-    // Unknown callers fail-closed. We don't know who this is, so we can't
-    // verify they are permitted. This also catches token-rotation edge
-    // cases where /auth/me briefly returns 401.
+    // An unknown caller has no row we can read, so the shared decision
+    // fails it closed (POLICY_MISSING). This also catches token-rotation
+    // edge cases where /auth/me briefly returns 401.
     if (caller.kind === 'unknown' || !caller.id) {
+      const decision = agentPolicyDecision(caller.kind, null, { tool: toolName });
+      if (decision.allowed) return { allowed: true };
       return {
         allowed: false,
         reason: 'AGENT_DISABLED',
@@ -217,7 +221,9 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
       };
     }
 
-    // Service / agent caller: consult the cache, falling back to the API.
+    // Service / agent caller: consult the cache, falling back to the API,
+    // whose checkPolicy reads the agent's row and decides with the same
+    // agentPolicyDecision (a missing row denies).
     const cached = decisionCache.get(toolName);
     const now = Date.now();
     if (cached && now - cached.cachedAt < ttl) {

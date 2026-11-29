@@ -1,6 +1,12 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Redis } from 'ioredis';
+import {
+  agentPolicyDecision,
+  isToolAllowed,
+  matchesAllowlist,
+  type AgentPolicyGateRow,
+} from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { agentPolicies } from '../db/schema/agent-policies.js';
 import { agentRunners } from '../db/schema/agent-runners.js';
@@ -90,53 +96,55 @@ function normalize(raw: typeof agentPolicies.$inferSelect): AgentPolicyRow {
   };
 }
 
+// The allowlist matcher lives with the one policy decision in @bigbluebam/shared (#461);
+// re-exported so existing importers keep working.
+export { isToolAllowed, matchesAllowlist };
+
+/** The gate fields of an agent's one policy row, read regardless of the bound org. */
+export type AgentPolicyGateRead = AgentPolicyGateRow & {
+  org_id: string;
+  updated_at: Date;
+  updated_by_name: string | null;
+};
+
 /**
- * Allowlist matcher. Exported for tests.
- *
- *   matchesAllowlist('banter.*', 'banter_post_message') === false (prefix is a literal)
- *   matchesAllowlist('banter_.*', 'banter_post_message') === true
- *
- * The glob semantics are deliberately simple: a trailing `.*` (or `_*`, `-*`)
- * matches anything starting with the prefix, and a bare `*` matches everything.
- * Anything else is an exact string match. The `.` in `banter.*` is treated as
- * a literal, not a regex metacharacter; in practice our tool naming convention
- * is `<app>_<verb>` (banter_post_message, bond_get_deal), so callers should
- * write `banter_*` or `banter_`. We also accept `banter.*` as an alias for
- * `banter_*` since the doc examples use the dotted form.
+ * Read the agent's policy row for a GATE decision (#461). The table is keyed by agent_user_id
+ * alone, so the row (owned by the agent's home org) is the agent's kill switch in every org; an
+ * org-bound select would see no row while the agent acts in another org, and a missing row denies.
+ * This reads through the SECURITY DEFINER agent_policy_gate_row (migration 0374). Admin reads
+ * (getPolicy, listPolicies) stay org-bound. Null when the agent has no row.
  */
-export function matchesAllowlist(pattern: string, toolName: string): boolean {
-  if (pattern === '*') return true;
-  // Dotted-form alias: banter.* -> banter_* (or banter.<rest>)
-  if (pattern.endsWith('.*')) {
-    const prefix = pattern.slice(0, -2);
-    return (
-      toolName === prefix ||
-      toolName.startsWith(`${prefix}_`) ||
-      toolName.startsWith(`${prefix}.`)
-    );
-  }
-  if (pattern.endsWith('_*')) {
-    const prefix = pattern.slice(0, -2);
-    return toolName === prefix || toolName.startsWith(`${prefix}_`);
-  }
-  if (pattern.endsWith('*')) {
-    const prefix = pattern.slice(0, -1);
-    return toolName.startsWith(prefix);
-  }
-  return pattern === toolName;
-}
-
-export function isToolAllowed(allowedTools: string[], toolName: string): boolean {
-  if (allowedTools.length === 0) return false;
-  return allowedTools.some((p) => matchesAllowlist(p, toolName));
+export async function readAgentPolicyGateRow(agent_user_id: string): Promise<AgentPolicyGateRead | null> {
+  const res = await db.execute(sql`
+    SELECT org_id, enabled, allowed_tools, channel_subscriptions, updated_at, updated_by_name
+      FROM agent_policy_gate_row(${agent_user_id}::uuid)
+  `);
+  const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
+    org_id: string;
+    enabled: boolean;
+    allowed_tools: string[] | null;
+    channel_subscriptions: string[] | null;
+    updated_at: Date | string;
+    updated_by_name: string | null;
+  }>;
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    org_id: r.org_id,
+    enabled: r.enabled === true,
+    allowed_tools: Array.isArray(r.allowed_tools) ? r.allowed_tools : [],
+    channel_subscriptions: Array.isArray(r.channel_subscriptions) ? r.channel_subscriptions : [],
+    updated_at: r.updated_at instanceof Date ? r.updated_at : new Date(r.updated_at),
+    updated_by_name: r.updated_by_name ?? null,
+  };
 }
 
 /**
- * Look up the policy row for an agent, joined with the updater's display name.
- * Returns null when the row does not exist (the backfill covers every
- * existing agent/service user, so a miss typically means a user was added
- * after migration 0139 — callers may want to lazily create a permissive row
- * when that happens, but that is a write and lives in setPolicy).
+ * Look up the policy row for an agent, joined with the updater's display name,
+ * for the admin surface (view, edit). Org-bound: it sees the row only in the
+ * agent's home org. Returns null when the row does not exist. A null here is
+ * NOT a gate decision; gates read readAgentPolicyGateRow and decide with
+ * agentPolicyDecision, where a missing row denies (#461).
  */
 export async function getPolicy(agent_user_id: string): Promise<AgentPolicyWithActor | null> {
   const rows = await db
@@ -308,45 +316,42 @@ export async function listPolicies(
  * register-tool wrapper on every service-account invocation. Returns
  * `allowed: false` with a reason code the wrapper surfaces verbatim.
  *
- * Behavior when there is NO row for the agent: we return allowed:false
- * (AGENT_DISABLED). The migration backfills every existing agent, so a miss
- * means either the agent was created after 0139 without its default policy
- * being inserted (operator error — explicit deny is safer than implicit
- * allow) or the agent_user_id does not exist.
+ * The decision is agentPolicyDecision from @bigbluebam/shared (#461), the
+ * same one the Banter fan-out and the webhook dispatchers use. NO row means
+ * allowed:false (AGENT_DISABLED on the wire): every agent gets a row when it
+ * is created, so a miss is an operator error or a deleted row.
+ *
+ * The row is read regardless of the bound org (readAgentPolicyGateRow), so an
+ * agent acting outside its home org is gated by its one row rather than
+ * switched off. `viewer` is the asker: anyone other than the agent itself
+ * who is not in the row's org is answered as if there were no row, so the
+ * route discloses nothing about another org's agents.
  */
 export async function checkPolicy(
   agent_user_id: string,
   tool_name: string,
+  viewer?: { id: string; org_id: string | null | undefined },
 ): Promise<CheckResult> {
-  const policy = await getPolicy(agent_user_id);
-  if (!policy) {
-    return {
-      allowed: false,
-      reason: 'AGENT_DISABLED',
-      agent_user_id,
-      disabled_at: null,
-      contact: null,
-    };
+  let row = await readAgentPolicyGateRow(agent_user_id);
+  if (row && viewer && viewer.id !== agent_user_id && row.org_id !== viewer.org_id) row = null;
+  const decision = agentPolicyDecision('unknown', row, { tool: tool_name });
+  if (decision.allowed) return { allowed: true };
+  const contact = row?.updated_by_name ?? null;
+  switch (decision.reason) {
+    case 'TOOL_NOT_ALLOWED':
+      return { allowed: false, reason: 'TOOL_NOT_ALLOWED', agent_user_id, disabled_at: null, contact };
+    case 'AGENT_DISABLED':
+      return {
+        allowed: false,
+        reason: 'AGENT_DISABLED',
+        agent_user_id,
+        disabled_at: row ? row.updated_at.toISOString() : null,
+        contact,
+      };
+    default:
+      // POLICY_MISSING (and a channel reason, which a tool surface never yields).
+      return { allowed: false, reason: 'AGENT_DISABLED', agent_user_id, disabled_at: null, contact: null };
   }
-  if (!policy.enabled) {
-    return {
-      allowed: false,
-      reason: 'AGENT_DISABLED',
-      agent_user_id,
-      disabled_at: policy.updated_at.toISOString(),
-      contact: policy.updated_by_user?.name ?? null,
-    };
-  }
-  if (!isToolAllowed(policy.allowed_tools, tool_name)) {
-    return {
-      allowed: false,
-      reason: 'TOOL_NOT_ALLOWED',
-      agent_user_id,
-      disabled_at: null,
-      contact: policy.updated_by_user?.name ?? null,
-    };
-  }
-  return { allowed: true };
 }
 
 // Test harness export.

@@ -6,9 +6,10 @@
 //   2. Channel's agent_subscription_policy.allow must be true.
 //   3. If agent_subscription_policy.allowed_agent_ids is non-empty, the
 //      subscriber must be in it.
-//   4. For §15 agent_policies: the subscriber's policy must be enabled AND
-//      its channel_subscriptions array must include channel_id. Both
-//      conditions surface as `effective: false` with a reason string on
+//   4. For §15 agent_policies (agentPolicyDecision, #461): the subscriber's
+//      policy row must exist, be enabled, and admit channel_id (an empty
+//      channel_subscriptions admits every channel). Each failure surfaces
+//      as `effective: false` with a reason string on
 //      the subscribe call, rather than as a hard error, so an MCP caller
 //      can see "the row exists but we're not going to route matches yet."
 //   5. Regex patterns are ADMIN-ONLY writes; non-admin callers attempting
@@ -20,8 +21,10 @@
 
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import {
+  agentPolicyDecision,
   evaluateBanterPattern,
   canonicalizeBanterPatternSpec,
+  type AgentPolicyDenialReason,
   type BanterPatternSpec,
 } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
@@ -32,6 +35,14 @@ import {
   agentPolicies,
   users,
 } from '../db/schema/index.js';
+
+// The `reason` string a subscribe call reports for each §15 denial.
+const AGENT_POLICY_REASONS: Record<AgentPolicyDenialReason, string> = {
+  POLICY_MISSING: 'agent_policy_missing',
+  AGENT_DISABLED: 'agent_policy_disabled',
+  CHANNEL_NOT_SUBSCRIBED: 'agent_policy_channel_not_subscribed',
+  TOOL_NOT_ALLOWED: 'agent_policy_tool_not_allowed',
+};
 
 export interface ChannelAgentSubscriptionPolicy {
   allow: boolean;
@@ -251,10 +262,12 @@ export async function createSubscription(input: SubscribeInput): Promise<Subscri
     effective = false;
     reason = 'channel_policy_not_in_allowlist';
   } else {
-    // 4. §15 agent_policies gate: row must exist, enabled, and channel_id
-    // must be in channel_subscriptions. A missing policy row is treated
-    // as "not yet wired" rather than a hard error; it's still effective
-    // once the policy is created.
+    // 4. §15 agent_policies gate, decided by agentPolicyDecision (#461), the
+    // same decision the worker's fan-out applies at match time. A missing
+    // row is not effective: the worker routes nothing to an agent with no
+    // row, exactly as the MCP gate refuses its tool calls. The row is the
+    // agent's one row, owned by its home org; the subscriber was checked
+    // above to belong to this org, so the org-bound read sees it.
     const [policy] = await db
       .select({
         enabled: agentPolicies.enabled,
@@ -263,23 +276,11 @@ export async function createSubscription(input: SubscribeInput): Promise<Subscri
       .from(agentPolicies)
       .where(eq(agentPolicies.agent_user_id, input.subscriber_user_id))
       .limit(1);
-    if (policy) {
-      if (!policy.enabled) {
-        effective = false;
-        reason = 'agent_policy_disabled';
-      } else if (
-        Array.isArray(policy.channel_subscriptions) &&
-        policy.channel_subscriptions.length > 0 &&
-        !policy.channel_subscriptions.includes(input.channel_id)
-      ) {
-        effective = false;
-        reason = 'agent_policy_channel_not_subscribed';
-      }
+    const gate = agentPolicyDecision(subscriber.kind, policy ?? null, { channel: input.channel_id });
+    if (!gate.allowed) {
+      effective = false;
+      reason = AGENT_POLICY_REASONS[gate.reason];
     }
-    // Missing policy row - leave effective=true. The worker also has
-    // its own policy-gate check; an agent with no policy row will be
-    // permissive-default (see migration 0139 backfill) so this matches
-    // the "effective until operator narrows" convention.
   }
 
   // Insert (or re-enable) the row. The unique index is partial on
