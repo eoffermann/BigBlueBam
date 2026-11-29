@@ -100,6 +100,7 @@ if (IN_CI && !usable) {
   const contract = randomUUID();
   const staleContract = randomUUID();
   const pendingContract = randomUUID();
+  const strandedContract = randomUUID();
   const eventObligation = randomUUID();
   const stateObligation = randomUUID();
   const overdueDeadline = randomUUID();
@@ -115,7 +116,10 @@ if (IN_CI && !usable) {
     await admin`INSERT INTO bulwark_contracts (id, organization_id, title, bin_asset_id, created_by)
                 VALUES (${contract}, ${org}, 'Lagoon Hut Subcontract', ${randomUUID()}, ${user}),
                        (${staleContract}, ${org}, 'Coconut Supply Agreement', ${randomUUID()}, ${user}),
-                       (${pendingContract}, ${org}, 'Raft Charter Amendment', ${randomUUID()}, ${user})`;
+                       (${pendingContract}, ${org}, 'Raft Charter Amendment', ${randomUUID()}, ${user}),
+                       (${strandedContract}, ${org}, 'Signal Fire Lease', ${randomUUID()}, ${user})`;
+    // #464: the fourth was registered an hour ago and never extracted (its only job was lost).
+    await admin`UPDATE bulwark_contracts SET updated_at = now() - interval '1 hour' WHERE id = ${strandedContract}`;
     // #451: the third contract has a newer document version waiting and no claim held.
     await admin`UPDATE bulwark_contracts
                    SET extraction_pending_doc_hash = ${'c'.repeat(64)}, extraction_pending_at = now() - interval '10 minutes'
@@ -226,6 +230,9 @@ if (IN_CI && !usable) {
     expect(mine.map((c) => [c.contract_id, c.reason])).toEqual([
       [staleContract, 'stale_claim'],
       [pendingContract, 'pending_version'],
+      // #464: the never-extracted contract is found through the 0375 definer function; the freshly
+      // registered one is not (it has not sat untouched long enough).
+      [strandedContract, 'stranded_pending'],
     ]);
   });
 

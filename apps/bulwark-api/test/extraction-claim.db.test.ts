@@ -13,7 +13,9 @@ import {
   extractionClaimState,
   heartbeatExtractionClaim,
   listPendingExtractions,
+  listStrandedExtractions,
   orgsWithPendingExtractions,
+  orgsWithStrandedExtractions,
   pendingExtraction,
   recordPendingExtraction,
   releaseExtractionClaim,
@@ -189,6 +191,29 @@ if (IN_CI && !usable) {
     expect(await releaseExtractionClaim(connA, org, contract, t1)).toBe(true);
     expect((await recordExtractionNotStarted(connB, org, randomUUID(), 'rejected', later)).recorded).toBe(false);
     await reset();
+  });
+
+  it('#464: a never-extracted contract with no claim and no waiting version is listed once it has sat untouched', async () => {
+    await a`UPDATE bulwark_contracts SET extraction_status = 'pending', extraction_error = NULL,
+                   extraction_pending_doc_hash = NULL, extraction_pending_at = NULL,
+                   updated_at = now() - interval '1 hour' WHERE id = ${contract}`;
+    expect((await listStrandedExtractions(connB, org)).map((s) => s.contract_id)).toEqual([contract]);
+    expect(await orgsWithStrandedExtractions(connB)).toContain(org);
+    // Not yet past the threshold: not listed.
+    expect(await listStrandedExtractions(connB, org, 2 * 60 * 60_000)).toEqual([]);
+    // A held claim, a waiting version, or a status other than pending each take it off the list.
+    const t1 = must(await claimExtraction(connA, org, contract));
+    expect(await listStrandedExtractions(connB, org)).toEqual([]);
+    expect(await releaseExtractionClaim(connA, org, contract, t1)).toBe(true);
+    await a`UPDATE bulwark_contracts SET updated_at = now() - interval '1 hour' WHERE id = ${contract}`;
+    await recordPendingExtraction(connA, org, contract, 'e'.repeat(64));
+    await a`UPDATE bulwark_contracts SET updated_at = now() - interval '1 hour' WHERE id = ${contract}`;
+    expect(await listStrandedExtractions(connB, org)).toEqual([]);
+    await a`UPDATE bulwark_contracts SET extraction_pending_doc_hash = NULL, extraction_pending_at = NULL,
+                   extraction_status = 'failed', updated_at = now() - interval '1 hour' WHERE id = ${contract}`;
+    expect(await listStrandedExtractions(connB, org)).toEqual([]);
+    expect(await orgsWithStrandedExtractions(connB)).not.toContain(org);
+    await a`UPDATE bulwark_contracts SET extraction_status = 'pending', updated_at = now() WHERE id = ${contract}`;
   });
 
   it('an unknown contract has no claim state', async () => {

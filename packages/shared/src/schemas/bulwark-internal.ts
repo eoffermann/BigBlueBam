@@ -141,13 +141,15 @@ export type BulwarkSweepRequest = z.infer<typeof bulwarkSweepRequestSchema>;
  * One contract the re-drive tick re-enqueues: its org, its id, and when its stale claim was taken
  * (reason 'stale_claim') or when a newer document version was refused while another version's run
  * held the claim and nothing has extracted it since (reason 'pending_version', #451; claimed_at is
- * then the refusal time). An absent reason is a stale claim.
+ * then the refusal time), or when a never-extracted contract last changed while it sits in
+ * `pending` with no claim and no waiting version (reason 'stranded_pending', #464; the tick
+ * re-queues it only when the queue holds no live job for it). An absent reason is a stale claim.
  */
 export const bulwarkStaleExtractionSchema = z.object({
   org_id: uuid,
   contract_id: uuid,
   claimed_at: z.string().datetime({ offset: true }),
-  reason: z.enum(['stale_claim', 'pending_version']).optional(),
+  reason: z.enum(['stale_claim', 'pending_version', 'stranded_pending']).optional(),
 });
 
 export const bulwarkExtractionRedriveResultSchema = z.object({

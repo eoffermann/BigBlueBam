@@ -6,6 +6,7 @@ import {
   type BulwarkSweepJobData,
   bulwarkExtractPendingJobId,
   bulwarkExtractRedriveJobId,
+  bulwarkExtractStrandedJobId,
 } from '@bigbluebam/shared';
 import { processBulwarkExtractRedriveJob } from '../src/jobs/bulwark-extract-redrive.job.js';
 
@@ -72,6 +73,48 @@ describe('bulwark-extract-redrive tick (#432)', () => {
       { jobId: bulwarkExtractPendingJobId(contract, pendingAt), ...BULWARK_EXTRACT_JOB_OPTS },
     );
     expect(bulwarkExtractPendingJobId(contract, pendingAt)).toBe(`bulwark-extract-pending-${contract}-${Date.parse(pendingAt)}`);
+  });
+
+  it('#464: re-queues a contract stranded in pending only when no live job for it exists', async () => {
+    const stranded = '44444444-4444-4444-8444-444444444444';
+    const queued = '55555555-5555-4555-8555-555555555555';
+    const since = '2026-11-29T09:00:00.000Z';
+    const post = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      data: {
+        data: {
+          contracts: [
+            { org_id: ORG_A, contract_id: stranded, claimed_at: since, reason: 'stranded_pending' },
+            { org_id: ORG_A, contract_id: queued, claimed_at: since, reason: 'stranded_pending' },
+          ],
+        },
+      },
+    }));
+    const add = vi.fn(async () => undefined);
+    // The bulk upload's other contract still has a job deferring at the cap (delayed).
+    const getJobs = vi.fn(async () => [{ data: { org_id: ORG_A, contract_id: queued } }]);
+    const tick = Date.parse('2026-11-29T12:07:31.000Z');
+    const n = await processBulwarkExtractRedriveJob(job, logger, { post, queue: { add, getJobs } as never, now: () => tick });
+    expect(n).toBe(1);
+    expect(getJobs).toHaveBeenCalledWith(expect.arrayContaining(['waiting', 'delayed', 'active', 'prioritized']));
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add).toHaveBeenCalledWith(
+      'extract',
+      { org_id: ORG_A, contract_id: stranded },
+      { jobId: bulwarkExtractStrandedJobId(stranded, tick), ...BULWARK_EXTRACT_JOB_OPTS },
+    );
+    // Same minute: same id (a doubled tick adds one job); a later tick gets a fresh id.
+    expect(bulwarkExtractStrandedJobId(stranded, tick)).toBe(bulwarkExtractStrandedJobId(stranded, tick + 20_000));
+    expect(bulwarkExtractStrandedJobId(stranded, tick)).not.toBe(bulwarkExtractStrandedJobId(stranded, tick + 5 * 60_000));
+    expect(bulwarkExtractStrandedJobId(stranded, tick)).not.toContain(':');
+  });
+
+  it('#464: does not scan the queue when nothing is stranded', async () => {
+    const post = vi.fn(async () => ({ ok: true, status: 200, data: { data: { contracts: stale } } }));
+    const getJobs = vi.fn(async () => []);
+    await processBulwarkExtractRedriveJob(job, logger, { post, queue: { add: vi.fn(async () => undefined), getJobs } as never });
+    expect(getJobs).not.toHaveBeenCalled();
   });
 
   it('enqueues nothing when no claim is stale, and passes a scoped org through', async () => {

@@ -22,13 +22,27 @@ import {
   type BulwarkSweepJobData,
   bulwarkExtractPendingJobId,
   bulwarkExtractRedriveJobId,
+  bulwarkExtractStrandedJobId,
   bulwarkExtractionRedriveResultSchema,
 } from '@bigbluebam/shared';
 import { parseBulwarkData, type postBulwark } from './bulwark-shared.js';
 
 export interface ExtractRedriveDeps {
   post: typeof postBulwark;
-  queue: Pick<Queue<BulwarkExtractObligationsJobData>, 'add'>;
+  queue: Pick<Queue<BulwarkExtractObligationsJobData>, 'add' | 'getJobs'>;
+  now?: () => number;
+}
+
+/** The job states in which a job for a contract is still going to run (#464). */
+const LIVE_JOB_STATES = ['waiting', 'delayed', 'active', 'prioritized', 'paused', 'waiting-children'] as const;
+
+// The contracts that already have a job that will run: a job deferring at the extraction cap sits
+// in `delayed`, one between attempts too.
+async function contractsWithLiveJobs(queue: ExtractRedriveDeps['queue']): Promise<Set<string>> {
+  const jobs = await queue.getJobs([...LIVE_JOB_STATES]);
+  const out = new Set<string>();
+  for (const j of jobs) if (j?.data?.contract_id) out.add(j.data.contract_id);
+  return out;
 }
 
 export async function processBulwarkExtractRedriveJob(
@@ -46,26 +60,44 @@ export async function processBulwarkExtractRedriveJob(
     res,
     'extraction-redrive answer',
   ).contracts;
+  // #464: a stranded pending contract is re-queued only when no live job for it exists (a bulk
+  // upload's backlog is legitimately pending for hours while its jobs wait at the cap).
+  const live = contracts.some((c) => c.reason === 'stranded_pending') ? await contractsWithLiveJobs(deps.queue) : new Set<string>();
+  const tick = (deps.now ?? Date.now)();
+  let enqueued = 0;
   for (const [i, c] of contracts.entries()) {
+    const reason = c.reason ?? 'stale_claim';
+    if (reason === 'stranded_pending' && live.has(c.contract_id)) {
+      logger.info(
+        { org_id: c.org_id, contract_id: c.contract_id, since: c.claimed_at },
+        `bulwark-extract-redrive: ${i + 1}/${contracts.length} is pending with a job still queued; leaving it`,
+      );
+      continue;
+    }
     // #451: a waiting document version uses the same jobId bulwark-api adds when the run it waited
     // on ends, so the two never queue it twice.
-    const pending = c.reason === 'pending_version';
-    await deps.queue.add(
-      'extract',
-      { org_id: c.org_id, contract_id: c.contract_id },
-      {
-        jobId: pending ? bulwarkExtractPendingJobId(c.contract_id, c.claimed_at) : bulwarkExtractRedriveJobId(c.contract_id, c.claimed_at),
-        ...BULWARK_EXTRACT_JOB_OPTS,
-      },
-    );
+    const jobId =
+      reason === 'pending_version'
+        ? bulwarkExtractPendingJobId(c.contract_id, c.claimed_at)
+        : reason === 'stranded_pending'
+          ? bulwarkExtractStrandedJobId(c.contract_id, tick)
+          : bulwarkExtractRedriveJobId(c.contract_id, c.claimed_at);
+    await deps.queue.add('extract', { org_id: c.org_id, contract_id: c.contract_id }, { jobId, ...BULWARK_EXTRACT_JOB_OPTS });
+    enqueued++;
+    const why =
+      reason === 'pending_version'
+        ? 'a newer document version was waiting'
+        : reason === 'stranded_pending'
+          ? 'it was never extracted and no job for it is left'
+          : 'its extraction claim went stale';
     logger.info(
-      { org_id: c.org_id, contract_id: c.contract_id, claimed_at: c.claimed_at, reason: c.reason ?? 'stale_claim' },
-      `bulwark-extract-redrive: re-enqueued ${i + 1}/${contracts.length} (${pending ? 'a newer document version was waiting' : 'its extraction claim went stale'})`,
+      { org_id: c.org_id, contract_id: c.contract_id, claimed_at: c.claimed_at, reason },
+      `bulwark-extract-redrive: re-enqueued ${i + 1}/${contracts.length} (${why})`,
     );
   }
   logger.info(
-    { jobId: job.id, enqueued: contracts.length, elapsedMs: Date.now() - started },
+    { jobId: job.id, listed: contracts.length, enqueued, elapsedMs: Date.now() - started },
     'bulwark-extract-redrive: complete',
   );
-  return contracts.length;
+  return enqueued;
 }

@@ -232,6 +232,53 @@ export async function listPendingExtractions(exec: ClaimExecutor, orgId: string,
   }));
 }
 
+// ── Stranded never-extracted contracts (#464, migration 0375) ──
+//
+// A contract is registered `pending` with one enqueue. If that job is lost (it ran out of attempts
+// while bulwark-api stayed at its extraction cap, or the enqueue itself failed), no claim is taken
+// and no waiting version is recorded, so neither re-drive list sees it and it stays `pending`
+// forever. The re-drive now also lists never-extracted contracts with no claim and no waiting
+// version that have not changed for STRANDED_EXTRACTION_AFTER_MS; the worker's tick re-queues each
+// one only when the queue holds no live job for it. A contract whose job could not start leaves
+// `pending` (#465: it is set failed with the reason), so it is not listed again.
+
+/** How long a never-extracted contract sits untouched before the re-drive checks it for a live job. */
+export const STRANDED_EXTRACTION_AFTER_MS = 15 * 60_000;
+
+export interface StrandedExtraction {
+  contract_id: string;
+  since: string;
+}
+
+/** Orgs with a stranded never-extracted contract. Through the migration 0375 definer function. */
+export async function orgsWithStrandedExtractions(exec: ClaimExecutor, afterMs = STRANDED_EXTRACTION_AFTER_MS): Promise<string[]> {
+  const res = await exec.execute(sql`SELECT bulwark_stranded_extraction_org_ids(${seconds(afterMs)}) AS organization_id`);
+  return rows<{ organization_id: string }>(res).map((r) => r.organization_id);
+}
+
+/** One org's stranded never-extracted contracts, oldest first. Run inside the org's scope. */
+export async function listStrandedExtractions(
+  exec: ClaimExecutor,
+  orgId: string,
+  afterMs = STRANDED_EXTRACTION_AFTER_MS,
+  limit = 100,
+): Promise<StrandedExtraction[]> {
+  const res = await exec.execute(sql`
+    SELECT id, updated_at FROM bulwark_contracts
+     WHERE organization_id = ${orgId}
+       AND extraction_status = 'pending'
+       AND extraction_claim_token IS NULL
+       AND extraction_pending_doc_hash IS NULL
+       AND updated_at < now() - (${seconds(afterMs)} || ' seconds')::interval
+     ORDER BY updated_at
+     LIMIT ${limit}
+  `);
+  return rows<{ id: string; updated_at: string | Date }>(res).map((r) => ({
+    contract_id: r.id,
+    since: new Date(r.updated_at).toISOString(),
+  }));
+}
+
 // ── A job that ended before it could start (#465) ──
 //
 // The worker can end a job before it ever reaches run-extraction: the Bin asset has no stored

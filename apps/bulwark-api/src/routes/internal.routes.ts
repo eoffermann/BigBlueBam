@@ -34,8 +34,10 @@ import { withOrgScope } from '../db/org-scope.js';
 import {
   listPendingExtractions,
   listStaleExtractionClaims,
+  listStrandedExtractions,
   orgsWithPendingExtractions,
   orgsWithStaleExtractionClaims,
+  orgsWithStrandedExtractions,
   recordExtractionNotStarted,
 } from '../lib/extraction-claim.js';
 import { DB_POOL_MAX } from '../db/pool-size.js';
@@ -360,19 +362,31 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     const scope = sweep.data.organization_id;
     // #451: also every contract with a newer document version waiting and no claim held, so a
     // waiting version whose re-queue was lost (or whose run's process died) is never dropped.
+    // #464: and every never-extracted contract left in `pending` with no claim and no waiting version
+    // (its only job was lost), which the worker re-queues when no live job exists for it.
     const orgIds = scope
       ? [scope]
-      : [...new Set([...(await orgsWithStaleExtractionClaims(db)), ...(await orgsWithPendingExtractions(db))])];
+      : [
+          ...new Set([
+            ...(await orgsWithStaleExtractionClaims(db)),
+            ...(await orgsWithPendingExtractions(db)),
+            ...(await orgsWithStrandedExtractions(db)),
+          ]),
+        ];
     const contracts: BulwarkStaleExtraction[] = [];
     for (const orgId of orgIds) {
       try {
-        const [stale, pending] = await withOrgScope(orgId, async () => [
+        const [stale, pending, stranded] = await withOrgScope(orgId, async () => [
           await listStaleExtractionClaims(db, orgId),
           await listPendingExtractions(db, orgId),
+          await listStrandedExtractions(db, orgId),
         ] as const);
         for (const s of stale) contracts.push({ org_id: orgId, ...s, reason: 'stale_claim' });
         for (const p of pending) {
           contracts.push({ org_id: orgId, contract_id: p.contract_id, claimed_at: p.pending_at, reason: 'pending_version' });
+        }
+        for (const s of stranded) {
+          contracts.push({ org_id: orgId, contract_id: s.contract_id, claimed_at: s.since, reason: 'stranded_pending' });
         }
       } catch (err) {
         fastify.log.error({ err, orgId }, 'bulwark extraction-redrive: org failed');
@@ -380,7 +394,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     }
     fastify.log.info(
       { orgs: orgIds.length, contracts: contracts.length },
-      `bulwark extraction-redrive: ${contracts.length} contract(s) with a stale extraction claim or a waiting version`,
+      `bulwark extraction-redrive: ${contracts.length} contract(s) with a stale extraction claim, a waiting version, or a stranded pending extraction`,
     );
     return reply.send({ data: { contracts } satisfies BulwarkExtractionRedriveResult });
   });

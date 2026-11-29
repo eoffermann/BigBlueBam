@@ -21,7 +21,7 @@ vi.mock('../src/utils/org-scope.js', async () =>
 vi.mock('../src/utils/db.js', () => ({ getDb: () => ({ execute }) }));
 vi.mock('../src/utils/storage.js', () => ({ getObjectBuffer: (k: string) => getObjectBuffer(k) }));
 
-const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE, EXTRACT_MAX_CAPACITY_DEFERRALS } = await import(
+const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE, EXTRACT_CAPACITY_DEFER_WINDOW_MS } = await import(
   '../src/jobs/bulwark-extract.job.js'
 );
 const { BulwarkHttpError, BulwarkContractError } = await import('../src/jobs/bulwark-shared.js');
@@ -238,17 +238,106 @@ describe('bulwark-extract job', () => {
     expect(job.data.run_id).toBeUndefined();
   });
 
-  it('#450: deferrals are bounded; past the bound the job fails retryably', async () => {
-    const job = Object.assign(
-      makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: EXTRACT_MAX_CAPACITY_DEFERRALS }),
+  it('#464: deferral is bounded by elapsed time, not a count; past the window one attempt is spent and the next waits afresh', async () => {
+    // Hundreds of deferrals inside the window still defer (the old lifetime count stopped at 120).
+    const inside = Object.assign(
+      makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: 500, capacity_since: Date.now() - EXTRACT_CAPACITY_DEFER_WINDOW_MS / 2 }),
       { moveToDelayed: vi.fn(async () => {}) },
     );
-    const { post } = poster({ [START]: [capacity] });
-    const err = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }, 'lock-token').catch((e) => e);
+    const e1 = await processBulwarkExtractJob(inside, logger, { post: poster({ [START]: [capacity] }).post, sleep: noSleep }, 'lock-token').catch((e) => e);
+    expect(e1).toBeInstanceOf(DelayedError);
+
+    const past = Object.assign(
+      makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: 3, capacity_since: Date.now() - EXTRACT_CAPACITY_DEFER_WINDOW_MS - 1 }),
+      { moveToDelayed: vi.fn(async () => {}) },
+    );
+    const err = await processBulwarkExtractJob(past, logger, { post: poster({ [START]: [capacity] }).post, sleep: noSleep }, 'lock-token').catch((e) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(DelayedError);
     expect(err).not.toBeInstanceOf(UnrecoverableError);
-    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(past.moveToDelayed).not.toHaveBeenCalled();
+    // The stretch is cleared, so the next attempt's first 429 defers again instead of burning it.
+    expect(past.data.capacity_since).toBeUndefined();
+    expect(past.data.capacity_deferrals).toBeUndefined();
+    const again = await processBulwarkExtractJob(past, logger, { post: poster({ [START]: [capacity] }).post, sleep: noSleep }, 'lock-token').catch((e) => e);
+    expect(again).toBeInstanceOf(DelayedError);
+  });
+
+  it('#464: the capacity wait is reset when the run actually starts', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: 40, capacity_since: Date.now() - 60_000 });
+    const { post } = poster({
+      [START]: [{ status: 202, body: { data: { status: 'started', run_id: RUN, ...COUNTS } } }],
+      [STATUS]: [status('succeeded')],
+    });
+    await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
+    expect(job.data).toEqual({ org_id: 'org-1', contract_id: 'c-1', run_id: RUN });
+  });
+
+  it('#464: a bulk upload larger than cap x deferral window: every contract starts and no job runs out of attempts', async () => {
+    // A discrete-event run of the real job against a bulwark-api stand-in with a per-process cap:
+    // CONTRACTS jobs, CAP slots, each run holding its slot RUN_MS. CAP * (window / RUN_MS) = 36 runs
+    // fit in one deferral window, far fewer than CONTRACTS, so many jobs outlive their window.
+    const CONTRACTS = 60;
+    const CAP = 4;
+    const RUN_MS = 40 * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const t0 = Date.parse('2026-11-29T00:00:00Z');
+      vi.setSystemTime(t0);
+      const runEnds: number[] = [];
+      const started = new Set<string>();
+      const post = vi.fn(async (path: string, body: Record<string, unknown>) => {
+        const now = Date.now();
+        if (path === START) {
+          for (let i = runEnds.length - 1; i >= 0; i--) if ((runEnds[i] ?? 0) <= now) runEnds.splice(i, 1);
+          if (runEnds.length >= CAP) throw new BulwarkHttpError(path, 429, capacity.body);
+          runEnds.push(now + RUN_MS);
+          started.add(String(body.contract_id));
+          return { ok: true, status: 202, data: { data: { status: 'started', run_id: RUN, ...COUNTS } } };
+        }
+        return { ok: true, status: 200, data: status('succeeded').body };
+      });
+      type SimJob = ReturnType<typeof makeJob> & { readyAt: number; moveToDelayed: (at: number) => Promise<void>; opts: { attempts: number } };
+      const queue: SimJob[] = Array.from({ length: CONTRACTS }, (_, i) => {
+        const j = makeJob({ org_id: ORG, contract_id: `c-${i}` }) as SimJob;
+        j.readyAt = t0;
+        j.opts = { attempts: 5 };
+        j.moveToDelayed = async (at: number) => {
+          j.readyAt = at;
+        };
+        return j;
+      });
+      const failed: string[] = [];
+      let spent = 0;
+      let steps = 0;
+      while (queue.length > 0 && steps++ < 100_000) {
+        queue.sort((a, b) => a.readyAt - b.readyAt);
+        const job = queue.shift() as SimJob;
+        vi.setSystemTime(Math.max(Date.now(), job.readyAt));
+        const err = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }, 'lock').catch((e) => e);
+        if (err instanceof DelayedError) {
+          queue.push(job);
+        } else if (err instanceof Error) {
+          spent++;
+          job.attemptsMade += 1; // BullMQ spends an attempt and backs off
+          if (job.attemptsMade >= job.opts.attempts) failed.push(job.data.contract_id);
+          else {
+            job.readyAt = Date.now() + 30_000 * 2 ** (job.attemptsMade - 1);
+            queue.push(job);
+          }
+        }
+      }
+      expect(failed).toEqual([]);
+      expect(started.size).toBe(CONTRACTS);
+      // It really did outlast a window: the last start is long after the first window closed.
+      expect(Date.now() - t0).toBeGreaterThan(EXTRACT_CAPACITY_DEFER_WINDOW_MS);
+      // The tail jobs outlived a window and spent one attempt each, then waited afresh; under the
+      // old never-reset count every 429 after the first hour burned an attempt and they all failed.
+      expect(spent).toBeGreaterThan(0);
+      expect(spent).toBeLessThanOrEqual(CONTRACTS);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('#450: with no lock token, a 429 waits in place and then starts', async () => {

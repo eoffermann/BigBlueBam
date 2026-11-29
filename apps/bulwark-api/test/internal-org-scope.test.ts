@@ -62,6 +62,10 @@ vi.mock('../src/lib/extraction-claim.js', () => ({
       ? [{ contract_id: 'p-org-3', doc_hash: 'b'.repeat(64), pending_at: '2026-11-29T10:05:00.000Z' }]
       : [],
   ),
+  orgsWithStrandedExtractions: vi.fn(async () => ['org-4']),
+  listStrandedExtractions: vi.fn(async (_db: unknown, orgId: string) =>
+    currentScope === orgId && orgId === 'org-4' ? [{ contract_id: 's-org-4', since: '2026-11-29T09:00:00.000Z' }] : [],
+  ),
   recordExtractionNotStarted: vi.fn(async (_db: unknown, orgId: string) => ({
     recorded: currentScope === orgId,
     marked_failed: true,
@@ -153,6 +157,9 @@ describe('bulwark internal engine routes bind the org (#432)', () => {
       // #451: orgs with a waiting document version are listed too, and each is read inside its org.
       { org_id: 'org-3', contract_id: 'c-org-3', claimed_at: '2026-11-29T10:00:00.000Z', reason: 'stale_claim' },
       { org_id: 'org-3', contract_id: 'p-org-3', claimed_at: '2026-11-29T10:05:00.000Z', reason: 'pending_version' },
+      // #464: orgs with a contract stranded in pending, read inside the org.
+      { org_id: 'org-4', contract_id: 'c-org-4', claimed_at: '2026-11-29T10:00:00.000Z', reason: 'stale_claim' },
+      { org_id: 'org-4', contract_id: 's-org-4', claimed_at: '2026-11-29T09:00:00.000Z', reason: 'stranded_pending' },
     ]);
   });
 

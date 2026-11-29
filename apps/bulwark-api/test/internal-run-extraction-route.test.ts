@@ -37,6 +37,8 @@ vi.mock('../src/lib/extraction-claim.js', () => ({
   orgsWithStaleExtractionClaims: vi.fn(async () => []),
   listPendingExtractions: vi.fn(async () => []),
   orgsWithPendingExtractions: vi.fn(async () => []),
+  orgsWithStrandedExtractions: vi.fn(async () => []),
+  listStrandedExtractions: vi.fn(async () => []),
   recordExtractionNotStarted: vi.fn(),
 }));
 
