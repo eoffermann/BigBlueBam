@@ -89,9 +89,9 @@ export function redactOrgSettings<T>(settings: T): T {
  * The client-facing view of an organization row: the row with its `settings`
  * redacted. Every API response that returns an org row uses this.
  */
-export function publicOrgView<T extends { settings?: unknown }>(org: T): T {
+export function publicOrgView<T extends object>(org: T): T {
   if (!('settings' in org)) return org;
-  return { ...org, settings: redactOrgSettings(org.settings) };
+  return { ...org, settings: redactOrgSettings((org as { settings?: unknown }).settings) };
 }
 
 /**
