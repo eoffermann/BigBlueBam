@@ -9,6 +9,28 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 
 const dialect = new PgDialect();
 
+/**
+ * One contract's extraction claim, the hash of the document being extracted (#436), and the newer
+ * version waiting for it (#451). Release keeps the waiting version.
+ */
+export interface FakeClaim {
+  token: string | null;
+  claimedAt: number | null;
+  docHash?: string | null;
+  pendingHash?: string;
+  pendingAt?: number;
+}
+
+/** The claim with its holder cleared and any waiting version kept. */
+export function releasedClaim(cur: FakeClaim | undefined): FakeClaim {
+  const out: FakeClaim = { token: null, claimedAt: null };
+  if (cur?.pendingHash !== undefined) {
+    out.pendingHash = cur.pendingHash;
+    out.pendingAt = cur.pendingAt;
+  }
+  return out;
+}
+
 export interface FakeLeaseDb {
   execute(q: SQL): Promise<unknown[]>;
   /** Every rendered statement, in order. */
@@ -16,7 +38,7 @@ export interface FakeLeaseDb {
   /** radar lease per org. */
   radar: Map<string, { token: string | null; expiresAt: number | null }>;
   /** extraction claim per contract (#426), with the hash of the document being extracted (#436). */
-  claims: Map<string, { token: string | null; claimedAt: number | null; docHash?: string | null }>;
+  claims: Map<string, FakeClaim>;
   now(): number;
   advance(ms: number): void;
   /** Fallback for any statement the fake does not model. */
@@ -78,7 +100,7 @@ export function fakeLeaseDb(): FakeLeaseDb {
         const cur = self.claims.get(contractId);
         if (!cur) return [];
         if (cur.token === null || cur.claimedAt === null || cur.claimedAt < clock - Number(secs) * 1000) {
-          self.claims.set(contractId, { token, claimedAt: clock, docHash });
+          self.claims.set(contractId, { ...releasedClaim(cur), token, claimedAt: clock, docHash });
           return [{ extraction_claim_token: token }];
         }
         return [];
@@ -96,7 +118,7 @@ export function fakeLeaseDb(): FakeLeaseDb {
         const [contractId, , token] = p as [string, string, string];
         const cur = self.claims.get(contractId);
         if (cur && cur.token === token) {
-          self.claims.set(contractId, { token: null, claimedAt: null });
+          self.claims.set(contractId, releasedClaim(cur));
           return [{ id: contractId }];
         }
         return [];
@@ -112,6 +134,35 @@ export function fakeLeaseDb(): FakeLeaseDb {
               },
             ]
           : [];
+      }
+
+      // ── the waiting version (#451) ──
+      if (text.includes('SET extraction_pending_doc_hash = $1, extraction_pending_at = now()')) {
+        const [docHash, contractId] = p as [string, string];
+        const cur = self.claims.get(contractId);
+        if (cur) self.claims.set(contractId, { ...cur, pendingHash: docHash, pendingAt: clock });
+        return [];
+      }
+      if (text.includes('SET extraction_pending_doc_hash = NULL')) {
+        const [contractId, , docHash, requested] = p as [string, string, string, string | null];
+        const cur = self.claims.get(contractId);
+        if (!cur || cur.pendingHash === undefined) return [];
+        const covered =
+          cur.pendingHash === docHash || (requested !== null && (cur.pendingAt ?? 0) <= Date.parse(requested));
+        if (!covered) return [];
+        const { pendingHash: _h, pendingAt: _a, ...rest } = cur;
+        self.claims.set(contractId, rest);
+        return [{ id: contractId }];
+      }
+      if (text.includes('SELECT id, extraction_pending_doc_hash, extraction_pending_at')) {
+        const byId = text.includes('WHERE id = $1');
+        const out: unknown[] = [];
+        for (const [id, c] of self.claims) {
+          if (byId && id !== p[0]) continue;
+          if (c.pendingHash === undefined || c.token !== null) continue;
+          out.push({ id, extraction_pending_doc_hash: c.pendingHash, extraction_pending_at: new Date(c.pendingAt ?? clock) });
+        }
+        return out;
       }
 
       return self.other(text, p);

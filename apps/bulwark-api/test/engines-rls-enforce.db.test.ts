@@ -74,6 +74,7 @@ vi.mock('ioredis', () => {
 });
 vi.mock('../src/lib/queue.js', () => ({
   enqueueExtraction: vi.fn(async () => true),
+  enqueuePendingExtraction: vi.fn(async () => true),
   enqueueFireOnEvent: vi.fn(async () => true),
   closeBulwarkQueues: vi.fn(async () => {}),
 }));
@@ -98,6 +99,7 @@ if (IN_CI && !usable) {
   const user = randomUUID();
   const contract = randomUUID();
   const staleContract = randomUUID();
+  const pendingContract = randomUUID();
   const eventObligation = randomUUID();
   const stateObligation = randomUUID();
   const overdueDeadline = randomUUID();
@@ -112,7 +114,12 @@ if (IN_CI && !usable) {
                 VALUES (${user}, ${org}, ${`skipper-engines-${tag}@gilligantravel.example`}, 'Skipper', 'x')`;
     await admin`INSERT INTO bulwark_contracts (id, organization_id, title, bin_asset_id, created_by)
                 VALUES (${contract}, ${org}, 'Lagoon Hut Subcontract', ${randomUUID()}, ${user}),
-                       (${staleContract}, ${org}, 'Coconut Supply Agreement', ${randomUUID()}, ${user})`;
+                       (${staleContract}, ${org}, 'Coconut Supply Agreement', ${randomUUID()}, ${user}),
+                       (${pendingContract}, ${org}, 'Raft Charter Amendment', ${randomUUID()}, ${user})`;
+    // #451: the third contract has a newer document version waiting and no claim held.
+    await admin`UPDATE bulwark_contracts
+                   SET extraction_pending_doc_hash = ${'c'.repeat(64)}, extraction_pending_at = now() - interval '10 minutes'
+                 WHERE id = ${pendingContract}`;
     // The second contract's extraction claim went stale an hour ago (its holder died mid-run).
     await admin`UPDATE bulwark_contracts
                    SET extraction_status = 'running', extraction_claim_token = ${randomUUID()},
@@ -212,8 +219,14 @@ if (IN_CI && !usable) {
   it('extraction-redrive lists the org contract whose claim went stale', async () => {
     const res = await post('/v1/internal/extraction-redrive', {});
     expect(res.statusCode).toBe(200);
-    const mine = (res.json().data.contracts as Array<{ org_id: string; contract_id: string }>).filter((c) => c.org_id === org);
-    expect(mine.map((c) => c.contract_id)).toEqual([staleContract]);
+    const mine = (res.json().data.contracts as Array<{ org_id: string; contract_id: string; reason: string }>).filter(
+      (c) => c.org_id === org,
+    );
+    // #451: the waiting version is found through the 0371 definer function and read in the org.
+    expect(mine.map((c) => [c.contract_id, c.reason])).toEqual([
+      [staleContract, 'stale_claim'],
+      [pendingContract, 'pending_version'],
+    ]);
   });
 
   it('run-extraction finds the contract, starts a run, and the background run finishes in scope', async () => {

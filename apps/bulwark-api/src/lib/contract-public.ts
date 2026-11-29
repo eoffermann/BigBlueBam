@@ -12,6 +12,8 @@ export const CONTRACT_INTERNAL_COLUMNS = [
   'extraction_claim_token',
   'extraction_claimed_at',
   'extraction_claim_doc_hash',
+  'extraction_pending_doc_hash',
+  'extraction_pending_at',
 ] as const;
 
 export type PublicContract = Omit<ContractRow, (typeof CONTRACT_INTERNAL_COLUMNS)[number]>;

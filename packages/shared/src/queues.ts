@@ -143,11 +143,28 @@ export const BULWARK_EXTRACT_JOB_OPTS = {
  */
 export const BULWARK_EXTRACT_REDRIVE_QUEUE = 'bulwark-extract-redrive';
 
-/** One contract the re-drive tick re-enqueues: its org, its id and when its stale claim was taken. */
+/**
+ * One contract the re-drive tick re-enqueues: its org, its id, and when its stale claim was taken
+ * (reason 'stale_claim') or when a newer document version was refused while another version's run
+ * held the claim and nothing has extracted it since (reason 'pending_version', #451; claimed_at is
+ * then the refusal time). An absent reason is a stale claim.
+ */
 export interface BulwarkStaleExtraction {
   org_id: string;
   contract_id: string;
   claimed_at: string;
+  reason?: 'stale_claim' | 'pending_version';
+}
+
+/**
+ * The jobId for re-queuing a waiting document version (#451). Deterministic in the refusal time, so
+ * the finishing run (bulwark-api) and the re-drive tick (worker) add the same job and BullMQ keeps
+ * one; a later refusal (a newer pending_at) gets a new id.
+ */
+export function bulwarkExtractPendingJobId(contractId: string, pendingAt: string): string {
+  const ms = Date.parse(pendingAt);
+  if (!Number.isFinite(ms)) throw new Error(`bulwarkExtractPendingJobId: pending_at is not a timestamp: ${pendingAt}`);
+  return `bulwark-extract-pending-${contractId}-${ms}`;
 }
 
 /**

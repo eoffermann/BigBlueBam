@@ -6,6 +6,7 @@ import {
   BULWARK_FIRE_ON_EVENT_QUEUE,
   type BulwarkExtractObligationsJobData,
   type BulwarkFireOnEventJobData,
+  bulwarkExtractPendingJobId,
 } from '@bigbluebam/shared';
 import { env } from '../env.js';
 
@@ -61,6 +62,24 @@ export async function enqueueExtraction(
     return true;
   } catch {
     return false; // durable inbox / reconcile are the fallbacks
+  }
+}
+
+// Re-queue a document version that was refused while another version's run held the claim (#451).
+// The jobId is the one the worker's re-drive tick uses for the same refusal, so the two never add
+// it twice.
+export async function enqueuePendingExtraction(
+  data: BulwarkExtractObligationsJobData,
+  pendingAt: string,
+): Promise<boolean> {
+  try {
+    await getExtractQueue().add('extract', data, {
+      jobId: bulwarkExtractPendingJobId(data.contract_id, pendingAt),
+      ...BULWARK_EXTRACT_JOB_OPTS,
+    });
+    return true;
+  } catch {
+    return false; // the re-drive tick re-queues it within five minutes
   }
 }
 

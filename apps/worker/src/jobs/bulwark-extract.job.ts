@@ -83,6 +83,18 @@ const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 type ExtractJob = Pick<Job<BulwarkExtractObligationsJobData>, 'id' | 'data' | 'attemptsMade' | 'timestamp' | 'updateData'> &
   Partial<Pick<Job<BulwarkExtractObligationsJobData>, 'moveToDelayed'>>;
 
+/**
+ * The run a 409 EXTRACTION_BUSY waits on (#451): its id, its remaining chunks (null when bulwark-api
+ * did not say), and a key that changes whenever the holder or its progress changes.
+ */
+function busyHolder(err: BulwarkHttpError): { runId: string | null; remaining: number | null; key: string } {
+  const d = errorDetail(err);
+  const runId = typeof d.run_id === 'string' ? d.run_id : null;
+  const remaining = typeof d.remaining_chunks === 'number' && Number.isFinite(d.remaining_chunks) ? d.remaining_chunks : null;
+  const last = typeof d.last_processed_chunk === 'number' ? d.last_processed_chunk : null;
+  return { runId, remaining, key: `${runId ?? '?'}:${last ?? '?'}` };
+}
+
 /** The `details[0]` of a bulwark-api error envelope carried by a BulwarkHttpError. */
 function errorDetail(err: BulwarkHttpError): Record<string, unknown> {
   const details = (err.body as { error?: { details?: unknown } } | undefined)?.error?.details;
@@ -184,9 +196,11 @@ async function startExtraction(
   }
 
   const chunks = bulwarkExtractionChunkCount(sourceText.length);
-  // #436: while another version's run holds the claim, wait here (about as long as a run of this
-  // size takes) before handing the job back to BullMQ's backoff.
-  const busyMaxWaits = Math.ceil(extractionCallTimeoutMs(sourceText.length) / EXTRACT_POLL_INTERVAL_MS);
+  // #436 / #451: while another version's run holds the claim, wait here for as long as that run's
+  // remaining work can take (re-sized each time it makes progress) before handing the job back to
+  // BullMQ's backoff.
+  let busyMaxWaits = 0;
+  let busyHolderKey: string | null = null;
   let busyWaits = 0;
   let startingWaits = 0;
   let capacityWaits = 0;
@@ -227,15 +241,27 @@ async function startExtraction(
         // Another version of this contract is being extracted. Not done and not a failure: this
         // version must run after it, so wait, then retry (never UnrecoverableError, and never
         // reported as success).
+        //
+        // #451: the wait is sized from the run it waits on (the 409 carries its remaining chunks),
+        // not from this version's text, and starts over whenever that run makes progress, so a
+        // short amendment waits out a long master agreement. If it still gives up, bulwark-api has
+        // recorded this version on the contract and re-queues it when that run ends.
+        const holder = busyHolder(err);
+        if (holder.key !== busyHolderKey) {
+          busyHolderKey = holder.key;
+          busyWaits = 0;
+          const remaining = holder.remaining ?? chunks;
+          busyMaxWaits = Math.ceil(extractionDeadlineMsForChunks(Math.max(1, remaining)) / EXTRACT_POLL_INTERVAL_MS);
+        }
         busyWaits += 1;
         if (busyWaits > busyMaxWaits) {
           throw new Error(
-            'bulwark-extract: another version of this contract is still being extracted; retrying after backoff',
+            'bulwark-extract: another version of this contract is still being extracted and has stopped making progress; retrying after backoff (this version is re-queued when it ends)',
           );
         }
         logger.info(
-          { jobId: job.id, busyWaits, busyMaxWaits },
-          'bulwark-extract: another version of this contract is being extracted; waiting to extract this one after it',
+          { jobId: job.id, busyWaits, busyMaxWaits, holderRunId: holder.runId, holderRemainingChunks: holder.remaining },
+          `bulwark-extract: another version of this contract is being extracted (${holder.remaining ?? '?'} chunk(s) left); waiting to extract this one after it`,
         );
         await io.sleep(EXTRACT_POLL_INTERVAL_MS);
         continue;

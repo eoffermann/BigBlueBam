@@ -1,5 +1,9 @@
 import type { FastifyInstance } from 'fastify';
-import { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES, bulwarkIngestEventSchema } from '@bigbluebam/shared';
+import {
+  BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
+  type BulwarkStaleExtraction,
+  bulwarkIngestEventSchema,
+} from '@bigbluebam/shared';
 import { createInternalSecretGuard } from '@bigbluebam/service-health';
 import { env } from '../env.js';
 import { writeIngestEvent } from '../services/ingest.service.js';
@@ -15,7 +19,12 @@ import {
 import { rebuildGate, rebuildAllGates } from '../services/gate.service.js';
 import { db } from '../db/index.js';
 import { withOrgScope } from '../db/org-scope.js';
-import { listStaleExtractionClaims, orgsWithStaleExtractionClaims } from '../lib/extraction-claim.js';
+import {
+  listPendingExtractions,
+  listStaleExtractionClaims,
+  orgsWithPendingExtractions,
+  orgsWithStaleExtractionClaims,
+} from '../lib/extraction-claim.js';
 import { DB_POOL_MAX } from '../db/pool-size.js';
 import { createExtractionSlots, extractionSlotLimit } from '../lib/extraction-slots.js';
 
@@ -195,11 +204,24 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       if (begun.result.status === 'busy') {
         // #436: a run of a different version of the document holds the claim. Retryable: the
         // worker backs off and extracts this version once that run releases the claim.
+        // #451: the details carry the live run's progress, so the worker sizes its wait from the
+        // run it waits on (not from its own text); this version is recorded on the contract and
+        // re-queued when that run ends.
+        const holder = begun.result.holder ?? null;
+        const chunkCount = holder?.chunk_count ?? null;
+        const lastChunk = holder?.last_processed_chunk ?? -1;
         return reply.status(409).send({
           error: {
             code: 'EXTRACTION_BUSY',
-            message: 'Another version of this contract is being extracted; retry after it finishes',
-            details: [{ run_id: begun.result.run_id }],
+            message: 'Another version of this contract is being extracted; this version runs after it',
+            details: [
+              {
+                run_id: begun.result.run_id,
+                chunk_count: chunkCount,
+                last_processed_chunk: lastChunk,
+                remaining_chunks: chunkCount === null ? null : Math.max(0, chunkCount - (lastChunk + 1)),
+              },
+            ],
             request_id: request.id,
           },
         });
@@ -304,19 +326,29 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   fastify.post('/internal/extraction-redrive', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
     const scope = (request.body as { organization_id?: string } | undefined)?.organization_id;
-    const orgIds = scope ? [scope] : await orgsWithStaleExtractionClaims(db);
-    const contracts: Array<{ org_id: string; contract_id: string; claimed_at: string }> = [];
+    // #451: also every contract with a newer document version waiting and no claim held, so a
+    // waiting version whose re-queue was lost (or whose run's process died) is never dropped.
+    const orgIds = scope
+      ? [scope]
+      : [...new Set([...(await orgsWithStaleExtractionClaims(db)), ...(await orgsWithPendingExtractions(db))])];
+    const contracts: BulwarkStaleExtraction[] = [];
     for (const orgId of orgIds) {
       try {
-        const stale = await withOrgScope(orgId, () => listStaleExtractionClaims(db, orgId));
-        for (const s of stale) contracts.push({ org_id: orgId, ...s });
+        const [stale, pending] = await withOrgScope(orgId, async () => [
+          await listStaleExtractionClaims(db, orgId),
+          await listPendingExtractions(db, orgId),
+        ] as const);
+        for (const s of stale) contracts.push({ org_id: orgId, ...s, reason: 'stale_claim' });
+        for (const p of pending) {
+          contracts.push({ org_id: orgId, contract_id: p.contract_id, claimed_at: p.pending_at, reason: 'pending_version' });
+        }
       } catch (err) {
         fastify.log.error({ err, orgId }, 'bulwark extraction-redrive: org failed');
       }
     }
     fastify.log.info(
       { orgs: orgIds.length, contracts: contracts.length },
-      `bulwark extraction-redrive: ${contracts.length} contract(s) with a stale extraction claim`,
+      `bulwark extraction-redrive: ${contracts.length} contract(s) with a stale extraction claim or a waiting version`,
     );
     return reply.send({ data: { contracts } });
   });

@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
-import { BULWARK_EXTRACT_JOB_OPTS, type BulwarkSweepJobData, bulwarkExtractRedriveJobId } from '@bigbluebam/shared';
+import {
+  BULWARK_EXTRACT_JOB_OPTS,
+  type BulwarkSweepJobData,
+  bulwarkExtractPendingJobId,
+  bulwarkExtractRedriveJobId,
+} from '@bigbluebam/shared';
 import { processBulwarkExtractRedriveJob } from '../src/jobs/bulwark-extract-redrive.job.js';
 
 // #432: an extraction whose bulwark-api process died mid-run kept its contract `running` with a
@@ -45,6 +50,24 @@ describe('bulwark-extract-redrive tick (#432)', () => {
       bulwarkExtractRedriveJobId(id, '2026-11-29T10:20:00.000Z'),
     );
     expect(() => bulwarkExtractRedriveJobId(id, 'not a time')).toThrow();
+  });
+
+  it('#451: re-queues a waiting document version under the jobId bulwark-api uses for the same refusal', async () => {
+    const contract = '33333333-3333-4333-8333-333333333333';
+    const pendingAt = '2026-11-29T11:00:00.000Z';
+    const post = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      data: { data: { contracts: [{ org_id: 'org-c', contract_id: contract, claimed_at: pendingAt, reason: 'pending_version' }] } },
+    }));
+    const add = vi.fn(async () => undefined);
+    expect(await processBulwarkExtractRedriveJob(job, logger, { post, queue: { add } as never })).toBe(1);
+    expect(add).toHaveBeenCalledWith(
+      'extract',
+      { org_id: 'org-c', contract_id: contract },
+      { jobId: bulwarkExtractPendingJobId(contract, pendingAt), ...BULWARK_EXTRACT_JOB_OPTS },
+    );
+    expect(bulwarkExtractPendingJobId(contract, pendingAt)).toBe(`bulwark-extract-pending-${contract}-${Date.parse(pendingAt)}`);
   });
 
   it('enqueues nothing when no claim is stale, and passes a scoped org through', async () => {

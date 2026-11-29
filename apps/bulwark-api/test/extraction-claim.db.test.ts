@@ -4,8 +4,13 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { randomUUID } from 'node:crypto';
 import {
   claimExtraction,
+  clearPendingExtraction,
   extractionClaimState,
   heartbeatExtractionClaim,
+  listPendingExtractions,
+  orgsWithPendingExtractions,
+  pendingExtraction,
+  recordPendingExtraction,
   releaseExtractionClaim,
 } from '../src/lib/extraction-claim.js';
 
@@ -87,6 +92,35 @@ if (IN_CI && !usable) {
     expect(await extractionClaimState(connB, org, contract)).toMatchObject({ held: true, docHash: h1 });
     expect(await releaseExtractionClaim(connB, org, contract, t1)).toBe(true);
     expect(await extractionClaimState(connB, org, contract)).toMatchObject({ held: false, docHash: null });
+  });
+
+  it('#451: a refused version is recorded, listed once no claim is held, and cleared by the run that covers it', async () => {
+    const v1 = 'b'.repeat(64);
+    const v2 = 'c'.repeat(64);
+    const t1 = must(await claimExtraction(connA, org, contract, undefined, v1));
+    await recordPendingExtraction(connB, org, contract, v2);
+    // Held: the holder re-checks when it ends, so nothing is listed yet.
+    expect(await pendingExtraction(connB, org, contract)).toBeNull();
+    expect(await listPendingExtractions(connB, org)).toEqual([]);
+    expect(await releaseExtractionClaim(connA, org, contract, t1)).toBe(true);
+
+    const pending = await pendingExtraction(connB, org, contract);
+    expect(pending).toMatchObject({ contract_id: contract, doc_hash: v2 });
+    expect((await listPendingExtractions(connB, org)).map((p) => p.contract_id)).toEqual([contract]);
+    expect(await orgsWithPendingExtractions(connB)).toContain(org);
+
+    // A job made before the refusal, for another document, does not cover it.
+    const before = new Date(Date.parse(pending?.pending_at ?? '') - 60_000);
+    expect(await clearPendingExtraction(connA, org, contract, v1, before)).toBe(false);
+    // A job made after it does (it read the asset later), whatever its hash.
+    const after = new Date(Date.parse(pending?.pending_at ?? '') + 1000);
+    expect(await clearPendingExtraction(connA, org, contract, 'd'.repeat(64), after)).toBe(true);
+    expect(await pendingExtraction(connB, org, contract)).toBeNull();
+
+    // And the same document covers it with no request time.
+    await recordPendingExtraction(connB, org, contract, v2);
+    expect(await clearPendingExtraction(connA, org, contract, v2, null)).toBe(true);
+    expect(await orgsWithPendingExtractions(connB)).not.toContain(org);
   });
 
   it('an unknown contract has no claim state', async () => {

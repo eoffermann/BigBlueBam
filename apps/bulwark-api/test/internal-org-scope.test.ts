@@ -56,6 +56,12 @@ vi.mock('../src/services/gate.service.js', () => ({ rebuildGate, rebuildAllGates
 vi.mock('../src/lib/extraction-claim.js', () => ({
   orgsWithStaleExtractionClaims: vi.fn(async () => ['org-1', 'org-2']),
   listStaleExtractionClaims,
+  orgsWithPendingExtractions: vi.fn(async () => ['org-3']),
+  listPendingExtractions: vi.fn(async (_db: unknown, orgId: string) =>
+    currentScope === orgId && orgId === 'org-3'
+      ? [{ contract_id: 'p-org-3', doc_hash: 'b'.repeat(64), pending_at: '2026-11-29T10:05:00.000Z' }]
+      : [],
+  ),
 }));
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -128,8 +134,11 @@ describe('bulwark internal engine routes bind the org (#432)', () => {
     const res = await post('/v1/internal/extraction-redrive', {});
     expect(res.statusCode).toBe(200);
     expect(res.json().data.contracts).toEqual([
-      { org_id: 'org-1', contract_id: 'c-org-1', claimed_at: '2026-11-29T10:00:00.000Z' },
-      { org_id: 'org-2', contract_id: 'c-org-2', claimed_at: '2026-11-29T10:00:00.000Z' },
+      { org_id: 'org-1', contract_id: 'c-org-1', claimed_at: '2026-11-29T10:00:00.000Z', reason: 'stale_claim' },
+      { org_id: 'org-2', contract_id: 'c-org-2', claimed_at: '2026-11-29T10:00:00.000Z', reason: 'stale_claim' },
+      // #451: orgs with a waiting document version are listed too, and each is read inside its org.
+      { org_id: 'org-3', contract_id: 'c-org-3', claimed_at: '2026-11-29T10:00:00.000Z', reason: 'stale_claim' },
+      { org_id: 'org-3', contract_id: 'p-org-3', claimed_at: '2026-11-29T10:05:00.000Z', reason: 'pending_version' },
     ]);
   });
 

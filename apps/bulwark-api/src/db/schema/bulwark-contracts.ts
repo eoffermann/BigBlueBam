@@ -43,6 +43,11 @@ export const bulwarkContracts = pgTable(
     // The hash of the document the claim holder is extracting (#436, migration 0370), so a call
     // for a different version is told to retry instead of being dropped as in_progress.
     extraction_claim_doc_hash: varchar('extraction_claim_doc_hash', { length: 64 }),
+    // A newer document version refused while another version's run held the claim (#451,
+    // migration 0371): the finishing run and the re-drive tick re-queue it. Cleared by the run that
+    // covers it.
+    extraction_pending_doc_hash: varchar('extraction_pending_doc_hash', { length: 64 }),
+    extraction_pending_at: timestamp('extraction_pending_at', { withTimezone: true }),
     created_by: uuid('created_by')
       .notNull()
       .references(() => users.id),

@@ -166,6 +166,55 @@ describe('bulwark-extract job', () => {
     expect(job.updateData).not.toHaveBeenCalled();
   });
 
+  const busy = (lastChunk: number, chunkCount = 120, runId = 'run-v1') => ({
+    status: 409,
+    body: {
+      error: {
+        code: 'EXTRACTION_BUSY',
+        details: [
+          { run_id: runId, chunk_count: chunkCount, last_processed_chunk: lastChunk, remaining_chunks: chunkCount - (lastChunk + 1) },
+        ],
+      },
+    },
+  });
+
+  it('#451: V1 long, V2 short: the V2 job waits as long as the V1 run keeps making progress, then starts V2', async () => {
+    // V2 is a short amendment: its own budget would be a few dozen polls.
+    const ownBudget = Math.ceil(extractionCallTimeoutMs(17_500) / 15_000);
+    // V1 is a 120-chunk master agreement that advances one chunk every five polls for 400 polls,
+    // far past V2's own budget, then releases the claim.
+    const answers = Array.from({ length: 400 }, (_, i) => busy(Math.floor(i / 5)));
+    expect(answers.length).toBeGreaterThan(ownBudget * 3);
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
+    const { post, calls } = poster({
+      [START]: [...answers, { status: 202, body: { data: { status: 'started', run_id: RUN } } }],
+      [STATUS]: [status('succeeded')],
+    });
+    await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
+    expect(calls.filter((c) => c.path === START)).toHaveLength(401);
+    expect(job.data.run_id).toBe(RUN);
+    const waits = vi.mocked(logger.info).mock.calls.map((c) => String(c[1]));
+    expect(waits.some((m) => m.includes('chunk(s) left'))).toBe(true);
+  });
+
+  it('#451: the wait is sized from the holder: a stalled V1 with little left is given up on sooner than a long one', async () => {
+    const stalledFew = poster({ [START]: Array.from({ length: 2000 }, () => busy(118)) }); // 1 chunk left, no progress
+    const errFew = await processBulwarkExtractJob(makeJob({ org_id: 'o', contract_id: 'c' }), logger, {
+      post: stalledFew.post,
+      sleep: noSleep,
+    }).catch((e) => e);
+    expect(errFew).toBeInstanceOf(Error);
+    expect(errFew).not.toBeInstanceOf(UnrecoverableError);
+    const fewTries = stalledFew.calls.length;
+
+    const stalledMany = poster({ [START]: Array.from({ length: 4000 }, () => busy(19)) }); // 100 chunks left, no progress
+    await processBulwarkExtractJob(makeJob({ org_id: 'o', contract_id: 'c' }), logger, {
+      post: stalledMany.post,
+      sleep: noSleep,
+    }).catch((e) => e);
+    expect(stalledMany.calls.length).toBeGreaterThan(fewTries * 10);
+  });
+
   const capacity = { status: 429, body: { error: { code: 'EXTRACTION_CAPACITY', details: [{ active: 4, limit: 4, retry_after_ms: 30_000 }] } } };
 
   it('#450: a 429 at the extraction cap defers the job (no attempt spent) and is never unrecoverable', async () => {

@@ -64,6 +64,7 @@ vi.mock('../src/lib/internal-llm.client.js', () => ({
     return { content: '[]' };
   },
 }));
+vi.mock('../src/lib/queue.js', () => ({ enqueuePendingExtraction: async () => true }));
 vi.mock('../src/services/ingest.service.js', () => ({ writeIngestEvent: vi.fn() }));
 vi.mock('../src/subscriptions/proposal-decided.js', () => ({ handleProposalDecided: vi.fn() }));
 vi.mock('../src/services/firing.service.js', () => ({ drainIngestEvent: vi.fn() }));

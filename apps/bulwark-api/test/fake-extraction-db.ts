@@ -1,6 +1,6 @@
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { fakeLeaseDb, type FakeLeaseDb } from './fake-lease-db.js';
+import { fakeLeaseDb, releasedClaim, type FakeLeaseDb } from './fake-lease-db.js';
 
 // The drizzle `db` the extraction engine sees, over the in-memory claim model (fake-lease-db.ts).
 // Each select/insert/update is applied to the fake, rendering the WHERE with the real dialect so
@@ -68,7 +68,7 @@ export function createFakeExtractionDb(): FakeExtractionDb {
         const contractId = params[0] as string;
         const cur = self.fake.claims.get(contractId);
         if (!cur || !params.includes(cur.token)) return []; // claim guard
-        if (st.set && 'extraction_claim_token' in st.set) self.fake.claims.set(contractId, { token: null, claimedAt: null });
+        if (st.set && 'extraction_claim_token' in st.set) self.fake.claims.set(contractId, releasedClaim(cur));
         return [{ id: contractId }];
       }
       return [];

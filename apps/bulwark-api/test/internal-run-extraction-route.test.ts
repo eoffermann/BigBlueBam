@@ -35,6 +35,8 @@ vi.mock('../src/db/org-scope.js', () => ({
 vi.mock('../src/lib/extraction-claim.js', () => ({
   listStaleExtractionClaims: vi.fn(async () => []),
   orgsWithStaleExtractionClaims: vi.fn(async () => []),
+  listPendingExtractions: vi.fn(async () => []),
+  orgsWithPendingExtractions: vi.fn(async () => []),
 }));
 
 const { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES } = await import('@bigbluebam/shared');
@@ -91,10 +93,23 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
   });
 
   it('#436: answers a retryable 409 EXTRACTION_BUSY while another version holds the claim', async () => {
-    beginExtraction.mockResolvedValueOnce(done('busy', 'r-v1'));
+    beginExtraction.mockResolvedValueOnce({
+      started: false,
+      result: {
+        status: 'busy',
+        obligations_extracted: 0,
+        low_confidence_count: 0,
+        run_id: 'r-v1',
+        holder: { chunk_count: 120, last_processed_chunk: 19 },
+      },
+    });
     const res = await post(body(10));
     expect(res.statusCode).toBe(409);
-    expect(res.json().error).toMatchObject({ code: 'EXTRACTION_BUSY', details: [{ run_id: 'r-v1' }] });
+    // #451: the live run's remaining work, for the worker to size its wait from.
+    expect(res.json().error).toMatchObject({
+      code: 'EXTRACTION_BUSY',
+      details: [{ run_id: 'r-v1', chunk_count: 120, last_processed_chunk: 19, remaining_chunks: 100 }],
+    });
   });
 
   it('answers 202 started at once and runs the extraction in the background, in its own org scope', async () => {

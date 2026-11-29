@@ -20,6 +20,7 @@ import {
   type BulwarkExtractObligationsJobData,
   type BulwarkStaleExtraction,
   type BulwarkSweepJobData,
+  bulwarkExtractPendingJobId,
   bulwarkExtractRedriveJobId,
 } from '@bigbluebam/shared';
 import type { postBulwark } from './bulwark-shared.js';
@@ -40,14 +41,20 @@ export async function processBulwarkExtractRedriveJob(
   const res = await deps.post('/v1/internal/extraction-redrive', scope ? { organization_id: scope } : {}, 60_000);
   const contracts = (res.data as { data?: { contracts?: BulwarkStaleExtraction[] } } | undefined)?.data?.contracts ?? [];
   for (const [i, c] of contracts.entries()) {
+    // #451: a waiting document version uses the same jobId bulwark-api adds when the run it waited
+    // on ends, so the two never queue it twice.
+    const pending = c.reason === 'pending_version';
     await deps.queue.add(
       'extract',
       { org_id: c.org_id, contract_id: c.contract_id },
-      { jobId: bulwarkExtractRedriveJobId(c.contract_id, c.claimed_at), ...BULWARK_EXTRACT_JOB_OPTS },
+      {
+        jobId: pending ? bulwarkExtractPendingJobId(c.contract_id, c.claimed_at) : bulwarkExtractRedriveJobId(c.contract_id, c.claimed_at),
+        ...BULWARK_EXTRACT_JOB_OPTS,
+      },
     );
     logger.info(
-      { org_id: c.org_id, contract_id: c.contract_id, claimed_at: c.claimed_at },
-      `bulwark-extract-redrive: re-enqueued ${i + 1}/${contracts.length}`,
+      { org_id: c.org_id, contract_id: c.contract_id, claimed_at: c.claimed_at, reason: c.reason ?? 'stale_claim' },
+      `bulwark-extract-redrive: re-enqueued ${i + 1}/${contracts.length} (${pending ? 'a newer document version was waiting' : 'its extraction claim went stale'})`,
     );
   }
   logger.info(

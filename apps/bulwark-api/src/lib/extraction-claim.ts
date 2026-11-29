@@ -137,6 +137,101 @@ export async function listStaleExtractionClaims(
   }));
 }
 
+// ── The waiting version (#451, migration 0371) ──
+//
+// A call for a new version of the document that finds an older version's run holding the claim is
+// refused (409 EXTRACTION_BUSY). The contract records that version (its hash and when it was
+// refused) so it is never dropped: the finishing run re-queues it, and the re-drive tick re-queues
+// any that a lost enqueue left behind. A run that claims the contract for that version, or for a
+// job created after it was recorded (whose bytes are at least as new), clears it.
+
+/** Record the version a busy answer refused. A later refusal overwrites an earlier one. */
+export async function recordPendingExtraction(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+  docHash: string,
+): Promise<void> {
+  await exec.execute(sql`
+    UPDATE bulwark_contracts
+       SET extraction_pending_doc_hash = ${docHash}, extraction_pending_at = now()
+     WHERE id = ${contractId} AND organization_id = ${orgId}
+  `);
+}
+
+/**
+ * Clear the waiting version once a claimed run covers it: the same document, or a job created at or
+ * after the refusal (it read the asset after the waiting version was uploaded). Answers whether a
+ * waiting version was cleared.
+ */
+export async function clearPendingExtraction(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+  docHash: string,
+  requestedAt: Date | null,
+): Promise<boolean> {
+  const requested = requestedAt ? requestedAt.toISOString() : null;
+  const res = await exec.execute(sql`
+    UPDATE bulwark_contracts
+       SET extraction_pending_doc_hash = NULL, extraction_pending_at = NULL
+     WHERE id = ${contractId} AND organization_id = ${orgId}
+       AND extraction_pending_doc_hash IS NOT NULL
+       AND (extraction_pending_doc_hash = ${docHash}
+            OR (${requested}::timestamptz IS NOT NULL AND extraction_pending_at <= ${requested}::timestamptz))
+    RETURNING id
+  `);
+  return rows(res).length > 0;
+}
+
+export interface PendingExtraction {
+  contract_id: string;
+  doc_hash: string;
+  pending_at: string;
+}
+
+/**
+ * The contract's waiting version, when one is recorded and no run holds the claim (a held claim
+ * will re-check when it ends). Null otherwise.
+ */
+export async function pendingExtraction(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+): Promise<PendingExtraction | null> {
+  const res = await exec.execute(sql`
+    SELECT id, extraction_pending_doc_hash, extraction_pending_at FROM bulwark_contracts
+     WHERE id = ${contractId} AND organization_id = ${orgId}
+       AND extraction_pending_doc_hash IS NOT NULL AND extraction_claim_token IS NULL
+  `);
+  const row = rows<{ id: string; extraction_pending_doc_hash: string; extraction_pending_at: string | Date }>(res)[0];
+  return row
+    ? { contract_id: row.id, doc_hash: row.extraction_pending_doc_hash, pending_at: new Date(row.extraction_pending_at).toISOString() }
+    : null;
+}
+
+/** Orgs with a waiting version and no claim held (#451 re-drive). Through the migration 0371 definer function. */
+export async function orgsWithPendingExtractions(exec: ClaimExecutor): Promise<string[]> {
+  const res = await exec.execute(sql`SELECT bulwark_pending_extraction_org_ids() AS organization_id`);
+  return rows<{ organization_id: string }>(res).map((r) => r.organization_id);
+}
+
+/** One org's contracts with a waiting version and no claim held. Run inside the org's scope. */
+export async function listPendingExtractions(exec: ClaimExecutor, orgId: string, limit = 100): Promise<PendingExtraction[]> {
+  const res = await exec.execute(sql`
+    SELECT id, extraction_pending_doc_hash, extraction_pending_at FROM bulwark_contracts
+     WHERE organization_id = ${orgId}
+       AND extraction_pending_doc_hash IS NOT NULL AND extraction_claim_token IS NULL
+     ORDER BY extraction_pending_at
+     LIMIT ${limit}
+  `);
+  return rows<{ id: string; extraction_pending_doc_hash: string; extraction_pending_at: string | Date }>(res).map((r) => ({
+    contract_id: r.id,
+    doc_hash: r.extraction_pending_doc_hash,
+    pending_at: new Date(r.extraction_pending_at).toISOString(),
+  }));
+}
+
 /** The contract's claim state, for the in-progress answer. Null when the contract does not exist. */
 export async function extractionClaimState(
   exec: ClaimExecutor,

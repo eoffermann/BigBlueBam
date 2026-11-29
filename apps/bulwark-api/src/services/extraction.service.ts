@@ -19,10 +19,14 @@ import { type InternalLlmFailure, internalLlmChat } from '../lib/internal-llm.cl
 import {
   EXTRACTION_CLAIM_LEASE_MS,
   claimExtraction,
+  clearPendingExtraction,
   extractionClaimState,
   heartbeatExtractionClaim,
+  pendingExtraction,
+  recordPendingExtraction,
   releaseExtractionClaim,
 } from '../lib/extraction-claim.js';
+import { enqueuePendingExtraction } from '../lib/queue.js';
 import { getSettings } from './settings.service.js';
 import { addBinding } from './gate.service.js';
 import { publishBoltEvent } from '@bigbluebam/shared';
@@ -235,6 +239,8 @@ export interface RunExtractionResult {
   obligations_extracted: number;
   low_confidence_count: number;
   run_id: string | null;
+  /** busy only (#451): the live run's progress, so the refused caller sizes its wait from it. */
+  holder?: { chunk_count: number | null; last_processed_chunk: number } | null;
 }
 
 /** What beginExtraction answers: a final answer, or a started run whose body `finish` executes. */
@@ -283,17 +289,30 @@ export async function beginExtraction(args: RunExtractionArgs): Promise<BeginExt
     // The holder may have released between the claim attempt and the read; try once more.
     if (!state.held) token = await claimExtraction(db, orgId, contractId, EXTRACTION_CLAIM_LEASE_MS, sourceDocHash);
     if (!token) {
-      const live = await latestRunningRunId(orgId, contractId);
+      const liveRun = await latestRunningRun(orgId, contractId);
+      const live = liveRun?.id ?? null;
       // #436: the live run is extracting a DIFFERENT document (an older or newer version of the
       // asset). Answering in_progress would drop this call as a duplicate and the contract would
       // end up extracted from the superseded version; answer busy so the caller retries once the
       // claim is released, and then extracts this version.
       if (state.docHash && state.docHash !== sourceDocHash) {
+        // #451: record this version on the contract, so the live run re-queues it when it ends
+        // (and the re-drive tick does if that enqueue is lost), however long that run takes. The
+        // caller is told the live run's progress, so it sizes its wait from the run it waits on.
+        await recordPendingExtraction(db, orgId, contractId, sourceDocHash);
         log.warn(
           { orgId, contractId, claimedAt: state.claimedAt, runId: live },
-          'bulwark-extract: another version of this contract is being extracted; this one must retry after it',
+          'bulwark-extract: another version of this contract is being extracted; this one is recorded and runs after it',
         );
-        return { started: false, result: { status: 'busy', ...empty, run_id: live } };
+        return {
+          started: false,
+          result: {
+            status: 'busy',
+            ...empty,
+            run_id: live,
+            holder: liveRun ? { chunk_count: liveRun.chunk_count, last_processed_chunk: liveRun.last_processed_chunk } : null,
+          },
+        };
       }
       log.warn(
         { orgId, contractId, claimedAt: state.claimedAt, runId: live },
@@ -313,6 +332,9 @@ export async function beginExtraction(args: RunExtractionArgs): Promise<BeginExt
 
   let prepared: PreparedRun;
   try {
+    // #451: this run covers a waiting version that is this document, or that was recorded before
+    // this request was made (the caller read the asset after it), so it no longer waits.
+    await clearPendingExtraction(db, orgId, contractId, sourceDocHash, args.requestedAt ?? null);
     prepared = await prepareClaimedRun(args, held);
   } catch (err) {
     await release();
@@ -320,6 +342,8 @@ export async function beginExtraction(args: RunExtractionArgs): Promise<BeginExt
   }
   if (!prepared.started) {
     await release();
+    // A newer version refused in the moment this call held the claim is not left waiting.
+    await requeueWaitingVersion(orgId, contractId, sourceDocHash);
     return { started: false, result: prepared.result };
   }
   const run = prepared;
@@ -331,9 +355,30 @@ export async function beginExtraction(args: RunExtractionArgs): Promise<BeginExt
         return await executeClaimedRun(args, held, run);
       } finally {
         await release();
+        await requeueWaitingVersion(orgId, contractId, sourceDocHash);
       }
     },
   };
+}
+
+// #451: when a run ends, however it ends, re-queue a newer version that was refused while it held
+// the claim. Without this, a long run of version 1 outlasted the version 2 job's retries and the
+// contract stayed extracted from the superseded document. Best effort: the re-drive tick lists the
+// same waiting versions every five minutes.
+async function requeueWaitingVersion(orgId: string, contractId: string, ownDocHash: string): Promise<void> {
+  try {
+    const pending = await withOrgScope(orgId, () => pendingExtraction(db, orgId, contractId));
+    if (!pending || pending.doc_hash === ownDocHash) return;
+    const queued = await enqueuePendingExtraction({ org_id: orgId, contract_id: contractId }, pending.pending_at);
+    log.info(
+      { orgId, contractId, pendingAt: pending.pending_at, queued },
+      queued
+        ? 'bulwark-extract: a newer version of this contract was waiting; queued its extraction'
+        : 'bulwark-extract: a newer version of this contract is waiting but could not be queued; the re-drive tick will queue it',
+    );
+  } catch (err) {
+    log.warn({ orgId, contractId, err }, 'bulwark-extract: could not check for a waiting version; the re-drive tick will');
+  }
 }
 
 /** The whole extraction in one awaited call (begin, then run the body to the end). */
@@ -342,10 +387,18 @@ export async function runExtraction(args: RunExtractionArgs): Promise<RunExtract
   return begun.started ? begun.finish() : begun.result;
 }
 
-// The newest run row still marked running for the contract (the live run when a claim is held).
-async function latestRunningRunId(orgId: string, contractId: string): Promise<string | null> {
+// The newest run row still marked running for the contract (the live run when a claim is held), with
+// its progress, so a refused caller can size its wait from the run it waits on (#451).
+async function latestRunningRun(
+  orgId: string,
+  contractId: string,
+): Promise<{ id: string; chunk_count: number | null; last_processed_chunk: number } | null> {
   const [row] = await db
-    .select({ id: bulwarkExtractionRuns.id })
+    .select({
+      id: bulwarkExtractionRuns.id,
+      chunk_count: bulwarkExtractionRuns.chunk_count,
+      last_processed_chunk: bulwarkExtractionRuns.last_processed_chunk,
+    })
     .from(bulwarkExtractionRuns)
     .where(
       and(
@@ -356,7 +409,7 @@ async function latestRunningRunId(orgId: string, contractId: string): Promise<st
     )
     .orderBy(desc(bulwarkExtractionRuns.started_at))
     .limit(1);
-  return row?.id ?? null;
+  return row ? { id: row.id, chunk_count: row.chunk_count ?? null, last_processed_chunk: row.last_processed_chunk ?? -1 } : null;
 }
 
 export interface ExtractionRunStatus {

@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   logs: [] as Array<{ level: string; obj: Record<string, unknown>; msg: string }>,
   /** How many org scopes are open right now (#450). */
   scopeDepth: 0,
+  /** Waiting versions the engine re-queued (#451). */
+  requeued: [] as Array<{ data: unknown; pendingAt: string }>,
 }));
 
 vi.mock('../src/db/index.js', () => ({
@@ -35,6 +37,12 @@ vi.mock('../src/db/org-scope.js', () => ({
     } finally {
       h.scopeDepth--;
     }
+  },
+}));
+vi.mock('../src/lib/queue.js', () => ({
+  enqueuePendingExtraction: (data: unknown, pendingAt: string) => {
+    h.requeued.push({ data, pendingAt });
+    return Promise.resolve(true);
   },
 }));
 vi.mock('@bigbluebam/logging', () => ({
@@ -72,6 +80,7 @@ beforeEach(() => {
   h.x.fake.claims.set(CONTRACT, { token: null, claimedAt: null });
   h.logs = [];
   h.scopeDepth = 0;
+  h.requeued = [];
   h.llm.mockReset();
   h.llm.mockImplementation(async () => ({ content: '[]' }));
 });
@@ -272,6 +281,52 @@ describe('bulwark extraction claim (#426)', () => {
     expect(depthAtAiCall.every((d) => d === 0)).toBe(true); // no connection held across an AI call
     expect(unscopedStatements).toEqual([]); // every checkpoint, ledger write, finalize and release is bound
     expect(h.x.fake.claims.get(CONTRACT)).toEqual({ token: null, claimedAt: null });
+  });
+
+  it('#451: V1 long, V2 short: the refused V2 is recorded, V1 re-queues it when it ends, and the follow-up extracts V2', async () => {
+    const V1 = 'b'.repeat(64);
+    const V2 = args.sourceDocHash;
+    // V1 starts a long run (its first chunk stalls on the AI).
+    const gate = deferred<{ content: string }>();
+    h.llm.mockImplementationOnce(() => gate.promise);
+    const v1 = await beginExtraction({ ...args, sourceDocHash: V1 });
+    if (!v1.started) throw new Error('expected V1 to start');
+    const v1Done = v1.finish();
+    await vi.waitFor(() => expect(h.llm).toHaveBeenCalledTimes(1));
+
+    // V2 arrives while V1 is live (inside its lease) and is refused, with V1's progress for the
+    // worker to size its wait.
+    h.x.fake.advance(2 * 60_000);
+    h.x.selectRows = [{ id: 'run-1', chunk_count: 120, last_processed_chunk: 19 }];
+    const refused = await runExtraction({ ...args, requestedAt: new Date(h.x.fake.now() - 1000) });
+    h.x.selectRows = [];
+    expect(refused).toMatchObject({ status: 'busy', run_id: 'run-1', holder: { chunk_count: 120, last_processed_chunk: 19 } });
+    expect(h.x.fake.claims.get(CONTRACT)?.pendingHash).toBe(V2);
+    expect(h.requeued).toEqual([]); // V1 still holds the claim
+
+    // Long after V2's own job has given up, V1 finishes and re-queues V2.
+    h.x.fake.advance(60 * 60_000);
+    gate.resolve({ content: '[]' });
+    expect((await v1Done).status).toBe('succeeded');
+    const pendingAt = new Date(h.x.fake.claims.get(CONTRACT)?.pendingAt ?? 0).toISOString();
+    expect(h.requeued).toEqual([{ data: { org_id: ORG, contract_id: CONTRACT }, pendingAt }]);
+
+    // The re-queued job (created now, after the refusal) extracts V2 and clears the waiting version.
+    const v2 = await runExtraction({ ...args, requestedAt: new Date(h.x.fake.now()) });
+    expect(v2.status).toBe('succeeded');
+    expect(h.x.fake.claims.get(CONTRACT)?.pendingHash).toBeUndefined();
+    expect(h.x.contractUpdates.at(-1)).toMatchObject({ source_doc_hash: V2, extraction_status: 'extracted' });
+    expect(h.requeued).toHaveLength(1); // nothing left waiting, nothing queued again
+  });
+
+  it('#451: a run of an older job for a different document does not clear a newer waiting version', async () => {
+    h.x.fake.claims.set(CONTRACT, { token: null, claimedAt: null, pendingHash: 'c'.repeat(64), pendingAt: h.x.fake.now() });
+    // A job created before the refusal, extracting another document: the waiting version stays,
+    // and is re-queued when this run ends.
+    const r = await runExtraction({ ...args, requestedAt: new Date(h.x.fake.now() - 60_000) });
+    expect(r.status).toBe('succeeded');
+    expect(h.x.fake.claims.get(CONTRACT)?.pendingHash).toBe('c'.repeat(64));
+    expect(h.requeued).toHaveLength(1);
   });
 
   it('the worker and the engine count the same chunks', () => {
