@@ -189,9 +189,16 @@ export async function seedOrg(sql: postgres.Sql, tag: string, controls = 1, perC
 }
 
 /**
- * Remove a test org. The Bastion tables are immutable on purpose (DELETE raises), so cleanup runs
- * with session_replication_role = replica, which disables triggers AND the FK cascades; every
- * bastion_ table is therefore cleared explicitly before the org itself.
+ * Remove a test org without orphaning a row anywhere (#466).
+ *
+ * The Bastion tables are immutable on purpose (DELETE raises) and reference each other ON DELETE
+ * RESTRICT, so the org's bastion_ rows are cleared first with session_replication_role = replica,
+ * which bypasses those triggers. That mode also disables FK cascades, so it covers ONLY the
+ * explicit bastion_ deletes: the role goes back to origin before the org and its users are
+ * deleted, and every other app's rows for the org (bulwark_ingest_events for the org's Bolt
+ * events, agent_proposals, ...) go through their real ON DELETE CASCADE. A bastion_ row the first
+ * step missed makes the cascade raise BASTION_IMMUTABLE, so cleanup fails loudly instead of
+ * leaving rows that point at a missing organization.
  */
 export async function wipeOrg(sql: postgres.Sql, org: string): Promise<void> {
   await sql.begin(async (raw) => {
@@ -200,6 +207,7 @@ export async function wipeOrg(sql: postgres.Sql, org: string): Promise<void> {
     const tables = await tx`SELECT table_name FROM information_schema.columns
                              WHERE table_schema = 'public' AND table_name LIKE 'bastion\\_%' AND column_name = 'organization_id'`;
     for (const t of tables) await tx.unsafe(`DELETE FROM "${t.table_name as string}" WHERE organization_id = $1`, [org]);
+    await tx`SET LOCAL session_replication_role = origin`;
     await tx`DELETE FROM api_keys WHERE org_id = ${org}`;
     await tx`DELETE FROM sessions WHERE active_org_id = ${org}`;
     await tx`DELETE FROM organization_memberships WHERE org_id = ${org}`;

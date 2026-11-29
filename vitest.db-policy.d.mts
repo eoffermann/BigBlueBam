@@ -2,6 +2,12 @@
 export declare const DB_TEST_TIMEOUT_MS: number;
 export declare const DB_HOOK_TIMEOUT_MS: number;
 export declare const DB_TEST_INCLUDE: string[];
+export declare const DB_URL_ENV_VARS: string[];
+export declare const DB_TESTS_OPT_IN_ENV: string;
+export declare function databaseName(url: string): string | null;
+export declare function isDisposableDatabaseName(name: string | null | undefined): boolean;
+export declare function dbTestsRefusal(env?: Record<string, string | undefined>): string | null;
+export declare function guardedDbInclude(include: string[], env?: Record<string, string | undefined>): string[];
 export interface DbTestProject {
   test: Record<string, unknown> & { name: string; include: string[]; exclude: string[] };
 }

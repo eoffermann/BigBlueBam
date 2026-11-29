@@ -1,5 +1,5 @@
 import { defineWorkspace } from 'vitest/config';
-import { DB_HOOK_TIMEOUT_MS, DB_TEST_TIMEOUT_MS } from '../../vitest.db-policy.mjs';
+import { DB_HOOK_TIMEOUT_MS, DB_TEST_TIMEOUT_MS, guardedDbInclude } from '../../vitest.db-policy.mjs';
 
 // The ONE place bastion-api's test projects live (#320). The DB-backed suites under test/db each
 // used to set their own (vi.setConfig in 14 files, vitest's 10 s hook default in 5 more), and
@@ -24,7 +24,8 @@ export default defineWorkspace([
     test: {
       name: 'db',
       environment: 'node',
-      include: ['test/db/**/*.test.ts'],
+      // Empty (with the reason printed) unless the database is disposable (#466, vitest.db-policy.mjs).
+      include: guardedDbInclude(['test/db/**/*.test.ts']),
       // Installs the fault-injection triggers once, before any file runs (test/db/fault-injection.ts):
       // no test does DDL on a shared table while other files write it.
       globalSetup: ['test/db/global-setup.ts'],

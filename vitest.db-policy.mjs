@@ -9,6 +9,9 @@
 // Every package with DB-backed suites builds its vitest projects through dbTestProjects() (or, for
 // a hand-written workspace, imports the two constants). scripts/lib/db-test-timeout-policy.test.mjs
 // fails if a package has a DB suite without adopting this module.
+//
+// It is also the ONE place that decides whether the DB suites may run at all (#466): only against
+// a clearly disposable database, never the shared dev database. See dbTestsRefusal().
 
 export const DB_TEST_TIMEOUT_MS = 300_000;
 export const DB_HOOK_TIMEOUT_MS = 300_000;
@@ -17,6 +20,79 @@ export const DB_HOOK_TIMEOUT_MS = 300_000;
 export const DB_TEST_INCLUDE = ['test/**/*.db.test.ts', 'test/db/**/*.test.ts'];
 
 const DEFAULT_EXCLUDE = ['**/node_modules/**', '**/dist/**'];
+
+/** The env vars a DB suite connects through (the seeding superuser and the CI RLS probe role). */
+export const DB_URL_ENV_VARS = ['DATABASE_URL', 'RLS_PROBE_DATABASE_URL'];
+
+/** The explicit opt-in for a database whose name does not mark it disposable (CI sets it). */
+export const DB_TESTS_OPT_IN_ENV = 'BBB_ALLOW_DB_TESTS';
+
+/** The database name in a postgres URL, or null when it cannot be parsed. */
+export function databaseName(url) {
+  try {
+    const name = decodeURIComponent(new URL(url).pathname.replace(/^\//, ''));
+    return name || null;
+  } catch {
+    return null;
+  }
+}
+
+/** A database is clearly disposable when its name is `test` or ends in `_test`. */
+export function isDisposableDatabaseName(name) {
+  return typeof name === 'string' && (name === 'test' || name.endsWith('_test'));
+}
+
+/**
+ * #466: DB suites seed and delete organizations, and a cleanup bug once left 211 orphan rows in
+ * the shared dev database. They run only against a database that is clearly disposable (every
+ * configured URL names a `test` / `*_test` database), or when BBB_ALLOW_DB_TESTS=1 says the
+ * database is disposable anyway (CI's service container is named `bigbluebam`). Returns null when
+ * the DB suites may run, else the reason they are refused. With no URL set the suites skip
+ * themselves, so there is nothing to refuse.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string | null}
+ */
+export function dbTestsRefusal(env = process.env) {
+  if (env[DB_TESTS_OPT_IN_ENV] === '1') return null;
+  for (const key of DB_URL_ENV_VARS) {
+    const url = env[key];
+    if (!url) continue;
+    const name = databaseName(url);
+    if (!isDisposableDatabaseName(name)) {
+      return (
+        `${key} points at database "${name ?? '<unparseable>'}", which is not a disposable test database. ` +
+        `DB suites only run against a database named "test" or "*_test", or with ${DB_TESTS_OPT_IN_ENV}=1 ` +
+        'when the database is disposable (CI sets it). They never run against the shared dev database.'
+      );
+    }
+  }
+  return null;
+}
+
+let refusalReported = false;
+
+/**
+ * The db project's include: `include` itself when the DB suites may run, otherwise no files, with
+ * the reason printed once so the skip is never silent. Under CI=true a refusal throws instead.
+ *
+ * @param {string[]} include
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string[]}
+ */
+export function guardedDbInclude(include, env = process.env) {
+  const refusal = dbTestsRefusal(env);
+  if (!refusal) return include;
+  // CI must run them: a refusal there is a broken workflow, not a skip.
+  if (env.CI === 'true' || env.CI === '1') {
+    throw new Error(`[vitest.db-policy] the DB suites would be skipped in CI: ${refusal}`);
+  }
+  if (!refusalReported) {
+    refusalReported = true;
+    console.warn(`[vitest.db-policy] SKIPPING the DB suites: ${refusal}`);
+  }
+  return [];
+}
 
 /**
  * Split a package's tests into a `unit` project (its existing options, minus the DB suites) and a
@@ -37,7 +113,7 @@ export function dbTestProjects(base = {}, { dbInclude = DB_TEST_INCLUDE, db = {}
         ...base,
         ...db,
         name: 'db',
-        include: dbInclude,
+        include: guardedDbInclude(dbInclude),
         exclude,
         testTimeout: DB_TEST_TIMEOUT_MS,
         hookTimeout: DB_HOOK_TIMEOUT_MS,

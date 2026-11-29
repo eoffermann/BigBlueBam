@@ -65,6 +65,9 @@ jobs:
       REDIS_URL: redis://localhost:6379
       PGPASSWORD: postgres
       NODE_ENV: test
+      # #466: DB suites refuse a database not named *_test unless this says it is disposable
+      # (vitest.db-policy.mjs). The service container above is created fresh for every run.
+      BBB_ALLOW_DB_TESTS: '1'
 
     steps:
       - name: Checkout
