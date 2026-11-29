@@ -70,6 +70,55 @@ export function dbTestsRefusal(env = process.env) {
   return null;
 }
 
+/** True under CI (GitHub Actions sets CI=true). The one CI test every DB-skip rule here uses. */
+export function isCi(env = process.env) {
+  return env.CI === 'true' || env.CI === '1';
+}
+
+/**
+ * #467: a DB suite that needs more than a database (a real MinIO, say) gates itself on extra env
+ * vars. Returns true when every var in `required` is set. Otherwise it prints why the suite skips
+ * and returns false, except under CI=true, where it throws: a missing var there is a broken
+ * workflow, not a skip, and must not turn the suite back into a silent skip.
+ *
+ * @param {string} label  the suite, for the message (e.g. 'bastion-api/m9-minio')
+ * @param {string[]} required  env var names the suite needs
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {boolean}
+ */
+export function dbSuiteEnvReady(label, required, env = process.env) {
+  const missing = required.filter((k) => !env[k]);
+  if (missing.length === 0) return true;
+  const reason = `[${label}] needs ${missing.join(', ')}`;
+  if (isCi(env)) throw new Error(`${reason}; under CI this DB suite must run, not skip (#467).`);
+  console.warn(`${reason}; SKIPPING.`);
+  return false;
+}
+
+/**
+ * #467: the `|db|` test files vitest reported as skipped in a run's output. Vitest's default
+ * reporter prints a skipped file as ` ↓ |db| <path> (N tests | N skipped)`; colors are stripped
+ * first because CI output is colored.
+ *
+ * @param {string} output
+ * @returns {string[]}
+ */
+export function skippedDbFiles(output) {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping ANSI color escapes
+  const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
+  const files = new Set();
+  for (const m of plain.matchAll(/↓\s+\|db\|\s+(\S+)/g)) files.add(m[1]);
+  return [...files].sort();
+}
+
+/**
+ * #467: `|db|` files allowed to skip in CI, keyed `<package name> <file path>`, each with the
+ * reason. Empty: every DB suite runs in CI. Add an entry only with a reason a reviewer can check.
+ *
+ * @type {Record<string, string>}
+ */
+export const DB_SKIP_ALLOWLIST = {};
+
 let refusalReported = false;
 
 /**
@@ -84,7 +133,7 @@ export function guardedDbInclude(include, env = process.env) {
   const refusal = dbTestsRefusal(env);
   if (!refusal) return include;
   // CI must run them: a refusal there is a broken workflow, not a skip.
-  if (env.CI === 'true' || env.CI === '1') {
+  if (isCi(env)) {
     throw new Error(`[vitest.db-policy] the DB suites would be skipped in CI: ${refusal}`);
   }
   if (!refusalReported) {

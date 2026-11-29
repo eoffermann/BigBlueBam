@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { createBootstrapDriver, type StorageDriver } from '@bigbluebam/storage';
 import { mirrorObjects, restoreObjectsFromBackup } from '../../src/engine/objects.js';
 import { sha256Hex } from '../../src/lib/ledger-canonical.js';
+import { dbSuiteEnvReady } from '../../../../vitest.db-policy.mjs';
 import { DATABASE_URL, makeDeps, seedOrg, wipeOrg } from './engine-harness.js';
 
 /**
@@ -13,8 +14,9 @@ import { DATABASE_URL, makeDeps, seedOrg, wipeOrg } from './engine-harness.js';
  */
 
 const ENDPOINT = process.env.BASTION_MINIO_TEST_ENDPOINT;
-const run = !!(DATABASE_URL && ENDPOINT);
-if (!run) console.warn('[bastion-api/m9-minio] SKIPPING: set DATABASE_URL and BASTION_MINIO_TEST_ENDPOINT to run against real MinIO.');
+// #467: CI starts a MinIO for this suite (.github/workflows/test.yml), so under CI a missing
+// endpoint throws instead of skipping.
+const run = dbSuiteEnvReady('bastion-api/m9-minio', ['DATABASE_URL', 'BASTION_MINIO_TEST_ENDPOINT']);
 
 describe.skipIf(!run)('M9 off-site mirror on real MinIO buckets', () => {
   let sql: postgres.Sql;

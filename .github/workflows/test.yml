@@ -92,7 +92,7 @@ jobs:
 
       - name: Wait for Postgres
         run: |
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if pg_isready -h localhost -p 5432 -U bigbluebam -d bigbluebam; then exit 0; fi
             sleep 1
           done
@@ -117,17 +117,17 @@ jobs:
           psql -h localhost -U bigbluebam -d bigbluebam -tAc \
             "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'bbb_rls_probe'"
 
-      - name: Run unit tests (shard ${{ matrix.shard }}/4)
+      - name: Pick this shard's packages
+        id: shard
         env:
           SHARD: ${{ matrix.shard }}
           TOTAL: 4
-          RLS_PROBE_DATABASE_URL: postgresql://bbb_rls_probe:rls_probe@localhost:5432/bigbluebam
         run: |
           # Deterministically round-robin every workspace package that has a
-          # test script across the shards, then run this shard's packages one at
-          # a time. Serial within a shard keeps DB-setup hooks from contending,
-          # which is what caused the flaky "Hook timed out" reds.
-          mapfile -t PKGS < <(node -e '
+          # test script across the shards. The list lands in a file the test
+          # step reads, so the MinIO step below can see which packages run here.
+          # shellcheck disable=SC2016 # the single-quoted JS is meant for node, not the shell
+          node -e '
             const fs = require("fs");
             const names = [];
             for (const base of ["apps", "packages"]) {
@@ -142,13 +142,63 @@ jobs:
             names.sort();
             const shard = Number(process.env.SHARD), total = Number(process.env.TOTAL);
             names.filter((_, i) => i % total === shard - 1).forEach((n) => console.log(n));
-          ')
-          echo "Shard ${SHARD}/${TOTAL} packages: ${PKGS[*]}"
+          ' > "$RUNNER_TEMP/shard-pkgs.txt"
+          echo "Shard ${SHARD}/${TOTAL} packages: $(tr '\n' ' ' < "$RUNNER_TEMP/shard-pkgs.txt")"
+          if grep -qx '@bigbluebam/bastion-api' "$RUNNER_TEMP/shard-pkgs.txt"; then
+            echo "needs_minio=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_minio=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Start MinIO (bastion-api off-site mirror suite)
+        # #467: apps/bastion-api/test/db/m9-minio.test.ts runs the off-site mirror against real
+        # MinIO buckets, and under CI it fails (not skips) without BASTION_MINIO_TEST_ENDPOINT.
+        # Started with docker run rather than as a service container because MinIO needs the
+        # `server /data` command, which a service container cannot pass. Same image tag as the
+        # minio service in docker-compose.yml. Only the shard that runs bastion-api starts it.
+        if: steps.shard.outputs.needs_minio == 'true'
+        run: |
+          echo "starting minio/minio:latest (pull takes a few seconds)..."
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=m9test -e MINIO_ROOT_PASSWORD=m9testsecret123 \
+            minio/minio:latest server /data
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:9000/minio/health/ready > /dev/null; then
+              echo "minio ready after ${i}s"
+              {
+                echo "BASTION_MINIO_TEST_ENDPOINT=http://localhost:9000"
+                echo "BASTION_MINIO_TEST_ACCESS_KEY=m9test"
+                echo "BASTION_MINIO_TEST_SECRET_KEY=m9testsecret123"
+              } >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs minio >&2
+          echo "minio never became ready" >&2
+          exit 1
+
+      - name: Run unit tests (shard ${{ matrix.shard }}/4)
+        env:
+          RLS_PROBE_DATABASE_URL: postgresql://bbb_rls_probe:rls_probe@localhost:5432/bigbluebam
+        run: |
+          # Run this shard's packages one at a time. Serial within a shard keeps
+          # DB-setup hooks from contending, which is what caused the flaky
+          # "Hook timed out" reds.
+          mapfile -t PKGS < "$RUNNER_TEMP/shard-pkgs.txt"
           if [ ${#PKGS[@]} -eq 0 ]; then echo "no packages in this shard"; exit 0; fi
+          # #467: each package's output is also kept so check-db-skips can fail the shard when
+          # a |db| test file was skipped. A log's first line is its package name.
+          LOGS="$RUNNER_TEMP/vitest-logs"
+          mkdir -p "$LOGS"
           fail=0
           for p in "${PKGS[@]}"; do
             echo "::group::$p"
-            pnpm --filter "$p" --if-present run test || fail=1
+            log="$LOGS/$(echo "$p" | tr '@/' '__').log"
+            echo "$p" > "$log"
+            pnpm --filter "$p" --if-present run test 2>&1 | tee -a "$log"
+            [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
             echo "::endgroup::"
           done
+          node scripts/ci/check-db-skips.mjs "$LOGS" || fail=1
           exit $fail
