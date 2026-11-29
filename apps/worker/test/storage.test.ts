@@ -2,9 +2,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import {
   createInMemoryStorageDriver,
   StorageNotConfiguredError,
+  StorageTimeoutError,
   type InMemoryStorageDriver,
   type StorageDriver,
 } from '@bigbluebam/storage';
@@ -112,6 +114,73 @@ describe('worker storage helpers on @bigbluebam/storage', () => {
     // A driver without getRange falls back to a GET stopped at the first chunk.
     storage.__setWorkerStorageDriverForTests({ ...driver, getRange: undefined });
     expect(await storage.readFirstByte('k')).toBe(true);
+  });
+
+  describe('a storage that never answers (#491)', () => {
+    const TIMEOUT = 40;
+    const never = <T>() => new Promise<T>(() => undefined);
+    /** A response stream that sends `first` and then nothing, ever. */
+    const stalling = (first?: string) => {
+      const s = new PassThrough();
+      if (first) s.write(first);
+      return s;
+    };
+    beforeEach(() => storage.__setWorkerStorageTimeoutForTests(TIMEOUT));
+    afterEach(() => storage.__setWorkerStorageTimeoutForTests(undefined));
+
+    it('statObject, getObjectBuffer and readFirstByte give up with StorageTimeoutError', async () => {
+      storage.__setWorkerStorageDriverForTests({ ...driver, stat: never, getStream: never, getRange: never });
+      const t0 = Date.now();
+      await expect(storage.statObject('k')).rejects.toBeInstanceOf(StorageTimeoutError);
+      await expect(storage.getObjectBuffer('k')).rejects.toBeInstanceOf(StorageTimeoutError);
+      await expect(storage.readFirstByte('k')).rejects.toBeInstanceOf(StorageTimeoutError);
+      expect(Date.now() - t0).toBeLessThan(2_000);
+    });
+
+    it('a GET whose body stalls is aborted: the response stream is destroyed', async () => {
+      const body = stalling('first chunk');
+      storage.__setWorkerStorageDriverForTests({
+        ...driver,
+        getStream: async () => ({ stream: body, contentType: 'text/plain', size: 100 }),
+      });
+      await expect(storage.getObjectBuffer('k')).rejects.toBeInstanceOf(StorageTimeoutError);
+      expect(body.destroyed).toBe(true);
+    });
+
+    it('a GET that answers after the timeout has its response released at once', async () => {
+      const late = stalling();
+      let answer: (v: { stream: NodeJS.ReadableStream; contentType: string; size: number }) => void = () => undefined;
+      storage.__setWorkerStorageDriverForTests({
+        ...driver,
+        getStream: () => new Promise((resolve) => (answer = resolve)),
+      });
+      await expect(storage.getObjectBuffer('k')).rejects.toBeInstanceOf(StorageTimeoutError);
+      expect(late.destroyed).toBe(false);
+      answer({ stream: late, contentType: 'text/plain', size: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(late.destroyed).toBe(true);
+    });
+
+    it('the time limit is per chunk, so a slow body that keeps arriving still reads in full', async () => {
+      const body = new PassThrough();
+      storage.__setWorkerStorageDriverForTests({
+        ...driver,
+        getStream: async () => ({ stream: body, contentType: 'text/plain', size: 6 }),
+      });
+      const read = storage.getObjectBuffer('k');
+      for (const part of ['co', 'co', 'nu', 't!']) {
+        await new Promise((r) => setTimeout(r, TIMEOUT / 2));
+        body.write(part);
+      }
+      body.end();
+      expect((await read)?.toString()).toBe('coconut!');
+    });
+
+    it('a per-call timeoutMs overrides the default (the timelapse passes its frame budget)', async () => {
+      storage.__setWorkerStorageTimeoutForTests(60_000);
+      storage.__setWorkerStorageDriverForTests({ ...driver, getStream: never });
+      await expect(storage.getObjectBuffer('k', { timeoutMs: TIMEOUT })).rejects.toBeInstanceOf(StorageTimeoutError);
+    });
   });
 
   it('without storage configured: object reads and writes throw STORAGE_NOT_CONFIGURED, sweeps degrade', async () => {

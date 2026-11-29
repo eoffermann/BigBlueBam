@@ -28,6 +28,10 @@
  * every failed submission waits uncharged and the sweep records
  * STORAGE_UNAVAILABLE. Submissions the cap failed are checked hourly and go back
  * to pending once their objects answer, at most STORAGE_RECOVERY_CAP times (#490).
+ * Every stat is bounded by the worker storage helpers' timeout, a breaker stops the
+ * sweep once stats keep failing and the probe does not answer either, and a sweep
+ * takes no new row after SWEEP_TIME_BUDGET_MS, so a black-holed storage endpoint
+ * cannot hang the queue and still ends in STORAGE_UNAVAILABLE (#491).
  */
 
 import type { Job } from 'bullmq';
@@ -45,7 +49,8 @@ import {
   STORAGE_RECOVERY_CAP,
   STORAGE_RECOVERY_CHECK_MS,
   SWEEP_ERROR_THROTTLE_MS,
-  storageAnswers,
+  SWEEP_TIME_BUDGET_MS,
+  StorageBreaker,
   storageDeferral,
 } from '../utils/storage-deferral.js';
 import { recordSystemError } from '../utils/record-error.js';
@@ -139,6 +144,8 @@ function str(v: unknown): string | undefined {
 /** Set when any stat in the sweep came back, so a failed read is known to be row-specific (#485). */
 interface StorageSignal {
   answered: boolean;
+  /** Stats that came back this sweep; a submission that added one resets the breaker (#491). */
+  reads: number;
 }
 
 async function processAttachment(
@@ -196,6 +203,7 @@ async function processAttachment(
     throw new StorageUnavailableError(err instanceof Error ? err.message : String(err));
   }
   signal.answered = true;
+  signal.reads += 1;
   if (!stat) {
     return reject(`Stored object not found in storage: ${storageKey}`);
   }
@@ -298,10 +306,16 @@ const CAPPED_BY_STORAGE = sql`file_processing_status = 'failed' AND file_process
  * once they all answer it goes back to pending with a fresh set of attempts. One whose objects
  * still do not answer waits for the next check. The check is a stat because processing an
  * attachment is a stat, so the check cannot pass where processing fails (the Bin mismatch of
- * #490); a submission still goes back at most STORAGE_RECOVERY_CAP times. Returns how many went
- * back.
+ * #490); a submission still goes back at most STORAGE_RECOVERY_CAP times. Every stat is bounded by
+ * the storage helpers' timeout, and the pass stops when `breaker` finds storage down or the sweep's
+ * time budget is spent (#491). Returns how many went back.
  */
-async function recoverStorageCappedSubmissions(db: ReturnType<typeof getDb>, logger: Logger): Promise<number> {
+async function recoverStorageCappedSubmissions(
+  db: ReturnType<typeof getDb>,
+  logger: Logger,
+  breaker: StorageBreaker,
+  sweep: { jobId: string | undefined; started: number },
+): Promise<number> {
   const raw = await db.execute(sql`
     SELECT id, attachments FROM blank_submissions
     WHERE ${CAPPED_BY_STORAGE}
@@ -311,20 +325,51 @@ async function recoverStorageCappedSubmissions(db: ReturnType<typeof getDb>, log
     LIMIT ${STORAGE_RECOVERY_BATCH}
   `);
   const capped = (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])) as PendingSubmissionRow[];
+  if (capped.length === 0) return 0;
+  // Logged before the first storage call, so a stall in this pass shows in the log (#491).
+  logger.info(
+    { jobId: sweep.jobId, capped: capped.length, elapsed_ms: Date.now() - sweep.started },
+    `blank-file-process: checking ${capped.length} submission(s) the storage cap failed for whether their files answer again`,
+  );
   let recovered = 0;
   for (const row of capped) {
+    if (Date.now() - sweep.started > SWEEP_TIME_BUDGET_MS) {
+      logger.warn(
+        { jobId: sweep.jobId, elapsed_ms: Date.now() - sweep.started },
+        'blank-file-process: the sweep is out of time; the remaining capped submissions are checked next sweep',
+      );
+      break;
+    }
     const keys = (Array.isArray(row.attachments) ? row.attachments : [])
       .map((a) => str((a as AttachmentDescriptor | null)?.storage_key))
       .filter((k): k is string => !!k);
     try {
-      for (const key of keys) await statObject(key);
+      for (const key of keys) {
+        await statObject(key);
+        breaker.succeeded();
+      }
     } catch (err) {
       if (err instanceof StorageNotConfiguredError) return recovered;
+      const message = err instanceof Error ? err.message : String(err);
       await db.execute(sql`
         UPDATE blank_submissions
            SET file_processing_next_attempt_at = ${new Date(Date.now() + STORAGE_RECOVERY_CHECK_MS).toISOString()}::timestamptz
          WHERE id = ${row.id} AND ${CAPPED_BY_STORAGE}
       `);
+      if (await breaker.failed()) {
+        logger.error(
+          { jobId: sweep.jobId, elapsed_ms: Date.now() - sweep.started, err: message },
+          'blank-file-process: storage does not answer; stopping the check of capped submissions',
+        );
+        await recordSystemError(db, {
+          route: 'blank-file-process',
+          errorCode: 'STORAGE_UNAVAILABLE',
+          message: `Storage did not answer while Blank submissions that ran out of retries were checked for whether their files answer again: ${message}`,
+          payload: { phase: 'recovery', capped: capped.length },
+          throttleMs: SWEEP_ERROR_THROTTLE_MS,
+        });
+        break;
+      }
       continue;
     }
     const back = await db.execute(sql`
@@ -350,8 +395,12 @@ export async function processBlankFileProcessJob(
   const { submission_id, limit, forceSuccess } = job.data ?? {};
   const cap = limit ?? 50;
   const db = getDb();
+  const started = Date.now();
+  // One breaker for the whole sweep: it stops the recovery pass and the checks once storage does
+  // not answer at all, and its last probe result feeds the charge decision below (#491).
+  const breaker = new StorageBreaker(() => statObject(STORAGE_PROBE_KEY));
   // A sweep (not a targeted run) first gives submissions the storage cap failed a way back (#485).
-  if (!submission_id) await recoverStorageCappedSubmissions(db, logger);
+  if (!submission_id) await recoverStorageCappedSubmissions(db, logger, breaker, { jobId: job.id, started });
 
   let rows: PendingSubmissionRow[];
   if (submission_id) {
@@ -383,7 +432,10 @@ export async function processBlankFileProcessJob(
     return;
   }
 
-  logger.info({ jobId: job.id, candidates: rows.length }, 'blank-file-process: sweep start');
+  logger.info(
+    { jobId: job.id, candidates: rows.length, elapsed_ms: Date.now() - started },
+    'blank-file-process: sweep start',
+  );
 
   let processed = 0;
   let failed = 0;
@@ -392,12 +444,33 @@ export async function processBlankFileProcessJob(
   let lastStorageError: string | null = null;
   // Rows whose stat failed; charged or not once the sweep knows whether storage answered (#485).
   const storageFailures: Array<{ row: PendingSubmissionRow; message: string }> = [];
-  const signal: StorageSignal = { answered: false };
-  for (const row of rows) {
+  const signal: StorageSignal = { answered: false, reads: 0 };
+  // The recovery pass may already have found that storage does not answer at all (#491); then no
+  // submission is read this sweep, and every one waits for storage uncharged.
+  let stoppedForOutage = breaker.storageAnswered === false;
+  // Submissions this sweep did not try because storage is down; they wait like the failed ones.
+  let notReached: PendingSubmissionRow[] = [];
+  let outOfTime = 0;
+  for (const [i, row] of rows.entries()) {
+    if (stoppedForOutage) {
+      notReached = rows.slice(i);
+      break;
+    }
+    if (Date.now() - started > SWEEP_TIME_BUDGET_MS) {
+      // Untouched: the next sweep picks them up as usual.
+      outOfTime = rows.length - i;
+      logger.warn(
+        { jobId: job.id, done: i, candidates: rows.length, elapsed_ms: Date.now() - started },
+        'blank-file-process: the sweep is out of time; the remaining submissions are checked next sweep',
+      );
+      break;
+    }
+    const readsBefore = signal.reads;
     try {
       const outcome = await advanceSubmission(row, forceSuccess ?? false, logger, signal);
       if (outcome === 'completed') processed += 1;
       else failed += 1;
+      if (signal.reads > readsBefore) breaker.succeeded();
     } catch (err) {
       if (err instanceof StorageNotConfiguredError) {
         // A configuration error, not the submission's fault: no attempt is counted, and the
@@ -418,6 +491,13 @@ export async function processBlankFileProcessJob(
       if (err instanceof StorageUnavailableError) {
         lastStorageError = err.message;
         storageFailures.push({ row, message: err.message });
+        if (await breaker.failed()) {
+          stoppedForOutage = true;
+          logger.error(
+            { jobId: job.id, done: i + 1, candidates: rows.length, elapsed_ms: Date.now() - started, err: err.message },
+            'blank-file-process: reads keep failing and the storage probe does not answer; storage is down, so the sweep stops reading',
+          );
+        }
         continue;
       }
       failed += 1;
@@ -433,17 +513,25 @@ export async function processBlankFileProcessJob(
 
   // A failed stat counts against a submission only when storage answered this sweep: another
   // stat came back, or the probe did. Otherwise storage is down for everyone, and an outage longer
-  // than the cap must not fail every pending submission for good (#485).
+  // than the cap must not fail every pending submission for good (#485). When the breaker stopped
+  // the sweep its probe has just failed, so nothing is charged (#491); when it probed and storage
+  // answered, that answer stands in for a second probe.
   const storageUp =
-    storageFailures.length > 0 && (signal.answered || (await storageAnswers(() => statObject(STORAGE_PROBE_KEY))));
+    !stoppedForOutage &&
+    storageFailures.length > 0 &&
+    (breaker.storageAnswered ?? (signal.answered || (await breaker.probeNow())));
+  const waitForStorage = async (row: PendingSubmissionRow) => {
+    waitingOnOutage += 1;
+    await db.execute(sql`
+      UPDATE blank_submissions
+         SET file_processing_next_attempt_at = ${new Date(Date.now() + STORAGE_OUTAGE_RETRY_MS).toISOString()}::timestamptz
+       WHERE id = ${row.id} AND file_processing_status = 'pending'
+    `);
+  };
+  for (const row of notReached) await waitForStorage(row);
   for (const { row, message } of storageFailures) {
     if (!storageUp) {
-      waitingOnOutage += 1;
-      await db.execute(sql`
-        UPDATE blank_submissions
-           SET file_processing_next_attempt_at = ${new Date(Date.now() + STORAGE_OUTAGE_RETRY_MS).toISOString()}::timestamptz
-         WHERE id = ${row.id} AND file_processing_status = 'pending'
-      `);
+      await waitForStorage(row);
       continue;
     }
     const next = storageDeferral(Number(row.file_processing_attempts ?? 0));
@@ -501,13 +589,13 @@ export async function processBlankFileProcessJob(
   if (waitingOnOutage > 0) {
     logger.error(
       { jobId: job.id, waiting: waitingOnOutage, err: lastStorageError },
-      'blank-file-process: storage did not answer for any submission this sweep; no attempt is counted and the submissions wait for storage to come back',
+      'blank-file-process: storage did not answer this sweep; no attempt is counted and the submissions wait for storage to come back',
     );
     await recordSystemError(db, {
       route: 'blank-file-process',
       errorCode: 'STORAGE_UNAVAILABLE',
-      message: `Storage did not answer for any Blank submission this sweep, so ${waitingOnOutage} submission(s) wait for their files to be checked without using up their retries: ${lastStorageError ?? 'storage error'}`,
-      payload: { waiting: waitingOnOutage, candidates: rows.length },
+      message: `Storage did not answer this sweep, so ${waitingOnOutage} Blank submission(s) wait for their files to be checked without using up their retries: ${lastStorageError ?? 'storage error'}`,
+      payload: { waiting: waitingOnOutage, not_tried: notReached.length, candidates: rows.length },
       throttleMs: SWEEP_ERROR_THROTTLE_MS,
     });
   }
@@ -524,7 +612,16 @@ export async function processBlankFileProcessJob(
   }
 
   logger.info(
-    { jobId: job.id, candidates: rows.length, processed, failed, deferred, waitingOnOutage },
+    {
+      jobId: job.id,
+      candidates: rows.length,
+      processed,
+      failed,
+      deferred,
+      waitingOnOutage,
+      outOfTime,
+      elapsed_ms: Date.now() - started,
+    },
     'blank-file-process: sweep complete',
   );
 }

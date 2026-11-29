@@ -22,6 +22,8 @@ import {
   isStorageConfigured,
   isStorageNotFoundError,
   requireEnvBootstrapDriver,
+  StorageTimeoutError,
+  withStorageTimeout,
   type StorageDriver,
 } from '@bigbluebam/storage';
 import { s3EnvSchema, type S3Env } from '../env.js';
@@ -53,12 +55,138 @@ export interface StoredObjectStat {
 }
 
 /**
- * Stat an object. Returns null only when the object does not exist. Throws when
- * storage is unreachable or failing (BullMQ retries) and StorageNotConfiguredError
- * when it is not configured (#469).
+ * How long statObject, getObjectBuffer and readFirstByte wait for storage (#491): for a stat, for
+ * the answer to a GET, and between two chunks of a GET's body (so a large object that keeps
+ * arriving is never cut off). The minio client has no request timeout, so a black-holed endpoint
+ * (network partition, dead NAT, a hung node) would otherwise hang the caller forever, and a sweep
+ * that waits on it never reaches its outage handling. A timeout throws StorageTimeoutError, which
+ * callers treat like any other storage trouble.
  */
-export async function statObject(key: string): Promise<StoredObjectStat | null> {
-  const s = await requireDriver().stat(key);
+export const WORKER_STORAGE_TIMEOUT_MS = 15_000;
+let storageTimeoutMs = WORKER_STORAGE_TIMEOUT_MS;
+
+/** Test hook: shorten the storage timeout, or undefined to restore the default. */
+export function __setWorkerStorageTimeoutForTests(ms: number | undefined): void {
+  storageTimeoutMs = ms ?? WORKER_STORAGE_TIMEOUT_MS;
+}
+
+export interface StorageReadOptions {
+  /** Overrides WORKER_STORAGE_TIMEOUT_MS for this call. */
+  timeoutMs?: number;
+}
+
+type ReleasableStream = NodeJS.ReadableStream & { destroy?: () => void };
+
+/** Abort a GET by destroying its response stream, which closes the underlying request. */
+function releaseStream(stream: NodeJS.ReadableStream): void {
+  try {
+    (stream as ReleasableStream).destroy?.();
+  } catch {
+    /* already closed */
+  }
+}
+
+/**
+ * Wait for a storage call at most `timeoutMs`. The minio client takes no AbortSignal, so a call
+ * that times out cannot be cancelled before it answers; when it does answer late, `onLate`
+ * releases what it returned (a GET's response stream), so an abandoned request does not hold its
+ * socket and keep downloading into nothing (#491). Covers both orders of the late answer and the
+ * timeout's rejection.
+ */
+async function bounded<T>(
+  operation: string,
+  work: Promise<T>,
+  timeoutMs: number,
+  onLate?: (value: T) => void,
+): Promise<T> {
+  let late = false;
+  let answer: { value: T } | null = null;
+  work.then(
+    (value) => {
+      answer = { value };
+      if (late) onLate?.(value);
+    },
+    () => undefined,
+  );
+  try {
+    return await withStorageTimeout(operation, work, timeoutMs);
+  } catch (err) {
+    if (err instanceof StorageTimeoutError) {
+      late = true;
+      const settled = answer as { value: T } | null;
+      if (settled) onLate?.(settled.value);
+    }
+    throw err;
+  }
+}
+
+/** Open a GET with the time budget; a response that arrives after it is released at once. */
+function openStream<T extends { stream: NodeJS.ReadableStream }>(
+  operation: string,
+  open: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  return bounded(operation, open, timeoutMs, (late) => releaseStream(late.stream));
+}
+
+/**
+ * Collect a stream, waiting at most `idleMs` for each chunk. On a stall the stream is destroyed
+ * (aborting the request) and StorageTimeoutError is thrown. With `firstOnly` it settles on the
+ * first chunk (or the end) and releases the rest.
+ */
+function collect(
+  stream: NodeJS.ReadableStream,
+  operation: string,
+  idleMs: number,
+  firstOnly = false,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let done = false;
+    const finish = (fn: () => void) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      fn();
+    };
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(
+        () =>
+          finish(() => {
+            releaseStream(stream);
+            reject(new StorageTimeoutError(operation, idleMs));
+          }),
+        idleMs,
+      );
+    };
+    stream.on('data', (chunk: Buffer | string) => {
+      if (done) return;
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      if (firstOnly) {
+        finish(() => {
+          releaseStream(stream);
+          resolve(Buffer.concat(chunks));
+        });
+        return;
+      }
+      arm();
+    });
+    stream.once('end', () => finish(() => resolve(Buffer.concat(chunks))));
+    stream.once('error', (err) => finish(() => reject(err)));
+    arm();
+  });
+}
+
+/**
+ * Stat an object. Returns null only when the object does not exist. Throws when
+ * storage is unreachable or failing (BullMQ retries), StorageTimeoutError when it
+ * does not answer within WORKER_STORAGE_TIMEOUT_MS (#491), and
+ * StorageNotConfiguredError when it is not configured (#469).
+ */
+export async function statObject(key: string, opts: StorageReadOptions = {}): Promise<StoredObjectStat | null> {
+  const s = await bounded('stat', requireDriver().stat(key), opts.timeoutMs ?? storageTimeoutMs);
   if (!s) return null;
   return { size: s.size, contentType: s.contentType ?? null };
 }
@@ -67,17 +195,15 @@ export async function statObject(key: string): Promise<StoredObjectStat | null> 
  * Read an object fully into a Buffer. Used by the Bin AV-scan job and the extract
  * jobs. Returns null only when the object does not exist; storage trouble and
  * missing configuration are thrown, so a caller never reports an outage as a
- * deleted file (#469).
+ * deleted file (#469). The GET's answer and every gap between chunks are bounded by
+ * WORKER_STORAGE_TIMEOUT_MS, and a timed-out GET is aborted (#491).
  */
-export async function getObjectBuffer(key: string): Promise<Buffer | null> {
+export async function getObjectBuffer(key: string, opts: StorageReadOptions = {}): Promise<Buffer | null> {
   const driver = requireDriver();
+  const timeoutMs = opts.timeoutMs ?? storageTimeoutMs;
   try {
-    const { stream } = await driver.getStream(key);
-    const chunks: Buffer[] = [];
-    for await (const chunk of stream as AsyncIterable<Buffer | string>) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    return Buffer.concat(chunks);
+    const { stream } = await openStream('get', driver.getStream(key), timeoutMs);
+    return await collect(stream, 'get', timeoutMs);
   } catch (err) {
     if (isStorageNotFoundError(err)) return null;
     throw err;
@@ -90,13 +216,15 @@ export async function getObjectBuffer(key: string): Promise<Buffer | null> {
  * not enough to tell whether a read will work (#490): a MinIO erasure set that lost data shards,
  * or an S3 object in an archive tier, answers HEAD and fails GET. Returns true when a byte came
  * back (or the object is empty), false only when the object does not exist; storage trouble and
- * missing configuration are thrown (#469).
+ * missing configuration are thrown (#469). Bounded like getObjectBuffer (#491).
  */
-export async function readFirstByte(key: string): Promise<boolean> {
+export async function readFirstByte(key: string, opts: StorageReadOptions = {}): Promise<boolean> {
   const driver = requireDriver();
+  const timeoutMs = opts.timeoutMs ?? storageTimeoutMs;
   try {
-    const { stream } = driver.getRange ? await driver.getRange(key, 0, 0) : await driver.getStream(key);
-    await firstChunk(stream);
+    const open = driver.getRange ? driver.getRange(key, 0, 0) : driver.getStream(key);
+    const { stream } = await openStream('get', open, timeoutMs);
+    await collect(stream, 'get', timeoutMs, true);
     return true;
   } catch (err) {
     if (isStorageNotFoundError(err)) return false;
@@ -105,19 +233,6 @@ export async function readFirstByte(key: string): Promise<boolean> {
     if ((err as { code?: string } | null)?.code === 'InvalidRange') return true;
     throw err;
   }
-}
-
-/** Resolve on the stream's first chunk or its end, reject on its error, and release it. */
-function firstChunk(stream: NodeJS.ReadableStream): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const release = () => (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.();
-    stream.once('data', () => {
-      release();
-      resolve();
-    });
-    stream.once('end', resolve);
-    stream.once('error', reject);
-  });
 }
 
 /**

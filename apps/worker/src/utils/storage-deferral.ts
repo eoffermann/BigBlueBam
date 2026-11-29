@@ -61,8 +61,52 @@ export const STORAGE_RECOVERY_CAP = 3;
  *  row that is recovered and capped again does not add a console row every cycle. */
 export const STORAGE_CAP_ERROR_THROTTLE_MS = 24 * 60 * 60_000;
 /** A key no upload uses. A stat of it answers "not found" when storage is up, and throws when
- *  storage is unreachable, refuses the credentials, or times out. */
+ *  storage is unreachable, refuses the credentials, or does not answer within the worker storage
+ *  helpers' timeout (WORKER_STORAGE_TIMEOUT_MS in utils/storage.ts, #491). */
 export const STORAGE_PROBE_KEY = '__bbb_storage_probe__/health';
+
+/** Storage reads in a row that fail before a sweep asks the probe whether storage is down at all
+ *  (#491, the FRAME_FAILURE_BREAKER pattern from #486). Each read can take the full storage
+ *  timeout, so without it a black-holed endpoint cost every row in the batch that timeout. */
+export const SWEEP_STORAGE_BREAKER = 3;
+/** A sweep stops taking new rows after this long (#491); rows it did not reach wait for the next
+ *  sweep untouched, so slow storage cannot keep one sweep, and its queue slot, busy for long. */
+export const SWEEP_TIME_BUDGET_MS = 5 * 60_000;
+
+/**
+ * Counts a sweep's failed storage reads in a row (#491). Every SWEEP_STORAGE_BREAKER failures in a
+ * row it asks the probe whether storage answers at all: when it does not, the sweep stops, since
+ * every further read would only wait out the same timeout; when it does, the failures are the
+ * rows' own and the sweep goes on. `storageAnswered` is the latest probe result (undefined before
+ * the first), which the sweep's charge decision uses in place of a second probe.
+ */
+export class StorageBreaker {
+  private inARow = 0;
+  storageAnswered: boolean | undefined;
+
+  constructor(
+    private readonly probe: () => Promise<unknown>,
+    private readonly after: number = SWEEP_STORAGE_BREAKER,
+  ) {}
+
+  succeeded(): void {
+    this.inARow = 0;
+  }
+
+  /** Count one failed read. Resolves true when storage is down and the sweep should stop. */
+  async failed(): Promise<boolean> {
+    this.inARow += 1;
+    if (this.inARow < this.after) return false;
+    this.inARow = 0;
+    return !(await this.probeNow());
+  }
+
+  /** Probe storage now and remember the answer. */
+  async probeNow(): Promise<boolean> {
+    this.storageAnswered = await storageAnswers(this.probe);
+    return this.storageAnswered;
+  }
+}
 
 /**
  * Whether storage answers at all: true when `probe` (a stat of STORAGE_PROBE_KEY) returns,

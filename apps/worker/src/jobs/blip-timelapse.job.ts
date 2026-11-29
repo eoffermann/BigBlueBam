@@ -152,9 +152,11 @@ export async function downloadTimelapseFrames(
   logger: Pick<Logger, 'info' | 'warn'>,
   opts: FrameDownloadOptions = {},
 ): Promise<FrameDownloadResult> {
-  const read = opts.read ?? getObjectBuffer;
   const delays = opts.retryDelaysMs ?? FRAME_RETRY_DELAYS_MS;
   const timeoutMs = opts.readTimeoutMs ?? FRAME_READ_TIMEOUT_MS;
+  // The helper gets the same budget, so a frame read that times out is also aborted: its response
+  // is destroyed when it arrives or stalls, instead of downloading on after the run moved on (#491).
+  const read = opts.read ?? ((key: string) => getObjectBuffer(key, { timeoutMs }));
   const breakerAfter = opts.breakerAfter ?? FRAME_FAILURE_BREAKER;
   const out: FrameDownloadResult = { frameCount: 0, framesMissing: 0, framesFailed: 0, lastError: null };
   let failedInARow = 0;
