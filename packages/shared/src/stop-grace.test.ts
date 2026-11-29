@@ -3,6 +3,7 @@ import { LLM_CALL_TIMEOUT_MAX_MS, LLM_CLIENT_GRACE_MS } from './llm-deadline.js'
 import {
   llmCallDrainMs,
   platformStopGrace,
+  RAILWAY_DRAINING_DEFAULT_SECONDS,
   SHUTDOWN_EXIT_MARGIN_MS,
   STOP_GRACE_DEFAULT_SECONDS,
   stopGraceNeededMs,
@@ -18,6 +19,18 @@ describe('stop grace (#284)', () => {
     expect(platformStopGrace({ STOP_GRACE_SECONDS: '190' })).toEqual({ ms: 190_000, source: 'STOP_GRACE_SECONDS' });
     expect(platformStopGrace({})).toEqual({ ms: STOP_GRACE_DEFAULT_SECONDS * 1000, source: 'default' });
     expect(platformStopGrace({ STOP_GRACE_SECONDS: 'soon' }).source).toBe('default');
+  });
+
+  it("on Railway with the draining variable unset, the grace is Railway's 0 s default, not 75 s (#468)", () => {
+    const g = platformStopGrace({ RAILWAY_ENVIRONMENT: 'production' });
+    expect(g).toEqual({ ms: RAILWAY_DRAINING_DEFAULT_SECONDS * 1000, source: 'railway-default' });
+    expect(g.ms).toBe(0);
+    expect(platformStopGrace({ RAILWAY_SERVICE_ID: 'svc', STOP_GRACE_SECONDS: '30' }).source).toBe('railway-default');
+    expect(platformStopGrace({ RAILWAY_ENVIRONMENT: 'production', RAILWAY_DEPLOYMENT_DRAINING_SECONDS: '75' })).toEqual({
+      ms: 75_000,
+      source: 'RAILWAY_DEPLOYMENT_DRAINING_SECONDS',
+    });
+    expect(stopGraceProblem(g, 10_000, 'x')).toContain('RAILWAY_DEPLOYMENT_DRAINING_SECONDS on this Railway service');
   });
 
   it('the drain is the clamped deadline plus the client grace; phases overlap from the signal', () => {

@@ -83,7 +83,7 @@ with **R**, optional with `o`.
 | o | `SMTP_USER` | user | `<smtp-user>` |  |
 | o | `SMTP_PASS` | user | `<smtp-password>` |  |
 | o | `EMAIL_FROM` | user | `noreply@yourdomain.com` |  |
-| o | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | literal | `75` | Seconds between stop signal and kill. bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. |
+| o | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | literal | `75` | Seconds between stop signal and kill (Railway's default is 0). bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. bulwark-api uses it to mark in-flight extractions interrupted, and the worker to finish active jobs. |
 
 ### helpdesk-api
 
@@ -338,6 +338,7 @@ with **R**, optional with `o`.
 | o | `BLAST_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
+| o | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | literal | `75` | Seconds between stop signal and kill (Railway's default is 0). bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. bulwark-api uses it to mark in-flight extractions interrupted, and the worker to finish active jobs. |
 
 ### burn-api
 
@@ -416,7 +417,7 @@ with **R**, optional with `o`.
 | o | `BASTION_PUT_TIMEOUT_MS` | literal | `5000` |  |
 | o | `BASTION_RUN_LEASE_MS` | literal | `300000` |  |
 | o | `BASTION_SEAL_RETIRED_PUBLIC_KEYS` | literal | `` | Comma-separated 64-hex Ed25519 PUBLIC keys of replaced seal signing keys (not secret). When BASTION_SEAL_SIGNING_KEY changes, append the old public key here and never remove one, or seals signed under it stop verifying. |
-| o | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | literal | `75` | Seconds between stop signal and kill. bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. |
+| o | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | literal | `75` | Seconds between stop signal and kill (Railway's default is 0). bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. bulwark-api uses it to mark in-flight extractions interrupted, and the worker to finish active jobs. |
 | o | `BASTION_BACKUP_S3_ENDPOINT` | literal | `` |  |
 | o | `BASTION_BACKUP_S3_BUCKET` | literal | `` |  |
 | o | `BASTION_BACKUP_S3_ACCESS_KEY` | secret | `` | Off-site evidence backup; leave empty to disable (ops.backup_fresh then reports cannot prove). |
@@ -678,6 +679,7 @@ with **R**, optional with `o`.
 | o | `BASTION_API_INTERNAL_URL` | computed | `http://bastion-api.railway.internal:8080` |  |
 | o | `BASTION_S3_BUCKET` | literal | `bigbluebam-bastion` |  |
 | o | `LIVEKIT_TURN_CHECK_TARGET` | user | `<turn.your-domain:port>` | Set on the worker so the daily turn-cert-expiry watchdog can warn before the TURN cert lapses. Format: turn.example.com:<tls-port>. |
+| o | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | literal | `75` | Seconds between stop signal and kill (Railway's default is 0). bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. bulwark-api uses it to mark in-flight extractions interrupted, and the worker to finish active jobs. |
 
 ### voice-agent
 

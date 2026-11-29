@@ -19,7 +19,7 @@ import vendorTierRoutes from './routes/vendor-tiers.routes.js';
 import complianceRoutes from './routes/compliance.routes.js';
 import settingsRoutes from './routes/settings.routes.js';
 import internalRoutes, { stopBackgroundExtractions } from './routes/internal.routes.js';
-import { SHUTDOWN_EXIT_MARGIN_MS, platformStopGrace } from '@bigbluebam/shared';
+import { SHUTDOWN_EXIT_MARGIN_MS, platformStopGrace, stopGraceNeededMs, stopGraceProblem } from '@bigbluebam/shared';
 import websocketHandler from './ws/handler.js';
 import { sql } from 'drizzle-orm';
 
@@ -128,6 +128,21 @@ for (const routeGroup of [
 // is marked 'interrupted' and its claim expired, so the next re-drive tick restarts it and the
 // abandoned-run streak never counts a deploy or restart. Without this every in-flight run was
 // left 'running' and its successor counted it as a crash.
+// #468: say at boot when the platform gives too little time to write those 'interrupted' rows (on
+// Railway, RAILWAY_DEPLOYMENT_DRAINING_SECONDS unset means 0 s), so a missing setting shows up here
+// and not later as contracts parked by deploys.
+const BULWARK_INTERRUPT_MARK_MS = 10_000;
+const bootGraceProblem = stopGraceProblem(
+  platformStopGrace(process.env),
+  stopGraceNeededMs(BULWARK_INTERRUPT_MARK_MS),
+  'Marking in-flight background extractions interrupted',
+);
+if (bootGraceProblem) {
+  fastify.log.warn(
+    `${bootGraceProblem} Until then a deploy that lands during an extraction is counted against the contract as a crash (#463).`,
+  );
+}
+
 let shuttingDown = false;
 const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
 for (const signal of signals) {

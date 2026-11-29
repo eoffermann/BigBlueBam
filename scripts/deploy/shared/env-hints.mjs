@@ -322,11 +322,12 @@ export const ENV_HINTS = {
   BASTION_S3_BUCKET: { kind: 'literal', value: 'bigbluebam-bastion', propagate: true, operatorChosen: true },
   // SIGTERM drain, so an in-flight LLM call can finish (spec 7.3, #284, #294). The service reads
   // this same variable at boot (shared stop-grace.ts): bastion-api refuses to start when its
-  // BASTION_LLM_TIMEOUT_MS needs more, and the api warns.
+  // BASTION_LLM_TIMEOUT_MS needs more, and the api and bulwark-api warn. Railway's own default is
+  // 0 s, so every service whose SIGTERM handler has work to finish must list this (#468).
   RAILWAY_DEPLOYMENT_DRAINING_SECONDS: {
     kind: 'literal',
     value: '75',
-    note: 'Seconds between stop signal and kill. bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it.',
+    note: "Seconds between stop signal and kill (Railway's default is 0). bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. bulwark-api uses it to mark in-flight extractions interrupted, and the worker to finish active jobs.",
   },
   // One AI call's deadline, at most 180000 (#257). Raising it past 65000 also needs
   // RAILWAY_DEPLOYMENT_DRAINING_SECONDS raised on bastion-api (see that hint).

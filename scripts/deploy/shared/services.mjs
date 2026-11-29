@@ -367,6 +367,9 @@ export const APP_SERVICES = [
         'BLAST_API_INTERNAL_URL',
         'CORS_ORIGIN',
         'LOG_LEVEL',
+        // SIGTERM marks in-flight background extractions 'interrupted' (#463); Railway's own
+        // default drain is 0 s, so without this a deploy counts as a crash of the document (#468).
+        'RAILWAY_DEPLOYMENT_DRAINING_SECONDS',
       ],
     },
   },
@@ -773,6 +776,9 @@ export const APP_SERVICES = [
         // Lets the daily turn-cert-expiry watchdog warn before the LiveKit
         // TURN cert lapses; no-op until set (format turn.example.com:port).
         'LIVEKIT_TURN_CHECK_TARGET',
+        // SIGTERM waits WORKER_SHUTDOWN_DEADLINE_MS for active jobs (#315); Railway's own default
+        // drain is 0 s, which cut every active job off mid-run on each deploy (#468).
+        'RAILWAY_DEPLOYMENT_DRAINING_SECONDS',
       ],
     },
   },
