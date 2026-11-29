@@ -8,7 +8,9 @@
  * The worker:
  *   1. Loads the blip_timelapse_jobs row + params, marks it running.
  *   2. Queries the ordered capture-bearing entries (capture_count > 0).
- *   3. Downloads the selected full images (object_key refs) to a temp dir.
+ *   3. Downloads the selected full images (object_key refs) to a temp dir. A
+ *      frame that cannot be read is retried, then skipped and counted; only a
+ *      run where no frame can be read fails (#481).
  *   4. Runs ffmpeg to assemble an MP4 at the chosen per-frame duration, padding
  *      mixed orientations to a common canvas (max_dimension ceiling).
  *   5. PUTs the MP4 to storage, sets the job to ready with the video ref +
@@ -31,6 +33,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { publishBoltEvent, type BlipTimelapseJobData } from '@bigbluebam/shared';
+import { StorageNotConfiguredError } from '@bigbluebam/storage';
 import { getDb } from '../utils/db.js';
 import { getObjectBuffer, putObjectBuffer } from '../utils/storage.js';
 
@@ -86,6 +89,83 @@ async function exists(path: string): Promise<number> {
   } catch {
     return 0;
   }
+}
+
+/** Reads of one frame before it is skipped (#481). */
+export const FRAME_READ_ATTEMPTS = 3;
+/** Pause before each retry of a frame read. */
+const FRAME_RETRY_DELAYS_MS = [250, 1_000];
+/** Progress line every this many frames, so a long download is visibly alive. */
+const FRAME_PROGRESS_EVERY = 100;
+
+export interface FrameDownloadResult {
+  frameCount: number;
+  /** Captures storage says do not exist (skipped, as always). */
+  framesMissing: number;
+  /** Captures that still could not be read after FRAME_READ_ATTEMPTS (skipped, #481). */
+  framesFailed: number;
+  lastError: string | null;
+}
+
+interface FrameDownloadOptions {
+  read?: (key: string) => Promise<Buffer | null>;
+  retryDelaysMs?: number[];
+}
+
+/**
+ * Download the frames to numbered JPEGs in `dir`. Before #469 a storage error read as "missing"
+ * and the frame was skipped; since then it throws, and one transient error on one frame of a long
+ * run failed the whole timelapse for good (#481). Each frame read is now retried a bounded number
+ * of times and then skipped and counted. Storage not being configured is not per-frame and is
+ * thrown at once.
+ */
+export async function downloadTimelapseFrames(
+  objectKeys: string[],
+  dir: string,
+  logger: Pick<Logger, 'info' | 'warn'>,
+  opts: FrameDownloadOptions = {},
+): Promise<FrameDownloadResult> {
+  const read = opts.read ?? getObjectBuffer;
+  const delays = opts.retryDelaysMs ?? FRAME_RETRY_DELAYS_MS;
+  const out: FrameDownloadResult = { frameCount: 0, framesMissing: 0, framesFailed: 0, lastError: null };
+  const started = Date.now();
+  logger.info({ frames: objectKeys.length }, `blip-timelapse: downloading ${objectKeys.length} frames`);
+  for (const [i, key] of objectKeys.entries()) {
+    let buf: Buffer | null = null;
+    let failed = false;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        buf = await read(key);
+        failed = false;
+        break;
+      } catch (err) {
+        if (err instanceof StorageNotConfiguredError) throw err;
+        failed = true;
+        out.lastError = err instanceof Error ? err.message : String(err);
+        if (attempt >= FRAME_READ_ATTEMPTS) break;
+        await new Promise((r) => setTimeout(r, delays[Math.min(attempt - 1, delays.length - 1)] ?? 0));
+      }
+    }
+    if (failed) {
+      out.framesFailed += 1;
+      logger.warn(
+        { frame: i, attempts: FRAME_READ_ATTEMPTS, err: out.lastError },
+        'blip-timelapse: a frame could not be read after retries; skipping it',
+      );
+    } else if (!buf) {
+      out.framesMissing += 1;
+    } else {
+      await writeFile(join(dir, `frame_${String(out.frameCount).padStart(5, '0')}.jpg`), buf);
+      out.frameCount += 1;
+    }
+    if ((i + 1) % FRAME_PROGRESS_EVERY === 0) {
+      logger.info(
+        { done: i + 1, total: objectKeys.length, elapsed_ms: Date.now() - started },
+        `blip-timelapse: ${i + 1}/${objectKeys.length} frames handled`,
+      );
+    }
+  }
+  return out;
 }
 
 export async function processBlipTimelapseJob(
@@ -166,21 +246,20 @@ export async function processBlipTimelapseJob(
       return;
     }
 
-    // Download frames to numbered JPEGs.
-    let frameCount = 0;
-    for (const key of objectKeys) {
-      const buf = await getObjectBuffer(key);
-      if (!buf) continue;
-      await writeFile(join(dir, `frame_${String(frameCount).padStart(5, '0')}.jpg`), buf);
-      frameCount += 1;
-    }
+    // Download frames to numbered JPEGs. A frame that cannot be read is retried, then skipped
+    // and counted (#481); the job fails only when no frame at all could be read.
+    const frames = await downloadTimelapseFrames(objectKeys, dir, logger.child({ job_id }));
+    const frameCount = frames.frameCount;
     if (frameCount === 0) {
+      const error = frames.lastError
+        ? `no frames could be downloaded (${frames.framesFailed} unreadable, last error: ${frames.lastError})`
+        : 'no frames could be downloaded (every capture is missing from storage)';
       await db.execute(sql`
         UPDATE blip_timelapse_jobs
-        SET status = 'failed', error = 'no frames could be downloaded', completed_at = NOW()
+        SET status = 'failed', error = ${error.slice(0, 1000)}, completed_at = NOW()
         WHERE id = ${job_id}
       `);
-      logger.warn({ job_id }, 'blip-timelapse: all frame downloads failed');
+      logger.warn({ job_id, ...frames }, 'blip-timelapse: all frame downloads failed');
       return;
     }
 
@@ -241,7 +320,16 @@ export async function processBlipTimelapseJob(
       org_id,
     );
 
-    logger.info({ job_id, frameCount, objectKey }, 'blip-timelapse: ready');
+    logger.info(
+      {
+        job_id,
+        frameCount,
+        framesMissing: frames.framesMissing,
+        framesFailed: frames.framesFailed,
+        objectKey,
+      },
+      `blip-timelapse: ready (${frameCount} frames; ${frames.framesFailed} skipped as unreadable, ${frames.framesMissing} missing from storage)`,
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error({ job_id, err: message }, 'blip-timelapse: failed');
