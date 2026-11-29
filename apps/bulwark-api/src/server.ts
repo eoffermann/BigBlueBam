@@ -91,7 +91,8 @@ await fastify.register(websocketHandler);
 // beyond that route (registered in bulwarkRoutes in a later milestone); the handler is
 // idempotent (CAS-guarded).
 
-// Health + readiness. Per spec 5.1/9.5, /readyz checks ONLY Postgres + Redis so an
+// Health + readiness (/health, /health/ready; there is no /readyz). Per spec 5.1/9.5, readiness
+// checks ONLY Postgres + Redis so an
 // llm-provider / bolt-api / Braid outage never cascades into bulwark "not ready."
 await fastify.register(healthCheckPlugin, {
   service: 'bulwark-api',

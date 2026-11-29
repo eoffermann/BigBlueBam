@@ -61,12 +61,12 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Helpdesk | 37 | 12 | 25 | 0 |
 | Basis | 17 | 15 | 2 | 0 |
 | Braid | 21 | 12 | 9 | 1 |
-| Bulwark | 29 | 17 | 12 | 0 |
+| Bulwark | 37 | 17 | 20 | 0 |
 | Burn | 48 | 19 | 29 | 0 |
 | Bursar | 79 | 22 | 57 | 0 |
 | Bastion | 114 | 84 | 30 | 0 |
 | Cross-app platform | 46 | 32 | 14 | 6 |
-| **Total** | **1383** | **955** | **428** | **17** |
+| **Total** | **1391** | **955** | **436** | **17** |
 
 _Counts are summed from the per-section tables (each row's REST endpoint counted once even when several MCP tools share it). After the `feat/mcp-endpoint-parity` build the "with an MCP tool" total roughly doubled (≈334 → ≈690). Of the ~247 endpoints still tool-less, the large majority are now annotated `— _(skip: …)_` with a reason — auth/OAuth/session, public-inbound (forms/booking/portal/tracking), multipart/binary upload, binary export (PDF/SVG/CSV/.ics), raw credential/API-key admin, SuperUser/permission/account admin (Bam org/admin held to a deliberately conservative scope this pass), Yjs/scene/WebSocket realtime sync, internal/service-to-service routes, and slug/name resolvers done internally, plus the Helpdesk customer-portal routes (cookie-only) and the three agent routes with no tool yet. Some endpoints are shared by multiple MCP tools and many are internal / webhook / public-inbound (not user-facing), so treat the totals as close approximations of the surface size, not an exact public-API inventory. The remaining intentional gaps cluster in **Bam org/admin** (SuperUser & permissions admin, integrations, credentials — UI/CLI-only) and a few per-app binary/upload/realtime tails._
 
@@ -2002,7 +2002,7 @@ Identity-resolution / golden-record CDP. 13 `braid_*` tools (spec section 10 of 
 | `POST /internal/proposal-decided` | — _(skip: internal service-to-service; proposal.decided delivery, `INTERNAL_SERVICE_SECRET`)_ | proposal.decided delivery | — |
 | `POST /v1/internal/resolve` | — _(skip: internal service-to-service; Bulwark counterparty resolution, `INTERNAL_SERVICE_SECRET`, fails closed on empty)_ | Internal golden-id resolution for Bulwark (spec 7.4) | — |
 | `/braid/ws` | — _(skip: realtime/ws)_ | Redis-PubSub refs-only notifications | — |
-| `GET /health`, `GET /readyz` | — _(skip: probe)_ | Health / readiness | — |
+| `GET /health`, `GET /health/ready` | — _(skip: probe)_ | Health / readiness | — |
 
 `braid_propose_merge` is MCP-only: no dedicated propose route exists on braid-api yet, so the tool POSTs to the `/v1/candidates` surface per spec 10 (braid-api upserts the candidate and inserts the `agent_proposals` row). `braid_merge_profiles` backs two endpoints (`/candidates/:id/merge` when a `candidate_id` is given, `/profiles/merge` for a direct pair). Section counts: 21 REST endpoints, 12 with a tool, 9 without (all annotated), 1 MCP-only tool (`braid_propose_merge`) — 13 `braid_*` tools total.
 
@@ -2042,10 +2042,18 @@ AI contract-obligation monitor. 16 `bulwark_*` tools (spec section 10 of `docs/b
 | `PATCH /v1/settings` | — _(skip: settings SPA-surfaced)_ | Update org settings (owner/admin floor) | `SettingsPage` "Save settings" |
 | `POST /v1/internal/events` | — _(skip: internal service-to-service; bolt-api ingest trigger, `INTERNAL_SERVICE_SECRET`, fails closed on empty)_ | Ingest-trigger from bolt-api | — |
 | `POST /v1/internal/proposal-decided` | — _(skip: internal service-to-service; proposal.decided delivery, `INTERNAL_SERVICE_SECRET`)_ | proposal.decided delivery | — |
+| `POST /v1/internal/run-extraction` | — _(skip: internal service-to-service; worker-only, `INTERNAL_SERVICE_SECRET`)_ | Start an extraction (body up to `BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES`, 32 MiB). `202 { status: 'started', run_id }` runs it in the background; `200` `skipped` / `in_progress` (same document already running, with its `run_id`) / `already_ran` start nothing; `409 EXTRACTION_BUSY` when another version holds the claim (retryable); `404` unknown contract | — |
+| `POST /v1/internal/extraction-status` | — _(skip: internal service-to-service; worker-only, `INTERNAL_SERVICE_SECRET`)_ | The worker's poll of a started run: progress, outcome, and `live` (false when its claim went stale) | — |
+| `POST /v1/internal/extraction-redrive` | — _(skip: internal service-to-service; worker-only, `INTERNAL_SERVICE_SECRET`)_ | Contracts whose extraction claim went stale, for the five-minute re-drive tick | — |
+| `POST /v1/internal/drain-event` | — _(skip: internal service-to-service; worker-only, `INTERNAL_SERVICE_SECRET`)_ | Drain one inboxed event against armed obligations | — |
+| `POST /v1/internal/radar-sweep` | — _(skip: internal service-to-service; worker-only, `INTERNAL_SERVICE_SECRET`)_ | Deadline radar over one or every org | — |
+| `POST /v1/internal/state-reconcile` | — _(skip: internal service-to-service; worker-only, `INTERNAL_SERVICE_SECRET`)_ | Re-derive state-reflecting clocks and rebuild the gate | — |
+| `POST /v1/internal/gate-reconcile` | — _(skip: internal service-to-service; worker-only, `INTERNAL_SERVICE_SECRET`)_ | Rebuild the per-org dispatch gate cache | — |
+| `POST /v1/internal/retention` | — _(skip: internal service-to-service; worker-only, `INTERNAL_SERVICE_SECRET`)_ | Purge discharged deadlines and aged inbox rows | — |
 | `/bulwark/ws` | — _(skip: realtime/ws; project-scoped refs-only frames)_ | Redis-PubSub project-scoped notifications | — |
-| `GET /health`, `GET /readyz` | — _(skip: probe)_ | Health / readiness | — |
+| `GET /health`, `GET /health/ready` | — _(skip: probe)_ | Health / readiness | — |
 
-`bulwark_extract_obligations` (flagship) backs two endpoints (`POST /v1/contracts` and `POST /v1/contracts/:id/extract`). `bulwark_check_notice_risk` (flagship) surfaces `GET /v1/deadlines` + `GET /v1/waiver-risks` for a job. `PATCH /v1/obligations/:id` backs two tools by intent (`bulwark_confirm_obligation` for confirm/edit/bind, `bulwark_reject_obligation` for reject). Section counts: 29 REST endpoints (27 distinct paths; PATCH obligations and the two flagship multi-endpoint tools counted per row), 16 with a `bulwark_*` tool, the remainder skip-annotated — 16 `bulwark_*` tools total.
+`bulwark_extract_obligations` (flagship) backs two endpoints (`POST /v1/contracts` and `POST /v1/contracts/:id/extract`). `bulwark_check_notice_risk` (flagship) surfaces `GET /v1/deadlines` + `GET /v1/waiver-risks` for a job. `PATCH /v1/obligations/:id` backs two tools by intent (`bulwark_confirm_obligation` for confirm/edit/bind, `bulwark_reject_obligation` for reject). Section counts: 37 REST endpoints (35 distinct paths; PATCH obligations and the two flagship multi-endpoint tools counted per row), 16 with a `bulwark_*` tool, the remainder skip-annotated — 16 `bulwark_*` tools total.
 
 ---
 

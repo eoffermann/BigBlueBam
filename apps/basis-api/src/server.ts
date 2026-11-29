@@ -71,7 +71,8 @@ await fastify.register(authPlugin);
 await fastify.register(rlsPlugin);
 await fastify.register(permissionsPlugin);
 
-// Health + readiness. Per spec 8.4, /readyz checks ONLY Postgres + Redis so a
+// Health + readiness (/health, /health/ready; there is no /readyz). Per spec 8.4, readiness
+// checks ONLY Postgres + Redis so a
 // Bench/LLM outage never cascades into Basis "not ready."
 await fastify.register(healthCheckPlugin, {
   service: 'basis-api',

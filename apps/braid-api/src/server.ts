@@ -84,7 +84,8 @@ await fastify.register(websocketHandler);
 // will POST to in M6. Nothing to "start" here beyond that route (registered in
 // braidRoutes); the handler is idempotent (CAS-guarded).
 
-// Health + readiness. Per spec 5.1/9.5, /readyz checks ONLY Postgres + Redis so a
+// Health + readiness (/health, /health/ready; there is no /readyz). Per spec 5.1/9.5, readiness
+// checks ONLY Postgres + Redis so a
 // Qdrant/LLM outage never cascades into braid "not ready."
 await fastify.register(healthCheckPlugin, {
   service: 'braid-api',
