@@ -114,6 +114,27 @@ export interface BulwarkExtractObligationsJobData {
   contract_id: string;
 }
 
+/**
+ * The extraction call's shared facts (#426), read by BOTH the bulwark-api run-extraction route and
+ * the worker's bulwark-extract job so they cannot drift:
+ * - the request body cap: the route's Fastify bodyLimit (the 1 MiB default 413'd any large
+ *   contract on every retry), and the worker's pre-check that fails such a contract once, with a
+ *   clear error, instead of retrying a request that can never be accepted;
+ * - the chunking (the engine's chunkText defaults), so the worker sizes its call deadline from the
+ *   real chunk count rather than a fixed 120 s that a long contract always overran.
+ */
+export const BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES = 32 * 1024 * 1024;
+export const BULWARK_EXTRACTION_CHUNK_CHARS = 6000;
+export const BULWARK_EXTRACTION_CHUNK_OVERLAP_CHARS = 800;
+
+/** How many chunks the extraction engine cuts `chars` characters of contract text into. */
+export function bulwarkExtractionChunkCount(chars: number): number {
+  if (chars <= 0) return 0;
+  if (chars <= BULWARK_EXTRACTION_CHUNK_CHARS) return 1;
+  const step = BULWARK_EXTRACTION_CHUNK_CHARS - BULWARK_EXTRACTION_CHUNK_OVERLAP_CHARS;
+  return 1 + Math.ceil((chars - BULWARK_EXTRACTION_CHUNK_CHARS) / step);
+}
+
 /** Inbox drain: match one durably-inboxed Bolt event against armed obligations (§4.2). */
 export const BULWARK_FIRE_ON_EVENT_QUEUE = 'bulwark-fire-on-event';
 export interface BulwarkFireOnEventJobData {

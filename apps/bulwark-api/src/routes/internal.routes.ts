@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { bulwarkIngestEventSchema } from '@bigbluebam/shared';
+import { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES, bulwarkIngestEventSchema } from '@bigbluebam/shared';
 import { createInternalSecretGuard } from '@bigbluebam/service-health';
 import { env } from '../env.js';
 import { writeIngestEvent } from '../services/ingest.service.js';
@@ -79,7 +79,12 @@ export default async function internalRoutes(fastify: FastifyInstance) {
 
   // Run the checkpointed extraction engine for a contract. The worker reads the Bin bytes via
   // @bigbluebam/storage and POSTs the extracted text + hash here (spec §4.1).
-  fastify.post('/internal/run-extraction', async (request, reply) => {
+  //
+  // #426: the body carries the whole contract text, so the route takes the shared cap instead of
+  // Fastify's 1 MiB default (which 413'd a large contract on every retry). The engine claims the
+  // contract, so a worker retry of a call that is still running answers 200 { status:
+  // 'in_progress' } and starts nothing; an unknown contract is a 404 the worker does not retry.
+  fastify.post('/internal/run-extraction', { bodyLimit: BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES }, async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
     const body = (request.body ?? {}) as {
       org_id?: string;
@@ -105,6 +110,11 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       sourceDocHash: body.source_doc_hash,
       providerIdOverride: body.provider_id ?? undefined,
     });
+    if (result.status === 'not_found') {
+      return reply.status(404).send({
+        error: { code: 'NOT_FOUND', message: 'Contract not found', details: [], request_id: request.id },
+      });
+    }
     return reply.send({ data: result });
   });
 

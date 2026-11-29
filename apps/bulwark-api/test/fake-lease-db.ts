@@ -1,7 +1,8 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
-// An in-memory stand-in for Bulwark's row leases (#425 radar lease on bulwark_org_settings). It
+// An in-memory stand-in for Bulwark's row leases (#425 radar lease on bulwark_org_settings, #426
+// extraction claim on bulwark_contracts). It
 // renders each drizzle `sql` statement with the real PgDialect and applies the same predicate the
 // SQL encodes, with a controllable clock, so the unit tests exercise the real lease statements and
 // the real services that call them. The *.db.test.ts suites run the same statements against Postgres in CI.
@@ -14,6 +15,8 @@ export interface FakeLeaseDb {
   statements: string[];
   /** radar lease per org. */
   radar: Map<string, { token: string | null; expiresAt: number | null }>;
+  /** extraction claim per contract (#426). */
+  claims: Map<string, { token: string | null; claimedAt: number | null }>;
   now(): number;
   advance(ms: number): void;
   /** Fallback for any statement the fake does not model. */
@@ -25,6 +28,7 @@ export function fakeLeaseDb(): FakeLeaseDb {
   const self: FakeLeaseDb = {
     statements: [],
     radar: new Map(),
+    claims: new Map(),
     now: () => clock,
     advance: (ms) => {
       clock += ms;
@@ -66,6 +70,42 @@ export function fakeLeaseDb(): FakeLeaseDb {
       if (text.includes('SELECT radar_lease_expires_at')) {
         const cur = self.radar.get(p[0] as string);
         return cur ? [{ radar_lease_expires_at: cur.expiresAt ? new Date(cur.expiresAt) : null }] : [];
+      }
+
+      // ── extraction claim (lib/extraction-claim.ts). A contract absent from `claims` does not exist. ──
+      if (text.includes('UPDATE bulwark_contracts') && text.includes('SET extraction_claim_token = $1')) {
+        const [token, contractId, , secs] = p as [string, string, string, number];
+        const cur = self.claims.get(contractId);
+        if (!cur) return [];
+        if (cur.token === null || cur.claimedAt === null || cur.claimedAt < clock - Number(secs) * 1000) {
+          self.claims.set(contractId, { token, claimedAt: clock });
+          return [{ extraction_claim_token: token }];
+        }
+        return [];
+      }
+      if (text.includes('UPDATE bulwark_contracts SET extraction_claimed_at = now()')) {
+        const [contractId, , token] = p as [string, string, string];
+        const cur = self.claims.get(contractId);
+        if (cur && cur.token === token) {
+          cur.claimedAt = clock;
+          return [{ id: contractId }];
+        }
+        return [];
+      }
+      if (text.includes('UPDATE bulwark_contracts SET extraction_claim_token = NULL')) {
+        const [contractId, , token] = p as [string, string, string];
+        const cur = self.claims.get(contractId);
+        if (cur && cur.token === token) {
+          self.claims.set(contractId, { token: null, claimedAt: null });
+          return [{ id: contractId }];
+        }
+        return [];
+      }
+      if (text.includes('SELECT extraction_claim_token, extraction_claimed_at')) {
+        const cur = self.claims.get(p[0] as string);
+        return cur
+          ? [{ extraction_claim_token: cur.token, extraction_claimed_at: cur.claimedAt ? new Date(cur.claimedAt) : null }]
+          : [];
       }
 
       return self.other(text, p);

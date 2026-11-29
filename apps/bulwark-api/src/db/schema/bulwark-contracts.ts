@@ -36,6 +36,10 @@ export const bulwarkContracts = pgTable(
     extraction_status: varchar('extraction_status', { length: 16 }).notNull().default('pending'),
     extracted_at: timestamp('extracted_at', { withTimezone: true }),
     source_doc_hash: varchar('source_doc_hash', { length: 64 }),
+    // The extraction claim (#426, migration 0366): set by the run that owns the extraction,
+    // heartbeated per chunk, cleared when it finishes. See lib/extraction-claim.ts.
+    extraction_claim_token: uuid('extraction_claim_token'),
+    extraction_claimed_at: timestamp('extraction_claimed_at', { withTimezone: true }),
     created_by: uuid('created_by')
       .notNull()
       .references(() => users.id),

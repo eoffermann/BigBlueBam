@@ -1,0 +1,197 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTableName, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { bulwarkExtractionChunkCount } from '@bigbluebam/shared';
+import { fakeLeaseDb, type FakeLeaseDb } from './fake-lease-db.js';
+
+// #426: a worker call to run-extraction that timed out kept running in bulwark-api, and every
+// BullMQ retry started another full extraction of the same contract from chunk 0. The engine now
+// claims the contract row; a retry that finds the claim answers in_progress and starts nothing.
+// These tests run the REAL runExtraction and the REAL claim statements against an in-memory model
+// (fake-lease-db.ts); the claim statements run against Postgres in extraction-claim.db.test.ts.
+
+const dialect = new PgDialect();
+
+const h = vi.hoisted(() => ({
+  fake: null as unknown as FakeLeaseDb,
+  runsInserted: 0,
+  runUpdates: [] as Array<Record<string, unknown>>,
+  contractUpdates: [] as Array<Record<string, unknown>>,
+  llm: vi.fn(),
+  logs: [] as Array<{ level: string; obj: Record<string, unknown>; msg: string }>,
+}));
+
+// A drizzle builder stand-in that applies each select/insert/update to the fake, rendering the
+// WHERE with the real dialect so the claim-token guard on the final contract write is honoured.
+function builder(kind: 'select' | 'insert' | 'update', initialTable?: unknown) {
+  const st: { table?: unknown; set?: Record<string, unknown>; where?: SQL; values?: Record<string, unknown> } = {
+    table: initialTable,
+  };
+  const resolve = async (): Promise<unknown[]> => {
+    const name = st.table ? getTableName(st.table as never) : '';
+    if (kind === 'select') return []; // no prior run
+    if (kind === 'insert' && name === 'bulwark_extraction_runs') {
+      h.runsInserted++;
+      return [{ id: `run-${h.runsInserted}` }];
+    }
+    if (kind === 'insert') return []; // obligations
+    if (kind === 'update' && name === 'bulwark_extraction_runs') {
+      h.runUpdates.push(st.set ?? {});
+      return [];
+    }
+    if (kind === 'update' && name === 'bulwark_contracts') {
+      h.contractUpdates.push(st.set ?? {});
+      const params = st.where ? dialect.sqlToQuery(st.where).params : [];
+      const contractId = params[0] as string;
+      const cur = h.fake.claims.get(contractId);
+      if (!cur || !params.includes(cur.token)) return []; // claim guard
+      if (st.set && 'extraction_claim_token' in st.set) h.fake.claims.set(contractId, { token: null, claimedAt: null });
+      return [{ id: contractId }];
+    }
+    return [];
+  };
+  const api: Record<string, unknown> = {};
+  for (const m of ['innerJoin', 'orderBy', 'limit', 'returning', 'onConflictDoNothing']) api[m] = () => api;
+  api.from = (t: unknown) => {
+    st.table = t;
+    return api;
+  };
+  api.where = (w: SQL) => {
+    st.where = w;
+    return api;
+  };
+  api.set = (s: Record<string, unknown>) => {
+    st.set = s;
+    return api;
+  };
+  api.values = (v: Record<string, unknown>) => {
+    st.values = v;
+    return api;
+  };
+  // biome-ignore lint/suspicious/noThenProperty: a thenable stand-in for a drizzle query builder
+  api.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => resolve().then(res, rej);
+  api.catch = (rej: (e: unknown) => unknown) => resolve().catch(rej);
+  return api;
+}
+
+vi.mock('../src/db/index.js', () => ({
+  db: {
+    execute: (q: unknown) => h.fake.execute(q as never),
+    select: () => builder('select'),
+    insert: (t: unknown) => builder('insert', t),
+    update: (t: unknown) => builder('update', t),
+  },
+}));
+vi.mock('@bigbluebam/logging', () => ({
+  createLogger: () => {
+    const at = (level: string) => (obj: Record<string, unknown>, msg: string) => h.logs.push({ level, obj, msg });
+    return { info: at('info'), warn: at('warn'), error: at('error'), debug: at('debug') };
+  },
+}));
+vi.mock('../src/services/settings.service.js', () => ({ getSettings: async () => ({ llm_provider_id: 'prov-1' }) }));
+vi.mock('../src/services/gate.service.js', () => ({ addBinding: async () => undefined }));
+vi.mock('../src/lib/internal-llm.client.js', () => ({ internalLlmChat: h.llm }));
+vi.mock('@bigbluebam/shared', async (orig) => ({
+  ...(await orig<typeof import('@bigbluebam/shared')>()),
+  publishBoltEvent: async () => undefined,
+}));
+
+const { runExtraction, chunkText } = await import('../src/services/extraction.service.js');
+const { EXTRACTION_CLAIM_LEASE_MS } = await import('../src/lib/extraction-claim.js');
+
+const ORG = '11111111-1111-4111-8111-111111111111';
+const CONTRACT = '22222222-2222-4222-8222-222222222222';
+const TEXT = 'Section 12.3 Notice. Subcontractor shall give written notice within 7 days. '.repeat(200); // ~3 chunks
+const args = { orgId: ORG, contractId: CONTRACT, sourceText: TEXT, sourceDocHash: 'a'.repeat(64) };
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+beforeEach(() => {
+  h.fake = fakeLeaseDb();
+  h.fake.claims.set(CONTRACT, { token: null, claimedAt: null });
+  h.runsInserted = 0;
+  h.runUpdates = [];
+  h.contractUpdates = [];
+  h.logs = [];
+  h.llm.mockReset();
+  h.llm.mockImplementation(async () => ({ content: '[]' }));
+});
+
+describe('bulwark extraction claim (#426)', () => {
+  it('a retry while the first extraction is still running starts no second run', async () => {
+    const gate = deferred<{ content: string }>();
+    h.llm.mockImplementationOnce(() => gate.promise); // attempt 1 stalls on chunk 0 (the worker gave up)
+
+    const first = runExtraction(args);
+    await vi.waitFor(() => expect(h.llm).toHaveBeenCalledTimes(1));
+
+    const retry = await runExtraction(args); // BullMQ attempt 2
+    expect(retry.status).toBe('in_progress');
+    expect(h.runsInserted).toBe(1); // no second run row
+    expect(h.llm).toHaveBeenCalledTimes(1); // no second chunk-0 LLM call
+    expect(h.logs.some((l) => l.level === 'warn' && l.msg.includes('in progress'))).toBe(true);
+
+    gate.resolve({ content: '[]' });
+    const done = await first;
+    expect(done.status).toBe('succeeded');
+    expect(h.llm).toHaveBeenCalledTimes(chunkText(TEXT).length);
+    // The claim is released, so a genuine re-extract can claim again.
+    expect(h.fake.claims.get(CONTRACT)).toEqual({ token: null, claimedAt: null });
+  });
+
+  it('heartbeats the claim after each chunk', async () => {
+    await runExtraction(args);
+    const beats = h.fake.statements.filter((s) => s.includes('SET extraction_claimed_at = now()'));
+    expect(beats).toHaveLength(chunkText(TEXT).length);
+  });
+
+  it('a claim whose holder died is taken over once it is stale, and the abandoned run is closed', async () => {
+    h.fake.claims.set(CONTRACT, { token: 'dead-holder', claimedAt: h.fake.now() });
+    expect((await runExtraction(args)).status).toBe('in_progress');
+
+    h.fake.advance(EXTRACTION_CLAIM_LEASE_MS + 1000);
+    const r = await runExtraction(args);
+    expect(r.status).toBe('succeeded');
+    expect(h.runUpdates[0]).toMatchObject({ status: 'failed' }); // the stale 'running' row closed
+  });
+
+  it('a run that loses its claim mid-way stops and does not write the contract status', async () => {
+    h.llm.mockImplementationOnce(async () => {
+      // While chunk 0 is in flight the claim goes stale and another call takes it.
+      h.fake.claims.set(CONTRACT, { token: 'successor', claimedAt: h.fake.now() });
+      return { content: '[]' };
+    });
+    const r = await runExtraction(args);
+    expect(r.status).toBe('failed');
+    expect(h.llm).toHaveBeenCalledTimes(1);
+    expect(h.fake.claims.get(CONTRACT)?.token).toBe('successor');
+    expect(h.contractUpdates.some((u) => u.extraction_status === 'extracted')).toBe(false);
+  });
+
+  it('answers not_found for an unknown contract', async () => {
+    h.fake.claims.delete(CONTRACT);
+    expect((await runExtraction(args)).status).toBe('not_found');
+    expect(h.runsInserted).toBe(0);
+  });
+
+  it('a thrown error releases the claim and marks the run failed', async () => {
+    h.llm.mockImplementationOnce(async () => {
+      throw new Error('boom'); // extractChunk propagates; the chunk loop records failed
+    });
+    const r = await runExtraction(args);
+    expect(['failed', 'partial']).toContain(r.status);
+    expect(h.fake.claims.get(CONTRACT)).toEqual({ token: null, claimedAt: null });
+  });
+
+  it('the worker and the engine count the same chunks', () => {
+    for (const n of [0, 1, 5999, 6000, 6001, 11_200, 11_201, 100_000, 1_234_567]) {
+      expect(bulwarkExtractionChunkCount(n)).toBe(chunkText('x'.repeat(n)).length);
+    }
+  });
+});

@@ -11,15 +11,23 @@
  *
  * Idempotent: the engine hash-skips an unchanged doc after a succeeded run and upserts on the
  * stable dedup_key, so a re-run never orphans an armed clock. Bounded retry + backoff via BullMQ.
+ * The engine claims the contract (#426), so a retry while an extraction is still running answers
+ * in_progress and starts nothing; the call deadline is sized from the chunk count, and a 4xx or an
+ * oversized body fails once (UnrecoverableError) instead of retrying.
  */
 import { createHash } from 'node:crypto';
-import type { Job } from 'bullmq';
+import { type Job, UnrecoverableError } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import type { BulwarkExtractObligationsJobData } from '@bigbluebam/shared';
+import {
+  BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
+  LLM_CALL_TIMEOUT_MAX_MS,
+  bulwarkExtractionChunkCount,
+  type BulwarkExtractObligationsJobData,
+} from '@bigbluebam/shared';
 import { getDb } from '../utils/db.js';
 import { getObjectBuffer } from '../utils/storage.js';
-import { postBulwark } from './bulwark-shared.js';
+import { BulwarkHttpError, postBulwark } from './bulwark-shared.js';
 
 function rows<T>(raw: unknown): T[] {
   return (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])) as T[];
@@ -90,13 +98,55 @@ export async function processBulwarkExtractJob(
     'bulwark-extract: text extracted; invoking engine (POST /v1/internal/run-extraction)',
   );
 
-  const res = await postBulwark(
-    '/v1/internal/run-extraction',
-    { org_id, contract_id, source_text: sourceText, source_doc_hash: sourceDocHash },
-    120_000,
+  const body = { org_id, contract_id, source_text: sourceText, source_doc_hash: sourceDocHash };
+  // A body over the route's cap can never be accepted; fail once with the reason instead of
+  // retrying a 413 five times (#426). Same constant as the route's bodyLimit.
+  const bodyBytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
+  if (bodyBytes > BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES) {
+    throw new UnrecoverableError(
+      `bulwark-extract: contract text is ${bodyBytes} bytes, over the ${BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES}-byte extraction limit; not retrying`,
+    );
+  }
+
+  const chunks = bulwarkExtractionChunkCount(sourceText.length);
+  const timeoutMs = extractionCallTimeoutMs(sourceText.length);
+  logger.info(
+    { jobId: job.id, chunks, timeoutMs },
+    `bulwark-extract: waiting on the engine (${chunks} chunk(s), one AI call each; deadline ${Math.round(timeoutMs / 1000)} s)`,
   );
+
+  let res: Awaited<ReturnType<typeof postBulwark>>;
+  try {
+    res = await postBulwark('/v1/internal/run-extraction', body, timeoutMs);
+  } catch (err) {
+    // A 4xx (unknown contract, rejected body) is the same on every attempt: do not retry it.
+    if (err instanceof BulwarkHttpError && err.status >= 400 && err.status < 500) {
+      throw new UnrecoverableError(err.message);
+    }
+    throw err;
+  }
+  const status = (res.data as { data?: { status?: string } } | undefined)?.data?.status;
+  if (status === 'in_progress') {
+    // A retry (or duplicate) of an extraction that is still running: the engine's claim made this
+    // call a no-op, and the running extraction finishes on its own.
+    logger.info(
+      { jobId: job.id, org_id, contract_id, elapsedMs: Date.now() - started },
+      'bulwark-extract: an extraction of this contract is already running; nothing started',
+    );
+    return;
+  }
   logger.info(
     { jobId: job.id, org_id, contract_id, result: res.data, elapsedMs: Date.now() - started },
     'bulwark-extract: done',
   );
+}
+
+/**
+ * The worker's deadline for one run-extraction call, sized from the chunk count (#426). The engine
+ * makes one AI call per chunk, each bounded by the proxy's ceiling, so a long contract needs far
+ * more than the fixed 120 s this used to allow (and a timed-out call kept running server-side).
+ */
+export function extractionCallTimeoutMs(textChars: number): number {
+  const perChunkMs = LLM_CALL_TIMEOUT_MAX_MS + 15_000; // the AI call plus that chunk's writes
+  return Math.max(120_000, bulwarkExtractionChunkCount(textChars) * perChunkMs + 60_000);
 }

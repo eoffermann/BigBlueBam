@@ -2,8 +2,10 @@ import { pgTable, uuid, varchar, integer, text, timestamp, index } from 'drizzle
 import { organizations } from './bbb-refs.js';
 import { bulwarkContracts } from './bulwark-contracts.js';
 
-// Extraction audit + chunk checkpoint (spec 3.1 / ST6). Never purged (audit). A retry
-// resumes at last_processed_chunk + 1.
+// Extraction audit + chunk checkpoint (spec 3.1 / ST6). Never purged (audit).
+// last_processed_chunk is progress, not a resume point: ordinals are assigned across every
+// chunk's candidates, so a new run re-reads the whole document. The per-contract claim on
+// bulwark_contracts (#426) is what keeps a retry from starting a second run while one is live.
 export const bulwarkExtractionRuns = pgTable(
   'bulwark_extraction_runs',
   {

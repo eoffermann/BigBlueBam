@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import { and, eq, desc } from 'drizzle-orm';
 import {
+  BULWARK_EXTRACTION_CHUNK_CHARS,
+  BULWARK_EXTRACTION_CHUNK_OVERLAP_CHARS,
   bulwarkCitedSpanSchema,
   type BulwarkObligationType,
 } from '@bigbluebam/shared';
+import { createLogger } from '@bigbluebam/logging';
 import { db } from '../db/index.js';
 import {
   bulwarkContracts,
@@ -11,9 +14,17 @@ import {
   bulwarkObligations,
 } from '../db/schema/index.js';
 import { internalLlmChat } from '../lib/internal-llm.client.js';
+import {
+  claimExtraction,
+  extractionClaimState,
+  heartbeatExtractionClaim,
+  releaseExtractionClaim,
+} from '../lib/extraction-claim.js';
 import { getSettings } from './settings.service.js';
 import { addBinding } from './gate.service.js';
 import { publishBoltEvent } from '@bigbluebam/shared';
+
+const log = createLogger({ service: 'bulwark-extraction' });
 
 // Obligation-extraction engine (spec §4.1). PURE-ish deterministic post-processing plus the
 // internal llm-provider call. Designed so the apps/worker bulwark-extract-obligations job
@@ -32,7 +43,13 @@ export interface Chunk {
 
 // Overlapping page/section-anchored chunks. The overlap lets a clause that straddles a chunk
 // boundary be captured whole; the dedup_key + ordinal collapse the double-extraction (DK1).
-export function chunkText(source: string, size = 6000, overlap = 800): Chunk[] {
+// The defaults are the shared chunking facts, so the worker's deadline (sized from
+// bulwarkExtractionChunkCount) counts the same chunks this cuts (#426).
+export function chunkText(
+  source: string,
+  size = BULWARK_EXTRACTION_CHUNK_CHARS,
+  overlap = BULWARK_EXTRACTION_CHUNK_OVERLAP_CHARS,
+): Chunk[] {
   if (source.length === 0) return [];
   const chunks: Chunk[] = [];
   let start = 0;
@@ -185,19 +202,70 @@ export interface RunExtractionArgs {
 }
 
 export interface RunExtractionResult {
-  status: 'succeeded' | 'partial' | 'failed' | 'skipped';
+  // in_progress: another call holds the extraction claim; this one started nothing (#426).
+  // not_found: no such contract in the org.
+  status: 'succeeded' | 'partial' | 'failed' | 'skipped' | 'in_progress' | 'not_found';
   obligations_extracted: number;
   low_confidence_count: number;
   run_id: string | null;
 }
 
-// Full extraction run with the conditional hash-skip (ST6) and checkpointed chunking. The
-// upsert is idempotent on (organization_id, contract_id, dedup_key), so re-processing a chunk
-// (a resume) never orphans an armed clock (THEME C).
+// Thrown inside a claimed run when its heartbeat finds the claim gone (it went stale and another
+// call took it over). The run stops without writing the contract's status, which the new holder owns.
+class ExtractionClaimLostError extends Error {
+  constructor() {
+    super('extraction claim lost to another run');
+  }
+}
+
+// Full extraction run, guarded by the per-contract claim (#426): only one extraction of a
+// contract runs at a time, and a worker retry of a call that is still running answers
+// in_progress instead of starting a second run from chunk 0. Within the claim: the conditional
+// hash-skip (ST6), then per-chunk extraction with a checkpoint + claim heartbeat after each
+// chunk. The upsert is idempotent on (organization_id, contract_id, dedup_key), so re-processing
+// a chunk never orphans an armed clock (THEME C).
+//
+// A run that stops part-way is NOT resumed from its checkpoint: ordinals (and so dedup_keys) are
+// assigned across ALL chunks' candidates, which exist only in memory, so a later call re-reads
+// the whole document. The claim is what stops that re-read from happening while the first run is
+// still going.
 export async function runExtraction(args: RunExtractionArgs): Promise<RunExtractionResult> {
+  const { orgId, contractId } = args;
+  const empty = { obligations_extracted: 0, low_confidence_count: 0, run_id: null };
+
+  let token = await claimExtraction(db, orgId, contractId);
+  if (!token) {
+    const state = await extractionClaimState(db, orgId, contractId);
+    if (!state) return { status: 'not_found', ...empty };
+    // The holder may have released between the claim attempt and the read; try once more.
+    if (!state.held) token = await claimExtraction(db, orgId, contractId);
+    if (!token) {
+      log.warn(
+        { orgId, contractId, claimedAt: state.claimedAt },
+        'bulwark-extract: another extraction of this contract is in progress; not starting a second run',
+      );
+      return { status: 'in_progress', ...empty };
+    }
+  }
+
+  const held = token;
+  try {
+    return await runClaimedExtraction(args, held);
+  } finally {
+    // Same-token release; a no-op when the finalize step already cleared it, or when a successor
+    // took a stale claim over.
+    await releaseExtractionClaim(db, orgId, contractId, held).catch((err) =>
+      log.warn({ orgId, contractId, err }, 'bulwark-extract: claim release failed; it frees itself when it goes stale'),
+    );
+  }
+}
+
+async function runClaimedExtraction(args: RunExtractionArgs, claimToken: string): Promise<RunExtractionResult> {
   const { orgId, contractId, sourceText, sourceDocHash } = args;
 
   // Hash-skip is conditional: skip only when the hash is unchanged AND the last run succeeded.
+  // Read under the claim, so a retry that arrives just after the first run finished sees its
+  // succeeded row and skips.
   const [lastRun] = await db
     .select()
     .from(bulwarkExtractionRuns)
@@ -221,6 +289,19 @@ export async function runExtraction(args: RunExtractionArgs): Promise<RunExtract
   const providerId = args.providerIdOverride ?? settings.llm_provider_id;
   const chunks = chunkText(sourceText);
 
+  // A run row still 'running' here belongs to a holder whose claim went stale (this call holds
+  // the claim now, so no live run exists). Close it so the audit trail does not show two runs.
+  await db
+    .update(bulwarkExtractionRuns)
+    .set({ status: 'failed', error: 'abandoned: stopped without finishing (claim went stale)', finished_at: new Date() })
+    .where(
+      and(
+        eq(bulwarkExtractionRuns.organization_id, orgId),
+        eq(bulwarkExtractionRuns.contract_id, contractId),
+        eq(bulwarkExtractionRuns.status, 'running'),
+      ),
+    );
+
   const [run] = await db
     .insert(bulwarkExtractionRuns)
     .values({
@@ -238,7 +319,44 @@ export async function runExtraction(args: RunExtractionArgs): Promise<RunExtract
   await db
     .update(bulwarkContracts)
     .set({ extraction_status: 'running', updated_at: new Date() })
-    .where(eq(bulwarkContracts.id, contractId));
+    .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)));
+
+  try {
+    return await extractIntoRun({ orgId, contractId, sourceText, sourceDocHash, providerId, chunks, runId, claimToken });
+  } catch (err) {
+    const claimLost = err instanceof ExtractionClaimLostError;
+    const message = err instanceof Error ? err.message : String(err);
+    // Record why the run stopped; a run row is never left 'running' by a call that is gone.
+    await db
+      .update(bulwarkExtractionRuns)
+      .set({ status: 'failed', error: message.slice(0, 2000), finished_at: new Date() })
+      .where(eq(bulwarkExtractionRuns.id, runId))
+      .catch(() => {});
+    if (claimLost) {
+      // The successor owns the contract's status now; leave it alone.
+      log.warn({ orgId, contractId, runId }, 'bulwark-extract: claim lost mid-run (it went stale and another call took it); stopping');
+      return { status: 'failed', obligations_extracted: 0, low_confidence_count: 0, run_id: runId };
+    }
+    await db
+      .update(bulwarkContracts)
+      .set({ extraction_status: 'failed', updated_at: new Date() })
+      .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)))
+      .catch(() => {});
+    throw err;
+  }
+}
+
+async function extractIntoRun(ctx: {
+  orgId: string;
+  contractId: string;
+  sourceText: string;
+  sourceDocHash: string;
+  providerId: string | null;
+  chunks: Chunk[];
+  runId: string;
+  claimToken: string;
+}): Promise<RunExtractionResult> {
+  const { orgId, contractId, sourceText, sourceDocHash, providerId, chunks, runId, claimToken } = ctx;
 
   // Collect verified candidates across all chunks, then assign ordinals by ascending
   // char_start within each (clause_ref, obligation_type) group for the stable dedup_key.
@@ -272,6 +390,10 @@ export async function runExtraction(args: RunExtractionArgs): Promise<RunExtract
     } catch {
       failed = true;
       break;
+    }
+    // Heartbeat the claim after every chunk, so a retry treats this run as live (#426).
+    if (!(await heartbeatExtractionClaim(db, orgId, contractId, claimToken))) {
+      throw new ExtractionClaimLostError();
     }
   }
 
@@ -389,16 +511,22 @@ export async function runExtraction(args: RunExtractionArgs): Promise<RunExtract
     })
     .where(eq(bulwarkExtractionRuns.id, runId));
 
-  await db
+  // Written only while this run still holds the claim, and clears it in the same statement, so
+  // a late run can never overwrite the status of the run that superseded it (#426).
+  const [finalized] = await db
     .update(bulwarkContracts)
     .set({
       extraction_status: finalStatus === 'succeeded' ? 'extracted' : finalStatus,
       extracted_at: new Date(),
       source_doc_hash: sourceDocHash,
       status: 'active',
+      extraction_claim_token: null,
+      extraction_claimed_at: null,
       updated_at: new Date(),
     })
-    .where(eq(bulwarkContracts.id, contractId));
+    .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)))
+    .returning({ id: bulwarkContracts.id });
+  if (!finalized) throw new ExtractionClaimLostError();
 
   // Emit obligation.extracted per new row is done implicitly at the ledger level; emit the
   // completion event (refs only).
