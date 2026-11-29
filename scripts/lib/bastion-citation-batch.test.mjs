@@ -18,9 +18,13 @@ import { join, relative } from 'node:path';
 //
 // #441 (the #293 rule): it also fails if a can_access helper is called lexically inside an
 // orgTx(...) / .begin(...) / transaction(...) callback, or inside a function that takes a `tx`
-// parameter. What a lexical scan cannot see: a call through an injected dependency (d.bin(tx)
-// resolving a Bin asset calls can_access inside it), or a callback defined elsewhere and passed
-// to orgTx by name. And it cannot express #438's rule, "a write path must not persist a degraded
+// parameter. #446 closed the injected-dependency gap: d.bin(tx) once returned an object carrying
+// canAccess, so resolving a Bin asset asked can_access inside the transaction without the word
+// appearing at the call site. The guard now also fails on any reference to canAccess (not just a
+// call) inside a transaction range, which is how such a dependency gets built (binLookups(tx,
+// canAccess) returning `{ ..., canAccess }`), and on the Bin gate helpers by name. What a lexical
+// scan still cannot see: a callback defined elsewhere and passed to orgTx by name, or a
+// dependency object built outside any transaction and then called inside one. And it cannot express #438's rule, "a write path must not persist a degraded
 // verdict": that is about where a value flows (readersMayMany's predicate reaching an INSERT or
 // UPDATE without its .degraded checked), which needs data-flow analysis, not a token scan. That
 // rule is held by the tests in apps/bastion-api/test/b55-degraded-citations.test.ts.
@@ -214,7 +218,13 @@ const lineOf = (code, index) => code.slice(0, index).split('\n').length;
 // #441 (the #293 rule): no can_access wait while a transaction is open. Every helper that asks
 // can_access, directly or through the batched helpers built on it.
 const VISIBILITY_CALL =
-  /(?<![\w$])(canAccess|readersMay|readersMayMany|citationVisible|citationsVisible|nameVisibility|populationVisibility|cannotOpen|entriesOpenTo|visibleRefKeys|citableKeys|citableKeysChecked|preflightManyWith|preflightAccess)\s*\(/g;
+  /(?<![\w$])(canAccess|readersMay|readersMayMany|citationVisible|citationsVisible|nameVisibility|populationVisibility|cannotOpen|entriesOpenTo|visibleRefKeys|citableKeys|citableKeysChecked|preflightManyWith|preflightAccess|confirmBinAssetVisible|resolveBinAssetForEvidence)\s*\(/g;
+
+// #446: the call the lexical scan could not see went through an injected dependency, d.bin(tx),
+// whose transaction-bound object carried canAccess. A can_access function handed INTO a
+// transaction (passed as an argument, put on an object, returned from a function that takes tx)
+// is the same wait one indirection later, so any reference to it there is refused too.
+const CAPABILITY_REF = /(?<![\w$])canAccess(?![\w$])(?!\s*\()/g;
 
 /** Where the body of the function whose parameter list closes at `afterParams` starts (its `{`), or -1 for an expression body. */
 function bodyStart(code, afterParams) {
@@ -266,13 +276,25 @@ function txViolations(src) {
   const code = codeOnly(src);
   const ranges = txRanges(code);
   const out = [];
+  const flaggedArgs = []; // argument lists of calls already reported, so canAccess passed to one is not reported twice
   VISIBILITY_CALL.lastIndex = 0;
   for (let m = VISIBILITY_CALL.exec(code); m; m = VISIBILITY_CALL.exec(code)) {
     const before = code.slice(Math.max(0, m.index - 20), m.index);
     if (/\bfunction\s*$/.test(before)) continue;
     if (ranges.some(([s, e]) => m.index >= s && m.index < e)) {
+      const paren = m.index + m[0].length - 1;
+      flaggedArgs.push([paren, matchClose(code, paren)]);
       out.push(
         `${lineOf(code, m.index)}: ${m[1]}() runs while a transaction is open; read in the transaction, commit, then ask can_access (#293, #441)`,
+      );
+    }
+  }
+  CAPABILITY_REF.lastIndex = 0;
+  for (let m = CAPABILITY_REF.exec(code); m; m = CAPABILITY_REF.exec(code)) {
+    if (flaggedArgs.some(([s, e]) => m.index > s && m.index < e)) continue;
+    if (ranges.some(([s, e]) => m.index >= s && m.index < e)) {
+      out.push(
+        `${lineOf(code, m.index)}: canAccess is handed into an open transaction; keep it out of transaction-bound deps and call it after commit (#446)`,
       );
     }
   }
@@ -435,6 +457,49 @@ async function shapeItems(d: Deps, viewer: Viewer, tx: Tx, rows: Row[]): Promise
   const begin =
     'await sql.begin(async (t) => { if (!(await d.canAccess(u, "bam.project", p))) throw new Error(); });';
   assert.equal(txViolations(begin).length, 1);
+});
+
+test('the transaction guard catches the Bin gate asking can_access inside a transaction (positive controls, #446)', () => {
+  const oldCreate = `
+const resolved = await orgTx(d.engine.sql, viewer.org_id, (tx) => resolveBinAssetForEvidence(d.bin(tx), viewer.id, viewer.org_id, assetId));`;
+  assert.equal(txViolations(oldCreate).length, 1);
+
+  const oldFactory = `
+export function binLookups(tx: Tx, canAccess: BinAccessDeps['canAccess']): BinAccessDeps {
+  return {
+    async loadAsset(assetId) {
+      return (await tx\`SELECT id FROM bin_assets WHERE id = \${assetId}\`)[0] ?? null;
+    },
+    canAccess,
+  };
+}`;
+  assert.equal(txViolations(oldFactory).length, 1, 'a tx-bound dependency carrying canAccess');
+
+  const handedIn = `
+await orgTx(sql, org, async (tx) => gate(lookups(tx), d.canAccess, assetId));`;
+  assert.equal(txViolations(handedIn).length, 1, 'can_access handed into the transaction');
+
+  const confirmInside = `
+await orgTx(sql, org, async (tx) => {
+  const read = await readBinAssetForEvidence(d.bin(tx), org, assetId);
+  await confirmBinAssetVisible(d.canAccess, viewer.id, assetId);
+});`;
+  // One report: the canAccess handed to the flagged call is not counted again.
+  assert.equal(txViolations(confirmInside).length, 1);
+});
+
+test('the transaction guard leaves the Bin three-step shape alone (negative controls, #446)', () => {
+  const threeStep = `
+const read = await orgTx(sql, org, (tx) => readBinAssetForEvidence(d.bin(tx), org, assetId));
+await confirmBinAssetVisible(d.canAccess, viewer.id, assetId);
+await orgTx(sql, org, async (tx) => {
+  await assertBinAssetUnchanged(d.bin(tx), org, read);
+  await tx\`INSERT INTO t (asset) VALUES (\${read.asset.id})\`;
+});
+export function binLookups(tx: Tx): BinLookups {
+  return { async loadAsset(id) { return (await tx\`SELECT id FROM bin_assets WHERE id = \${id}\`)[0] ?? null; } };
+}`;
+  assert.deepEqual(txViolations(threeStep), []);
 });
 
 test('the transaction guard leaves the three-phase shape alone (negative controls, #441)', () => {

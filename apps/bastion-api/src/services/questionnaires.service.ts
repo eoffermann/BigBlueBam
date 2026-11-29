@@ -47,7 +47,14 @@ import type { StorageDriver } from '@bigbluebam/storage';
 import { type EngineDeps, orgTx, type Tx } from '../engine/context.js';
 import { assertNotDegraded, NO_CITATIONS, readersMayMany } from '../lib/asker.js';
 import { auditRaw, viewerKind } from '../lib/audit-raw.js';
-import { type BinAccessDeps, resolveBinAssetForEvidence } from '../lib/bin-asset-access.js';
+import {
+  assertBinAssetUnchanged,
+  type BinAssetRead,
+  type BinCanAccess,
+  type BinLookups,
+  confirmBinAssetVisible,
+  readBinAssetForEvidence,
+} from '../lib/bin-asset-access.js';
 import { ConflictError, NotFoundError, UnavailableError, ValidationFailure } from '../lib/errors.js';
 import { enqueueBastionEvent } from '../engine/outbox.js';
 import {
@@ -69,10 +76,12 @@ import type { Viewer } from './types.js';
 
 export interface QuestionnaireDeps {
   engine: EngineDeps;
-  canAccess: (asker: string, entityType: string, entityId: string) => Promise<boolean>;
+  /** can_access; called only with no transaction open (#293, #441, #446). */
+  canAccess: BinCanAccess;
   /** The shared uploads bucket Bin writes to; read-only here. */
   binStorage: StorageDriver | null;
-  bin: (tx: Tx) => BinAccessDeps;
+  /** Bin lookups bound to a transaction. They carry no can_access on purpose (#446). */
+  bin: (tx: Tx) => BinLookups;
   enqueueAutofill: (data: BastionQuestionnaireJobData) => Promise<boolean>;
 }
 
@@ -242,11 +251,14 @@ export async function createQuestionnaire(d: QuestionnaireDeps, viewer: Viewer, 
   // Read the source outside the write transaction (a Bin read is a network hop).
   let parsed: ParsedQuestionnaire;
   let sha: string;
-  let pinned: { asset_id: string; version_id: string } | null = null;
+  let pinned: BinAssetRead | null = null;
   const cap = await orgTx(d.engine.sql, viewer.org_id, (tx) => maxRows(tx, viewer.org_id));
   if (body.source.kind === 'bin_asset') {
     const assetId = body.source.bin_asset_id;
-    const resolved = await orgTx(d.engine.sql, viewer.org_id, (tx) => resolveBinAssetForEvidence(d.bin(tx), viewer.id, viewer.org_id, assetId));
+    // Read the Bin rows in the transaction, commit, then ask can_access with none open; the write
+    // transaction below re-reads the asset and refuses with 409 if it changed (#293, #446).
+    const resolved = await orgTx(d.engine.sql, viewer.org_id, (tx) => readBinAssetForEvidence(d.bin(tx), viewer.org_id, assetId));
+    await confirmBinAssetVisible(d.canAccess, viewer.id, assetId);
     if (resolved.decision.action === 'wait') throw new ConflictError('Bin is still checking this file for viruses. Try again in a minute.', 'FILE_NOT_SCANNED_YET');
     if (resolved.decision.action === 'block') throw new ConflictError('Bin flagged this file, so Bastion will not open it.', 'FILE_BLOCKED');
     if (resolved.version.size > BASTION_QUESTIONNAIRE_MAX_SOURCE_BYTES) {
@@ -256,7 +268,7 @@ export async function createQuestionnaire(d: QuestionnaireDeps, viewer: Viewer, 
     const bytes = await readAll(d.binStorage, resolved.version.object_key, BASTION_QUESTIONNAIRE_MAX_SOURCE_BYTES);
     sha = createHash('sha256').update(bytes).digest('hex');
     parsed = parseQuestionnaireBytes(new Uint8Array(bytes), cap);
-    pinned = { asset_id: resolved.asset.id, version_id: resolved.version.id };
+    pinned = resolved;
   } else {
     sha = createHash('sha256').update(body.source.text, 'utf8').digest('hex');
     parsed = parsePastedQuestionnaire(body.source.text, body.source.format, cap);
@@ -266,14 +278,15 @@ export async function createQuestionnaire(d: QuestionnaireDeps, viewer: Viewer, 
 
   if (body.bond_deal_id) await assertDealVisible(d, viewer, body.bond_deal_id);
   const id = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+    if (pinned) await assertBinAssetUnchanged(d.bin(tx), viewer.org_id, pinned);
     if (body.bond_deal_id) await assertDeal(tx, viewer, body.bond_deal_id);
     if (body.owner_user_id) await assertMember(tx, viewer.org_id, body.owner_user_id, 'owner_user_id');
     const ins = await tx`
       INSERT INTO bastion_questionnaires (organization_id, title, requester_label, bond_deal_id, source_bin_asset_id, source_bin_asset_version_id,
                                           source_sha256, format, column_map, source_grid, source_truncated, source_preview, status, due_date,
                                           owner_user_id, created_by)
-      VALUES (${viewer.org_id}, ${body.title}, ${body.requester_label ?? null}, ${body.bond_deal_id ?? null}, ${pinned?.asset_id ?? null},
-              ${pinned?.version_id ?? null}, ${sha}, ${parsed.format}, ${tx.json(stored as never)}, ${tx.json(parsed as never)}, ${parsed.truncated},
+      VALUES (${viewer.org_id}, ${body.title}, ${body.requester_label ?? null}, ${body.bond_deal_id ?? null}, ${pinned?.asset.id ?? null},
+              ${pinned?.version.id ?? null}, ${sha}, ${parsed.format}, ${tx.json(stored as never)}, ${tx.json(parsed as never)}, ${parsed.truncated},
               ${tx.json(previewSheets(parsed) as never)}, 'mapping', ${body.due_date ?? null}, ${body.owner_user_id ?? viewer.id}, ${viewer.id})
       RETURNING id`;
     const qid = String(ins[0]?.id ?? '');
