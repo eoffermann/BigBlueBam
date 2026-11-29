@@ -41,3 +41,5 @@ export * from './banter-feed.js';
 export * from './bureau-surface.js';
 // What of organizations.settings may leave the API: secrets stripped (#449). Pure.
 export * from './org-settings-redaction.js';
+// The §15 agent kill switch: one decision for every surface that gates an agent (#461). Pure.
+export * from './agent-policy.js';

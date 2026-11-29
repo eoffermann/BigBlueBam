@@ -84,10 +84,10 @@ describe('handleIncomingMessage', () => {
     await handleIncomingMessage(makeEnvelope(), deps);
 
     expect(deps.publishMatched).toHaveBeenCalledTimes(1);
-    // The subscription's org travels with the policy read and the counter bump, so both run with
-    // that org bound (#447).
+    // The subscription's org travels with the counter bump, so it runs with that org bound (#447).
+    // The policy is the agent's one row, read regardless of org (#461).
     expect(deps.markMatched).toHaveBeenCalledWith(SUB_ID, ORG);
-    expect(deps.loadAgentPolicy).toHaveBeenCalledWith(SUBSCRIBER, ORG);
+    expect(deps.loadAgentPolicy).toHaveBeenCalledWith(SUBSCRIBER);
     const call = (deps.publishMatched as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
     const payload = call[0];
     expect(payload.message.id).toBe('msg-1');
@@ -134,10 +134,15 @@ describe('handleIncomingMessage', () => {
     expect(internalCounters.dropped_policy_channel_not_subscribed).toBe(1);
   });
 
-  it('permissive default when agent_policy row is missing', async () => {
+  it('a subscription whose agent has no policy row receives nothing (#461)', async () => {
+    // A missing row fails closed here exactly as it does in the MCP PolicyGate.
     const deps = makeDeps({ loadAgentPolicy: vi.fn().mockResolvedValue(null) });
     await handleIncomingMessage(makeEnvelope(), deps);
-    expect(deps.publishMatched).toHaveBeenCalledTimes(1);
+    expect(deps.publishMatched).not.toHaveBeenCalled();
+    expect(deps.markMatched).not.toHaveBeenCalled();
+    expect(deps.canAccessChannel).not.toHaveBeenCalled();
+    expect(internalCounters.dropped_policy_missing).toBe(1);
+    expect(internalCounters.emitted).toBe(0);
   });
 
   it('silently drops when can_access denies', async () => {

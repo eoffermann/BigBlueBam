@@ -23,10 +23,10 @@ import { eq, and, or, isNull, inArray } from 'drizzle-orm';
 import {
   accountGroupMemberships,
   accountPermissions,
-  agentPolicies,
   permissionGroupDefaults,
   users,
 } from '../db/schema/index.js';
+import { readAgentPolicyGateRow } from '../services/agent-policy.service.js';
 import { recordDivergence } from '../services/permissions-telemetry.service.js';
 import { requireInternalSecretOrHelpdeskToken } from '../lib/internal-secret.js';
 import { firstOrg, orgIdIn, orgOfProjectIn } from '../lib/rls-org-scope.js';
@@ -119,17 +119,10 @@ async function buildContextForUser(userId: string, scope: PermissionScope): Prom
 
   let agentPolicy: PermissionContext['agent_policy'];
   if (user.kind === 'agent' || user.kind === 'service') {
-    const [policy] = await db
-      .select({
-        enabled: agentPolicies.enabled,
-        allowed_tools: agentPolicies.allowed_tools,
-      })
-      .from(agentPolicies)
-      .where(eq(agentPolicies.agent_user_id, userId))
-      .limit(1);
-    agentPolicy = policy
-      ? { enabled: policy.enabled, allowed_tools: policy.allowed_tools }
-      : { enabled: false, allowed_tools: [] };
+    // The agent's one row, read regardless of the bound org; a missing row stays undefined and
+    // the resolver's agentPolicyDecision denies it (#461).
+    const policy = await readAgentPolicyGateRow(userId);
+    agentPolicy = policy ? { enabled: policy.enabled, allowed_tools: policy.allowed_tools ?? [] } : undefined;
   }
 
   const groupDefaults = new Map<string, boolean>();

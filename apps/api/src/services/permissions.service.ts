@@ -23,9 +23,9 @@ import { db } from '../db/index.js';
 import {
   accountGroupMemberships,
   accountPermissions,
-  agentPolicies,
   permissionGroupDefaults,
 } from '../db/schema/index.js';
+import { readAgentPolicyGateRow } from './agent-policy.service.js';
 
 interface RedisLike {
   get(key: string): Promise<string | null>;
@@ -137,18 +137,12 @@ export async function loadPermissionContext(
     .from(accountPermissions)
     .where(eq(accountPermissions.user_id, user.id));
 
-  // 4. Agent policy for service/agent users.
+  // 4. Agent policy for service/agent users: the agent's one row, read regardless of the bound
+  //    org. A missing row is left undefined; the resolver's agentPolicyDecision denies it (#461).
   let agentPolicy: PermissionContext['agent_policy'] | undefined;
   if (user.kind === 'agent' || user.kind === 'service') {
-    const [policy] = await db
-      .select({
-        enabled: agentPolicies.enabled,
-        allowed_tools: agentPolicies.allowed_tools,
-      })
-      .from(agentPolicies)
-      .where(eq(agentPolicies.agent_user_id, user.id))
-      .limit(1);
-    agentPolicy = policy ? { enabled: policy.enabled, allowed_tools: policy.allowed_tools } : { enabled: false, allowed_tools: [] };
+    const policy = await readAgentPolicyGateRow(user.id);
+    agentPolicy = policy ? { enabled: policy.enabled, allowed_tools: policy.allowed_tools ?? [] } : undefined;
   }
 
   const groupDefaults = new Map<string, boolean>();
