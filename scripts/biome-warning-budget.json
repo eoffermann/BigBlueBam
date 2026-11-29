@@ -62,7 +62,7 @@
   "@bigbluebam/permissions": 9,
   "@bigbluebam/rls-connection": 0,
   "@bigbluebam/service-health": 1,
-  "@bigbluebam/shared": 27,
+  "@bigbluebam/shared": 25,
   "@bigbluebam/smtp-resolver": 1,
   "@bigbluebam/storage": 5,
   "@bigbluebam/structured-data": 8,
