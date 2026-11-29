@@ -10,6 +10,7 @@ import {
 import { db } from '../db/index.js';
 import { agentPolicies } from '../db/schema/agent-policies.js';
 import { agentRunners } from '../db/schema/agent-runners.js';
+import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { users } from '../db/schema/users.js';
 
 /**
@@ -252,6 +253,23 @@ export async function setPolicy(
     } catch {
       // Intentionally swallowed: the caller already committed the write.
     }
+  }
+
+  // #470: the api's cached PermissionContext (perms:ctx, 300 s TTL) also carries the policy
+  // gate, so drop it for every org the agent works in; otherwise a disabled agent's key keeps
+  // passing requireCan on REST routes until the TTL lapses. Since 0374 the one policy row
+  // gates the agent in every org, so every membership is invalidated, plus the 'global' key.
+  // Lazy import: permissions.service imports this module.
+  try {
+    const { invalidatePermissionsForUser } = await import('./permissions.service.js');
+    const memberships = await db
+      .select({ org_id: organizationMemberships.org_id })
+      .from(organizationMemberships)
+      .where(eq(organizationMemberships.user_id, agent_user_id));
+    const orgIds = new Set<string | undefined>([undefined, target.org_id, ...memberships.map((m) => m.org_id)]);
+    await Promise.all([...orgIds].map((orgId) => invalidatePermissionsForUser(agent_user_id, orgId)));
+  } catch {
+    // Best effort, like the publish above: the write is committed and the TTL still bounds staleness.
   }
 
   return { ...after, confirmation_required: willDisable };
