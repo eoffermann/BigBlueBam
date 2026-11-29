@@ -236,12 +236,12 @@ export async function setPolicy(
   // Lazy import: permissions.service imports this module.
   // #477: the org list comes from the 0311 definer function auth_user_live_memberships, not a
   // plain organization_memberships read, which RLS limits to the caller's (home) org under
-  // BBB_RLS_ENFORCE=1 and would leave the agent's other-org entries cached.
+  // BBB_RLS_ENFORCE=1 and would leave the agent's other-org entries cached. It is read through
+  // the one auth-core org-context store, never a private call to the function (#350).
   try {
     const { invalidatePermissionsForUser } = await import('./permissions.service.js');
-    const memberships = (await db.execute(
-      sql`SELECT org_id FROM auth_user_live_memberships(${agent_user_id}::uuid)`,
-    )) as unknown as Array<{ org_id: string }>;
+    const { orgContextStore } = await import('./auth-identity.service.js');
+    const memberships = await orgContextStore.loadLiveMemberships(agent_user_id);
     const orgIds = new Set<string | undefined>([undefined, target.org_id, ...memberships.map((m) => m.org_id)]);
     await Promise.all([...orgIds].map((orgId) => invalidatePermissionsForUser(agent_user_id, orgId)));
   } catch {
