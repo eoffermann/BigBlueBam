@@ -41,7 +41,7 @@ const long = (n: number, ch = 'x') => ch.repeat(n + 25);
 
 function lastRow() {
   expect(values).toHaveBeenCalled();
-  return values.mock.calls.at(-1)![0] as Record<string, unknown>;
+  return values.mock.calls.at(-1)?.[0] as Record<string, unknown>;
 }
 
 beforeEach(() => {
@@ -72,7 +72,7 @@ describe('clipSystemErrorRow', () => {
   it('matches the Drizzle varchar widths of migration 0181', () => {
     const cols = systemErrors as unknown as Record<string, { length?: number }>;
     for (const col of ['service', 'request_id', 'method', 'route', 'error_code'] as const) {
-      expect(SYSTEM_ERROR_LIMITS[col], col).toBe(cols[col]!.length);
+      expect(SYSTEM_ERROR_LIMITS[col], col).toBe(cols[col]?.length);
     }
   });
 
@@ -232,7 +232,7 @@ describe('internal system-errors routes', () => {
     });
     expect(res.statusCode).toBe(204);
     expect(values).not.toHaveBeenCalled();
-    expect(warn.mock.calls[0]![1]).toBe('system-errors/record: invalid payload');
+    expect(warn.mock.calls[0]?.[1]).toBe('system-errors/record: invalid payload');
   });
 
   it('/record-browser prefixes the service, clips it, and takes user and org from the session', async () => {
