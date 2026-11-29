@@ -41,7 +41,7 @@ function draftRow(i: number, refs: Array<{ entity_type: string; entity_id: strin
   return { id: `fx-${i}`, template: 'bam_task', gap_kind: null, cited_refs: refs, dropped_citation_count: 1 };
 }
 
-const never = () => new Promise<boolean>(() => {});
+const never = (_user: string, _type: string, _id: string) => new Promise<boolean>(() => {});
 
 describe('a hung can_access cannot stall the list past the batch deadline (#423)', () => {
   it('GET /exceptions: 100 rows read for an asker return within the deadline, every citation hidden', async () => {
