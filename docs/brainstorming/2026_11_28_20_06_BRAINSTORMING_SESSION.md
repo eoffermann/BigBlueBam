@@ -849,6 +849,112 @@ No merge negotiation was needed, so there is no merge transcript.
 
 ## Phase 5 - Voting
 
+One round. Each seat scored every finalist 1-5 and abstained on apps it owns or co-owns (A and D on Bevy, B on Boost, C on Bower, E on Bailey and Byline, F on Byline, G on Blazon). Coverage contribution was an explicit scoring dimension; every finalist was tagged whitespace, and Bower was flagged as outside the census essentials list.
+
+### Scorecards (verbatim)
+
+**SCORECARD - Seat A**
+
+| App | Score | Reason |
+|---|---|---|
+| Bevy | abstain | I co-own it with Seat D. |
+| Boost | 5 | It opens learning (essential #3, zero apps today). It needs no course authoring, because lessons are compiled from friction and pinned to source paragraphs. The difference-in-differences test shows whether training actually changed the work, which no SMB LMS can do. Six seats proposed versions of it independently, which shows the need is real. |
+| Bailey | 4 | It opens IT and asset management (essential #7), and the cost wedge is concrete because reclaimed seats pay for it. Suite-native grants need no connector. I marked it down because external SaaS coverage depends on CSV imports and read connectors, and it has to keep a tight boundary with Bastion's access probes. |
+| Byline | 4 | It opens e-signature (essential #10) and supplies the executed-contract input that Bulwark, Burn and Bursar already assume exists. Diffing the final text against the agreed version before anyone signs is a real trust axis. I marked it down because signing itself is a commodity and the AI share of the work is smaller than in the other finalists. |
+| Blazon | 4 | It opens the brand slice of essential #5. The claims register, which ties each public claim to live proof and expires it when consent or a metric moves, matters more as agents write more outbound content. I marked it down because it is a gate rather than the social or ads work small firms feel first, so its value grows only with outbound volume from other apps. |
+| Bower | 3 | It fits 2-50 person service firms well, and per-client `can_access` projection is a sound trust mechanism. It is not on the census essentials list, though. It sits next to the covered Helpdesk category and Bam guest access, and its inbound triage is only one slice of a general inbound path that the suite still lacks. |
+
+**SCORECARD - Seat B**
+
+| App | Score | One-line reason |
+|---|---|---|
+| Bevy | 5 | It opens the top two essentials (HR core and joiner/mover/leaver) with zero existing apps. A lifecycle compiler that executes across every app through MCP is a wedge no standalone HRIS can copy, and every other people app keys off its record. |
+| Boost | abstain | Own app. |
+| Bower | 3 | It fits 2-50 service firms well, and status rooms written from real projects and invoices are a genuine AI-native relief. It is not on the essentials list and sits next to the covered Helpdesk category, so it adds less coverage. |
+| Bailey | 4 | It opens IT and asset management (essential #7). Reconciling spend, grants and use into pre-decided reviews with an `access_zero` gate pays for itself in reclaimed seats, and it fills Bastion's known gap for device and SaaS evidence. It is a lower-priority essential than HR or learning. |
+| Byline | 3 | E-signature is real whitespace, and three shipped apps start from an executed contract with nothing upstream to produce it. Checking the text against the agreed version before signing is a sharp trust feature. The core is still a commodity (DocuSign) at essential #10, and the AI wedge is narrower than the rest of the slate. |
+| Blazon | 4 | It opens brand governance (essential #5). A claims register that expires a public claim when its proof metric or consent moves is novel and only possible inside the suite. It loses a point because a gate, not a channel, delivers indirect value for a small firm that does little outbound publishing. |
+
+**SCORECARD - Seat C**
+
+| App | Score | Reason |
+|---|---|---|
+| Bevy | 5 | It opens the top two essentials (HR core plus joiner/mover/leaver). The lifecycle compiler that carries each change out across every app is something no standalone HRIS can do, and it is the record that Bailey, Boost and Byline need to key off. |
+| Boost | 4 | It opens learning (essential #3) with no authoring cost. Paragraph-pinned recertification and a difference-in-differences test of whether the training changed the work are both new. It loses a point because a 2-50 firm feels the need less urgently and the value depends on how good the generated lessons are. |
+| Bower | abstain | It is my own app. |
+| Bailey | 4 | It opens IT and assets (#7) with a cost wedge (reclaimed seats pay for it) and closes Bastion's recorded gap in device and SaaS evidence. It loses a point because external SaaS coverage depends on CSV imports and read connectors, which makes its reconciliation noisier than its pitch. |
+| Byline | 3 | Checking the agreed text before signing and the offline-verifiable seal are real trust gains, and three shipped apps start from an executed contract that nothing in the suite produces yet. But e-signature is a commodity, it is the lowest-priority essential (#10), and it reads more as a primitive than a department-replacing app. |
+| Blazon | 3 | The claims register bound to live proof is the most innovative idea on the slate and touches essential #5. But a gate does not do the marketing work small firms are missing (posting, ads), and at 2-50 people few firms have a brand policy to enforce, so its value depends on other apps producing outbound content. |
+
+**SCORECARD - Seat D**
+
+| App | Score | One-line reason |
+|---|---|---|
+| Bevy | abstain | I co-own it with Seat A. |
+| Boost | 5 | It opens learning and enablement, essential #3, where the suite has zero apps. Training is aimed at measured friction, recertification is pinned to the exact source paragraph, and a difference-in-differences test shows whether it worked. That beats empty TalentLMS/Trainual shells on authoring cost and on proof. |
+| Bailey | 4 | It opens IT and asset management, essential #7, and seat reclaim makes it pay for itself, which is a clear cost wedge against enterprise-priced Zylo/Oomnitza. It also closes Bastion's known device and SaaS evidence gap. I marked it down because most of the AI work is reconciliation and scoring rather than new capability, and external connectors limit what it can see in v1. |
+| Blazon | 4 | It opens the brand whitespace (#5). The claims register tied to live proof and consent is new, and it matters more as agents write outbound content. I marked it down because a pre-send gate is governance that small firms feel less urgently than publishing or ads, and the answer-engine add-on widens the scope. |
+| Byline | 4 | It opens e-signature (#10), and it is the missing upstream step for Bulwark, Burn and Bursar, which all start from "an executed contract in Bin". The agreed-text diff and the signer-authority check are a real trust wedge. I marked it down because e-signature is a commodity category against entrenched DocuSign, and its essential rank is low. |
+| Bower | 3 | The agent-written client room is a clever reuse of Bam and Bill, and service firms do write status emails by hand. But it is not on the census essentials list, it sits next to the covered Helpdesk category, and its coverage contribution is the weakest on the slate. |
+
+**SCORECARD - Seat E**
+
+| App | Score | One-line reason |
+|---|---|---|
+| Bevy | 5 | It opens the top two essentials (HR core plus joiner/mover/leaver) with a lifecycle compiler that executes through the MCP catalog and proves completion, something no standalone HRIS can do because none hosts the work; every other people app keys off its record. |
+| Boost | 4 | Learning is a true essential (#3) with zero apps, and zero-authoring content plus paragraph-pinned recertification and a difference-in-differences effect test are genuinely AI-native. It loses a point because generated-course quality is the whole product, and a formal training program is a lower-urgency buy than HR or IT for a 2-50 person firm. |
+| Bower | 3 | It fits the suite's literal customer well and its per-client `can_access` projection is clever, but it is not on the essentials list, sits next to Bam guest access and the Helpdesk portal, and mostly aggregates surfaces that already exist rather than opening a department-scale capability. |
+| Bailey | abstain | Own app. |
+| Byline | abstain | Co-owned with Seat F. |
+| Blazon | 4 | Brand is an essential whitespace (#5), and a claims register that expires a public claim when its proof (a Basis metric, a Bond consent, a Bastion certificate) lapses is a novel, suite-only trust mechanism. It loses a point because it is a gate rather than the marketing work itself (it does not publish), so a small firm feels its value only once agents produce real volume. |
+
+**SCORECARD - Seat F**
+
+| App | Score | One-line reason |
+|---|---|---|
+| Bevy | 5 | It opens the top two essentials (HR core and joiner/mover/leaver) at once. Its lifecycle compiler runs every change through the MCP catalog, which no standalone HRIS can match. Every other people-related app, Bailey and Byline included, keys off its `person.*` events. |
+| Boost | 4 | Learning is essential #3, an empty category, and needs no course authoring. Recertification pinned to the source paragraph plus a measured effect test go well past a TalentLMS clone. I took a point off because its value depends on the quality of the Beacon and Brief corpus, which is thin at a 5-person firm. |
+| Bower | 3 | The client-safe projection checked with `can_access` and the inbound triage into Bam, Burn or Helpdesk are clever, and they fit service firms. It is not on the essentials list, it sits next to the covered Helpdesk category, and much of its value is in combining apps the suite already has. |
+| Bailey | 4 | It opens IT and asset management (essential #7) with a cost wedge that pays for itself in reclaimed seats, and it gives Bastion the device and SaaS evidence it lacks. Its pre-decided access reviews still partly overlap Bastion's `access.*` probes and Bevy's access-zero certificate. |
+| Byline | abstain | Co-owned (Seat F with Seat E). |
+| Blazon | 4 | It opens the brand whitespace (essential #5). Binding public claims to live proof (Basis, Bond consent, Bastion) is a trust mechanism no brand tool has, and the gate gets more valuable as agents write more outbound copy. It is a gate rather than the social or ads work small firms feel most acutely, so the felt need is lower than for Bevy. |
+
+**SCORECARD - Seat G**
+
+| App | Score | Reason |
+|---|---|---|
+| Bevy | 5 | It covers the top two essentials (HR core and joiner/mover/leaver), where the suite has no app. Each change becomes one cross-app plan, run through MCP and finished with an access-zero certificate, which no standalone HR system can do because none of them hosts the work. Every other people app needs Bevy's record to build on. |
+| Boost | 4 | It opens learning (essential #3). Lessons are written from the firm's own docs, retraining is triggered when a cited paragraph changes, and a before/after comparison against untrained colleagues shows whether the training changed the work. That beats LMSs nobody writes courses for. One point off because it is a lower-priority essential than HR core and its course-and-quiz surface is close to commodity. |
+| Bower | 3 | Client updates written by an agent from real work, with client-safe filtering, are a genuine fit for service firms. But this category is not on the essentials list, it sits next to Helpdesk and Bam guest access, and it mostly reassembles existing apps into one surface rather than opening a new function. |
+| Bailey | 4 | It opens IT and asset management (essential #7) with a cost wedge that pays for itself in reclaimed seats, and it gives Bastion the device and SaaS evidence it lacks. One point off because the external SaaS and device data comes through imports and connectors, and the seat-reclaim core is well-trodden (Zylo, Torii). |
+| Byline | 3 | It fills an e-signature gap that three shipped apps already sit downstream of. Checking the final text against the agreed version before signing is a real trust feature. One point off because it is the lowest-priority essential on the list (#10), and outside that check the signing ceremony is a commodity DocuSign feature. |
+| Blazon | abstain | My own app. |
+
+### Matrix and tally
+
+| App | A | B | C | D | E | F | G | Total | Voters | Mean |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Boost** (B) | 5 | - | 4 | 5 | 4 | 4 | 4 | **26** | 6 | 4.33 |
+| Bevy (A, D) | - | 5 | 5 | - | 5 | 5 | 5 | 25 | 5 | 5.00 |
+| Bailey (E) | 4 | 4 | 4 | 4 | - | 4 | 4 | 24 | 6 | 4.00 |
+| Blazon (G) | 4 | 4 | 3 | 4 | 4 | 4 | - | 23 | 6 | 3.83 |
+| Bower (C) | 3 | 3 | - | 3 | 3 | 3 | 3 | 18 | 6 | 3.00 |
+| Byline (F, E) | 4 | 3 | 3 | 4 | - | - | 3 | 17 | 5 | 3.40 |
+
+The top is not tied (26 vs 25), so no further round is needed.
+
+**Winner: Boost (Seat B), 26 points.** Runner-up: Bevy (Seats A and D), 25 points.
+
+**Orchestrator note on the result.** The protocol's rule is "winner = highest total", and it is applied as written. It is recorded plainly that the rule cost Bevy the win: Bevy received a perfect 5 from every eligible voter (mean 5.00, the highest on the slate), but because two seats co-own it, two seats had to abstain, capping it at 25. Boost, with one owner, had six eligible voters. This is the second session in a row that Bevy finished one point behind. The coverage argument does not reverse the result: both apps open whitespace essentials (#1/#2 and #3), and the tiebreak rule only applies to ties. Recommendation for the maintainer (recorded here, not acted on): consider scoring by mean of eligible votes, or letting co-owners nominate one abstaining seat, so that a cluster merge is not penalized for the cooperation the protocol asks for. Bevy should be first in line next cycle.
+
+### Name
+
+The winning app's lead name is "Boost", but "boost" is already live vocabulary in the codebase: the Banter feed's relevance-boost tier (§80, `apps/banter-api/src/services/feed-read.service.ts`, `packages/shared/src/banter-feed.ts`), Beacon search's authority boost, and the helpdesk dedupe "same-requester boost". Last session renamed "Baseline" for the same reason (collision with Bursar's baseline vocabulary). The app therefore ships under its second listed name, **Brevet** (a certificate of competence, which is what the app issues), app id `brevet`. "Brevet" has no hits in `apps/*/src` or `packages/*/src`. It was also Seat A's original name for the same concept, and Seat B listed it among Boost's three names.
+
+### Final description of the winner
+
+Brevet is Seat B's submitted Boost, reproduced in full in Phase 3, unchanged except for the name. Learning and enablement for 2-50 person firms: detect skill gaps from operational friction (reopened tickets, review bounce-backs, repeated questions, weak searches); author cited micro-lessons and scenario checks from Beacon and Brief, or from a captured expert interview, with expert approval through HITL; assign only to the people who generated the friction, plus role ramp paths and a mandate catalog with due dates; pin every lesson to the exact source paragraphs and re-certify only the affected people when one changes; and prove the effect with a difference-in-differences comparison of the targeted failure rate between completers and matched non-completers. Competence records go to Bastion as training evidence; policy acknowledgement stays in Bastion.
+
 ## Phase 6 - Spec hardening
 
 ## Outcome
