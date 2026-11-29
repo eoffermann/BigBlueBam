@@ -4,6 +4,8 @@
 // can use it without booting the service.
 
 import type { BastionPolicyArticleState } from '@bigbluebam/shared';
+import { type PreflightBatchOptions, preflightManyWith } from '@bigbluebam/shared/visibility-client';
+import { type CitationBatchOptions, citationDeadlineAt } from './asker.js';
 
 /**
  * The linked Beacon article's state (#244), as bastion_probe_policy_attested_v2 reports it. Only
@@ -55,34 +57,43 @@ export function articleStateFromSummary(summary: Record<string, unknown> | null 
 /** can_access(asker, entity_type, entity_id), fail closed. */
 export type PolicyCanAccess = (askerUserId: string, entityType: string, entityId: string) => Promise<boolean>;
 
-/** Parallel can_access calls when checking who can open an article. */
-export const CAN_ACCESS_CONCURRENCY = 8;
-
-/**
- * Which of these Beacon articles one person may open (can_access, fail closed), in batches. The
- * policy lists show an article's live title and Beacon dates only for these (#236).
- */
-export async function entriesOpenTo(canAccess: PolicyCanAccess, userId: string, entryIds: readonly string[]): Promise<Set<string>> {
-  const unique = [...new Set(entryIds)];
-  const out = new Set<string>();
-  for (let i = 0; i < unique.length; i += CAN_ACCESS_CONCURRENCY) {
-    const batch = unique.slice(i, i + CAN_ACCESS_CONCURRENCY);
-    const ok = await Promise.all(batch.map((e) => canAccess(userId, 'beacon.entry', e).catch(() => false)));
-    batch.forEach((e, k) => {
-      if (ok[k]) out.add(e);
-    });
-  }
-  return out;
+/** The batch rules for an article check: one aggregate ceiling, shared when the caller passes deadlineAt (#427). */
+function articleBatch(opts: CitationBatchOptions, subject: string): PreflightBatchOptions {
+  return {
+    deadlineAt: citationDeadlineAt(opts),
+    onDegraded: (info) => opts.log?.warn({ ...info, subject }, 'article can_access degraded; unconfirmed counted as not able to open'),
+  };
 }
 
-export async function cannotOpen(canAccess: PolicyCanAccess, entryId: string, userIds: readonly string[]): Promise<string[]> {
-  const out: string[] = [];
-  for (let i = 0; i < userIds.length; i += CAN_ACCESS_CONCURRENCY) {
-    const batch = userIds.slice(i, i + CAN_ACCESS_CONCURRENCY);
-    const ok = await Promise.all(batch.map((u) => canAccess(u, 'beacon.entry', entryId).catch(() => false)));
-    batch.forEach((u, k) => {
-      if (!ok[k]) out.push(u);
-    });
-  }
-  return out;
+/**
+ * Which of these Beacon articles one person may open (can_access, fail closed). The policy lists
+ * show an article's live title and Beacon dates only for these (#236). Resolved by the shared
+ * preflightManyWith (dedupe, bounded fan-out, one aggregate deadline, #427): an article not
+ * confirmed in time is not open to them.
+ */
+export async function entriesOpenTo(
+  canAccess: PolicyCanAccess,
+  userId: string,
+  entryIds: readonly string[],
+  opts: CitationBatchOptions = {},
+): Promise<Set<string>> {
+  if (entryIds.length === 0) return new Set();
+  return preflightManyWith(canAccess, userId, 'beacon.entry', [...entryIds], articleBatch(opts, userId));
+}
+
+/**
+ * Who of these people cannot open the article, in their order. One batched pass with one
+ * aggregate deadline (#427): the check runs per person against the same entry, so the people are
+ * the ids preflightManyWith fans out over. Fail closed: a refusal, an error or no answer by the
+ * deadline counts as cannot open.
+ */
+export async function cannotOpen(
+  canAccess: PolicyCanAccess,
+  entryId: string,
+  userIds: readonly string[],
+  opts: CitationBatchOptions = {},
+): Promise<string[]> {
+  if (userIds.length === 0) return [];
+  const open = await preflightManyWith((_entry, type, userId) => canAccess(userId, type, entryId), entryId, 'beacon.entry', [...userIds], articleBatch(opts, entryId));
+  return userIds.filter((u) => !open.has(u));
 }

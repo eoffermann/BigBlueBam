@@ -11,7 +11,7 @@
 // is shown to detail viewers as before. A failing can_access fails closed.
 
 import type { Viewer } from '../services/types.js';
-import { readersMay } from './asker.js';
+import { type CitationBatchOptions, readersMayMany } from './asker.js';
 import type { Tx } from '../engine/context.js';
 
 export type CanAccessFn = (askerUserId: string, entityType: string, entityId: string) => Promise<boolean>;
@@ -39,40 +39,41 @@ export async function repositoryProjects(tx: Tx, orgId: string, names: string[])
 
 /**
  * The visibility verdict for every name, given which projects each repository is connected to.
- * Asks can_access once per distinct project. Pure apart from canAccess, for tests.
+ * Every distinct project behind a named repository is resolved in one readersMayMany pass (the
+ * viewer and, reading for a person, the asker too, #414): deduped, bounded fan-out, one aggregate
+ * deadline (#427). Pass opts.deadlineAt to share the ceiling with the read's citation pass. A
+ * project not confirmed in time counts as not visible (fail closed). Pure apart from canAccess,
+ * for tests.
  */
 export async function nameVisibility(
   canAccess: CanAccessFn,
-  viewer: Viewer,
+  viewer: Pick<Viewer, 'id' | 'asker_id'>,
   names: string[],
   projectsOf: Map<string, string[]>,
+  opts: CitationBatchOptions = {},
 ): Promise<NameVisible> {
-  const projectVerdict = new Map<string, boolean>();
+  const wanted = [...new Set(names.map((n) => String(n).toLowerCase()))];
+  // A name that is not a connected repository is not project data: never asked, never hidden.
+  const projectRefs = wanted.flatMap((name) => (projectsOf.get(name) ?? []).map((pid) => ({ entity_type: 'bam.project', entity_id: pid })));
+  const may = projectRefs.length > 0 ? await readersMayMany(canAccess, viewer, projectRefs, opts) : () => false;
   const hidden = new Set<string>();
-  for (const name of new Set(names.map((n) => String(n).toLowerCase()))) {
+  for (const name of wanted) {
     const projects = projectsOf.get(name);
-    if (!projects || projects.length === 0) continue; // not a connected repository: not project data
-    let visible = false;
-    for (const pid of projects) {
-      let ok = projectVerdict.get(pid);
-      if (ok === undefined) {
-        // The viewer and, reading for a person, the asker too (#414).
-        ok = await readersMay(canAccess, viewer, 'bam.project', pid);
-        projectVerdict.set(pid, ok);
-      }
-      if (ok) {
-        visible = true;
-        break;
-      }
-    }
-    if (!visible) hidden.add(name);
+    if (!projects || projects.length === 0) continue;
+    if (!projects.some((pid) => may({ entity_type: 'bam.project', entity_id: pid }))) hidden.add(name);
   }
   return (name: string) => !hidden.has(String(name).toLowerCase());
 }
 
 /** repositoryProjects + nameVisibility in one call. */
-export async function populationVisibility(tx: Tx, canAccess: CanAccessFn, viewer: Viewer, names: string[]): Promise<NameVisible> {
-  return nameVisibility(canAccess, viewer, names, await repositoryProjects(tx, viewer.org_id, names));
+export async function populationVisibility(
+  tx: Tx,
+  canAccess: CanAccessFn,
+  viewer: Viewer,
+  names: string[],
+  opts: CitationBatchOptions = {},
+): Promise<NameVisible> {
+  return nameVisibility(canAccess, viewer, names, await repositoryProjects(tx, viewer.org_id, names), opts);
 }
 
 /** Every population member name a snapshot row carries (checked, unlisted, summary.repos). */

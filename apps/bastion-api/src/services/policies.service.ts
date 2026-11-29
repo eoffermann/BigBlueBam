@@ -47,6 +47,7 @@ import { claimNoticeEvery } from '../engine/notice-markers.js';
 import { enqueueBastionEvent } from '../engine/outbox.js';
 import { queueControlRuns, type QueuedRun } from '../engine/evidence-store.js';
 import type { CanAccess } from './decisions.service.js';
+import { type CitationBatchOptions, citationDeadlineAt } from '../lib/asker.js';
 import { ARTICLE_PAUSED_NEUTRAL_WORDS, ARTICLE_PROBLEM, ARTICLE_READER_WORDS, type ArticleState, articleStateFromSummary, articleStateOf, cannotOpen, entriesOpenTo } from '../lib/policy-access.js';
 import { beginLedgerBatch, mapAppendError } from './ledger-batch.js';
 import type { PinResult } from './policy-pins.js';
@@ -180,9 +181,9 @@ async function namesOf(tx: Tx, ids: string[]): Promise<Map<string, string>> {
  * AND can_access passes for the viewer (fail closed). For the rest, Bastion shows only what it
  * cached while the article was shared: never a title or dates Beacon itself would refuse them.
  */
-async function liveFor(d: PolicyDeps, viewer: Viewer, rows: PolicyRow[]): Promise<Set<string>> {
+async function liveFor(d: PolicyDeps, viewer: Viewer, rows: PolicyRow[], opts: CitationBatchOptions = {}): Promise<Set<string>> {
   const shared = rows.filter((p) => sharedWithEveryone(p.visibility)).map((p) => p.beacon_entry_id);
-  return entriesOpenTo(d.canAccess, viewer.id, shared);
+  return entriesOpenTo(d.canAccess, viewer.id, shared, { log: d.engine.log, ...opts });
 }
 
 function isLive(p: PolicyRow, open: Set<string>): boolean {
@@ -482,9 +483,11 @@ export async function listPolicyAttestations(d: PolicyDeps, viewer: Viewer, id: 
     return { p, facts, attested, names };
   });
   const notAttested = r.facts?.not_attested_ids ?? [];
-  const blocked = r.p.status === 'active' ? await cannotOpen(d.canAccess, r.p.beacon_entry_id, notAttested) : [];
+  // One ceiling for both can_access passes on this read (#427).
+  const batch: CitationBatchOptions = { log: d.engine.log, deadlineAt: citationDeadlineAt() };
+  const blocked = r.p.status === 'active' ? await cannotOpen(d.canAccess, r.p.beacon_entry_id, notAttested, batch) : [];
   const blockedSet = new Set(blocked);
-  const open = await liveFor(d, viewer, [r.p]);
+  const open = await liveFor(d, viewer, [r.p], batch);
   return {
     data: {
       policy: shapePolicy(r.p, r.facts, now, isLive(r.p, open), mayManage(r.p, viewer, opts)),

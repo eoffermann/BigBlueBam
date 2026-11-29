@@ -39,8 +39,8 @@ function safe(label: string, fallback: string): string {
 
 /**
  * `${entity_type}:${entity_id}` -> a plain name. Unknown types and missing rows get none.
- * Callers pass only refs that already passed can_access for the reader (visibleRefs in
- * decisions.service.ts): this function reads names, it does not decide who may see them.
+ * Callers pass only refs that already passed can_access for the reader (readersMayMany in
+ * lib/asker.ts, #427): this function reads names, it does not decide who may see them.
  */
 export async function labelRefs(tx: Tx, orgId: string, refs: CitedRef[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();

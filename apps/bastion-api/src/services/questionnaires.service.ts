@@ -45,6 +45,7 @@ import {
 } from '@bigbluebam/shared';
 import type { StorageDriver } from '@bigbluebam/storage';
 import { type EngineDeps, orgTx, type Tx } from '../engine/context.js';
+import { readersMayMany } from '../lib/asker.js';
 import { auditRaw, viewerKind } from '../lib/audit-raw.js';
 import { type BinAccessDeps, resolveBinAssetForEvidence } from '../lib/bin-asset-access.js';
 import { ConflictError, NotFoundError, UnavailableError, ValidationFailure } from '../lib/errors.js';
@@ -401,19 +402,18 @@ async function citationLabels(tx: Tx, orgId: string, refs: Array<{ entity_type: 
   return out;
 }
 
-/** can_access for the reader and, when an agent reads for someone, the asker too (narrows, never widens). */
-function visibilityCheck(d: QuestionnaireDeps, viewer: Viewer, asker: string | null) {
-  const cache = new Map<string, boolean>();
-  return async (ref: { entity_type: string; entity_id: string }) => {
-    const k = `${ref.entity_type}:${ref.entity_id}`;
-    let ok = cache.get(k);
-    if (ok === undefined) {
-      ok = await d.canAccess(viewer.id, ref.entity_type, ref.entity_id).catch(() => false);
-      if (ok && asker && asker !== viewer.id) ok = await d.canAccess(asker, ref.entity_type, ref.entity_id).catch(() => false);
-      cache.set(k, ok);
-    }
-    return ok;
-  };
+/**
+ * The reader and, when an agent reads for someone, the asker too (narrows, never widens): every
+ * citation on the page in one readersMayMany pass under one deadline (#427). Fail closed.
+ */
+async function citationsVisible(
+  d: QuestionnaireDeps,
+  viewer: Viewer,
+  asker: string | null,
+  refs: Array<{ entity_type: string; entity_id: string }>,
+): Promise<(ref: { entity_type: string; entity_id: string }) => boolean> {
+  if (refs.length === 0) return () => false;
+  return readersMayMany(d.canAccess, { id: viewer.id, asker_id: asker }, refs, { log: d.engine.log });
 }
 
 /** Questions and answers as the routes send them (bastionQuestionnaireItemSchema, #371). */
@@ -426,14 +426,14 @@ async function shapeItems(
 ): Promise<Served<BastionQuestionnaireItem>[]> {
   const all = rows.flatMap((r) => (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []);
   const labels = await citationLabels(tx, viewer.org_id, all);
-  const visibleTo = visibilityCheck(d, viewer, asker);
+  const visibleTo = await citationsVisible(d, viewer, asker, all);
   const out: Served<BastionQuestionnaireItem>[] = [];
   for (const r of rows) {
     const refs = (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? [];
     const visible: BastionQuestionnaireCitation[] = [];
     for (const ref of refs) {
       const k = `${ref.entity_type}:${ref.entity_id}`;
-      const ok = await visibleTo(ref);
+      const ok = visibleTo(ref);
       if (ok) visible.push({ ...ref, label: labels.get(k)?.label ?? null, state_words: labels.get(k)?.state ? (STATE_WORDS[labels.get(k)?.state as string] ?? null) : null });
     }
     const band = r.confidence_band as keyof typeof BASTION_CONFIDENCE_WORDS | null;
@@ -566,19 +566,16 @@ export async function approveQuestionnaire(d: QuestionnaireDeps, viewer: Viewer,
       SELECT id, question_text, final_answer, final_yes_no, cited_refs FROM bastion_questionnaire_items
        WHERE organization_id = ${viewer.org_id} AND questionnaire_id = ${id} AND (final_answer IS NOT NULL OR final_yes_no IS NOT NULL)`;
     let learned = 0;
-    const cache = new Map<string, boolean>();
+    const citedOf = (it: Record<string, unknown>) =>
+      ((it.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []).filter((r) => r.entity_type.includes('.'));
+    // Every citation across the approved rows, re-checked for the approver in one batched pass
+    // under one deadline (#427). Not confirmed in time: not carried into the library.
+    const allCited = items.flatMap(citedOf);
+    const approverMay = allCited.length > 0 ? await readersMayMany(d.canAccess, { id: viewer.id }, allCited, { log: d.engine.log }) : () => false;
     for (const it of items) {
-      const refs = ((it.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []).filter((r) => r.entity_type.includes('.'));
-      const kept = [];
-      for (const r of refs) {
-        const k = `${r.entity_type}:${r.entity_id}`;
-        let ok = cache.get(k);
-        if (ok === undefined) {
-          ok = await d.canAccess(viewer.id, r.entity_type, r.entity_id).catch(() => false);
-          cache.set(k, ok);
-        }
-        if (ok) kept.push({ entity_type: r.entity_type, entity_id: r.entity_id });
-      }
+      const kept = citedOf(it)
+        .filter(approverMay)
+        .map((r) => ({ entity_type: r.entity_type, entity_id: r.entity_id }));
       const text = String(it.final_answer ?? (it.final_yes_no === true ? 'Yes' : it.final_yes_no === false ? 'No' : '')).trim();
       if (!text) continue;
       await tx`
@@ -667,13 +664,13 @@ async function shapeLibrary(
 ): Promise<Served<BastionAnswerLibraryRow>[]> {
   const all = rows.flatMap((r) => (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []);
   const labels = await citationLabels(tx, viewer.org_id, all);
-  const visibleTo = visibilityCheck(d, viewer, asker);
+  const visibleTo = await citationsVisible(d, viewer, asker, all);
   const out: Served<BastionAnswerLibraryRow>[] = [];
   for (const r of rows) {
     const refs = (r.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? [];
     const visible: BastionQuestionnaireCitation[] = [];
     for (const ref of refs) {
-      if (await visibleTo(ref)) {
+      if (visibleTo(ref)) {
         visible.push({ ...ref, label: labels.get(`${ref.entity_type}:${ref.entity_id}`)?.label ?? null });
       }
     }

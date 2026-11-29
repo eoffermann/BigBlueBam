@@ -22,6 +22,7 @@ import { LLM_SLICE_START_CUTOFF_MS, MAX_RESUMES, STALE_HEARTBEAT_MS, TRANSIENT_R
 import { RunLeaseHeldError, RunNotFoundError } from '../engine/evaluator.js';
 import { loadControlStates } from '../engine/numbers.js';
 import { enqueueBastionEvent } from '../engine/outbox.js';
+import { type CitationBatchOptions, readersMayMany } from '../lib/asker.js';
 import { scanLabel } from '../lib/injection-prescan.js';
 import { LlmError, LlmThrottledError, type LlmChat } from '../lib/llm-errors.js';
 import type { LlmPermits } from '../lib/llm-permits.js';
@@ -217,21 +218,23 @@ export function libraryControlCandidates(cands: DraftCandidate[], ctx: Pick<OrgD
   return extra;
 }
 
-/** can_access for every entity a candidate could cite, for this asker (fail closed, cached per slice). */
-export async function visibleRefs(canAccess: CanAccess, asker: string, cands: DraftCandidate[], cache: Map<string, boolean>): Promise<Set<string>> {
-  const out = new Set<string>();
-  for (const c of cands) {
-    for (const r of c.refs) {
-      const k = `${r.entity_type}:${r.entity_id}`;
-      let ok = cache.get(k);
-      if (ok === undefined) {
-        ok = await canAccess(asker, r.entity_type, r.entity_id).catch(() => false);
-        cache.set(k, ok);
-      }
-      if (ok) out.add(k);
-    }
-  }
-  return out;
+/**
+ * The `${entity_type}:${entity_id}` keys of every entity a candidate could cite that these readers
+ * may see (the shape bandAnswer's `visible` takes). One readersMayMany pass (#427): the reader and,
+ * when an agent drafts for a person, the asker too; deduped, bounded fan-out, one aggregate
+ * deadline. Fail closed: anything not confirmed by the deadline is not citable. opts.cache carries
+ * confirmed verdicts across the rows of one engine slice.
+ */
+export async function citableKeys(
+  canAccess: CanAccess,
+  readers: { id: string; asker_id?: string | null },
+  cands: DraftCandidate[],
+  opts: CitationBatchOptions = {},
+): Promise<Set<string>> {
+  const refs = cands.flatMap((c) => c.refs);
+  if (refs.length === 0) return new Set();
+  const may = await readersMayMany(canAccess, readers, refs, opts);
+  return new Set(refs.filter(may).map((r) => `${r.entity_type}:${r.entity_id}`));
 }
 
 /** Band one question given the model's answer (or null), with the hard rules applied. */
@@ -346,6 +349,8 @@ export async function draftOneAnswer(
   waitMs = 20_000,
   /** An agent drafting for a person (#274): citations must pass can_access for them too. Narrows, never widens. */
   asker: string | null = null,
+  /** The citation pass's ceiling (#427); tests shorten it. */
+  batch: CitationBatchOptions = {},
 ) {
   const now = d.engine.now();
   const { ctx, cands } = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
@@ -372,11 +377,7 @@ export async function draftOneAnswer(
     } else note = 'every AI slot was busy';
   } else note = 'no AI provider is set up';
   const all = [...cands, ...libraryControlCandidates(cands, ctx)];
-  const visible = await visibleRefs(d.canAccess, viewer.id, all, new Map());
-  if (asker && asker !== viewer.id) {
-    const forAsker = await visibleRefs(d.canAccess, asker, all, new Map());
-    for (const k of [...visible]) if (!forAsker.has(k)) visible.delete(k);
-  }
+  const visible = await citableKeys(d.canAccess, { id: viewer.id, asker_id: asker }, all, { log: d.engine.log, ...batch });
   let banded = bandWithContext(body.question, body.answer_kind, cands, response, visible, ctx);
   if (aiReason) banded = withAiReason(banded, aiReason);
   const labels = new Map<string, string>();
@@ -768,7 +769,11 @@ async function runSlice(d: AutofillDeps, q: QRow, f: QFence): Promise<void> {
         response = out.response;
       }
     }
-    const visible = asker ? await visibleRefs(d.canAccess, asker, [...cands, ...libraryControlCandidates(cands, ctx)], accessCache) : new Set<string>();
+    // One batched pass per row under its own deadline; verdicts confirmed earlier in the slice are
+    // reused (#427). A whole-slice deadline would expire during the AI calls and hide every later row.
+    const visible = asker
+      ? await citableKeys(d.canAccess, { id: asker }, [...cands, ...libraryControlCandidates(cands, ctx)], { log: d.engine.log, cache: accessCache })
+      : new Set<string>();
     let b = bandWithContext(question, answerKind, cands, response, visible, ctx);
     if (aiReason) b = withAiReason(b, aiReason);
 
