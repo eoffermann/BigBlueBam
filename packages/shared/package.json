@@ -43,6 +43,7 @@
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",
+    "lint": "biome check ./src",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

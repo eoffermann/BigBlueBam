@@ -1,5 +1,6 @@
 {
   "@bigbluebam/api": 795,
+  "@bigbluebam/auth-core": 0,
   "@bigbluebam/banter": 153,
   "@bigbluebam/banter-api": 117,
   "@bigbluebam/basis": 15,
@@ -42,10 +43,24 @@
   "@bigbluebam/bulwark-api": 13,
   "@bigbluebam/bureau": 60,
   "@bigbluebam/bureau-api": 47,
+  "@bigbluebam/bureau-client": 27,
   "@bigbluebam/burn": 41,
   "@bigbluebam/burn-api": 46,
   "@bigbluebam/bursar": 39,
   "@bigbluebam/bursar-api": 56,
+  "@bigbluebam/db-stubs": 1,
+  "@bigbluebam/docs-capture": 14,
+  "@bigbluebam/egress-guard": 3,
   "@bigbluebam/frontend": 487,
-  "@bigbluebam/integration-tests": 0
+  "@bigbluebam/integration-tests": 0,
+  "@bigbluebam/livekit-tokens": 0,
+  "@bigbluebam/logging": 2,
+  "@bigbluebam/permissions": 9,
+  "@bigbluebam/rls-connection": 0,
+  "@bigbluebam/service-health": 1,
+  "@bigbluebam/shared": 27,
+  "@bigbluebam/smtp-resolver": 1,
+  "@bigbluebam/storage": 5,
+  "@bigbluebam/structured-data": 8,
+  "@bigbluebam/ui": 23
 }

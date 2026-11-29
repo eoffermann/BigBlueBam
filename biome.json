@@ -1,6 +1,6 @@
 {
   "$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
-  "organizeImports": { "enabled": true },
+  "organizeImports": { "enabled": false },
   "linter": {
     "enabled": true,
     "rules": {
@@ -75,7 +75,7 @@
     }
   },
   "formatter": {
-    "enabled": true,
+    "enabled": false,
     "indentStyle": "space",
     "indentWidth": 2,
     "lineWidth": 100
@@ -89,25 +89,5 @@
   },
   "files": {
     "ignore": ["node_modules", "dist", ".turbo", "coverage"]
-  },
-  "overrides": [
-    {
-      "include": [
-        "apps/**/src/**",
-        "apps/**/test/**",
-        "packages/**/src/**",
-        "packages/**/test/**",
-        "src/**",
-        "test/**",
-        "./src/**",
-        "./test/**"
-      ],
-      "formatter": {
-        "enabled": false
-      },
-      "organizeImports": {
-        "enabled": false
-      }
-    }
-  ]
+  }
 }

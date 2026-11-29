@@ -17,6 +17,7 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "test": "vitest run --passWithNoTests",
+    "lint": "biome check ./src",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
