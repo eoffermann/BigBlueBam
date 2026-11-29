@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BURN_FLOORED_SURFACES } from '../src/lib/redact-financial-fields.js';
+import { stripComments } from '../../../scripts/lib/strip-comments.mjs';
 
 const SRC = join(__dirname, '..', 'src');
 const ROUTES = join(SRC, 'routes');
@@ -21,16 +22,9 @@ function routeSource(file: string): string {
  * the entire point of those comments. A naive substring assertion therefore fails on the
  * explanation rather than on the offence, and the obvious way to make it pass is to delete
  * the explanation, which is exactly backwards. So the assertions run against code with
- * comments removed, and the prose survives.
+ * comments removed, and the prose survives. The stripper is the shared, string-aware one in
+ * scripts/lib/strip-comments.mjs (#474), imported above.
  */
-function stripComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .split('\n')
-    .filter((line) => !line.trimStart().startsWith('//'))
-    .map((line) => line.replace(/\s\/\/.*$/, ''))
-    .join('\n');
-}
 
 function allSrcFiles(dir = SRC): string[] {
   const out: string[] = [];

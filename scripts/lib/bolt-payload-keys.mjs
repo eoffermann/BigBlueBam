@@ -19,6 +19,7 @@
  * identifiers of a `const x: PayloadField = {...}`, or spreads of a `const x: PayloadField[] = [...]`;
  * a schema built any other way is treated as unknown and its event is not key-checked.
  */
+import { stripComments } from './strip-comments.mjs';
 
 /** Advance past a string literal starting at i (the opening quote); returns the index after it. */
 function skipString(src, i) {
@@ -103,29 +104,6 @@ export function splitTopLevel(inner) {
   }
   out.push(inner.slice(start));
   return out.map(stripComments).map((s) => s.trim()).filter((s) => s.length > 0);
-}
-
-/** Remove comments outside strings. */
-function stripComments(s) {
-  let out = '';
-  for (let i = 0; i < s.length; ) {
-    const c = s[i];
-    if (c === "'" || c === '"' || c === '`') {
-      const end = skipString(s, i);
-      out += s.slice(i, end);
-      i = end;
-      continue;
-    }
-    const after = skipComment(s, i);
-    if (after !== i) {
-      out += ' ';
-      i = after;
-      continue;
-    }
-    out += c;
-    i += 1;
-  }
-  return out;
 }
 
 /**

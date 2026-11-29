@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripComments } from './strip-comments.mjs';
 
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..', '..');
 const API_TS = join(ROOT, 'apps', 'bastion', 'src', 'lib', 'api.ts');
@@ -23,11 +24,6 @@ const ALLOWED_LOCAL_TYPES = new Map([
   ['BamProject', 'GET/POST /b3/api/projects (Bam, not Bastion)'],
   ['OrgMember', 'GET /b3/api/org/members (Bam, not Bastion)'],
 ]);
-
-/** Comments out, strings kept (a type literal never hides in a string here). */
-function stripComments(src) {
-  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-}
 
 /** Every type the file declares itself: interfaces, and aliases whose right side has an object literal. */
 export function localTypeDeclarations(src) {
