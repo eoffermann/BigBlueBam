@@ -22,6 +22,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripComments } from './lib/strip-comments.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const TRANSIENT = 'tsconfig.typecheck-tests.json';
@@ -33,10 +34,8 @@ const log = (msg) =>
 
 /** JSON with comments and trailing commas, as tsconfig allows. */
 function readTsconfig(path) {
-  const text = readFileSync(path, 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:"'])\/\/.*$/gm, '$1')
-    .replace(/,(\s*[}\]])/g, '$1');
+  // String-aware: an include glob such as "src/**/*.ts" holds a `/*` a regex stripper would eat.
+  const text = stripComments(readFileSync(path, 'utf8')).replace(/,(\s*[}\]])/g, '$1');
   return JSON.parse(text);
 }
 

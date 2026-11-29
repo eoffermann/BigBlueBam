@@ -4,7 +4,10 @@
 #
 # Volume: mount a Railway volume at /data in the dashboard.
 # Env vars (set in dashboard): MINIO_ROOT_USER, MINIO_ROOT_PASSWORD.
-FROM minio/minio:latest
+#
+# #476: upstream minio/minio is no longer pullable. This is the same pinned
+# reference docker-compose.yml runs (scripts/lib/minio-image-pinned.test.mjs).
+FROM pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
 
 EXPOSE 9000 9001
 

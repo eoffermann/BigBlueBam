@@ -10,6 +10,7 @@ import {
 } from '../src/lib/quantize.js';
 import { deriveIdempotencyKey } from '../src/lib/idempotency-key.js';
 import type { BurnPrecheckRequest } from '@bigbluebam/shared';
+import { stripComments } from '../../../scripts/lib/strip-comments.mjs';
 
 const SRC = join(__dirname, '..', 'src');
 
@@ -22,16 +23,9 @@ const SRC = join(__dirname, '..', 'src');
  * obvious way to make it pass is to delete the explanation -- which would remove the one
  * thing standing between the next implementer and a "harmless" model call inside the money
  * path. So the assertions run against code with comments removed, and a companion assertion
- * below requires the prose to still be there.
+ * below requires the prose to still be there. The stripper is the shared, string-aware one in
+ * scripts/lib/strip-comments.mjs (#474), imported above.
  */
-function stripComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .split(/\r?\n/)
-    .filter((line) => !line.trimStart().startsWith('//'))
-    .map((line) => line.replace(/\s\/\/.*$/, ''))
-    .join('\n');
-}
 
 /* ══════════════════════════════════════════════════════════════════════════════════════
    Spec 12.1, "The gate". These are the assertions the spec names explicitly; they are

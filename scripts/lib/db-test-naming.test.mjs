@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripComments } from './strip-comments.mjs';
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', '.turbo']);
@@ -38,7 +39,7 @@ function isDbSuitePath(pkgRel) {
 
 /** True when the source opens a postgres.js client (comments stripped). */
 function opensDatabase(src) {
-  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+  const code = stripComments(src);
   return /(?<![\w$.])postgres\s*\(/.test(code);
 }
 

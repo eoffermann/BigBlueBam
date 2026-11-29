@@ -18,6 +18,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// Comments are stripped before parsing (string- and template-aware, line numbers kept), so a
+// COMMENTED-OUT registerTool block is never counted as a phantom tool and a JSDoc mention of
+// registerTool(...) does not trip the non-standard shape detector. One stripper for every
+// script that scans TypeScript as text (#459, #474).
+import { stripComments } from '../../lib/strip-comments.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -218,64 +223,6 @@ function extractInputParams(chunk) {
     params.push(paramName);
   }
   return params;
-}
-
-/**
- * Strip `//` line comments and block comments from JS/TS source WITHOUT
- * touching the contents of string or template literals. A small character
- * scanner tracks whether we are inside a '..', "..", or `..` literal (honoring
- * backslash escapes) and removes comment spans found only in ordinary code.
- * Newlines inside stripped comments are preserved so downstream line-anchored
- * regexes (e.g. the input-param extractor) keep their line structure.
- *
- * This matters for correctness on two fronts:
- *   - a COMMENTED-OUT `registerTool(server, { ... })` block must not be counted
- *     as a phantom tool (overcount);
- *   - a JSDoc mention like `registerTool(...)` must not trip the non-standard
- *     shape detector below (false warning).
- */
-export function stripComments(src) {
-  let out = '';
-  const n = src.length;
-  let state = 'code'; // code | line | block | squote | dquote | template
-  let i = 0;
-  while (i < n) {
-    const c = src[i];
-    const c2 = i + 1 < n ? src[i + 1] : '';
-    if (state === 'code') {
-      if (c === '/' && c2 === '/') { state = 'line'; i += 2; continue; }
-      if (c === '/' && c2 === '*') { state = 'block'; i += 2; continue; }
-      if (c === "'") { state = 'squote'; }
-      else if (c === '"') { state = 'dquote'; }
-      else if (c === '`') { state = 'template'; }
-      out += c;
-      i++;
-      continue;
-    }
-    if (state === 'line') {
-      if (c === '\n') { state = 'code'; out += c; }
-      i++;
-      continue;
-    }
-    if (state === 'block') {
-      if (c === '*' && c2 === '/') { state = 'code'; i += 2; continue; }
-      if (c === '\n') out += c; // keep line structure
-      i++;
-      continue;
-    }
-    // string / template states: copy verbatim, honoring backslash escapes.
-    out += c;
-    if (c === '\\' && i + 1 < n) { out += src[i + 1]; i += 2; continue; }
-    if (
-      (state === 'squote' && c === "'") ||
-      (state === 'dquote' && c === '"') ||
-      (state === 'template' && c === '`')
-    ) {
-      state = 'code';
-    }
-    i++;
-  }
-  return out;
 }
 
 /**

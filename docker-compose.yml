@@ -63,7 +63,12 @@ services:
 
   minio:
     <<: *common
-    image: minio/minio:latest
+    # #476: upstream minio/minio (Docker Hub and Quay) is no longer published or pullable.
+    # pgsty/minio is a maintained community build of the same MinIO server (same ubi9 layout,
+    # same entrypoint, ships mc and curl). Pinned by release tag AND digest; the same reference
+    # must appear in .github/workflows/test.yml, infra/railway/minio/Dockerfile and
+    # scripts/deploy/shared/services.mjs (scripts/lib/minio-image-pinned.test.mjs enforces it).
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}

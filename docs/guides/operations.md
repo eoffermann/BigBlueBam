@@ -162,16 +162,20 @@ docker compose start api worker helpdesk-api
 ### MinIO (File Uploads) Backup
 
 ```bash
-# Install mc (MinIO client) if not already available
-# Or use the MinIO container's built-in mc
+# The MinIO server image the stack runs also ships mc (the standalone minio/mc
+# image is no longer published, #476). Use the same pinned reference as the
+# minio service in docker-compose.yml, with MINIO_ROOT_USER/MINIO_ROOT_PASSWORD
+# exported from your .env.
 
 # Backup all uploaded files
 docker run --rm --network bigbluebam_backend \
+  -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
   -v $(pwd)/minio-backup:/backup \
-  minio/mc sh -c "
-    mc alias set local http://minio:9000 minioadmin \$(cat /run/secrets/minio_password) &&
+  --entrypoint sh \
+  pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 -c '
+    mc alias set local http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" &&
     mc mirror local/bigbluebam-uploads /backup/
-  "
+  '
 
 # Or simpler — copy the Docker volume directly
 docker run --rm \

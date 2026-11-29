@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripComments } from './strip-comments.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PKG = '@bigbluebam/rls-connection';
@@ -61,7 +62,7 @@ const packageSources = sourceRoots('packages')
 function reserveOffenders(files, read = (f) => readFileSync(f, 'utf8')) {
   const out = [];
   for (const f of files) {
-    const src = read(f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    const src = stripComments(read(f));
     if (/\.reserve\s*\(\s*\)/.test(src)) out.push(`${rel(f)}: calls .reserve() (use reserveOrgConnection or requestRlsBinding from ${PKG})`);
     if (/function\s+withReservedTransactions\b|const\s+withReservedTransactions\s*=/.test(src)) {
       out.push(`${rel(f)}: defines withReservedTransactions (import it from ${PKG})`);

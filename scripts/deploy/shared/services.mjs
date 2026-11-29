@@ -908,7 +908,8 @@ export const INFRA_SERVICES = [
   {
     name: 'minio',
     description: 'MinIO S3-compatible object storage',
-    image: 'minio/minio:latest',
+    // #476: must equal docker-compose.yml's minio image (scripts/lib/minio-image-pinned.test.mjs).
+    image: 'pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372',
     dockerfile: 'infra/railway/minio/Dockerfile', // passthrough wrapper
     port: 9000,
     console_port: 9001,

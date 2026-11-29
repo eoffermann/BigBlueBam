@@ -5,7 +5,8 @@ import {
   agentPolicyDecision,
   isToolAllowed,
   matchesAllowlist,
-  type AgentPolicyGateRow,
+  readAgentPolicyGateRow as readSharedGateRow,
+  type AgentPolicyGateRecord,
 } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { agentPolicies } from '../db/schema/agent-policies.js';
@@ -102,42 +103,16 @@ function normalize(raw: typeof agentPolicies.$inferSelect): AgentPolicyRow {
 export { isToolAllowed, matchesAllowlist };
 
 /** The gate fields of an agent's one policy row, read regardless of the bound org. */
-export type AgentPolicyGateRead = AgentPolicyGateRow & {
-  org_id: string;
-  updated_at: Date;
-  updated_by_name: string | null;
-};
+export type AgentPolicyGateRead = AgentPolicyGateRecord;
 
 /**
- * Read the agent's policy row for a GATE decision (#461). The table is keyed by agent_user_id
- * alone, so the row (owned by the agent's home org) is the agent's kill switch in every org; an
- * org-bound select would see no row while the agent acts in another org, and a missing row denies.
- * This reads through the SECURITY DEFINER agent_policy_gate_row (migration 0374). Admin reads
+ * Read the agent's policy row for a GATE decision (#461), through the one shared reader
+ * (readAgentPolicyGateRow in @bigbluebam/shared, #475), which goes through the SECURITY DEFINER
+ * agent_policy_gate_row (migration 0374) so the row is found whatever org is bound. Admin reads
  * (getPolicy, listPolicies) stay org-bound. Null when the agent has no row.
  */
-export async function readAgentPolicyGateRow(agent_user_id: string): Promise<AgentPolicyGateRead | null> {
-  const res = await db.execute(sql`
-    SELECT org_id, enabled, allowed_tools, channel_subscriptions, updated_at, updated_by_name
-      FROM agent_policy_gate_row(${agent_user_id}::uuid)
-  `);
-  const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
-    org_id: string;
-    enabled: boolean;
-    allowed_tools: string[] | null;
-    channel_subscriptions: string[] | null;
-    updated_at: Date | string;
-    updated_by_name: string | null;
-  }>;
-  const r = rows[0];
-  if (!r) return null;
-  return {
-    org_id: r.org_id,
-    enabled: r.enabled === true,
-    allowed_tools: Array.isArray(r.allowed_tools) ? r.allowed_tools : [],
-    channel_subscriptions: Array.isArray(r.channel_subscriptions) ? r.channel_subscriptions : [],
-    updated_at: r.updated_at instanceof Date ? r.updated_at : new Date(r.updated_at),
-    updated_by_name: r.updated_by_name ?? null,
-  };
+export function readAgentPolicyGateRow(agent_user_id: string): Promise<AgentPolicyGateRead | null> {
+  return readSharedGateRow({ sql, execute: (q: Parameters<typeof db.execute>[0]) => db.execute(q) }, agent_user_id);
 }
 
 /**

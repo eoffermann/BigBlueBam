@@ -43,3 +43,5 @@ export * from './bureau-surface.js';
 export * from './org-settings-redaction.js';
 // The §15 agent kill switch: one decision for every surface that gates an agent (#461). Pure.
 export * from './agent-policy.js';
+// ...and its one input: the gate read of the policy row through agent_policy_gate_row (#475).
+export * from './agent-policy-gate-read.js';

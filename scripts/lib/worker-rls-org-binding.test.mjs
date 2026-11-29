@@ -23,6 +23,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripComments } from './strip-comments.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MIGRATIONS = join(ROOT, 'infra', 'postgres', 'migrations');
@@ -78,13 +79,6 @@ function loadRlsTables() {
     .sort()
     .map((f) => ({ name: f, text: readFileSync(join(MIGRATIONS, f), 'utf8') }));
   return rlsTablesFrom(files);
-}
-
-/** Source text with block and line comments removed (line numbers preserved). */
-function stripComments(src) {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
 
 const SQL_REF = /\b(?:FROM|JOIN|UPDATE|INTO)\s+"?([a-z_][a-z0-9_]*)"?/gi;
