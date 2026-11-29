@@ -448,7 +448,7 @@ describe('bulwark-extract job: exits before the start are reported (#465)', () =
     expect(getObjectBuffer).not.toHaveBeenCalled();
   });
 
-  it('a file storage cannot return: retried quietly, reported unreadable on the last attempt only', async () => {
+  it('a file storage says does not exist: retried quietly, reported unreadable on the last attempt only', async () => {
     getObjectBuffer.mockResolvedValue(null);
     const early = poster({});
     const first = makeJob({ org_id: ORG, contract_id: CONTRACT });
@@ -463,6 +463,23 @@ describe('bulwark-extract job: exits before the start are reported (#465)', () =
     expect(e2).toBeInstanceOf(Error);
     expect(calls.map((c) => c.path)).toEqual([NOT_STARTED]);
     expectReported(calls, 'unreadable');
+  });
+
+  // #469: an outage used to come back as null too, so the last attempt reported the file gone,
+  // set a never-extracted contract failed and dropped a waiting version, outside every re-drive.
+  it('storage trouble is never reported, not even on the last attempt: BullMQ retries and the re-drives recover', async () => {
+    const outage = Object.assign(new Error('connect ECONNREFUSED 10.0.0.5:9000'), { code: 'ECONNREFUSED' });
+    getObjectBuffer.mockRejectedValue(outage);
+    for (const job of [
+      makeJob({ org_id: ORG, contract_id: CONTRACT }),
+      Object.assign(makeJob({ org_id: ORG, contract_id: CONTRACT }), { attemptsMade: 4, opts: { attempts: 5 } }),
+    ]) {
+      const { post, calls } = poster({});
+      const e = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }).catch((x) => x);
+      expect(e).toBe(outage);
+      expect(e).not.toBeInstanceOf(UnrecoverableError);
+      expect(calls).toEqual([]); // no not-started report, no start
+    }
   });
 
   it('text over the body limit: reports too_large', async () => {

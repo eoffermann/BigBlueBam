@@ -72,7 +72,8 @@ export type BulwarkExtractionCapacityDetail = z.infer<typeof bulwarkExtractionCa
  * Why a worker job ended before it could start an extraction (#465), so bulwark-api can record the
  * reason on the contract and clear the waiting-version marker the job was meant to cover:
  * - no_file: the contract's Bin asset has no stored object key;
- * - unreadable: the object could not be read from storage on any attempt (deleted or purged);
+ * - unreadable: storage answered on every attempt that the object does not exist (deleted or
+ *   purged). Never sent for a storage outage, which the worker retries without reporting (#469);
  * - too_large: the extracted text is over BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES;
  * - rejected: run-extraction refused the start with a 4xx that no retry can change.
  */

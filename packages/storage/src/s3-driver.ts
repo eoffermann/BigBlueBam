@@ -7,6 +7,7 @@ import type {
   StorageDriver,
   StorageDriverKind,
 } from './driver.js';
+import { isStorageNotFoundError } from './errors.js';
 
 export interface S3DriverOptions {
   kind: 's3' | 'local';
@@ -134,8 +135,11 @@ export class S3Driver implements StorageDriver {
         modifiedAt: s.lastModified,
         ...(typeof contentType === 'string' ? { contentType } : {}),
       };
-    } catch {
-      return null;
+    } catch (err) {
+      // Null means the object is positively gone. Storage trouble (outage, network, credentials)
+      // is thrown, so a caller never takes an outage for a deleted file (#469).
+      if (isStorageNotFoundError(err)) return null;
+      throw err;
     }
   }
 

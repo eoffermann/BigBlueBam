@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInMemoryStorageDriver, StorageNotConfiguredError, type InMemoryStorageDriver } from '@bigbluebam/storage';
+import {
+  createInMemoryStorageDriver,
+  StorageNotConfiguredError,
+  type InMemoryStorageDriver,
+  type StorageDriver,
+} from '@bigbluebam/storage';
 
 // Issue #176: the worker's storage helpers run on the shared @bigbluebam/storage
 // driver (no private MinIO client, no default credentials). The tests inject an
@@ -47,15 +52,36 @@ describe('worker storage helpers on @bigbluebam/storage', () => {
     expect(await storage.statObject('blip/caps/1.jpg')).toBeNull();
   });
 
-  it('read helpers degrade on a missing object', async () => {
+  it('object reads answer null / false for a missing object (the only not-there answer)', async () => {
     expect(await storage.statObject('nope')).toBeNull();
     expect(await storage.getObjectBuffer('nope')).toBeNull();
     expect(await storage.downloadObjectToFile('nope', join(dir, 'n'))).toBe(false);
   });
 
-  it('without storage configured: reads degrade, writes throw STORAGE_NOT_CONFIGURED', async () => {
+  // #469: an outage used to read as "deleted", so the bulwark extract job reported the contract's
+  // file gone and set it failed. Storage trouble is now thrown, so BullMQ retries.
+  it('object reads THROW on storage trouble instead of answering not-found', async () => {
+    await storage.putObjectBuffer('k', Buffer.from('x'), 'text/plain');
+    const outage = Object.assign(new Error('connect ECONNREFUSED 10.0.0.5:9000'), { code: 'ECONNREFUSED' });
+    const down: StorageDriver = {
+      ...driver,
+      getStream: () => Promise.reject(outage),
+      stat: () => Promise.reject(outage),
+    };
+    storage.__setWorkerStorageDriverForTests(down);
+    await expect(storage.getObjectBuffer('k')).rejects.toBe(outage);
+    await expect(storage.statObject('k')).rejects.toBe(outage);
+    await expect(storage.downloadObjectToFile('k', join(dir, 'k'))).rejects.toBe(outage);
+    const denied = Object.assign(new Error('Access Denied'), { code: 'AccessDenied' });
+    storage.__setWorkerStorageDriverForTests({ ...driver, getStream: () => Promise.reject(denied) });
+    await expect(storage.getObjectBuffer('k')).rejects.toBe(denied);
+  });
+
+  it('without storage configured: object reads and writes throw STORAGE_NOT_CONFIGURED, sweeps degrade', async () => {
     storage.__setWorkerStorageDriverForTests(null);
-    expect(await storage.getObjectBuffer('k')).toBeNull();
+    await expect(storage.getObjectBuffer('k')).rejects.toBeInstanceOf(StorageNotConfiguredError);
+    await expect(storage.statObject('k')).rejects.toBeInstanceOf(StorageNotConfiguredError);
+    await expect(storage.downloadObjectToFile('k', join(dir, 'k'))).rejects.toBeInstanceOf(StorageNotConfiguredError);
     expect(await storage.listObjectKeys('p/')).toEqual([]);
     expect(await storage.presignedGetUrl('k')).toBeNull();
     await expect(storage.putObjectBuffer('k', Buffer.from('x'), 'text/plain')).rejects.toBeInstanceOf(

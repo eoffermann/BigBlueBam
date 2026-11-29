@@ -15,7 +15,9 @@
  *
  * On any rejection (disallowed type, MIME mismatch, missing object) the
  * submission flips to `failed` with a human-readable `file_processing_error`;
- * otherwise it flips to `completed`.
+ * otherwise it flips to `completed`. Storage trouble (an outage, not a missing
+ * object) throws out of the stat, so the submission stays `pending` and the next
+ * sweep retries it (#469).
  */
 
 import type { Job } from 'bullmq';

@@ -294,7 +294,9 @@ export type ExtractionNotStartedReason = 'no_file' | 'unreadable' | 'too_large' 
 
 const NOT_STARTED_WHY: Record<ExtractionNotStartedReason, string> = {
   no_file: 'the document has no stored file in Bin. Upload the document again in Bin',
-  unreadable: 'the document file could not be read from storage after several tries; it may have been deleted from Bin. Check that it is still there',
+  // #469: reported only when storage positively answered that the file does not exist; an outage is
+  // retried by the worker and never reported, so this wording can name the real cause.
+  unreadable: 'the document file is no longer in storage; it may have been deleted from Bin. Upload the document again in Bin',
   too_large: 'the document text is over the 32 MiB extraction limit. Split it into smaller documents',
   rejected: 'the extraction service refused the request. If this keeps happening, contact your administrator',
 };

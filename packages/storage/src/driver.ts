@@ -51,6 +51,7 @@ export interface StorageDriver {
     start: number,
     end: number,
   ): Promise<{ stream: NodeJS.ReadableStream; contentType: string; size: number; total: number }>;
+  /** Null only when the object does not exist; any other storage failure is thrown (#469). */
   stat(key: string): Promise<ObjectStat | null>;
   delete(key: string): Promise<void>;
 

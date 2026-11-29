@@ -20,7 +20,9 @@
  *   - `off`    — marks every object `skipped` (no inspection).
  *
  * Any fetch/scan failure marks the asset `error` so an operator notices; the
- * asset stays unservable (only clean/skipped are served).
+ * asset stays unservable (only clean/skipped are served). Storage trouble while
+ * reading the bytes (an outage, not a missing object) is not a verdict: the asset
+ * stays `pending` and the next sweep scans it again (#469).
  */
 
 import net from 'node:net';
@@ -106,6 +108,14 @@ function clamavScan(host: string, port: number, body: Buffer): Promise<ScanVerdi
   });
 }
 
+/** Reading the bytes failed because storage is failing (#469); the asset is left pending. */
+class StorageUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StorageUnavailableError';
+  }
+}
+
 async function scanAsset(
   asset: PendingAssetRow,
   cfg: ResolvedAvConfig,
@@ -113,7 +123,13 @@ async function scanAsset(
 ): Promise<ScanResult> {
   if (cfg.mode === 'off') return { verdict: 'skipped' };
 
-  const body = await getObjectBuffer(asset.object_key);
+  let body: Buffer | null;
+  try {
+    body = await getObjectBuffer(asset.object_key);
+  } catch (err) {
+    // #469: storage is failing, not the object missing. No verdict; the next sweep retries it.
+    throw new StorageUnavailableError(err instanceof Error ? err.message : String(err));
+  }
   if (!body) {
     logger.warn({ assetId: asset.id, key: asset.object_key }, 'bin-av-scan: object not readable');
     return {
@@ -210,11 +226,20 @@ export async function processBinAvScanJob(
   let clean = 0;
   let infected = 0;
   let errored = 0;
+  let deferred = 0;
   for (const asset of pending) {
     let result: ScanResult;
     try {
       result = await scanAsset(asset, cfg, logger);
     } catch (err) {
+      if (err instanceof StorageUnavailableError) {
+        deferred += 1;
+        logger.warn(
+          { assetId: asset.id, key: asset.object_key, err: err.message },
+          'bin-av-scan: storage unavailable; leaving the asset pending for the next sweep',
+        );
+        continue;
+      }
       result = {
         verdict: 'error',
         errorCode: 'AV_SCAN_THREW',
@@ -245,7 +270,7 @@ export async function processBinAvScanJob(
   }
 
   logger.info(
-    { jobId: job.id, candidates: pending.length, clean, infected, errored },
+    { jobId: job.id, candidates: pending.length, clean, infected, errored, deferred },
     'bin-av-scan: sweep complete',
   );
 }

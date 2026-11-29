@@ -5,9 +5,13 @@
 // is bound to the bucket and creates it on first write (the database-backup job
 // may be the first writer on a fresh stack).
 //
-// Read helpers return null / false / [] when storage is missing or unreachable so
-// callers can degrade; write helpers throw (StorageNotConfiguredError when not
-// configured) so callers can mark the work failed.
+// The object reads (statObject, getObjectBuffer, downloadObjectToFile) answer
+// null / false ONLY when the object is positively gone (the driver's not-found).
+// Storage trouble (an outage, a network or credential error) and storage not being
+// configured at all are thrown, so a job retries or fails loudly and never takes an
+// outage for a deleted file (#469). The sweep helpers (listObjectKeys,
+// removeObject, presignedGetUrl) still degrade. Write helpers throw
+// (StorageNotConfiguredError when not configured).
 
 import { createReadStream, createWriteStream } from 'node:fs';
 import { stat as fsStat } from 'node:fs/promises';
@@ -16,6 +20,7 @@ import {
   __setEnvBootstrapDriverForTests,
   getEnvBootstrapDriver,
   isStorageConfigured,
+  isStorageNotFoundError,
   requireEnvBootstrapDriver,
   type StorageDriver,
 } from '@bigbluebam/storage';
@@ -48,55 +53,51 @@ export interface StoredObjectStat {
 }
 
 /**
- * Stat an object. Returns null if the object does not exist (or storage is
- * unreachable or not configured), so the caller can distinguish "stored" from
- * "missing".
+ * Stat an object. Returns null only when the object does not exist. Throws when
+ * storage is unreachable or failing (BullMQ retries) and StorageNotConfiguredError
+ * when it is not configured (#469).
  */
 export async function statObject(key: string): Promise<StoredObjectStat | null> {
-  try {
-    const driver = driverOrNull();
-    if (!driver) return null;
-    const s = await driver.stat(key);
-    if (!s) return null;
-    return { size: s.size, contentType: s.contentType ?? null };
-  } catch {
-    return null;
-  }
+  const s = await requireDriver().stat(key);
+  if (!s) return null;
+  return { size: s.size, contentType: s.contentType ?? null };
 }
 
 /**
  * Read an object fully into a Buffer. Used by the Bin AV-scan job and the extract
- * jobs. Returns null if the object is missing or unreadable so the caller can mark
- * the work `error`.
+ * jobs. Returns null only when the object does not exist; storage trouble and
+ * missing configuration are thrown, so a caller never reports an outage as a
+ * deleted file (#469).
  */
 export async function getObjectBuffer(key: string): Promise<Buffer | null> {
+  const driver = requireDriver();
   try {
-    const driver = driverOrNull();
-    if (!driver) return null;
     const { stream } = await driver.getStream(key);
     const chunks: Buffer[] = [];
     for await (const chunk of stream as AsyncIterable<Buffer | string>) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
     return Buffer.concat(chunks);
-  } catch {
-    return null;
+  } catch (err) {
+    if (isStorageNotFoundError(err)) return null;
+    throw err;
   }
 }
 
 /**
  * Stream an object straight to a local file (ffmpeg and pg_restore need a file
- * on disk). Returns false if the object is missing/unreadable.
+ * on disk). Returns false only when the object does not exist; storage trouble
+ * and missing configuration are thrown (#469).
  */
 export async function downloadObjectToFile(key: string, destPath: string): Promise<boolean> {
+  const driver = requireDriver();
   try {
-    const driver = driverOrNull();
-    if (!driver) return false;
     const { stream } = await driver.getStream(key);
     await pipeline(stream, createWriteStream(destPath));
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (isStorageNotFoundError(err)) return false;
+    throw err;
   }
 }
 

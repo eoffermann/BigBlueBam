@@ -177,10 +177,14 @@ async function startExtraction(
   }
 
   logger.info({ jobId: job.id, object_key: contract.object_key }, 'bulwark-extract: reading bin bytes');
+  // #469: storage trouble (an outage, a network or credential error, storage not configured) is
+  // THROWN by getObjectBuffer and reaches BullMQ as an ordinary retry with nothing reported, on
+  // every attempt including the last. The contract stays `pending` (or keeps its waiting version),
+  // so the #464 stranded and #451 pending-version re-drives start it again once storage is back.
   const buf = await getObjectBuffer(contract.object_key);
   if (!buf) {
-    // Retryable: object may be mid-upload / storage blip. Throw so BullMQ backs off and retries. On
-    // the last attempt the file is taken to be gone, and the contract says so (#465).
+    // Storage answered that the object does not exist. Still retried (it may be mid-upload); on the
+    // last attempt the file is taken to be gone, and the contract says so (#465).
     if (isLastAttempt(job)) await reportNotStarted(job, logger, io, 'unreadable');
     throw new Error(`bulwark-extract: object not readable: ${contract.object_key}`);
   }

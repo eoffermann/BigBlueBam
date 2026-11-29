@@ -236,3 +236,34 @@ describe('S3Driver.list pages (#309, #313)', () => {
     expect(second.objects[0]!.key).toBe('evidence/01000');
   });
 });
+
+describe('S3Driver.stat tells a missing object from storage trouble (#469)', () => {
+  const driverStatting = (statObject: () => Promise<unknown>) => {
+    const d = new S3Driver({ kind: 's3', endpoint: 'http://minio:9000', region: 'us-east-1', bucket: 'b', accessKey: 'a', secretKey: 's' });
+    (d as unknown as { client: unknown }).client = { statObject };
+    return d;
+  };
+
+  it('answers null only for a not-found code', async () => {
+    for (const code of ['NotFound', 'NoSuchKey']) {
+      const d = driverStatting(() => Promise.reject(Object.assign(new Error('gone'), { code })));
+      expect(await d.stat('k')).toBeNull();
+    }
+  });
+
+  it('throws an outage, a network error or a credential failure instead of answering null', async () => {
+    for (const err of [
+      Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+      Object.assign(new Error('denied'), { code: 'AccessDenied' }),
+      Object.assign(new Error('slow down'), { code: 'SlowDown' }),
+    ]) {
+      const d = driverStatting(() => Promise.reject(err));
+      await expect(d.stat('k')).rejects.toBe(err);
+    }
+  });
+
+  it('a present object stats normally', async () => {
+    const d = driverStatting(() => Promise.resolve({ size: 3, etag: 'e', lastModified: new Date(0), metaData: { 'content-type': 'text/plain' } }));
+    expect(await d.stat('k')).toMatchObject({ key: 'k', size: 3, contentType: 'text/plain' });
+  });
+});
