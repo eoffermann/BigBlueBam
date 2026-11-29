@@ -177,32 +177,87 @@ export async function preflightMany(
   entityIds: string[],
   config?: VisibilityClientConfig,
 ): Promise<Set<string>> {
+  return preflightManyWith(
+    (asker, type, id) => preflightAccess(asker, type, id, config),
+    askerUserId,
+    entityType,
+    entityIds,
+    config,
+  );
+}
+
+/** One can_access check: the shape of preflightAccess without its config argument. */
+export type PreflightCheck = (askerUserId: string, entityType: string, entityId: string) => Promise<boolean>;
+
+export interface PreflightBatchOptions {
+  /** Aggregate ceiling for this call, in milliseconds. Ignored when `deadlineAt` is set. */
+  batchDeadlineMs?: number;
+  /**
+   * Absolute deadline (epoch ms). Lets a caller that resolves several entity types, or the
+   * viewer and then an asker, share ONE aggregate ceiling across all of its calls.
+   */
+  deadlineAt?: number;
+  onDegraded?: VisibilityClientConfig['onDegraded'];
+}
+
+/**
+ * preflightMany's dedupe, bounded fan-out and aggregate deadline around any per-id check.
+ * preflightMany is this with preflightAccess; a service that injects its can_access (so tests
+ * can fake it) passes its own check and still gets the same batching rules.
+ *
+ * The deadline also bounds a batch already in flight: a check that never answers cannot hold
+ * the caller past the deadline. Its id is simply not confirmed, which is the fail-closed outcome.
+ * A check that throws is a deny.
+ */
+export async function preflightManyWith(
+  check: PreflightCheck,
+  askerUserId: string,
+  entityType: string,
+  entityIds: string[],
+  opts?: PreflightBatchOptions,
+): Promise<Set<string>> {
   const visible = new Set<string>();
   const unique = [...new Set(entityIds)];
-  const deadlineMs = config?.batchDeadlineMs ?? DEFAULT_BATCH_DEADLINE_MS;
+  const deadlineMs = opts?.batchDeadlineMs ?? DEFAULT_BATCH_DEADLINE_MS;
   const startedAt = Date.now();
+  const deadlineAt = opts?.deadlineAt ?? startedAt + deadlineMs;
+  const hit = (i: number) =>
+    // Aggregate ceiling hit. Everything not yet confirmed stays out of the result set,
+    // which is the fail-closed outcome, but say so loudly: a caller silently receiving a
+    // truncated visible-set looks identical to the asker genuinely not being allowed.
+    reportDegraded(
+      opts,
+      'timeout',
+      entityType,
+      `batch deadline hit ${Date.now() - startedAt}ms in, after ${i} of ${unique.length} ids`,
+    );
 
   for (let i = 0; i < unique.length; i += PREFLIGHT_CONCURRENCY) {
-    if (Date.now() - startedAt >= deadlineMs) {
-      // Aggregate ceiling hit. Everything not yet confirmed stays out of the result set,
-      // which is the fail-closed outcome, but say so loudly: a caller silently receiving a
-      // truncated visible-set looks identical to the asker genuinely not being allowed.
-      reportDegraded(
-        config,
-        'timeout',
-        entityType,
-        `batch deadline ${deadlineMs}ms hit after ${i} of ${unique.length} ids`,
-      );
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) {
+      hit(i);
       break;
     }
     const batch = unique.slice(i, i + PREFLIGHT_CONCURRENCY);
-    const results = await Promise.all(
-      batch.map(async (id) => ({
-        id,
-        ok: await preflightAccess(askerUserId, entityType, id, config),
-      })),
-    );
-    for (const r of results) if (r.ok) visible.add(r.id);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), remaining);
+    });
+    const results = await Promise.race([
+      Promise.all(
+        batch.map(async (id) => ({
+          id,
+          ok: await check(askerUserId, entityType, id).catch(() => false),
+        })),
+      ),
+      expired,
+    ]);
+    clearTimeout(timer);
+    if (results === null) {
+      hit(i);
+      break;
+    }
+    for (const r of results) if (r.ok === true) visible.add(r.id);
   }
   return visible;
 }

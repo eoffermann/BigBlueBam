@@ -44,8 +44,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     const doFetch = async () => {
       try {
-        // #412: only a 401 signs the user out. A 429, a 5xx or a dropped connection keeps the
-        // session and retries (honouring Retry-After) behind the shared Reconnecting notice.
+        // #412/#422: a 408, a 429, a 5xx or a dropped connection keeps the session and retries
+        // (honouring Retry-After) behind the shared Reconnecting notice; any other 4xx signs out.
         const session = await loadSession(fetchSessionAttempt('/b3/api/auth/me'));
         if (session.kind === 'signed_out') {
           set({ user: null, isAuthenticated: false, isLoading: false });

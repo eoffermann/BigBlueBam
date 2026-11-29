@@ -6,10 +6,12 @@
  * The rule now lives here once:
  *
  *   - 2xx      -> authenticated, with the response body.
- *   - 401      -> signed out. This is the ONLY status that signs a user out.
- *   - anything else (429, 5xx, a network error, an unparseable body, ...) -> keep the session,
- *     raise the shared "Reconnecting" state, wait, and try again. A Retry-After header (seconds or
- *     an HTTP date) sets the wait; otherwise exponential backoff with jitter, capped.
+ *   - a transient failure (a network error or unparseable body, 408, 429, any 5xx) -> keep the
+ *     session, raise the shared "Reconnecting" state, wait, and try again. A Retry-After header
+ *     (seconds or an HTTP date) sets the wait; otherwise exponential backoff with jitter, capped.
+ *   - any other 4xx (401, and also 403 "no live org" or 404 "user gone" from /auth/me, #422) ->
+ *     signed out. No retry will ever clear those, so retrying them left the SPA spinning on
+ *     "Reconnecting" forever with no way to reach the login page.
  *
  * scripts/lib/spa-session-single-source.test.mjs fails CI if an SPA auth store calls /auth/me
  * without going through loadSession.
@@ -63,7 +65,7 @@ function setReconnecting(delta: 1 | -1): void {
   for (const l of listeners) l();
 }
 
-/** True while any session check is waiting to retry after a non-401 failure. */
+/** True while any session check is waiting to retry after a transient failure. */
 export function isSessionReconnecting(): boolean {
   return reconnectingCount > 0;
 }
@@ -91,9 +93,21 @@ export function parseRetryAfter(header: string | null | undefined, now: number =
   return Math.max(0, at - now);
 }
 
-/** Whether a failed status means "signed out" (only 401) as opposed to "try again". */
+/**
+ * Whether a failed attempt is transient and worth retrying: no HTTP answer at all (`null`), 408
+ * Request Timeout, 429 Too Many Requests, or any 5xx. Everything else is terminal.
+ */
+export function isRetryableStatus(status: number | null): boolean {
+  if (status === null) return true;
+  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+/**
+ * Whether a failed status means "signed out" as opposed to "try again": every non-retryable
+ * status, so 401 and also 403 (no live org) / 404 (user gone) from /auth/me (#422).
+ */
 export function isSignedOutStatus(status: number | null): boolean {
-  return status === 401;
+  return !isRetryableStatus(status);
 }
 
 /** The wait before retry number `retry` (1-based). */
@@ -116,8 +130,9 @@ export function retryDelayMs(
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Runs `attempt` until it yields a session (authenticated) or a 401 (signed out). Every other
- * failure keeps waiting and retrying, with the shared Reconnecting state raised meanwhile.
+ * Runs `attempt` until it yields a session (authenticated) or a terminal 4xx (signed out). A
+ * transient failure (see isRetryableStatus) keeps waiting and retrying, with the shared
+ * Reconnecting state raised meanwhile.
  */
 export async function loadSession<T>(
   attempt: () => Promise<SessionAttempt<T>>,

@@ -2,8 +2,8 @@
 //
 // Each SPA's auth store used to treat ANY failed /auth/me (a 429 from the rate limiter, a 5xx, a
 // dropped connection) as "signed out" and show "Please log in". The rule now lives once in
-// packages/ui/session.ts (loadSession): only a 401 signs out; everything else keeps the session and
-// retries behind the shared Reconnecting notice. This test keeps every SPA on it:
+// packages/ui/session.ts (loadSession): a network error, 408, 429 or 5xx keeps the session and
+// retries behind the shared Reconnecting notice; any other 4xx signs out (#422). This test keeps every SPA on it:
 //   1. every SPA auth store that has fetchMe calls loadSession;
 //   2. no SPA auth store hand-rolls the old "any non-2xx means signed out" check;
 //   3. every SPA main.tsx mounts <SessionReconnectingNotice />.
