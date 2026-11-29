@@ -43,7 +43,8 @@ import { loadControlStates } from '../engine/numbers.js';
 import { enqueueBastionEvent, enqueueOutbox } from '../engine/outbox.js';
 import { enqueueProposalClose, type RemediationSettings, remediationSettings } from '../engine/remediation.js';
 import type { CitedRef } from '../engine/status.js';
-import { anOrgAdmin, assertHumanDecider, citationVisible, type DecisionDeps, fileMirroredProposal, visibleRefs } from './decisions.service.js';
+import { anOrgAdmin, assertHumanDecider, citationVisible, type DecisionDeps, fileMirroredProposal } from './decisions.service.js';
+import { type CitationBatchOptions, type CitationRef, readersMayMany } from '../lib/asker.js';
 import { ARTICLE_PROBLEM, articleStateFromSummary, cannotOpen } from '../lib/policy-access.js';
 import { nameVisibility, repositoryProjects } from '../lib/population-visibility.js';
 import { beaconEntryIdBySlug } from '../lib/beacon-slug.js';
@@ -562,10 +563,11 @@ const DRAFT_FROM = `FROM bastion_fix_drafts d
  * The response row (shared bastionFixDraftSchema, #348). The cast covers what JSON does on the way
  * out: timestamp columns are Date here and ISO strings on the wire, as the schema says.
  */
-async function shapeDraft(d: DecisionDeps, viewer: Viewer, r: Record<string, unknown>): Promise<BastionFixDraft> {
-  // Citations pass can_access again at read, for whoever is reading (spec 2.4).
+function shapeDraft(may: (ref: CitationRef) => boolean, r: Record<string, unknown>): BastionFixDraft {
+  // Citations pass can_access again at read, for whoever is reading (spec 2.4). `may` is the
+  // verdict set from readersMayMany, resolved once for every row on the page (#423).
   const refs = (r.cited_refs as CitedRef[] | null) ?? [];
-  const visible = await visibleRefs(d.canAccess, viewer, refs);
+  const visible = refs.filter(may);
   return {
     ...(r as unknown as BastionFixDraft),
     dropped_citation_count: Number(r.dropped_citation_count ?? 0),
@@ -576,7 +578,24 @@ async function shapeDraft(d: DecisionDeps, viewer: Viewer, r: Record<string, unk
   };
 }
 
-export async function listFixDrafts(d: DecisionDeps, viewer: Viewer, q: BastionFixDraftListQuery): Promise<BastionFixDraftListResponse> {
+/** Shape a page of drafts for this reader: one batched can_access pass for all of them (#423). */
+async function shapeDrafts(
+  d: DecisionDeps,
+  viewer: Viewer,
+  rows: readonly Record<string, unknown>[],
+  opts: CitationBatchOptions,
+): Promise<BastionFixDraft[]> {
+  const refs = rows.flatMap((r) => (r.cited_refs as CitedRef[] | null) ?? []);
+  const may = await readersMayMany(d.canAccess, viewer, refs, { log: d.engine.log, ...opts });
+  return rows.map((r) => shapeDraft(may, r));
+}
+
+export async function listFixDrafts(
+  d: DecisionDeps,
+  viewer: Viewer,
+  q: BastionFixDraftListQuery,
+  opts: CitationBatchOptions = {},
+): Promise<BastionFixDraftListResponse> {
   const rows = await orgTx(d.engine.sql, viewer.org_id, (tx) => tx.unsafe(
     `SELECT ${DRAFT_SELECT} ${DRAFT_FROM}
       WHERE d.organization_id = $1 AND ($2::text IS NULL OR d.status = $2) AND ($3::uuid IS NULL OR d.gap_id = $3)
@@ -584,15 +603,16 @@ export async function listFixDrafts(d: DecisionDeps, viewer: Viewer, q: BastionF
       ORDER BY d.created_at DESC LIMIT $5`,
     [viewer.org_id, q.status ?? null, q.gap_id ?? null, q.control_id ?? null, q.limit],
   ));
-  const data: BastionFixDraft[] = [];
-  for (const r of rows) data.push(await shapeDraft(d, viewer, r as Record<string, unknown>));
+  const data = await shapeDrafts(d, viewer, rows as unknown as Record<string, unknown>[], opts);
   return { data, next_cursor: null };
 }
 
 export async function getFixDraft(d: DecisionDeps, viewer: Viewer, id: string): Promise<BastionFixDraftResponse> {
   const r = (await orgTx(d.engine.sql, viewer.org_id, (tx) => tx.unsafe(`SELECT ${DRAFT_SELECT} ${DRAFT_FROM} WHERE d.organization_id = $1 AND d.id = $2`, [viewer.org_id, id])))[0];
   if (!r) throw new NotFoundError('We could not find that fix.');
-  return { data: await shapeDraft(d, viewer, r as Record<string, unknown>) };
+  const row = r as Record<string, unknown>;
+  const may = await readersMayMany(d.canAccess, viewer, (row.cited_refs as CitedRef[] | null) ?? [], { log: d.engine.log });
+  return { data: shapeDraft(may, row) };
 }
 
 // ── Deciding ────────────────────────────────────────────────────────────────────────────

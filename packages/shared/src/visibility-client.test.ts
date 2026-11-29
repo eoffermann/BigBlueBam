@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { preflightAccess, preflightMany } from './visibility-client.js';
+import { preflightAccess, preflightMany, preflightManyWith } from './visibility-client.js';
 
 // Pins the fail-closed contract of the consolidated visibility preflight client.
 //
@@ -149,6 +149,35 @@ describe('visibility-client fail-closed contract', () => {
       expect(visible.size).toBeLessThan(ids.length);
       expect(spy.mock.calls.length).toBeLessThan(ids.length);
       expect(reasons).toContain('timeout');
+    });
+  });
+
+  describe('preflightManyWith (an injected per-id check)', () => {
+    it('returns within the deadline when the check never answers, confirming nothing', async () => {
+      const check = vi.fn(() => new Promise<boolean>(() => {}));
+      const reasons: string[] = [];
+      const started = Date.now();
+      const visible = await preflightManyWith(check, ASKER, 'bam.user', ['a', 'b', 'c'], {
+        batchDeadlineMs: 50,
+        onDegraded: (i) => reasons.push(i.reason),
+      });
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(visible.size).toBe(0);
+      expect(reasons).toEqual(['timeout']);
+    });
+
+    it('dedupes, treats a throw as a deny, and shares one absolute deadline across calls', async () => {
+      const check = vi.fn(async (_a: string, _t: string, id: string) => {
+        if (id === 'boom') throw new Error('down');
+        return id !== 'no';
+      });
+      const visible = await preflightManyWith(check, ASKER, 'bam.user', ['ok', 'ok', 'no', 'boom']);
+      expect([...visible]).toEqual(['ok']);
+      expect(check).toHaveBeenCalledTimes(3);
+
+      const late = await preflightManyWith(check, ASKER, 'bam.user', ['ok'], { deadlineAt: Date.now() - 1 });
+      expect(late.size).toBe(0);
+      expect(check).toHaveBeenCalledTimes(3);
     });
   });
 

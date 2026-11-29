@@ -26,6 +26,7 @@ import {
   type BastionExceptionPropose,
   type BastionExceptionResponse,
 } from '@bigbluebam/shared';
+import { type CitationBatchOptions, type CitationRef, readersMayMany } from '../lib/asker.js';
 import { auditRaw } from '../lib/audit-raw.js';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationFailure } from '../lib/errors.js';
 import { canonicalJson, sha256Hex } from '../lib/ledger-canonical.js';
@@ -52,7 +53,6 @@ import {
   type DecisionDeps,
   fileMirroredProposal,
   isSmallTeam,
-  visibleRefs,
 } from './decisions.service.js';
 import { beginLedgerBatch, mapAppendError } from './ledger-batch.js';
 import type { Viewer } from './types.js';
@@ -92,22 +92,46 @@ function shape(r: Record<string, unknown>, now: Date): BastionException {
  * The exception as this reader may see it (spec 2.4: citations pass can_access at read, #414).
  * The one cited item of an entity exception, and each frozen ref of an assertion-wide one, is
  * shown only when it passes for the reader (and the asker, when an agent reads for a person);
- * the rest are counted in hidden_citation_count and named nowhere.
+ * the rest are counted in hidden_citation_count and named nowhere. `may` is the verdict set from
+ * readersMayMany, resolved once for every row on the page (#423).
  */
-async function shapeForReader(canAccess: CanAccess, viewer: Viewer, r: Record<string, unknown>, now: Date): Promise<BastionException> {
+function shapeForReader(may: (ref: CitationRef) => boolean, r: Record<string, unknown>, now: Date): BastionException {
   const base = shape(r, now);
   let hidden = 0;
   let citedType = base.cited_entity_type;
   let citedId = base.cited_entity_id;
-  if (citedType && citedId && !(await citationVisible(canAccess, viewer, { entity_type: citedType, entity_id: citedId }))) {
+  if (citedType && citedId && !may({ entity_type: citedType, entity_id: citedId })) {
     citedType = null;
     citedId = null;
     hidden += 1;
   }
   const frozenAll = (base.frozen_refs as CitedRef[] | null) ?? null;
-  const frozen = frozenAll === null ? null : await visibleRefs(canAccess, viewer, frozenAll);
+  const frozen = frozenAll === null ? null : frozenAll.filter(may);
   if (frozenAll && frozen) hidden += frozenAll.length - frozen.length;
   return { ...base, cited_entity_type: citedType, cited_entity_id: citedId, frozen_refs: frozen, hidden_citation_count: hidden };
+}
+
+/** Every citation on these rows: the entity exception's cited item and each frozen ref. */
+function citationsOf(rows: readonly Record<string, unknown>[]): CitationRef[] {
+  const refs: CitationRef[] = [];
+  for (const r of rows) {
+    if (r.cited_entity_type && r.cited_entity_id) refs.push({ entity_type: String(r.cited_entity_type), entity_id: String(r.cited_entity_id) });
+    for (const f of (r.frozen_refs as CitedRef[] | null) ?? []) refs.push(f);
+  }
+  return refs;
+}
+
+/** Shape a page of rows for this reader: one batched can_access pass for all of them (#423). */
+async function shapeAllForReader(
+  engine: EngineDeps,
+  canAccess: CanAccess,
+  viewer: Viewer,
+  rows: readonly Record<string, unknown>[],
+  opts: CitationBatchOptions,
+): Promise<BastionException[]> {
+  const now = engine.now();
+  const may = await readersMayMany(canAccess, viewer, citationsOf(rows), { log: engine.log, ...opts });
+  return rows.map((r) => shapeForReader(may, r, now));
 }
 
 export async function listExceptions(
@@ -115,23 +139,23 @@ export async function listExceptions(
   viewer: Viewer,
   q: BastionExceptionListQuery,
   canAccess: CanAccess,
+  opts: CitationBatchOptions = {},
 ): Promise<BastionExceptionListResponse> {
-  const now = engine.now();
   const rows = await orgTx(engine.sql, viewer.org_id, (tx) => tx.unsafe(
     `SELECT ${SELECT} ${FROM}
       WHERE e.organization_id = $1 AND ($2::text IS NULL OR e.status = $2) AND ($3::uuid IS NULL OR e.control_id = $3)
       ORDER BY e.created_at DESC LIMIT $4`,
     [viewer.org_id, q.status ?? null, q.control_id ?? null, q.limit],
   ));
-  const data: BastionException[] = [];
-  for (const r of rows) data.push(await shapeForReader(canAccess, viewer, r as Record<string, unknown>, now));
+  const data = await shapeAllForReader(engine, canAccess, viewer, rows as unknown as Record<string, unknown>[], opts);
   return { data, next_cursor: null };
 }
 
 export async function getException(engine: EngineDeps, viewer: Viewer, id: string, canAccess: CanAccess): Promise<BastionExceptionResponse> {
   const r = (await orgTx(engine.sql, viewer.org_id, (tx) => tx.unsafe(`SELECT ${SELECT} ${FROM} WHERE e.organization_id = $1 AND e.id = $2`, [viewer.org_id, id])))[0];
   if (!r) throw new NotFoundError('We could not find that exception.');
-  return { data: await shapeForReader(canAccess, viewer, r as Record<string, unknown>, engine.now()) };
+  const [data] = await shapeAllForReader(engine, canAccess, viewer, [r as Record<string, unknown>], {});
+  return { data: data as BastionException };
 }
 
 /** POST /exceptions (row 60). */
