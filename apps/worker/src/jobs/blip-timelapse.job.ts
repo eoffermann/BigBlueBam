@@ -15,7 +15,9 @@
  *      mixed orientations to a common canvas (max_dimension ceiling).
  *   5. PUTs the MP4 to storage, sets the job to ready with the video ref +
  *      frame count, and emits timelapse.ready.
- *   6. On any failure, sets the job to failed with the error message.
+ *   6. On any failure, sets the job to failed with a plain message. Org users
+ *      read the job's `error`, so the raw error (storage text, ffmpeg output)
+ *      goes to the worker log and system_errors only.
  *
  * ffmpeg is already in the worker image (installed for bin-transcode); no
  * Dockerfile change. Storing the result as a *first-class Bin asset* (so it
@@ -36,6 +38,7 @@ import { publishBoltEvent, type BlipTimelapseJobData } from '@bigbluebam/shared'
 import { StorageNotConfiguredError } from '@bigbluebam/storage';
 import { getDb } from '../utils/db.js';
 import { getObjectBuffer, putObjectBuffer } from '../utils/storage.js';
+import { recordSystemError } from '../utils/record-error.js';
 
 const FFMPEG = process.env.FFMPEG_PATH ?? 'ffmpeg';
 const FFMPEG_TIMEOUT_MS = Number(process.env.BLIP_TIMELAPSE_TIMEOUT_MS ?? 10 * 60_000);
@@ -168,6 +171,26 @@ export async function downloadTimelapseFrames(
   return out;
 }
 
+/**
+ * What the job row's `error` says about the frames, in words for the people who asked for the
+ * timelapse. Org users read blip_timelapse_jobs.error, so it never carries storage error text,
+ * bucket names or object keys; those go to the worker log and system_errors only.
+ * Returns null when every frame landed.
+ */
+export function timelapseFramesMessage(frames: FrameDownloadResult, total: number): string | null {
+  const skipped = frames.framesFailed + frames.framesMissing;
+  if (frames.frameCount === 0) {
+    return frames.framesFailed > 0
+      ? 'No frames could be read from storage.'
+      : 'None of the matching screen captures are in storage any more.';
+  }
+  if (skipped === 0) return null;
+  return `Some frames could not be read from storage; ${skipped} of ${total} were skipped.`;
+}
+
+/** The job row's `error` for a failure that is not about the frames (ffmpeg, the upload). */
+export const TIMELAPSE_BUILD_FAILED = 'The timelapse could not be built. The error was recorded for an administrator.';
+
 export async function processBlipTimelapseJob(
   job: Job<BlipTimelapseJobData>,
   logger: Logger,
@@ -251,15 +274,22 @@ export async function processBlipTimelapseJob(
     const frames = await downloadTimelapseFrames(objectKeys, dir, logger.child({ job_id }));
     const frameCount = frames.frameCount;
     if (frameCount === 0) {
-      const error = frames.lastError
-        ? `no frames could be downloaded (${frames.framesFailed} unreadable, last error: ${frames.lastError})`
-        : 'no frames could be downloaded (every capture is missing from storage)';
+      // The row gets a plain message; the storage error text goes to the log and the System
+      // Console only.
       await db.execute(sql`
         UPDATE blip_timelapse_jobs
-        SET status = 'failed', error = ${error.slice(0, 1000)}, completed_at = NOW()
+        SET status = 'failed', error = ${timelapseFramesMessage(frames, objectKeys.length)}, completed_at = NOW()
         WHERE id = ${job_id}
       `);
       logger.warn({ job_id, ...frames }, 'blip-timelapse: all frame downloads failed');
+      if (frames.framesFailed > 0) {
+        await recordSystemError(db, {
+          route: 'blip-timelapse',
+          errorCode: 'TIMELAPSE_FRAMES_UNREADABLE',
+          message: `No timelapse frame could be read from storage (${frames.framesFailed} of ${objectKeys.length} failed): ${frames.lastError ?? 'storage error'}`,
+          payload: { job_id, org_id, tracked_app_id, frames: objectKeys.length, frames_failed: frames.framesFailed, frames_missing: frames.framesMissing },
+        });
+      }
       return;
     }
 
@@ -333,10 +363,19 @@ export async function processBlipTimelapseJob(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error({ job_id, err: message }, 'blip-timelapse: failed');
+    await recordSystemError(db, {
+      route: 'blip-timelapse',
+      errorCode: 'TIMELAPSE_FAILED',
+      message,
+      stack: err instanceof Error ? (err.stack ?? null) : null,
+      payload: { job_id, org_id, tracked_app_id },
+    });
+    // Org users read this column: a plain message, never the raw error (ffmpeg output, storage
+    // error text, object keys).
     await db
       .execute(sql`
         UPDATE blip_timelapse_jobs
-        SET status = 'failed', error = ${message}, completed_at = NOW()
+        SET status = 'failed', error = ${TIMELAPSE_BUILD_FAILED}, completed_at = NOW()
         WHERE id = ${job_id}
       `)
       .catch(() => undefined);
