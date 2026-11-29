@@ -101,9 +101,18 @@ export interface RollupRow {
   computed_at: string;
 }
 
+/** The engagement's latest extraction run (#500): a failed one carries a plain-language reason. */
+export interface LastExtractionRun {
+  status: string;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
 export interface EngagementDetail extends EngagementRow {
   project_ids: string[];
   rollup: RollupRow | null;
+  last_extraction?: LastExtractionRun | null;
   hidden_by_permissions: number;
 }
 

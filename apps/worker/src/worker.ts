@@ -2602,15 +2602,18 @@ function registerBurnSweep(
 // Extraction: Bin bytes -> engine (checkpointed LLM extraction). Event-driven; DLQ on give-up.
 const burnExtractWorker = new Worker<BurnExtractDeliverablesJobData>(
   BURN_EXTRACT_DELIVERABLES_QUEUE,
-  async (job) => { await processBurnExtractDeliverablesJob(job, logger); },
+  // The token lets a job whose SOW is still being virus-scanned put itself back without
+  // spending an attempt (#500).
+  async (job, token) => { await processBurnExtractDeliverablesJob(job, logger, token); },
   { ...connection, concurrency: env.WORKER_CONCURRENCY },
 );
 burnExtractWorker.on('completed', (job) => { logger.info({ jobId: job.id, queue: BURN_EXTRACT_DELIVERABLES_QUEUE }, 'Job completed'); });
 burnExtractWorker.on('failed', (job, err) => {
   logger.error({ jobId: job?.id, queue: BURN_EXTRACT_DELIVERABLES_QUEUE, err }, 'Job failed');
   void recordWorkerError({ queueName: BURN_EXTRACT_DELIVERABLES_QUEUE, jobId: job?.id, jobName: job?.name, err: err as Error });
-  // On final give-up, flip the extraction run off 'partial' so it never sticks forever. The
-  // job is produced by burn-api (attempts:5 + backoff, see burn-api lib/queue.ts).
+  // On final give-up, flip the extraction run off 'partial' so it never sticks forever, or record
+  // why it never started (#500). The job is produced by burn-api (attempts:5 + backoff, see
+  // burn-api lib/queue.ts).
   const maxAttempts = job?.opts?.attempts ?? 1;
   if (job && job.attemptsMade >= maxAttempts && job.data) {
     void burnExtractDeliverablesDlq(job.data, err as Error, logger);
