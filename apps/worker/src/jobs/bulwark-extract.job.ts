@@ -36,8 +36,7 @@ function extractText(buf: Buffer, contentType: string | null): string {
   const out: string[] = [];
   // Text-show operators wrap literal strings in ( ... ); pull those runs.
   const re = /\(((?:\\.|[^\\()])*)\)\s*T[jJ]/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(latin)) !== null) {
+  for (const m of latin.matchAll(re)) {
     const s = (m[1] ?? '')
       .replace(/\\([()\\])/g, '$1')
       .replace(/\\n/g, '\n')
@@ -88,11 +87,11 @@ export async function processBulwarkExtractJob(
   const sourceDocHash = createHash('sha256').update(buf).digest('hex');
   logger.info(
     { jobId: job.id, bytes: buf.length, text_chars: sourceText.length },
-    'bulwark-extract: text extracted; invoking engine (POST /internal/run-extraction)',
+    'bulwark-extract: text extracted; invoking engine (POST /v1/internal/run-extraction)',
   );
 
   const res = await postBulwark(
-    '/internal/run-extraction',
+    '/v1/internal/run-extraction',
     { org_id, contract_id, source_text: sourceText, source_doc_hash: sourceDocHash },
     120_000,
   );

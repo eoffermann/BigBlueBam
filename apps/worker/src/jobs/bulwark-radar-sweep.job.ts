@@ -20,8 +20,8 @@ export async function processBulwarkRadarSweepJob(
 ): Promise<void> {
   const started = Date.now();
   const scope = job.data?.organization_id;
-  logger.info({ jobId: job.id, scope }, 'bulwark-radar-sweep: starting (POST /internal/radar-sweep)');
-  const res = await postBulwark('/internal/radar-sweep', scope ? { organization_id: scope } : {}, 120_000);
+  logger.info({ jobId: job.id, scope }, 'bulwark-radar-sweep: starting (POST /v1/internal/radar-sweep)');
+  const res = await postBulwark('/v1/internal/radar-sweep', scope ? { organization_id: scope } : {}, 120_000);
   logger.info(
     { jobId: job.id, summary: res.data, elapsedMs: Date.now() - started },
     'bulwark-radar-sweep: done',
