@@ -66,7 +66,11 @@ describe('publishBoltEvent timeout', () => {
     await expect(publishBoltEvent('thing.happened', 'bam', {}, ORG)).resolves.toBeUndefined();
     const elapsed = Date.now() - started;
 
-    expect(requests).toBe(1);
+    // #433: the timeout is proven by the elapsed time and the timeout warning, not by the server's
+    // request count. On a loaded machine the 200 ms abort can fire before the connection reaches
+    // the server (count 0), and that is still the timeout path this test is about. What must
+    // never happen is a retry, so the count is at most one.
+    expect(requests).toBeLessThanOrEqual(1);
     expect(elapsed).toBeGreaterThanOrEqual(150);
     expect(elapsed).toBeLessThan(3000);
     expect(warn).toHaveBeenCalledTimes(1);
