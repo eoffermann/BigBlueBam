@@ -15,7 +15,7 @@ import { seedDefaultPriorities } from '../services/priorities.service.js';
 import { requireAuth } from '../plugins/auth.js';
 import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
 import * as orgService from '../services/org.service.js';
-import { staleWriteFields, staleWriteError } from '@bigbluebam/shared';
+import { staleWriteFields, staleWriteError, publicOrgView } from '@bigbluebam/shared';
 
 const IMPERSONATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -96,7 +96,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         .offset(offset);
 
       return reply.send({
-        data: orgs.map((r) => ({ ...r.org, member_count: r.member_count })),
+        data: orgs.map((r) => ({ ...publicOrgView(r.org), member_count: r.member_count })),
       });
     },
   );
@@ -126,7 +126,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         org_slug: slug,
       }, org!.id);
 
-      return reply.status(201).send({ data: org });
+      return reply.status(201).send({ data: publicOrgView(org!) });
     },
   );
 
@@ -155,7 +155,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         .where(eq(users.org_id, id));
 
       return reply.send({
-        data: { ...org, member_count: memberCount[0]?.count ?? 0 },
+        data: { ...publicOrgView(org), member_count: memberCount[0]?.count ?? 0 },
       });
     },
   );
@@ -193,9 +193,10 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         });
       }
 
-      await logSuperuserAction(user.id, 'org.updated', request.ip, body, id);
+      // The audit row records what changed, never a secret sent in settings (#449).
+      await logSuperuserAction(user.id, 'org.updated', request.ip, publicOrgView(body), id);
 
-      return reply.send({ data: updated });
+      return reply.send({ data: publicOrgView(updated) });
     },
   );
 

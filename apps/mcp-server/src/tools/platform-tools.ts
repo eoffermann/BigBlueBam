@@ -179,7 +179,7 @@ export function registerPlatformTools(server: McpServer, api: ApiClient): void {
 
   registerTool(server, {
     name: 'platform_get_org',
-    description: 'SuperUser only. Fetch a single organization by id, including live member count. Differs from account_view in that it is platform-admin-scoped and returns raw org fields without aggregation across apps.',
+    description: 'SuperUser only. Fetch a single organization by id, including live member count. Differs from account_view in that it is platform-admin-scoped and returns raw org fields without aggregation across apps. Stored secrets in settings (such as the SMTP relay password) are removed from the response.',
     input: {
       org_id: z.string().uuid().describe('Organization id.'),
     },

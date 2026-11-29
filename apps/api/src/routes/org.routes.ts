@@ -31,7 +31,7 @@ import {
 import nodemailer from 'nodemailer';
 import { assertSafeSmtpTarget } from '@bigbluebam/egress-guard';
 import { API_KEY_SCOPES } from '@bigbluebam/auth-core';
-import { staleWriteFields, staleWriteError } from '@bigbluebam/shared';
+import { staleWriteFields, staleWriteError, publicOrgView, SECRET_MASK } from '@bigbluebam/shared';
 import { systemSettings } from '../db/schema/system-settings.js';
 import { env } from '../env.js';
 import {
@@ -61,9 +61,11 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     // response avoids an extra round-trip.
     const counts = await orgService.getOrgMemberCounts(request.user!.org_id);
 
+    // Every member and read-scope key can read this route: settings secrets
+    // (the SMTP relay password and the like) are stripped (#449).
     return reply.send({
       data: {
-        ...org,
+        ...publicOrgView(org),
         active_owner_count: counts.active_owner_count,
         member_count: counts.member_count,
       },
@@ -106,7 +108,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         });
       }
 
-      return reply.send({ data: org });
+      return reply.send({ data: publicOrgView(org) });
     },
   );
 
@@ -118,14 +120,14 @@ export default async function orgRoutes(fastify: FastifyInstance) {
   // @bigbluebam/smtp-resolver::resolveSmtpHierarchy.
   //
   // Stored in organizations.settings.smtp as a JSONB sub-object. These
-  // dedicated routes are used INSTEAD of the generic PATCH /org so the
-  // password never leaks on GET /org (which every member can read): the
-  // password is masked on read and write-through here, behind the same
-  // admin guard.
+  // dedicated routes, behind the admin guard, show the password masked on
+  // read and write it through. GET /org and PATCH /org (which every member
+  // can read) strip it entirely via publicOrgView (#449).
 
   // The mask sentinel echoed back on read; a PUT that sends this back
-  // verbatim means "keep the stored password unchanged".
-  const SMTP_PASSWORD_MASK = '••••••••';
+  // verbatim means "keep the stored password unchanged". PATCH /org drops it
+  // from a settings patch for the same reason (stripMaskedSecrets).
+  const SMTP_PASSWORD_MASK = SECRET_MASK;
 
   fastify.get(
     '/org/smtp-settings',
