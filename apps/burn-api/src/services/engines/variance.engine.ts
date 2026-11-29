@@ -143,8 +143,12 @@ export async function runVarianceSweep(
   let skipped = 0;
   log.info({ orgs: orgIds.length }, 'burn variance-sweep: starting (SQL-only, per-org locked)');
   for (const oid of orgIds) {
+    // In the org's scope (#432): on the bare pool a NOBYPASSRLS role saw no settings row and
+    // silently used the default floor instead of the org's.
     const settings = rows<{ unscoped_alert_floor: number }>(
-      await (await import('../../db/index.js')).db.execute(sql`SELECT unscoped_alert_floor FROM burn_org_settings WHERE organization_id = ${oid}`),
+      await runInOrgScope(oid, (tx) =>
+        tx.execute(sql`SELECT unscoped_alert_floor FROM burn_org_settings WHERE organization_id = ${oid}`),
+      ),
     )[0] ?? { unscoped_alert_floor: 10000 };
     const emitted: Finding[] = [];
     const res = await runInOrgScope(oid, async (tx) => {

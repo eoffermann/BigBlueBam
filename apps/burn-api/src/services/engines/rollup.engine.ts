@@ -312,9 +312,14 @@ export async function refreshRollups(
   return { orgs: orgIds.length, chains, skipped_locked: skipped };
 }
 
-/** All org ids that have any burn engagement. Runs unscoped (org-iterating job, spec 2.4 p14). */
+/**
+ * All org ids that have any burn engagement (org-iterating jobs, spec 2.4 p14). A cross-org read,
+ * so it goes through the migration 0368 definer function: a plain SELECT runs with no org bound
+ * and, under BBB_RLS_ENFORCE=1 with a NOBYPASSRLS role, returned no orgs, so every sweep did
+ * nothing (#432). The function returns org ids only; each org's work runs in runInOrgScope.
+ */
 export async function allBurnOrgIds(): Promise<string[]> {
   const { db } = await import('../../db/index.js');
-  const raw = await db.execute(sql`SELECT DISTINCT organization_id FROM burn_engagements`);
+  const raw = await db.execute(sql`SELECT burn_engine_org_ids() AS organization_id`);
   return rows<{ organization_id: string }>(raw).map((r) => r.organization_id);
 }

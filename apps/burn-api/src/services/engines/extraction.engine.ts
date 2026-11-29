@@ -1,5 +1,4 @@
 import { sql } from 'drizzle-orm';
-import { db } from '../../db/index.js';
 import { runInOrgScope } from '../../plugins/rls.js';
 import { llmChat, LlmThrottledError, LlmError } from '../../lib/llm-client.js';
 import { publishBoltEvent } from '@bigbluebam/shared';
@@ -62,12 +61,16 @@ export async function runExtraction(
   }
 
   // Conditional hash skip: only when the hash is unchanged AND the last run succeeded (spec 4.1 step 2).
+  // In the org's scope (#432): on the bare pool a NOBYPASSRLS role saw no prior run, so the
+  // unchanged-hash skip and the partial-run resume never fired and every call re-extracted.
   const prior = rows<{ source_doc_hash: string | null; status: string; id: string; last_processed_chunk: number }>(
-    await db.execute(sql`
-      SELECT source_doc_hash, status, id, last_processed_chunk FROM burn_extraction_runs
-       WHERE organization_id = ${orgId} AND engagement_id = ${engId}
-       ORDER BY started_at DESC LIMIT 1
-    `),
+    await runInOrgScope(orgId, (tx) =>
+      tx.execute(sql`
+        SELECT source_doc_hash, status, id, last_processed_chunk FROM burn_extraction_runs
+         WHERE organization_id = ${orgId} AND engagement_id = ${engId}
+         ORDER BY started_at DESC LIMIT 1
+      `),
+    ),
   )[0];
   if (prior && prior.source_doc_hash === input.source_doc_hash && prior.status === 'succeeded') {
     log.info({ org_id: orgId, engagement_id: engId }, 'burn extraction: unchanged hash + prior success; skipping');
@@ -91,7 +94,9 @@ export async function runExtraction(
   const startChunk = resume ? prior!.last_processed_chunk + 1 : 0;
 
   const providerId = rows<{ llm_provider_id: string | null }>(
-    await db.execute(sql`SELECT llm_provider_id FROM burn_org_settings WHERE organization_id = ${orgId}`),
+    await runInOrgScope(orgId, (tx) =>
+      tx.execute(sql`SELECT llm_provider_id FROM burn_org_settings WHERE organization_id = ${orgId}`),
+    ),
   )[0]?.llm_provider_id ?? null;
 
   let extracted = 0;

@@ -120,9 +120,11 @@ async function purgeExpiredPrechecks(
 
 /** Per-org retention settings, with the shipped defaults when no settings row exists yet. */
 async function loadRetentionSettings(oid: string): Promise<{ ingest_retention_days: number }> {
+  // In the org's scope (#432): on the bare pool a NOBYPASSRLS role saw no settings row and
+  // silently used the default window instead of the org's.
   const s = rows<{ ingest_retention_days: number }>(
-    await (await import('../../db/index.js')).db.execute(
-      sql`SELECT ingest_retention_days FROM burn_org_settings WHERE organization_id = ${oid}`,
+    await runInOrgScope(oid, (tx) =>
+      tx.execute(sql`SELECT ingest_retention_days FROM burn_org_settings WHERE organization_id = ${oid}`),
     ),
   )[0];
   return { ingest_retention_days: Number(s?.ingest_retention_days ?? 400) };

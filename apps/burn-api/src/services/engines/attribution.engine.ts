@@ -98,12 +98,16 @@ export async function attributeBatch(
   log: { info: (o: unknown, m?: string) => void; debug?: (o: unknown, m?: string) => void },
 ): Promise<AttributeBatchResult> {
   const started = Date.now();
+  // In the org's scope (#432): on the bare pool this read saw no row under a NOBYPASSRLS role and
+  // fell back to the defaults, ignoring the org's thresholds and AI provider without a word.
   const settings = rows<{ attribute_batch_size: number; claim_lease_seconds: number; auto_attribute_threshold: string; review_threshold: string; unscoped_alert_floor: number; llm_provider_id: string | null }>(
-    await db.execute(sql`
-      SELECT attribute_batch_size, claim_lease_seconds, auto_attribute_threshold, review_threshold,
-             unscoped_alert_floor, llm_provider_id
-        FROM burn_org_settings WHERE organization_id = ${orgId}
-    `),
+    await runInOrgScope(orgId, (tx) =>
+      tx.execute(sql`
+        SELECT attribute_batch_size, claim_lease_seconds, auto_attribute_threshold, review_threshold,
+               unscoped_alert_floor, llm_provider_id
+          FROM burn_org_settings WHERE organization_id = ${orgId}
+      `),
+    ),
   )[0] ?? { attribute_batch_size: 25, claim_lease_seconds: 300, auto_attribute_threshold: '0.90', review_threshold: '0.60', unscoped_alert_floor: 10000, llm_provider_id: null };
 
   const claimed = await claimBatch(orgId, claimedBy, settings.attribute_batch_size);
@@ -206,8 +210,10 @@ export async function attributeAllPending(
   if (orgId) {
     orgIds = [orgId];
   } else {
+    // Cross-org, so through the migration 0368 definer function (org ids only); a plain SELECT
+    // found no org under a NOBYPASSRLS role and the drain did nothing (#432).
     orgIds = rows<{ organization_id: string }>(
-      await db.execute(sql`SELECT DISTINCT organization_id FROM burn_ingest_events WHERE status = 'pending' LIMIT 200`),
+      await db.execute(sql`SELECT burn_pending_ingest_org_ids(200) AS organization_id`),
     ).map((r) => r.organization_id);
   }
   for (const oid of orgIds) {
