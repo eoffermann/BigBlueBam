@@ -1,0 +1,95 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { randomUUID } from 'node:crypto';
+import {
+  claimExtraction,
+  extractionClaimState,
+  heartbeatExtractionClaim,
+  releaseExtractionClaim,
+} from '../src/lib/extraction-claim.js';
+
+/**
+ * #426 against real Postgres: the extraction claim statements, issued through two separate
+ * clients (as two worker attempts would reach two bulwark-api requests). A second claim while the
+ * first is live fails; after release or staleness it succeeds; a stale token can neither heartbeat
+ * nor release the successor.
+ *
+ * CI provides a migrated DATABASE_URL. Locally, point it at a throwaway migrated Postgres. Skips
+ * without one; fails in CI.
+ */
+
+const URL = process.env.DATABASE_URL;
+const IN_CI = process.env.CI === 'true' || process.env.CI === '1';
+const usable = !!URL && !URL.includes('test:test@localhost:5432/test');
+
+function must<T>(v: T | null | undefined): T {
+  if (v === null || v === undefined) throw new Error('expected a claim token');
+  return v;
+}
+
+if (IN_CI && !usable) {
+  describe('bulwark extraction claim on Postgres (#426)', () => {
+    it('has a migrated DATABASE_URL in CI', () => {
+      throw new Error('DATABASE_URL missing in CI');
+    });
+  });
+}
+
+(usable ? describe : describe.skip)('bulwark extraction claim on Postgres (#426)', () => {
+  const a = postgres(URL ?? 'postgres://x@localhost:1/x', { max: 1, onnotice: () => {} });
+  const b = postgres(URL ?? 'postgres://x@localhost:1/x', { max: 1, onnotice: () => {} });
+  const connA = drizzle(a);
+  const connB = drizzle(b);
+  const tag = Date.now().toString(36);
+  const org = randomUUID();
+  const user = randomUUID();
+  const contract = randomUUID();
+
+  beforeAll(async () => {
+    await a`INSERT INTO organizations (id, name, slug) VALUES (${org}, 'Gilligan Travel Extraction Claim', ${`bulwark-claim-${tag}`})`;
+    await a`INSERT INTO users (id, org_id, email, display_name, password_hash)
+            VALUES (${user}, ${org}, ${`skipper-claim-${tag}@gilligantravel.example`}, 'Skipper', 'x')`;
+    await a`INSERT INTO bulwark_contracts (id, organization_id, title, bin_asset_id, created_by)
+            VALUES (${contract}, ${org}, 'Lagoon Hut Subcontract', ${randomUUID()}, ${user})`;
+  });
+  afterAll(async () => {
+    await a`DELETE FROM bulwark_contracts WHERE id = ${contract}`.catch(() => {});
+    await a`DELETE FROM users WHERE id = ${user}`.catch(() => {});
+    await a`DELETE FROM organizations WHERE id = ${org}`.catch(() => {});
+    await a.end();
+    await b.end();
+  });
+
+  it('a second claim while the first is live fails; after release it succeeds', async () => {
+    const t1 = must(await claimExtraction(connA, org, contract));
+    expect(await claimExtraction(connB, org, contract)).toBeNull();
+    expect((await extractionClaimState(connB, org, contract))?.held).toBe(true);
+    expect(await heartbeatExtractionClaim(connB, org, contract, t1)).toBe(true);
+
+    expect(await releaseExtractionClaim(connB, org, contract, t1)).toBe(true);
+    const t2 = must(await claimExtraction(connB, org, contract));
+    expect(await releaseExtractionClaim(connA, org, contract, t2)).toBe(true);
+  });
+
+  it('a stale claim is taken over and the old holder can no longer heartbeat or release', async () => {
+    const t1 = must(await claimExtraction(connA, org, contract, 1000));
+    await new Promise((r) => setTimeout(r, 1500));
+    const t2 = must(await claimExtraction(connB, org, contract, 1000));
+    expect(await heartbeatExtractionClaim(connA, org, contract, t1)).toBe(false);
+    expect(await releaseExtractionClaim(connA, org, contract, t1)).toBe(false);
+    expect(await releaseExtractionClaim(connB, org, contract, t2)).toBe(true);
+  });
+
+  it('an unknown contract has no claim state', async () => {
+    expect(await claimExtraction(connA, org, randomUUID())).toBeNull();
+    expect(await extractionClaimState(connA, org, randomUUID())).toBeNull();
+  });
+
+  it('concurrent claims: exactly one wins', async () => {
+    const results = await Promise.all([claimExtraction(connA, org, contract), claimExtraction(connB, org, contract)]);
+    const winners = results.filter((r): r is string => r !== null);
+    expect(winners).toHaveLength(1);
+    await releaseExtractionClaim(connA, org, contract, must(winners[0]));
+  });
+});

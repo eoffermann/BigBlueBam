@@ -4,9 +4,9 @@ import { sql, type SQL } from 'drizzle-orm';
  * Per-org transaction-scoped advisory lock for the SQL-only sweeps (spec 4.0, R2-T1 / R2-B2 /
  * R3-T1).
  *
- * Burn does NOT copy the defective session-scoped `pg_try_advisory_lock` at
- * `apps/bulwark-api/src/services/sweeps.service.ts:41-52` (acquire and release split across
- * pooled connections, leak on failure). It uses `pg_try_advisory_xact_lock` acquired INSIDE
+ * Burn does NOT copy the defective session-scoped `pg_try_advisory_lock` that Bulwark's radar
+ * sweep used until #425 (acquire and release split across pooled connections, leak on failure;
+ * Bulwark now uses a row lease, apps/bulwark-api/src/lib/sweep-lease.ts). It uses `pg_try_advisory_xact_lock` acquired INSIDE
  * the sweep transaction, following the genuine precedent at
  * `apps/braid-api/src/lib/advisory-lock.ts:79`. A transaction-scoped lock is released by
  * commit or rollback, so it is immune to pool routing and cannot leak. There is no unlock

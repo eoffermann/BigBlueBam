@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { bulwarkIngestEventSchema } from '@bigbluebam/shared';
+import { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES, bulwarkIngestEventSchema } from '@bigbluebam/shared';
 import { createInternalSecretGuard } from '@bigbluebam/service-health';
 import { env } from '../env.js';
 import { writeIngestEvent } from '../services/ingest.service.js';
@@ -27,16 +27,29 @@ async function sweepAllOrgs<T>(
   scopeOrg: string | undefined,
   run: (orgId: string) => Promise<T>,
 ): Promise<{ orgs: number; results: Array<{ org_id: string; result: T | null }> }> {
+  const started = Date.now();
   const orgIds = scopeOrg ? [scopeOrg] : await orgsWithBulwarkData();
+  fastify.log.info({ label, orgs: orgIds.length }, `bulwark ${label}: starting over ${orgIds.length} org(s)`);
   const results: Array<{ org_id: string; result: T | null }> = [];
-  for (const orgId of orgIds) {
+  for (const [i, orgId] of orgIds.entries()) {
+    // #428: one line per org as it goes, so a stall inside one org is visible (orgs run serially).
+    const orgStarted = Date.now();
+    fastify.log.info({ label, orgId, org: i + 1, of: orgIds.length }, `bulwark ${label}: org ${i + 1}/${orgIds.length}`);
     try {
       results.push({ org_id: orgId, result: await run(orgId) });
+      fastify.log.info(
+        { label, orgId, org: i + 1, of: orgIds.length, orgMs: Date.now() - orgStarted },
+        `bulwark ${label}: org ${i + 1}/${orgIds.length} done`,
+      );
     } catch (err) {
       fastify.log.error({ err, orgId, label }, `bulwark ${label}: org failed`);
       results.push({ org_id: orgId, result: null });
     }
   }
+  fastify.log.info(
+    { label, orgs: orgIds.length, failed: results.filter((r) => r.result === null).length, elapsedMs: Date.now() - started },
+    `bulwark ${label}: complete`,
+  );
   return { orgs: orgIds.length, results };
 }
 
@@ -79,7 +92,12 @@ export default async function internalRoutes(fastify: FastifyInstance) {
 
   // Run the checkpointed extraction engine for a contract. The worker reads the Bin bytes via
   // @bigbluebam/storage and POSTs the extracted text + hash here (spec §4.1).
-  fastify.post('/internal/run-extraction', async (request, reply) => {
+  //
+  // #426: the body carries the whole contract text, so the route takes the shared cap instead of
+  // Fastify's 1 MiB default (which 413'd a large contract on every retry). The engine claims the
+  // contract, so a worker retry of a call that is still running answers 200 { status:
+  // 'in_progress' } and starts nothing; an unknown contract is a 404 the worker does not retry.
+  fastify.post('/internal/run-extraction', { bodyLimit: BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES }, async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
     const body = (request.body ?? {}) as {
       org_id?: string;
@@ -105,6 +123,11 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       sourceDocHash: body.source_doc_hash,
       providerIdOverride: body.provider_id ?? undefined,
     });
+    if (result.status === 'not_found') {
+      return reply.status(404).send({
+        error: { code: 'NOT_FOUND', message: 'Contract not found', details: [], request_id: request.id },
+      });
+    }
     return reply.send({ data: result });
   });
 

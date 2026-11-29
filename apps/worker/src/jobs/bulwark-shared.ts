@@ -13,6 +13,18 @@ export function bulwarkInternalUrl(): string {
   return (process.env.BULWARK_API_INTERNAL_URL ?? 'http://bulwark-api:4021').replace(/\/+$/, '');
 }
 
+/** A non-2xx answer from bulwark-api, with its status so a caller can tell a 4xx from a 5xx. */
+export class BulwarkHttpError extends Error {
+  readonly path: string;
+  readonly status: number;
+  constructor(path: string, status: number) {
+    super(`bulwark ${path} returned ${status}`);
+    this.name = 'BulwarkHttpError';
+    this.path = path;
+    this.status = status;
+  }
+}
+
 export interface BulwarkPostResult {
   ok: boolean;
   status: number;
@@ -38,7 +50,7 @@ export async function postBulwark(
       body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => undefined);
-    if (!res.ok) throw new Error(`bulwark ${path} returned ${res.status}`);
+    if (!res.ok) throw new BulwarkHttpError(path, res.status);
     return { ok: true, status: res.status, data };
   } finally {
     clearTimeout(timer);
