@@ -64,7 +64,21 @@ interface ScanResult {
 interface PendingAssetRow {
   id: string;
   object_key: string;
+  current_version_id?: string | null;
   scan_attempts?: number | null;
+}
+
+/**
+ * The row is still pending AND still holds the bytes this sweep read (#484). A new version
+ * (bin-api completeVersion / uploadVersionBytes) also sets scan_status = 'pending', so a guard on
+ * the status alone let an old file's `clean` verdict land on the new, unscanned upload, and an old
+ * file's deferral or capped `error` land on the new row. Every worker write to a scanned row is a
+ * compare-and-set on the object key and version it read.
+ */
+function sameBytesStillPending(asset: PendingAssetRow) {
+  return sql`id = ${asset.id} AND scan_status = 'pending'
+    AND object_key = ${asset.object_key}
+    AND current_version_id IS NOT DISTINCT FROM ${asset.current_version_id ?? null}`;
 }
 
 // The EICAR anti-virus test file — a harmless 68-byte string every scanner is
@@ -190,12 +204,12 @@ export async function processBinAvScanJob(
   // deferrals first, so rows that keep failing never sit ahead of new uploads (#482).
   const raw = asset_id
     ? await db.execute(sql`
-        SELECT id, object_key, scan_attempts FROM bin_assets
+        SELECT id, object_key, current_version_id, scan_attempts FROM bin_assets
         WHERE id = ${asset_id} AND scan_status = 'pending' AND object_key <> ''
         LIMIT 1
       `)
     : await db.execute(sql`
-        SELECT id, object_key, scan_attempts FROM bin_assets
+        SELECT id, object_key, current_version_id, scan_attempts FROM bin_assets
         WHERE scan_status = 'pending' AND object_key <> ''
           AND (scan_next_attempt_at IS NULL OR scan_next_attempt_at <= now())
         ORDER BY scan_attempts ASC, created_at ASC
@@ -216,6 +230,7 @@ export async function processBinAvScanJob(
   let infected = 0;
   let errored = 0;
   let deferred = 0;
+  let superseded = 0;
   let lastStorageError: string | null = null;
   for (const asset of pending) {
     let result: ScanResult;
@@ -243,10 +258,11 @@ export async function processBinAvScanJob(
         const next = storageDeferral(Number(asset.scan_attempts ?? 0));
         if (next.kind === 'defer') {
           deferred += 1;
+          // A new version uploaded meanwhile keeps its fresh attempts and no backoff (#484).
           await db.execute(sql`
             UPDATE bin_assets
                SET scan_attempts = ${next.attempts}, scan_next_attempt_at = ${next.nextAttemptAt.toISOString()}::timestamptz
-             WHERE id = ${asset.id} AND scan_status = 'pending'
+             WHERE ${sameBytesStillPending(asset)}
           `);
           logger.warn(
             { assetId: asset.id, key: asset.object_key, attempts: next.attempts, nextAttemptAt: next.nextAttemptAt, err: err.message },
@@ -276,11 +292,23 @@ export async function processBinAvScanJob(
       }
     }
     const verdict = result.verdict;
-    // Only advance rows still pending (a new version may have re-set it).
-    await db.execute(sql`
-      UPDATE bin_assets SET scan_status = ${verdict}
-      WHERE id = ${asset.id} AND scan_status = 'pending'
-    `);
+    // Only the bytes that were scanned get the verdict (#484): if a new version replaced them
+    // while the scan ran, the new upload stays pending for its own scan.
+    const written = rows<{ id: string }>(
+      await db.execute(sql`
+        UPDATE bin_assets SET scan_status = ${verdict}
+        WHERE ${sameBytesStillPending(asset)}
+        RETURNING id
+      `),
+    );
+    if (written.length === 0) {
+      superseded += 1;
+      logger.info(
+        { assetId: asset.id, key: asset.object_key, verdict },
+        'bin-av-scan: the asset changed while it was scanned; discarding this verdict and leaving the new bytes pending',
+      );
+      continue;
+    }
     if (verdict === 'infected') infected += 1;
     else if (verdict === 'error') {
       errored += 1;
@@ -307,7 +335,7 @@ export async function processBinAvScanJob(
   }
 
   logger.info(
-    { jobId: job.id, candidates: pending.length, clean, infected, errored, deferred },
+    { jobId: job.id, candidates: pending.length, clean, infected, errored, deferred, superseded },
     'bin-av-scan: sweep complete',
   );
 }

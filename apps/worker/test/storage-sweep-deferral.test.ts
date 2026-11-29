@@ -33,15 +33,22 @@ interface Executed {
   params: unknown[];
 }
 
-/** A db whose execute renders each drizzle query and answers SELECTs from `select`. */
-function fakeDb(select: (text: string) => unknown[]) {
+/**
+ * A db whose execute renders each drizzle query and answers SELECTs from `select`. An UPDATE
+ * answers from `update`, which by default reports the row as written; returning [] stands for a
+ * row that changed under the sweep (#484).
+ */
+function fakeDb(select: (text: string) => unknown[], update: (e: Executed) => unknown[] = () => [{ id: 'row' }]) {
   const executed: Executed[] = [];
   const db = {
     execute: vi.fn(async (q: SQL) => {
       const { sql: text, params } = dialect.sqlToQuery(q);
       const flat = text.replace(/\s+/g, ' ').trim();
-      executed.push({ text: flat, params });
-      return /^SELECT/i.test(flat) ? select(flat) : [];
+      const e = { text: flat, params };
+      executed.push(e);
+      if (/^SELECT/i.test(flat)) return select(flat);
+      if (/^UPDATE /i.test(flat)) return update(e);
+      return [];
     }),
   };
   vi.mocked(getDb).mockReturnValue(db as never);
@@ -141,6 +148,102 @@ describe('bin-av-scan sweep (#482)', () => {
     const verdict = first(updates(ex, 'bin_assets'));
     expect(verdict.params[0]).toBe('clean');
     expect(systemErrors(ex)).toHaveLength(0);
+  });
+});
+
+describe('bin-av-scan writes only to the bytes it read (#484)', () => {
+  // The live row, as bin-api leaves it. Uploading a new version sets a new object key and
+  // version and puts the row back to pending, exactly like the row the sweep picked.
+  interface LiveRow {
+    object_key: string;
+    current_version_id: string;
+    scan_status: string;
+    scan_attempts: number;
+  }
+  const v1 = (): LiveRow => ({ object_key: 'k1', current_version_id: 'v1', scan_status: 'pending', scan_attempts: 0 });
+  const uploadV2 = (row: LiveRow) => Object.assign(row, { object_key: 'k2', current_version_id: 'v2', scan_status: 'pending', scan_attempts: 0 });
+  /**
+   * Apply a worker UPDATE to the live row the way postgres would: a status-only guard matches
+   * any pending row (the pre-#484 bug); an object-key / version guard matches only the bytes
+   * whose key and version it carries.
+   */
+  const guardMatches = (row: LiveRow, e: Executed) =>
+    /scan_status = 'pending'/.test(e.text) &&
+    row.scan_status === 'pending' &&
+    (!/object_key = \$/.test(e.text) || e.params.includes(row.object_key)) &&
+    (!/current_version_id IS NOT DISTINCT FROM/.test(e.text) || e.params.includes(row.current_version_id));
+  function liveDb(row: LiveRow) {
+    return fakeDb(
+      () => [{ id: 'a1', object_key: 'k1', current_version_id: 'v1', scan_attempts: row.scan_attempts }],
+      (e) => {
+        if (!guardMatches(row, e)) return [];
+        if (/^UPDATE bin_assets SET scan_status = \$1/.test(e.text)) row.scan_status = String(e.params[0]);
+        else if (/SET scan_attempts = \$1/.test(e.text)) row.scan_attempts = Number(e.params[0]);
+        return [{ id: 'a1' }];
+      },
+    );
+  }
+
+  it('every write is guarded on the object key and version that were read', async () => {
+    const ex = fakeDb(() => [{ id: 'a1', object_key: 'k1', current_version_id: 'v1', scan_attempts: 0 }]);
+    vi.mocked(storage.getObjectBuffer).mockResolvedValueOnce(Buffer.from('coconut census'));
+    await processBinAvScanJob(job({}), env, logger);
+    const verdict = first(updates(ex, 'bin_assets'));
+    expect(verdict.text).toMatch(/scan_status = 'pending' AND object_key = \$\d+ AND current_version_id IS NOT DISTINCT FROM \$\d+/);
+    expect(verdict.text).toMatch(/RETURNING id/);
+    expect(verdict.params).toEqual(expect.arrayContaining(['clean', 'a1', 'k1', 'v1']));
+
+    const ex2 = fakeDb(() => [{ id: 'a1', object_key: 'k1', current_version_id: 'v1', scan_attempts: 0 }]);
+    vi.mocked(storage.getObjectBuffer).mockRejectedValueOnce(outage());
+    await processBinAvScanJob(job({}), env, logger);
+    const defer = first(updates(ex2, 'bin_assets'));
+    expect(defer.text).toMatch(/SET scan_attempts = .* object_key = \$\d+ AND current_version_id IS NOT DISTINCT FROM \$\d+/);
+    expect(defer.params).toEqual(expect.arrayContaining(['k1', 'v1']));
+  });
+
+  it('a new version uploaded during the scan is not marked clean by the old file', async () => {
+    const row = v1();
+    const ex = liveDb(row);
+    vi.mocked(storage.getObjectBuffer).mockImplementationOnce(async () => {
+      uploadV2(row); // the user uploads version 2 while version 1 is being scanned
+      return Buffer.from('version one bytes');
+    });
+    await processBinAvScanJob(job({}), env, logger);
+    expect(row).toMatchObject({ object_key: 'k2', scan_status: 'pending' });
+    expect(systemErrors(ex)).toHaveLength(0);
+  });
+
+  it("an old file's storage deferral does not land on the new version", async () => {
+    const row = v1();
+    liveDb(row);
+    vi.mocked(storage.getObjectBuffer).mockImplementationOnce(async () => {
+      uploadV2(row);
+      throw outage();
+    });
+    await processBinAvScanJob(job({}), env, logger);
+    // The new bytes keep their fresh attempts.
+    expect(row).toMatchObject({ object_key: 'k2', scan_status: 'pending', scan_attempts: 0 });
+  });
+
+  it('an old file that hits the storage cap does not mark the new version error', async () => {
+    const row = { ...v1(), scan_attempts: STORAGE_DEFER_CAP - 1 };
+    const ex = liveDb(row);
+    vi.mocked(storage.getObjectBuffer).mockImplementationOnce(async () => {
+      uploadV2(row);
+      throw outage();
+    });
+    await processBinAvScanJob(job({}), env, logger);
+    expect(row).toMatchObject({ object_key: 'k2', scan_status: 'pending', scan_attempts: 0 });
+    // No AV_STORAGE_RETRIES_EXHAUSTED row for a file that is no longer the asset's bytes.
+    expect(systemErrors(ex).flatMap((e) => e.params)).not.toContain('AV_STORAGE_RETRIES_EXHAUSTED');
+  });
+
+  it('when the bytes did not change the verdict lands as before', async () => {
+    const row = v1();
+    liveDb(row);
+    vi.mocked(storage.getObjectBuffer).mockResolvedValueOnce(Buffer.from('coconut census'));
+    await processBinAvScanJob(job({}), env, logger);
+    expect(row.scan_status).toBe('clean');
   });
 });
 

@@ -220,6 +220,10 @@ async function advanceSubmission(
 ): Promise<'completed' | 'failed'> {
   const db = getDb();
 
+  // A submission's attachments never change after it is stored (blank-api writes them once, at
+  // submit), so unlike a Bin asset there is no new version to race (#484). The verdict writes
+  // still only advance a row that is pending, so a sweep cannot overwrite a verdict another
+  // sweep already wrote.
   const result = await processAttachments(row.id, row.attachments);
 
   if (!result.all_clean) {
@@ -234,7 +238,7 @@ async function advanceSubmission(
         file_processing_status = 'failed',
         file_processing_error = ${errorMessage.slice(0, 500)},
         processed_files = ${JSON.stringify(result)}::jsonb
-      WHERE id = ${row.id}
+      WHERE id = ${row.id} AND file_processing_status = 'pending'
     `);
     logger.info(
       { submissionId: row.id, rejectedCount: rejectedFiles.length },
@@ -249,7 +253,7 @@ async function advanceSubmission(
       file_processing_status = 'completed',
       file_processing_error = NULL,
       processed_files = ${JSON.stringify(result)}::jsonb
-    WHERE id = ${row.id}
+    WHERE id = ${row.id} AND file_processing_status = 'pending'
   `);
   logger.debug(
     { submissionId: row.id, fileCount: result.files.length },
