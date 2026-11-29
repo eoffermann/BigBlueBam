@@ -73,6 +73,35 @@ export const SWEEP_STORAGE_BREAKER = 3;
  *  sweep untouched, so slow storage cannot keep one sweep, and its queue slot, busy for long. */
 export const SWEEP_TIME_BUDGET_MS = 5 * 60_000;
 
+/** Milliseconds since an arbitrary epoch. Date.now in production; a test passes a fake (#495). */
+export type SweepClock = () => number;
+
+/**
+ * A sweep's time budget (#491), read through an injectable clock so a test decides exactly when the
+ * budget is spent instead of spying on Date.now, which raced the sweep's own start time under load
+ * (#495). The start is taken from the same clock, at construction.
+ */
+export class SweepBudget {
+  readonly started: number;
+
+  constructor(
+    private readonly now: SweepClock = Date.now,
+    private readonly budgetMs: number = SWEEP_TIME_BUDGET_MS,
+  ) {
+    this.started = now();
+  }
+
+  /** Milliseconds since the sweep started, for log lines. */
+  elapsed(): number {
+    return this.now() - this.started;
+  }
+
+  /** Whether the sweep is out of time and must take no new row. */
+  spent(): boolean {
+    return this.elapsed() > this.budgetMs;
+  }
+}
+
 /**
  * Counts a sweep's failed storage reads in a row (#491). Every SWEEP_STORAGE_BREAKER failures in a
  * row it asks the probe whether storage answers at all: when it does not, the sweep stops, since

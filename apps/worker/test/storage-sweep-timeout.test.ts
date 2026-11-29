@@ -20,7 +20,7 @@ const { getDb } = await import('../src/utils/db.js');
 const storage = await import('../src/utils/storage.js');
 const { processBinAvScanJob } = await import('../src/jobs/bin-av-scan.job.js');
 const { processBlankFileProcessJob } = await import('../src/jobs/blank-file-process.job.js');
-const { STORAGE_DEFER_CAP, STORAGE_PROBE_KEY, SWEEP_STORAGE_BREAKER, SWEEP_TIME_BUDGET_MS } = await import(
+const { STORAGE_DEFER_CAP, STORAGE_PROBE_KEY, SWEEP_STORAGE_BREAKER, SWEEP_TIME_BUDGET_MS, SweepBudget } = await import(
   '../src/utils/storage-deferral.js'
 );
 
@@ -170,8 +170,10 @@ describe('bin-av-scan against a storage that never answers (#491)', () => {
     await memory.put('k0', Buffer.from('coconut census'));
     storage.__setWorkerStorageDriverForTests(memory);
     const ex = fakeDb(() => assets(3));
-    const realNow = Date.now.bind(Date);
-    const start = realNow();
+    // The sweep's own clock (#495): it starts at 0 and only this test moves it, so no amount of
+    // load on the machine can spend the budget early or late.
+    let now = 0;
+    const clock = () => now;
     let reads = 0;
     const getStream = memory.getStream.bind(memory);
     storage.__setWorkerStorageDriverForTests({
@@ -179,14 +181,28 @@ describe('bin-av-scan against a storage that never answers (#491)', () => {
       getStream: async (key: string) => {
         reads += 1;
         // The first read takes the sweep past its budget.
-        vi.spyOn(Date, 'now').mockImplementation(() => start + SWEEP_TIME_BUDGET_MS + 1);
+        now = SWEEP_TIME_BUDGET_MS + 1;
         return getStream(key);
       },
     });
-    await processBinAvScanJob(job({}), env, logger);
+    await processBinAvScanJob(job({}), env, logger, { clock });
     expect(reads).toBe(1);
     expect(updates(ex, 'bin_assets')).toHaveLength(1);
     expect(events.some((e) => e.startsWith('log:warn:bin-av-scan: the sweep is out of time'))).toBe(true);
+  });
+});
+
+describe('SweepBudget (#495): the one time budget both sweeps use, on an injectable clock', () => {
+  it('starts on the clock it is given and is spent only past the budget', () => {
+    let now = 1_000;
+    const budget = new SweepBudget(() => now);
+    expect(budget.started).toBe(1_000);
+    expect(budget.spent()).toBe(false);
+    now = 1_000 + SWEEP_TIME_BUDGET_MS;
+    expect(budget.elapsed()).toBe(SWEEP_TIME_BUDGET_MS);
+    expect(budget.spent()).toBe(false);
+    now += 1;
+    expect(budget.spent()).toBe(true);
   });
 });
 

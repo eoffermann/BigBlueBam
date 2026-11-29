@@ -49,7 +49,8 @@ import {
   STORAGE_RECOVERY_CAP,
   STORAGE_RECOVERY_CHECK_MS,
   SWEEP_ERROR_THROTTLE_MS,
-  SWEEP_TIME_BUDGET_MS,
+  SweepBudget,
+  type SweepClock,
   StorageBreaker,
   storageDeferral,
 } from '../utils/storage-deferral.js';
@@ -314,7 +315,7 @@ async function recoverStorageCappedSubmissions(
   db: ReturnType<typeof getDb>,
   logger: Logger,
   breaker: StorageBreaker,
-  sweep: { jobId: string | undefined; started: number },
+  sweep: { jobId: string | undefined; budget: SweepBudget },
 ): Promise<number> {
   const raw = await db.execute(sql`
     SELECT id, attachments FROM blank_submissions
@@ -328,14 +329,14 @@ async function recoverStorageCappedSubmissions(
   if (capped.length === 0) return 0;
   // Logged before the first storage call, so a stall in this pass shows in the log (#491).
   logger.info(
-    { jobId: sweep.jobId, capped: capped.length, elapsed_ms: Date.now() - sweep.started },
+    { jobId: sweep.jobId, capped: capped.length, elapsed_ms: sweep.budget.elapsed() },
     `blank-file-process: checking ${capped.length} submission(s) the storage cap failed for whether their files answer again`,
   );
   let recovered = 0;
   for (const row of capped) {
-    if (Date.now() - sweep.started > SWEEP_TIME_BUDGET_MS) {
+    if (sweep.budget.spent()) {
       logger.warn(
-        { jobId: sweep.jobId, elapsed_ms: Date.now() - sweep.started },
+        { jobId: sweep.jobId, elapsed_ms: sweep.budget.elapsed() },
         'blank-file-process: the sweep is out of time; the remaining capped submissions are checked next sweep',
       );
       break;
@@ -358,7 +359,7 @@ async function recoverStorageCappedSubmissions(
       `);
       if (await breaker.failed()) {
         logger.error(
-          { jobId: sweep.jobId, elapsed_ms: Date.now() - sweep.started, err: message },
+          { jobId: sweep.jobId, elapsed_ms: sweep.budget.elapsed(), err: message },
           'blank-file-process: storage does not answer; stopping the check of capped submissions',
         );
         await recordSystemError(db, {
@@ -391,16 +392,18 @@ async function recoverStorageCappedSubmissions(
 export async function processBlankFileProcessJob(
   job: Job<BlankFileProcessJobData>,
   logger: Logger,
+  opts: { clock?: SweepClock } = {},
 ): Promise<void> {
   const { submission_id, limit, forceSuccess } = job.data ?? {};
   const cap = limit ?? 50;
   const db = getDb();
-  const started = Date.now();
+  // The sweep's time budget, on an injectable clock so a test can spend it exactly (#495).
+  const budget = new SweepBudget(opts.clock);
   // One breaker for the whole sweep: it stops the recovery pass and the checks once storage does
   // not answer at all, and its last probe result feeds the charge decision below (#491).
   const breaker = new StorageBreaker(() => statObject(STORAGE_PROBE_KEY));
   // A sweep (not a targeted run) first gives submissions the storage cap failed a way back (#485).
-  if (!submission_id) await recoverStorageCappedSubmissions(db, logger, breaker, { jobId: job.id, started });
+  if (!submission_id) await recoverStorageCappedSubmissions(db, logger, breaker, { jobId: job.id, budget });
 
   let rows: PendingSubmissionRow[];
   if (submission_id) {
@@ -433,7 +436,7 @@ export async function processBlankFileProcessJob(
   }
 
   logger.info(
-    { jobId: job.id, candidates: rows.length, elapsed_ms: Date.now() - started },
+    { jobId: job.id, candidates: rows.length, elapsed_ms: budget.elapsed() },
     'blank-file-process: sweep start',
   );
 
@@ -456,11 +459,11 @@ export async function processBlankFileProcessJob(
       notReached = rows.slice(i);
       break;
     }
-    if (Date.now() - started > SWEEP_TIME_BUDGET_MS) {
+    if (budget.spent()) {
       // Untouched: the next sweep picks them up as usual.
       outOfTime = rows.length - i;
       logger.warn(
-        { jobId: job.id, done: i, candidates: rows.length, elapsed_ms: Date.now() - started },
+        { jobId: job.id, done: i, candidates: rows.length, elapsed_ms: budget.elapsed() },
         'blank-file-process: the sweep is out of time; the remaining submissions are checked next sweep',
       );
       break;
@@ -494,7 +497,7 @@ export async function processBlankFileProcessJob(
         if (await breaker.failed()) {
           stoppedForOutage = true;
           logger.error(
-            { jobId: job.id, done: i + 1, candidates: rows.length, elapsed_ms: Date.now() - started, err: err.message },
+            { jobId: job.id, done: i + 1, candidates: rows.length, elapsed_ms: budget.elapsed(), err: err.message },
             'blank-file-process: reads keep failing and the storage probe does not answer; storage is down, so the sweep stops reading',
           );
         }
@@ -620,7 +623,7 @@ export async function processBlankFileProcessJob(
       deferred,
       waitingOnOutage,
       outOfTime,
-      elapsed_ms: Date.now() - started,
+      elapsed_ms: budget.elapsed(),
     },
     'blank-file-process: sweep complete',
   );
