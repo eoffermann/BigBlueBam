@@ -227,7 +227,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "uuid",
         "required": false,
         "nullable": false,
-        "description": ""
+        "description": "Only honored for SuperUser callers; everyone else gets their own active org regardless of this hint."
       },
       {
         "name": "enabled_only",
@@ -382,7 +382,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "uuid",
         "required": true,
         "nullable": false,
-        "description": ""
+        "description": "Attachment UUID. The dispatcher probes Bam, Helpdesk, and Beacon attachment tables in that order until it finds a match."
       }
     ]
   },
@@ -425,7 +425,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         ],
         "required": false,
         "nullable": false,
-        "description": ""
+        "description": "Optional scan_status filter. When omitted returns all scan statuses."
       }
     ]
   },
@@ -841,7 +841,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "uuid",
         "required": false,
         "nullable": false,
-        "description": ""
+        "description": "Fetch a single person by user id. Returns at most that one person, and only if they share an org with the caller (a user_id outside scope returns an empty list)."
       },
       {
         "name": "cursor",
@@ -1970,7 +1970,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
   },
   {
     "mcp_tool": "get_my_org",
-    "description": "Read the caller's active organization metadata - name, slug, plan, logo, free-form settings JSONB, plus live counts (active_owner_count, member_count) used by the People UI. This is the org-level analog of get_me: it tells you which org downstream calls are scoped to and basic facts about it. Read-only; use platform_get_org (SuperUser) for a different org by id, or switch_active_org first to change scope.",
+    "description": "Read the caller's active organization metadata - name, slug, plan, logo, free-form settings JSONB (with stored secrets such as the SMTP relay password removed), plus live counts (active_owner_count, member_count) used by the People UI. This is the org-level analog of get_me: it tells you which org downstream calls are scoped to and basic facts about it. Read-only; use platform_get_org (SuperUser) for a different org by id, or switch_active_org first to change scope.",
     "source": "bam",
     "parameters": []
   },
@@ -2746,7 +2746,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
   },
   {
     "mcp_tool": "platform_get_org",
-    "description": "SuperUser only. Fetch a single organization by id, including live member count. Differs from account_view in that it is platform-admin-scoped and returns raw org fields without aggregation across apps.",
+    "description": "SuperUser only. Fetch a single organization by id, including live member count. Differs from account_view in that it is platform-admin-scoped and returns raw org fields without aggregation across apps. Stored secrets in settings (such as the SMTP relay password) are removed from the response.",
     "source": "bam",
     "parameters": [
       {
@@ -2807,21 +2807,22 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "type": "string",
         "required": false,
         "nullable": false,
-        "description": "New display name. Slug is regenerated from this."
+        "description": "New display name. The slug is regenerated from this."
       },
       {
-        "name": "plan",
+        "name": "logo_url",
         "type": "string",
+        "format": "url",
         "required": false,
-        "nullable": false,
-        "description": "Billing plan identifier."
+        "nullable": true,
+        "description": "Logo URL, or null to remove it."
       },
       {
         "name": "settings",
         "type": "object",
         "required": false,
         "nullable": false,
-        "description": "Deep JSON merge patch for organizations.settings: only the keys sent change; null removes a key."
+        "description": "Deep JSON merge patch (RFC 7396) for organizations.settings: only the keys sent change. Keys you omit (smtp, permissions, other app settings) are kept, nested objects merge key by key, arrays and scalars replace, and an explicit null removes that key."
       },
       {
         "name": "expected_updated_at",
@@ -2829,6 +2830,13 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "required": false,
         "nullable": false,
         "description": "Optional stale-write guard: the org updated_at you last read. If the org changed since, the update is rejected with 409 STALE_WRITE."
+      },
+      {
+        "name": "plan",
+        "type": "string",
+        "required": false,
+        "nullable": false,
+        "description": "Billing plan identifier."
       }
     ]
   },
@@ -5539,7 +5547,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "uuid",
         "required": false,
         "nullable": false,
-        "description": ""
+        "description": "Agent/service user id for whom to create the subscription. Defaults to the caller."
       },
       {
         "name": "rate_limit_per_hour",
@@ -5547,7 +5555,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "integer",
         "required": false,
         "nullable": false,
-        "description": ""
+        "description": "Per-subscription hourly match ceiling before the worker drops further matches until the next hour. Default 30. Also bounded by the per-subscriber ceiling (default 300)."
       }
     ]
   },
@@ -6234,7 +6242,50 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
     "mcp_tool": "bastion_coverage_gaps",
     "description": "What to fix first (GET /gaps): stored gaps ranked by risk (control weight x severity x how close the audit is), or sort \"quick_wins\" for risk per unit of effort. Each gap names its control, owner, kind in plain words (Not met, Evidence not uploaded yet, Something new is not on the list, ...), its fix template and cost, and any drafted fix. Also returns the org-level \"checks are stale\" row (never stored per control) and \"Accepted risks\" (active exceptions with owner and expiry). status defaults to \"active\" (open plus waiting on a decided fix). Read-only.",
     "source": "bastion",
-    "parameters": []
+    "parameters": [
+      {
+        "name": "framework_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "control_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "status",
+        "type": "enum",
+        "enum": [
+          "active",
+          "open",
+          "proposed",
+          "dismissed",
+          "resolved",
+          "all"
+        ],
+        "required": true,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "sort",
+        "type": "enum",
+        "enum": [
+          "risk",
+          "quick_wins"
+        ],
+        "required": true,
+        "nullable": false,
+        "description": ""
+      }
+    ]
   },
   {
     "mcp_tool": "bastion_coverage_summary",
@@ -6308,7 +6359,40 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
     "mcp_tool": "bastion_create_policy",
     "description": "Link a Beacon article as a policy people must read and acknowledge (POST /policies). Name the article by beacon_entry_id, or by beacon_slug (the last part of its Beacon link, /beacon/<slug>). The article must be shared with everyone (Beacon visibility Organization or Public; else 409 POLICY_NOT_SHARED). audience is everyone (default) or a list of members; cadence_days is how often it must be re-read (default 365). With control_id, Bastion proposes that control's two policy checks (read and acknowledged; kept current) pinned to this policy, for a person to confirm. Without control_id, Bastion does the same for the one control whose policy checks are not yet pinned to an active policy (if there is exactly one). If the policy links but those checks cannot be pinned, the response still succeeds with pin_problem set and proposed_assertion_ids empty: the policy exists, so do not link it again. 409 POLICY_ALREADY_LINKED. Needs bastion.policy.write (owners and admins).",
     "source": "bastion",
-    "parameters": []
+    "parameters": [
+      {
+        "name": "beacon_entry_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "cadence_days",
+        "type": "number",
+        "format": "integer",
+        "required": true,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "owner_user_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": true,
+        "description": ""
+      },
+      {
+        "name": "control_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      }
+    ]
   },
   {
     "mcp_tool": "bastion_create_questionnaire",
@@ -6657,7 +6741,23 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
     "mcp_tool": "bastion_list_drift",
     "description": "Controls that got worse (GET /drift), newest first: from and to state in plain words, why (the check failed, the accepted risk ran out, evidence expired, ...), what happened to the control's Bam task (created, reopened, no Compliance project), and whether someone acknowledged it. Filter by control or unacknowledged=true; page with before = next_cursor. Read-only; needs bastion.drift.read.",
     "source": "bastion",
-    "parameters": []
+    "parameters": [
+      {
+        "name": "control_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "before",
+        "type": "string",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      }
+    ]
   },
   {
     "mcp_tool": "bastion_list_evaluations",
@@ -6696,6 +6796,14 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
     "parameters": [
       {
         "name": "exception_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "control_id",
         "type": "string",
         "format": "uuid",
         "required": false,
@@ -6759,6 +6867,22 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "required": false,
         "nullable": false,
         "description": ""
+      },
+      {
+        "name": "gap_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "control_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
       }
     ]
   },
@@ -6798,6 +6922,22 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
     "parameters": [
       {
         "name": "manual_evidence_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "assertion_id",
+        "type": "string",
+        "format": "uuid",
+        "required": false,
+        "nullable": false,
+        "description": ""
+      },
+      {
+        "name": "control_id",
         "type": "string",
         "format": "uuid",
         "required": false,
@@ -10883,7 +11023,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "type": "string",
         "required": true,
         "nullable": false,
-        "description": ""
+        "description": "Billing client - UUID, exact client name, or client email (resolved via bill_list_clients search)"
       },
       {
         "name": "project_id",
@@ -18550,7 +18690,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "uuid",
         "required": true,
         "nullable": false,
-        "description": ""
+        "description": "Bolt ingest event id (uuid). Returned by POST /v1/events/ingest and present on every execution row."
       }
     ]
   },
@@ -27026,7 +27166,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "type": "string",
         "required": true,
         "nullable": false,
-        "description": ""
+        "description": "Hex or base64 digest of the canonicalized payload. Callers typically SHA-256 the body; any stable short-ish string works."
       },
       {
         "name": "window_seconds",
@@ -27034,14 +27174,14 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "integer",
         "required": true,
         "nullable": false,
-        "description": ""
+        "description": "Dedup window in seconds. Capped at 3600. Typical values: 60 for email bursts, 300 for form spam, 600 for slow-retry webhooks."
       },
       {
         "name": "context",
         "type": "object",
         "required": false,
         "nullable": false,
-        "description": ""
+        "description": "Free-form context for audit logging (subject line, sender email, etc.). Not persisted in the Redis key."
       }
     ]
   },
@@ -27293,7 +27433,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "type": "array",
         "required": false,
         "nullable": false,
-        "description": ""
+        "description": "Optional entity-type allowlist. If provided, only arms that serve those types are invoked."
       },
       {
         "name": "limit",
@@ -27309,7 +27449,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "uuid",
         "required": false,
         "nullable": false,
-        "description": ""
+        "description": "Optional asker user id. When present, can_access gates every hit in the Wave 2 allowlist; hits the asker cannot see are dropped and counted in filtered_count."
       }
     ]
   },
@@ -27375,7 +27515,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
         "format": "uuid",
         "required": true,
         "nullable": false,
-        "description": ""
+        "description": "User id of the human whose visibility should gate the surface (e.g. Banter message author, helpdesk requester)."
       },
       {
         "name": "entity_type",

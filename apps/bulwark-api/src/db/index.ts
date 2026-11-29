@@ -41,8 +41,8 @@ const poolReadDb = drizzle(readClient, { schema });
  * no connection pinning, no behavior change.
  */
 export interface RlsStore {
-  /** The org the reserved connection is bound to (set by withOrgScope, so a nested scope reuses it). */
-  orgId?: string;
+  /** The org the reserved connection is bound to (set by @bigbluebam/rls-connection, so a nested scope reuses it). */
+  orgId?: string | null;
   db: PostgresJsDatabase<typeof schema> | null;
   readDb: PostgresJsDatabase<typeof schema> | null;
   reserved: postgres.ReservedSql | null;

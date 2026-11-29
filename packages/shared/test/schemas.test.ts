@@ -14,6 +14,7 @@ import {
   updateProfileSchema,
   // organization
   updateOrgSchema,
+  platformUpdateOrgSchema,
   inviteMemberSchema,
   updateMemberRoleSchema,
   // project
@@ -272,6 +273,40 @@ describe('updateOrgSchema', () => {
 
   it('accepts empty object', () => {
     expect(updateOrgSchema.parse({})).toEqual({});
+  });
+
+  it('accepts the route body: null logo_url, a settings patch and expected_updated_at (#455)', () => {
+    const body = {
+      logo_url: null,
+      settings: { permissions: { members_can_create_projects: false }, launchpad_apps: null },
+      expected_updated_at: '2026-11-01T12:00:00.000Z',
+    };
+    expect(updateOrgSchema.parse(body)).toEqual(body);
+  });
+
+  it('documents the merge-patch semantics on settings', () => {
+    expect(updateOrgSchema.shape.settings.description).toContain('RFC 7396');
+  });
+});
+
+describe('platformUpdateOrgSchema (#455)', () => {
+  it('adds plan and keeps the org-admin fields', () => {
+    const result = platformUpdateOrgSchema.parse({
+      name: ' Minnow Charters ',
+      plan: 'pro',
+      settings: { smtp: null },
+      expected_updated_at: '2026-11-01T12:00:00.000Z',
+    });
+    expect(result).toEqual({
+      name: 'Minnow Charters',
+      plan: 'pro',
+      settings: { smtp: null },
+      expected_updated_at: '2026-11-01T12:00:00.000Z',
+    });
+  });
+
+  it('rejects an empty name, since renaming regenerates the slug', () => {
+    expect(() => platformUpdateOrgSchema.parse({ name: '   ' })).toThrow();
   });
 });
 

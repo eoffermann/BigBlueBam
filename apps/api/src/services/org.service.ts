@@ -16,7 +16,7 @@ import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { reconcileOrgApiKeys, resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
 import { generatePassword } from './password-generator.service.js';
-import { isStaleWrite } from '@bigbluebam/shared';
+import { isStaleWrite, stripMaskedSecrets } from '@bigbluebam/shared';
 import { applyJsonMergePatch } from '../lib/json-merge-patch.js';
 
 export async function getOrganization(orgId: string) {
@@ -129,7 +129,9 @@ export async function updateOrganization(
     if (data.plan !== undefined) updateValues.plan = data.plan;
     if (data.logo_url !== undefined) updateValues.logo_url = data.logo_url;
     if (data.settings !== undefined) {
-      updateValues.settings = applyJsonMergePatch(current.settings, data.settings);
+      // A secret echoed back as the mask sentinel means "keep the stored one"
+      // (#449): drop it from the patch so the merge leaves the secret alone.
+      updateValues.settings = applyJsonMergePatch(current.settings, stripMaskedSecrets(data.settings));
     }
 
     const [updated] = await tx

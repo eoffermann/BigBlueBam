@@ -9,6 +9,7 @@
 // goldens can run it three ways (one pool, a separate read pool, and under a NOBYPASSRLS role).
 
 import type postgres from 'postgres';
+import { withOrgTransaction } from '@bigbluebam/rls-connection';
 import { MAX_REPLICA_LAG_MS } from './budgets.js';
 
 /** Typed as Sql for the same reason as engine/context.ts Tx (TransactionSql loses its call signature). */
@@ -59,13 +60,18 @@ export function makeRunInOrgScopeRead(opts: OrgScopeReadOptions) {
       pool = lag > maxLag ? 'primary' : 'read';
     }
     const client = pool === 'read' ? opts.read : opts.primary;
-    const value = (await client.begin('read only', async (raw) => {
-      const tx = raw as unknown as ReadTx;
-      if (opts.onBegin) await opts.onBegin(tx);
-      await tx`SELECT set_config('app.current_org_id', ${orgId}, true)`;
-      await tx.unsafe(`SET LOCAL statement_timeout = ${Math.max(1, Math.floor(opts.statementTimeoutMs))}`);
-      return fn(tx);
-    })) as T;
+    // The org binding is withOrgTransaction from @bigbluebam/rls-connection (#453); it binds the
+    // GUC first, then the test hook and the statement timeout run inside the same transaction.
+    const value = await withOrgTransaction(
+      client,
+      orgId,
+      async (tx) => {
+        if (opts.onBegin) await opts.onBegin(tx);
+        await tx.unsafe(`SET LOCAL statement_timeout = ${Math.max(1, Math.floor(opts.statementTimeoutMs))}`);
+        return fn(tx);
+      },
+      { readOnly: true },
+    );
     return { value, replica_lag_ms: lag, pool };
   };
 }

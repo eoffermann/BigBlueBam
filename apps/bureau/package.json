@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check ./src"
+    "lint": "biome check ./src ./test"
   },
   "dependencies": {
     "@bigbluebam/shared": "workspace:*",

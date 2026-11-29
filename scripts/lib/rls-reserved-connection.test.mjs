@@ -9,6 +9,12 @@
 // This guard fails when service or package source reserves a connection itself (`.reserve()`)
 // instead of going through the package, when the transaction shim is defined again elsewhere, or
 // when a service uses the package without depending on it and building it in its Dockerfile.
+//
+// #453: binding an org outside a request is in the package too. withOrgBinding is the non-request
+// twin of requestRlsBinding (same replica-first order, read deadline and per-pool breaker), and
+// withOrgTransaction / withOrgDrizzleTransaction / bindOrgInTransaction are the transaction form.
+// So the guard also fails on a local set_config('app.current_org_id', ...) and on a hand-built
+// `{ db, reserved, ... }` store run with `.run(...)`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -44,7 +50,14 @@ const packageSources = sourceRoots('packages')
   .filter(({ name }) => name !== 'rls-connection')
   .flatMap(({ src }) => walk(src));
 
-/** Source files that reserve a pooled connection or define the reserved-transaction shim. */
+/**
+ * Source files that bind an org themselves instead of through the package (#365, #453):
+ *  - reserve a pooled connection (`.reserve()`) or define the reserved-transaction shim;
+ *  - set app.current_org_id with set_config (use withOrgTransaction, withOrgDrizzleTransaction or
+ *    bindOrgInTransaction; reserveOrgConnection binds it on a reserved connection);
+ *  - hand-build an org-binding store (an object holding a `reserved` connection) and run work in
+ *    it with `.run(...)`, the shape of requestRlsBinding rebuilt by hand (use withOrgBinding).
+ */
 function reserveOffenders(files, read = (f) => readFileSync(f, 'utf8')) {
   const out = [];
   for (const f of files) {
@@ -52,6 +65,16 @@ function reserveOffenders(files, read = (f) => readFileSync(f, 'utf8')) {
     if (/\.reserve\s*\(\s*\)/.test(src)) out.push(`${rel(f)}: calls .reserve() (use reserveOrgConnection or requestRlsBinding from ${PKG})`);
     if (/function\s+withReservedTransactions\b|const\s+withReservedTransactions\s*=/.test(src)) {
       out.push(`${rel(f)}: defines withReservedTransactions (import it from ${PKG})`);
+    }
+    if (/set_config\s*\(\s*'app\.current_org_id'/.test(src)) {
+      out.push(`${rel(f)}: sets app.current_org_id itself (use withOrgTransaction / withOrgDrizzleTransaction / bindOrgInTransaction from ${PKG})`);
+    }
+    // An object literal with a `reserved` property holding a connection: `{ db, reserved, ... }`
+    // or `reserved: conn`. `reserved: null` (no pinned connection) and type members
+    // (`reserved: postgres.ReservedSql | null;`) do not match.
+    const storeLiteral = /\{[^{}]*\breserved\s*(?:[,}]|:\s*(?!null\b)[A-Za-z_$][\w$]*\s*[,}])/;
+    if (/\.run\s*\(/.test(src) && storeLiteral.test(src)) {
+      out.push(`${rel(f)}: builds an org-binding store by hand and runs work in it (use withOrgBinding or requestRlsBinding from ${PKG})`);
     }
   }
   return out;
@@ -65,9 +88,10 @@ test('no service or shared package reserves a postgres connection outside @bigbl
 
 test('every service that uses @bigbluebam/rls-connection depends on it and builds it in its Dockerfile', () => {
   const users = apps.filter(({ src }) => walk(src).some((f) => readFileSync(f, 'utf8').includes(`'${PKG}'`)));
+  const expected = ['api', 'basis-api', 'bastion-api', 'braid-api', 'bulwark-api', 'burn-api', 'bursar-api'];
   assert.ok(
-    ['api', 'basis-api', 'braid-api', 'bulwark-api'].every((a) => users.some((u) => u.name === a)),
-    `expected api, basis-api, braid-api and bulwark-api to bind requests through ${PKG}; found ${users.map((u) => u.name).join(', ')}`,
+    expected.every((a) => users.some((u) => u.name === a)),
+    `expected ${expected.join(', ')} to bind orgs through ${PKG}; found ${users.map((u) => u.name).join(', ')}`,
   );
   const problems = [];
   for (const { name } of users) {
@@ -92,10 +116,24 @@ test('the detector catches the shapes it guards against', () => {
     'c.ts': "import { reserveOrgConnection } from '@bigbluebam/rls-connection';",
     'd.ts': '// queryClient.reserve() is only mentioned in a comment',
     'e.ts': '/* readClient.reserve() in a block comment */',
+    // #453: the hand-built non-request binding bulwark-api's withOrgScope used to be.
+    'f.ts': [
+      'const reserved = await reserveOrgConnection(queryClient, orgId);',
+      'const store = { db: bound, reserved, readDb: bound, readReserved };',
+      'return await rlsStorage.run(store, fn);',
+    ].join('\n'),
+    'g.ts': 'return rlsStorage.run({ db: d, reserved: conn }, fn);',
+    // #453: a local transaction-form org binding.
+    'h.ts': "await tx.execute(sql`SELECT set_config('app.current_org_id', ${orgId}, true)`);",
+    'i.ts': "await tx`select set_config( 'app.current_org_id', ${orgId}, true)`;",
+    // Allowed: a tx-routed store with no pinned connection, a store type, other GUCs.
+    'j.ts': 'const store = { db: tx, reserved: null };\nreturn rlsStorage.run(store, () => fn(tx));',
+    'k.ts': 'interface S { db: D | null; reserved: postgres.ReservedSql | null; }\nstorage.run(s, done);',
+    'l.ts': "await tx`SELECT set_config('lock_timeout', ${ms}, true)`;",
   };
   const hits = reserveOffenders(Object.keys(fake).map((k) => join(repoRoot, k)), (f) => fake[rel(f)]);
   assert.deepEqual(
     hits.map((h) => h.split(':')[0]),
-    ['a.ts', 'b.ts'],
+    ['a.ts', 'b.ts', 'f.ts', 'g.ts', 'h.ts', 'i.ts'],
   );
 });

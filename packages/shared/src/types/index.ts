@@ -8,6 +8,7 @@ import type {
   resetPasswordSchema,
   updateProfileSchema,
   updateOrgSchema,
+  platformUpdateOrgSchema,
   inviteMemberSchema,
   updateMemberRoleSchema,
   createProjectSchema,
@@ -46,6 +47,8 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 
 export type UpdateOrgInput = z.infer<typeof updateOrgSchema>;
+/** PATCH /v1/platform/orgs/:id request body (#455). */
+export type PlatformUpdateOrgInput = z.input<typeof platformUpdateOrgSchema>;
 export type InviteMemberInput = z.infer<typeof inviteMemberSchema>;
 export type UpdateMemberRoleInput = z.infer<typeof updateMemberRoleSchema>;
 

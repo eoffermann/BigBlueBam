@@ -505,7 +505,7 @@ Base path `/bulwark/api/`, routes under `/v1` (mirroring `apps/basis-api/src/ser
 | GET | `/v1/settings` | Get org settings | `bulwark.settings.read` |
 | PATCH | `/v1/settings` | Update org settings | `bulwark.settings.write` (owner/admin floor, SH2) |
 | POST | `/v1/internal/events` | Ingest-trigger from bolt-api | `INTERNAL_SERVICE_SECRET`, **reject unconditionally when the sole secret is empty (S4/SN2)**; persists to `bulwark_ingest_events`, enqueues drain; no public route, no MCP tool |
-| GET | `/health` / `/readyz` | Probes | `@bigbluebam/service-health`; `/readyz` checks ONLY Postgres + Redis |
+| GET | `/health` / `/health/ready` | Probes | `@bigbluebam/service-health`; `/health/ready` checks ONLY Postgres + Redis |
 
 The shared list/detail query builder enforces the `bulwark_contracts.project_id` join + `isProjectMember` predicate (org-admin override) for every route annotated "project-scoped," and the shared mutating-route guard applies the same before any write (SH1/SH3).
 
@@ -640,7 +640,7 @@ Edit `apps/frontend/Dockerfile` in four sites, mirroring the braid lines: (1) de
 - **Launchpad icon:** `shield-check` is absent from `ICONS` in `packages/ui/launchpad.tsx:65` (unknown -> `Box`, `:226`). Two edits: `import { ShieldCheck } from 'lucide-react'` and `'shield-check': ShieldCheck`.
 - **Marketing site (BP3):** add a Bulwark section to the `site/` Vite app registered on a page, GILLIGAN-only screenshots, rebuild the site image; update the MCP tool count AND the "N apps" narrative in BOTH `CLAUDE.md` AND `site/`.
 - **CLAUDE.md (Phase 5 mandate):** append the `bulwark-api` (internal :4021, `/bulwark/api/`) and `bulwark` SPA inventory lines, the route rows, and the MCP tool count for `bulwark-tools.ts` (15 tools, Section 10).
-- **Runtime-dependency posture:** `/readyz` checks only Postgres + Redis. Bin byte reads, the llm-provider, bolt-api publish, and Braid resolution use bounded timeouts + typed `UPSTREAM_UNAVAILABLE`; workers retry/backoff/DLQ; the durable inbox + state-reconcile are the firing guarantees (transient-event edge per Open Question 1).
+- **Runtime-dependency posture:** `/health/ready` checks only Postgres + Redis. Bin byte reads, the llm-provider, bolt-api publish, and Braid resolution use bounded timeouts + typed `UPSTREAM_UNAVAILABLE`; workers retry/backoff/DLQ; the durable inbox + state-reconcile are the firing guarantees (transient-event edge per Open Question 1).
 
 ---
 
@@ -672,7 +672,7 @@ New `apps/mcp-server/src/tools/bulwark-tools.ts` via `registerTool`, HTTP client
 - `GET /v1/vendor-tiers` and `POST /v1/vendor-tiers` -> skip: compliance-matrix management, SPA-only.
 - `POST /v1/compliance-docs/:id/approve-send` and `POST /v1/deadlines/:id/approve-send` -> skip: UI-only send surfaces (the MCP send path is the proposal approve).
 - `PATCH`/`GET /v1/settings` -> skip: settings SPA-surfaced.
-- `POST /v1/internal/events`, `/bulwark/ws`, `/health`, `/readyz` -> skip: internal / realtime / probe.
+- `POST /v1/internal/events`, `/bulwark/ws`, `/health`, `/health/ready` -> skip: internal / realtime / probe.
 
 **agent_policies:** every `bulwark_*` service-account call fails closed until `bulwark.*` is allowlisted.
 

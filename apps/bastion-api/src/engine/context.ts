@@ -3,6 +3,7 @@
 // postgres.js (they are SQL-shaped); every org-scoped transaction binds app.current_org_id.
 
 import type postgres from 'postgres';
+import { withOrgTransaction } from '@bigbluebam/rls-connection';
 import type { StorageDriver } from '@bigbluebam/storage';
 import type { RunInOrgScopeRead } from './read-scope.js';
 import type { SealSigner } from '../lib/ledger-canonical.js';
@@ -51,14 +52,13 @@ export interface EngineDeps {
   sealCache: Map<string, import('./restore.js').SealCacheEntry>;
 }
 
-/** Run `fn` in a transaction bound to one org (RLS GUC set LOCAL). */
+/**
+ * Run `fn` in a transaction bound to one org (RLS GUC set LOCAL). The binding is
+ * withOrgTransaction from @bigbluebam/rls-connection (#453).
+ */
 export async function orgTx<T>(sql: postgres.Sql, orgId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
   if (!orgId) throw new Error('orgTx called with no organization id');
-  return (await sql.begin(async (raw) => {
-    const tx = raw as unknown as Tx;
-    await tx`SELECT set_config('app.current_org_id', ${orgId}, true)`;
-    return fn(tx);
-  })) as T;
+  return withOrgTransaction(sql, orgId, fn);
 }
 
 export function sqlstateOf(err: unknown): string | null {
