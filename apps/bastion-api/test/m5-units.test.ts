@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { decideManual, daysLeft, type ManualItemForDecision } from '../src/engine/manual.js';
 import { computeNumbers, type ControlForNumbers } from '../src/engine/numbers.js';
 import { coverageKindOf } from '../src/engine/status.js';
-import { recheckPinnedAsset, resolveBinAssetForEvidence, scanDecision, type BinAccessDeps } from '../src/lib/bin-asset-access.js';
+import {
+  assertBinAssetUnchanged,
+  type BinLookups,
+  confirmBinAssetVisible,
+  readBinAssetForEvidence,
+  recheckPinnedAsset,
+  scanDecision,
+} from '../src/lib/bin-asset-access.js';
 import { downloadHeaders, safeFilename, servedContentType } from '../src/lib/download.js';
 import { feedSecretHmac, keyUsable, mintFeedKey, parseFeedToken, quotaAfter, verifyFeedSecret } from '../src/lib/feed-keys.js';
-import { NotFoundError } from '../src/lib/errors.js';
+import { ConflictError, NotFoundError, UnavailableError } from '../src/lib/errors.js';
 import { denominatorSentence } from '../src/services/coverage.service.js';
 import { nextScanAttemptAt } from '../src/services/manual-evidence.service.js';
 
@@ -116,40 +123,51 @@ describe('Bin scan-state mapping and the attach gate (spec 3.3)', () => {
   });
 
   const ORG = 'org-a';
-  const deps = (over: Partial<{ org: string; scan: string; version: string | null; allowed: boolean; missing: boolean }> = {}): BinAccessDeps & { asked: number } => {
-    const d = {
-      asked: 0,
-      async loadAsset(id: string) {
-        if (over.missing) return null;
-        return { id, org_id: over.org ?? ORG, scan_status: over.scan ?? 'clean', current_version_id: over.version === undefined ? 'v1' : over.version };
-      },
-      async loadVersion(id: string) {
-        return { id, asset_id: 'asset-1', object_key: 'bin/x', size: 10, content_type: 'application/pdf' };
-      },
-      async canAccess() {
-        d.asked += 1;
-        return over.allowed ?? true;
-      },
-    };
-    return d;
-  };
+  const deps = (over: Partial<{ org: string; scan: string; version: string | null; missing: boolean }> = {}): BinLookups => ({
+    async loadAsset(id: string) {
+      if (over.missing) return null;
+      return { id, org_id: over.org ?? ORG, scan_status: over.scan ?? 'clean', current_version_id: over.version === undefined ? 'v1' : over.version };
+    },
+    async loadVersion(id: string) {
+      return { id, asset_id: 'asset-1', object_key: 'bin/x', size: 10, content_type: 'application/pdf' };
+    },
+  });
 
-  it('refuses a missing, foreign, invisible or version-less asset with the same 404', async () => {
-    for (const over of [{ missing: true }, { org: 'org-b' }, { allowed: false }, { version: null }]) {
-      await expect(resolveBinAssetForEvidence(deps(over), 'u', ORG, 'asset-1')).rejects.toBeInstanceOf(NotFoundError);
+  it('the read step refuses a missing, foreign or version-less asset with the same 404', async () => {
+    for (const over of [{ missing: true }, { org: 'org-b' }, { version: null }]) {
+      await expect(readBinAssetForEvidence(deps(over), ORG, 'asset-1')).rejects.toBeInstanceOf(NotFoundError);
     }
   });
 
-  it('never asks can_access about a foreign asset', async () => {
-    const d = deps({ org: 'org-b' });
-    await expect(resolveBinAssetForEvidence(d, 'u', ORG, 'asset-1')).rejects.toBeInstanceOf(NotFoundError);
-    expect(d.asked).toBe(0);
-  });
-
-  it('pins the current version and returns the scan decision', async () => {
-    const r = await resolveBinAssetForEvidence(deps({ scan: 'infected' }), 'u', ORG, 'asset-1');
+  it('the read step pins the current version and returns the scan decision', async () => {
+    const r = await readBinAssetForEvidence(deps({ scan: 'infected' }), ORG, 'asset-1');
     expect(r.version.id).toBe('v1');
     expect(r.decision).toEqual({ action: 'block', blocked_reason: 'infected' });
+  });
+
+  it('the visibility step: a refusal is the same 404, an unanswered check is a 503 (#446, #438)', async () => {
+    await expect(confirmBinAssetVisible(async () => true, 'u', 'asset-1')).resolves.toBeUndefined();
+    await expect(confirmBinAssetVisible(async () => false, 'u', 'asset-1')).rejects.toBeInstanceOf(NotFoundError);
+    const degraded = async (_u: string, _t: string, _i: string, onDegraded?: () => void) => {
+      onDegraded?.();
+      return false;
+    };
+    await expect(confirmBinAssetVisible(degraded, 'u', 'asset-1')).rejects.toMatchObject({ code: 'BIN_ACCESS_UNCONFIRMED' });
+    await expect(confirmBinAssetVisible(degraded, 'u', 'asset-1')).rejects.toBeInstanceOf(UnavailableError);
+    const throws = async () => {
+      throw new Error('socket hang up');
+    };
+    await expect(confirmBinAssetVisible(throws, 'u', 'asset-1')).rejects.toMatchObject({ code: 'BIN_ACCESS_UNCONFIRMED' });
+  });
+
+  it('the write step refuses with 409 when the asset changed after it was checked (#446)', async () => {
+    const read = await readBinAssetForEvidence(deps(), ORG, 'asset-1');
+    await expect(assertBinAssetUnchanged(deps(), ORG, read)).resolves.toBeUndefined();
+    for (const over of [{ missing: true }, { org: 'org-b' }, { version: 'v2' }, { scan: 'infected' }]) {
+      const err = await assertBinAssetUnchanged(deps(over), ORG, read).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictError);
+      expect((err as ConflictError).code).toBe('BIN_ASSET_CHANGED');
+    }
   });
 
   it('a newer Bin version before the scan finished is changed_before_scan', async () => {

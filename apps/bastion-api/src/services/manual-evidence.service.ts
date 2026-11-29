@@ -36,7 +36,14 @@ import { withStorageTimeout } from '@bigbluebam/storage';
 import { auditRaw, viewerKind } from '../lib/audit-raw.js';
 import { downloadHeaders } from '../lib/download.js';
 import { ConflictError, ForbiddenError, NotFoundError, UnavailableError, ValidationFailure } from '../lib/errors.js';
-import { recheckPinnedAsset, resolveBinAssetForEvidence, type ScanDecision } from '../lib/bin-asset-access.js';
+import {
+  assertBinAssetUnchanged,
+  type BinAssetRead,
+  confirmBinAssetVisible,
+  readBinAssetForEvidence,
+  recheckPinnedAsset,
+  type ScanDecision,
+} from '../lib/bin-asset-access.js';
 import { orgTx, type Tx } from '../engine/context.js';
 import {
   abandonStored,
@@ -116,6 +123,8 @@ interface Prepared {
   status: 'active' | 'pending_scan' | 'blocked';
   blocked_reason: string | null;
   scan_label: 'clean' | 'not_scanned' | null;
+  /** What the Bin read step saw; insertItem re-checks it in the write transaction (#446). */
+  bin_read: BinAssetRead | null;
   bin_asset_id: string | null;
   bin_asset_version_id: string | null;
   size_bytes: number | null;
@@ -126,10 +135,14 @@ async function prepareBytes(d: EvidenceDeps, viewer: Viewer, body: BastionManual
   const engine = d.engine;
   if (body.kind === 'attestation_statement') {
     const stored = await storeBuffer(engine, viewer.org_id, Buffer.from(body.statement, 'utf8'), 'text/plain; charset=utf-8');
-    return { stored, status: 'active', blocked_reason: null, scan_label: null, bin_asset_id: null, bin_asset_version_id: null, size_bytes: stored.size_bytes, content_type: stored.content_type };
+    return { stored, status: 'active', blocked_reason: null, scan_label: null, bin_read: null, bin_asset_id: null, bin_asset_version_id: null, size_bytes: stored.size_bytes, content_type: stored.content_type };
   }
-  const resolved = await orgTx(engine.sql, viewer.org_id, (tx) => resolveBinAssetForEvidence(d.bin(tx), viewer.id, viewer.org_id, body.bin_asset_id));
+  // Read the Bin rows in the transaction, commit, then ask can_access with none open; insertItem
+  // re-reads the asset in the write transaction and refuses with 409 if it changed (#293, #446).
+  const resolved = await orgTx(engine.sql, viewer.org_id, (tx) => readBinAssetForEvidence(d.bin(tx), viewer.org_id, body.bin_asset_id));
+  await confirmBinAssetVisible(d.canAccess, viewer.id, body.bin_asset_id);
   const base = {
+    bin_read: resolved,
     bin_asset_id: resolved.asset.id,
     bin_asset_version_id: resolved.version.id,
     size_bytes: resolved.version.size,
@@ -154,6 +167,8 @@ async function insertItem(
 ): Promise<{ id: string; duplicate_key: string | null; runs: QueuedRun[] }> {
   const orgId = viewer.org_id;
   const now = d.engine.now();
+  // The Bin file is still the one that was read and checked before the copy (#446).
+  if (p.bin_read) await assertBinAssetUnchanged(d.bin(tx), orgId, p.bin_read);
   // Supersede (#213): lock the old item in THIS transaction and re-read its live links here, so a
   // double-submit or a withdraw/redact that landed while the bytes were copying is a 409, never a
   // second active replacement or a replacement of withdrawn evidence.

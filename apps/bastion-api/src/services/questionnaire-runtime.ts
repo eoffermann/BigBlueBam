@@ -25,7 +25,7 @@ export function questionnaireDeps(log: FastifyBaseLogger, redis: Redis): Questio
     engine: engineDeps(log, redis),
     canAccess,
     binStorage,
-    bin: (tx) => binLookups(tx, canAccess),
+    bin: binLookups,
     enqueueAutofill: enqueueQuestionnaireAutofill,
   };
 }

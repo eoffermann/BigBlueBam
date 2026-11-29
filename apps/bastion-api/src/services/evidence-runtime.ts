@@ -43,7 +43,8 @@ export function evidenceDeps(log: FastifyBaseLogger, redis: Redis): EvidenceDeps
   return {
     engine: engineDeps(log, redis),
     binStorage,
-    bin: (tx) => binLookups(tx, canAccess),
+    bin: binLookups,
+    canAccess,
     enqueueRuns: async (runs) => {
       for (const r of runs) await enqueueEvaluationRun(r);
     },

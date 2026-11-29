@@ -5,7 +5,7 @@ import { aggregateControl, RunLeaseHeldError, type RunRow } from '../../src/engi
 import { orgTx, type EngineDeps } from '../../src/engine/context.js';
 import { LlmError, LlmThrottledError, type LlmChat } from '../../src/lib/llm-errors.js';
 import type { LlmPermits } from '../../src/lib/llm-permits.js';
-import type { BinAccessDeps } from '../../src/lib/bin-asset-access.js';
+import type { BinLookups } from '../../src/lib/bin-asset-access.js';
 import type { SliceLock } from '../../src/services/compile-ai.service.js';
 import {
   AUTOFILL_MAX_AI_FAILURES,
@@ -145,7 +145,7 @@ describe.skipIf(!DATABASE_URL)('M8 questionnaires (live database)', () => {
     return { ...s, engine, agent: agent!.id as string };
   }
 
-  function qdeps(engine: EngineDeps, opts: { denied?: Set<string>; bin?: BinAccessDeps; bucket?: ReturnType<typeof fakeBucket> } = {}): QuestionnaireDeps & { enqueued: unknown[] } {
+  function qdeps(engine: EngineDeps, opts: { denied?: Set<string>; bin?: BinLookups; bucket?: ReturnType<typeof fakeBucket> } = {}): QuestionnaireDeps & { enqueued: unknown[] } {
     const enqueued: unknown[] = [];
     return {
       engine,
@@ -155,7 +155,6 @@ describe.skipIf(!DATABASE_URL)('M8 questionnaires (live database)', () => {
         opts.bin ?? {
           loadAsset: async () => null,
           loadVersion: async () => null,
-          canAccess: async () => false,
         },
       enqueueAutofill: async (data) => {
         enqueued.push(data);
@@ -289,10 +288,9 @@ describe.skipIf(!DATABASE_URL)('M8 questionnaires (live database)', () => {
     await bucket.put('uploads/howell.xlsx', Buffer.from(bytes), { contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const asset = '00000000-0000-4000-8000-00000000b001';
     const version = '00000000-0000-4000-8000-00000000b002';
-    const bin: BinAccessDeps = {
+    const bin: BinLookups = {
       loadAsset: async () => ({ id: asset, org_id: s.org, scan_status: 'clean', current_version_id: version }),
       loadVersion: async () => ({ id: version, asset_id: asset, object_key: 'uploads/howell.xlsx', size: bytes.length, content_type: 'application/octet-stream' }),
-      canAccess: async () => true,
     };
     const d = qdeps(s.engine, { bin, bucket });
     const created = (await createQuestionnaire(d, owner, { title: 'Howell xlsx', source: { kind: 'bin_asset', bin_asset_id: asset } })).data as unknown as { id: string; format: string; row_count: number };
@@ -561,10 +559,9 @@ describe.skipIf(!DATABASE_URL)('M8 questionnaires (live database)', () => {
     await bucket.put('uploads/two.xlsx', Buffer.from(bytes), { contentType: 'application/octet-stream' });
     const asset = '00000000-0000-4000-8000-00000000c001';
     const version = '00000000-0000-4000-8000-00000000c002';
-    const bin: BinAccessDeps = {
+    const bin: BinLookups = {
       loadAsset: async () => ({ id: asset, org_id: s.org, scan_status: 'clean', current_version_id: version }),
       loadVersion: async () => ({ id: version, asset_id: asset, object_key: 'uploads/two.xlsx', size: bytes.length, content_type: 'application/octet-stream' }),
-      canAccess: async () => true,
     };
     const d = qdeps(s.engine, { bin, bucket });
     const q = (await createQuestionnaire(d, owner, { title: 'Two sheets', source: { kind: 'bin_asset', bin_asset_id: asset } })).data as unknown as {

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { runEvaluationSlice } from '../../src/engine/evaluator.js';
 import type { EngineDeps } from '../../src/engine/context.js';
 import type { QueuedRun } from '../../src/engine/evidence-store.js';
-import type { BinAccessDeps } from '../../src/lib/bin-asset-access.js';
+import type { BinLookups } from '../../src/lib/bin-asset-access.js';
 import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError } from '../../src/lib/errors.js';
 import { coverageMap, readinessSummary } from '../../src/services/coverage.service.js';
 import type { EvidenceDeps } from '../../src/services/evidence-deps.js';
@@ -132,7 +132,7 @@ function evidenceDepsFor(engine: EngineDeps, bin: FakeBin, runs: QueuedRun[]): E
   return {
     engine,
     binStorage: bin.bucket,
-    bin: (): BinAccessDeps => ({
+    bin: (): BinLookups => ({
       async loadAsset(id) {
         const a = bin.assets.get(id);
         return a ? { id, ...a } : null;
@@ -141,10 +141,8 @@ function evidenceDepsFor(engine: EngineDeps, bin: FakeBin, runs: QueuedRun[]): E
         const v = bin.versions.get(id);
         return v ? { id, ...v } : null;
       },
-      async canAccess() {
-        return true;
-      },
     }),
+    canAccess: async () => true,
     enqueueRuns: async (r) => {
       runs.push(...r);
     },
