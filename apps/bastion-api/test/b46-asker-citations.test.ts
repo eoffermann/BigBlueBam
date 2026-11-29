@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { readersMay } from '../src/lib/asker.js';
+import { readersMay, readersMayMany } from '../src/lib/asker.js';
 import { nameVisibility } from '../src/lib/population-visibility.js';
-import { citationVisible, visibleRefs } from '../src/services/decisions.service.js';
+import { citationVisible } from '../src/services/decisions.service.js';
 import type { Viewer } from '../src/services/types.js';
 
 // #414: the evidence, fix-draft and exception reads cite source records (PRs, API keys, people).
@@ -45,10 +45,10 @@ describe('citations and population names narrow for the asker (#414)', () => {
     { entity_type: 'api_key', entity_id: 'howell-key' },
   ];
 
-  it('citationVisible and visibleRefs drop what the asker cannot open', async () => {
-    expect(await citationVisible(canAccess, forGilligan, refs[1]!)).toBe(false);
-    expect((await visibleRefs(canAccess, skipper, refs)).map((r) => r.entity_id)).toEqual(['radio-pr', 'howell-pr', 'howell-key']);
-    expect((await visibleRefs(canAccess, forGilligan, refs)).map((r) => r.entity_id)).toEqual(['radio-pr']);
+  it('citationVisible and readersMayMany drop what the asker cannot open', async () => {
+    expect(await citationVisible(canAccess, forGilligan, { entity_type: 'github_pr_event', entity_id: 'howell-pr' })).toBe(false);
+    expect(refs.filter(await readersMayMany(canAccess, skipper, refs)).map((r) => r.entity_id)).toEqual(['radio-pr', 'howell-pr', 'howell-key']);
+    expect(refs.filter(await readersMayMany(canAccess, forGilligan, refs)).map((r) => r.entity_id)).toEqual(['radio-pr']);
   });
 
   it('repository names pass for the asker too', async () => {

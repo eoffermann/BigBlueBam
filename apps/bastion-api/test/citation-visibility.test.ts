@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { accessTypeOf } from '../src/lib/ref-labels.js';
-import { citationVisible, visibleRefs } from '../src/services/decisions.service.js';
+import { readersMayMany } from '../src/lib/asker.js';
+import { citationVisible } from '../src/services/decisions.service.js';
 import type { Viewer } from '../src/services/types.js';
 
 // #227: every cited ref passes can_access for the reader, including the probe refs to platform
@@ -42,7 +43,7 @@ describe('citationVisible', () => {
   });
 });
 
-describe('visibleRefs', () => {
+describe('readersMayMany (the batched citation gate, #423, #427)', () => {
   it('keeps order, drops what the reader cannot see, and asks once per distinct ref', async () => {
     const canAccess = vi.fn(async (_u: string, type: string, id: string) => !(type === 'bam.github_pr_event' && id === 'pr-howell'));
     const refs = [
@@ -51,7 +52,7 @@ describe('visibleRefs', () => {
       { entity_type: 'user', entity_id: 'u-gilligan' },
       { entity_type: 'github_pr_event', entity_id: 'pr-radio' },
     ];
-    const out = await visibleRefs(canAccess, member, refs);
+    const out = refs.filter(await readersMayMany(canAccess, member, refs));
     expect(out.map((r) => r.entity_id)).toEqual(['pr-radio', 'u-gilligan', 'pr-radio']);
     expect(canAccess).toHaveBeenCalledTimes(3);
   });

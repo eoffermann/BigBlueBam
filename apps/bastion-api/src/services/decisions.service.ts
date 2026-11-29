@@ -43,27 +43,15 @@ export interface DecisionDeps {
  * control does not widen what its owner may see. A ref with no visibility type is refused.
  * When an agent reads for a person (viewer.asker_id, #414) the ref must pass for both: the
  * intersection, never wider than either.
+ *
+ * ONE ref only (a write-time check of a single citation). More than one ref goes through
+ * readersMayMany in lib/asker.ts, which batches them under one deadline (#423, #427);
+ * scripts/lib/bastion-citation-batch.test.mjs fails if this is awaited in a loop.
  */
 export async function citationVisible(canAccess: CanAccess, viewer: Viewer, ref: { entity_type: string; entity_id: string }): Promise<boolean> {
   const type = accessTypeOf(ref.entity_type);
   if (!type) return false;
   return readersMay(canAccess, viewer, type, ref.entity_id);
-}
-
-/** The refs this person may see, in order (one can_access per distinct ref). */
-export async function visibleRefs<T extends { entity_type: string; entity_id: string }>(canAccess: CanAccess, viewer: Viewer, refs: T[]): Promise<T[]> {
-  const verdicts = new Map<string, boolean>();
-  const out: T[] = [];
-  for (const r of refs) {
-    const key = `${r.entity_type}:${r.entity_id}`;
-    let ok = verdicts.get(key);
-    if (ok === undefined) {
-      ok = await citationVisible(canAccess, viewer, r);
-      verdicts.set(key, ok);
-    }
-    if (ok) out.push(r);
-  }
-  return out;
 }
 
 export async function activeHumanCount(tx: Tx, orgId: string): Promise<number> {

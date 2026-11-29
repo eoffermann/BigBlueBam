@@ -43,8 +43,8 @@ import { loadControlStates } from '../engine/numbers.js';
 import { enqueueBastionEvent, enqueueOutbox } from '../engine/outbox.js';
 import { enqueueProposalClose, type RemediationSettings, remediationSettings } from '../engine/remediation.js';
 import type { CitedRef } from '../engine/status.js';
-import { anOrgAdmin, assertHumanDecider, citationVisible, type DecisionDeps, fileMirroredProposal } from './decisions.service.js';
-import { type CitationBatchOptions, type CitationRef, readersMayMany } from '../lib/asker.js';
+import { anOrgAdmin, assertHumanDecider, type DecisionDeps, fileMirroredProposal } from './decisions.service.js';
+import { type CitationBatchOptions, type CitationRef, citationDeadlineAt, readersMayMany } from '../lib/asker.js';
 import { ARTICLE_PROBLEM, articleStateFromSummary, cannotOpen } from '../lib/policy-access.js';
 import { nameVisibility, repositoryProjects } from '../lib/population-visibility.js';
 import { beaconEntryIdBySlug } from '../lib/beacon-slug.js';
@@ -274,13 +274,12 @@ async function draftFor(d: DecisionDeps, viewer: Viewer, g: Record<string, unkno
   const { latest } = inputs;
 
   // Citations pass can_access at write for the person asking (spec 2.4); a refusal drops it.
+  // One batched pass under one deadline shared by every can_access this draft makes (#427).
+  const batch: CitationBatchOptions = { log: d.engine.log, deadlineAt: citationDeadlineAt() };
   const refs = ((latest?.cited_refs as CitedRef[] | null) ?? []).slice(0, MAX_CITATIONS);
-  const cited: CitedRef[] = [];
-  let dropped = 0;
-  for (const r of refs) {
-    if (await citationVisible(d.canAccess, viewer, r)) cited.push(r);
-    else dropped += 1;
-  }
+  const may = refs.length > 0 ? await readersMayMany(d.canAccess, viewer, refs, batch) : () => false;
+  const cited = refs.filter(may);
+  const dropped = refs.length - cited.length;
 
   const base = { title: '', body_markdown: '', payload: {} as Record<string, unknown>, cited_refs: cited, dropped_citation_count: dropped, suspect_label_count: 0 };
   switch (template) {
@@ -309,7 +308,7 @@ async function draftFor(d: DecisionDeps, viewer: Viewer, g: Record<string, unkno
         // The unlisted members are repository names for the change.* probes: only those of Bam
         // projects the drafter can open are named or proposed (#250, the evidence.service rule).
         const rawUnlisted = (latest?.population_unlisted as unknown[] | null) ?? [];
-        const canSee = await nameVisibility(d.canAccess, viewer, rawUnlisted.map(memberName), inputs.repoProjects);
+        const canSee = await nameVisibility(d.canAccess, viewer, rawUnlisted.map(memberName), inputs.repoProjects, batch);
         const unlisted = rawUnlisted.filter((m) => canSee(memberName(m)));
         const hiddenCount = rawUnlisted.length - unlisted.length;
         const hiddenNote =
@@ -345,7 +344,7 @@ async function draftFor(d: DecisionDeps, viewer: Viewer, g: Record<string, unkno
           };
         }
         const due = ((latest?.cited_refs as CitedRef[] | null) ?? []).filter((r) => r.entity_type === 'user').map((r) => r.entity_id);
-        const blocked = pin ? await cannotOpen(d.canAccess, String(pin.beacon_entry_id), due) : [];
+        const blocked = pin ? await cannotOpen(d.canAccess, String(pin.beacon_entry_id), due, batch) : [];
         const blockedSet = new Set(blocked);
         const rest = due.length - blocked.length;
         const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
