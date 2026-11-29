@@ -122,10 +122,13 @@ export function memoryAloneReservationStore(clock: () => number = Date.now): Alo
   const live = (now: number) => (held && held.until > now ? held : null);
   return {
     async reserve(contractId, ttlMs, now) {
-      const cur = live(now);
-      if (!cur) held = { contractId, since: now, until: now + ttlMs };
-      else if (cur.contractId === contractId) cur.until = now + ttlMs;
-      const h = live(now)!;
+      let h = live(now);
+      if (!h) {
+        h = { contractId, since: now, until: now + ttlMs };
+        held = h;
+      } else if (h.contractId === contractId) {
+        h.until = now + ttlMs;
+      }
       return { contractId: h.contractId, since: h.since };
     },
     async current() {

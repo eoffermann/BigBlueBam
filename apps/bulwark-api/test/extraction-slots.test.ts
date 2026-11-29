@@ -199,8 +199,9 @@ describe('extraction slots: the run-alone reservation is shared across replicas 
       t += 30_000; // the worker's retry interval
     }
     expect(onAloneWaiting).toHaveBeenCalledTimes(1);
-    expect(onAloneWaiting.mock.calls[0]![0]).toBe('slow');
-    expect(onAloneWaiting.mock.calls[0]![1]).toBeGreaterThanOrEqual(ALONE_WAIT_WARN_MS);
+    const [waitingContract, waitedMs] = onAloneWaiting.mock.calls[0] ?? [];
+    expect(waitingContract).toBe('slow');
+    expect(waitedMs).toBeGreaterThanOrEqual(ALONE_WAIT_WARN_MS);
     a1?.();
   });
 
