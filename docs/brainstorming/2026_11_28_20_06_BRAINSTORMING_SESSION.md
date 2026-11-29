@@ -957,4 +957,31 @@ Brevet is Seat B's submitted Boost, reproduced in full in Phase 3, unchanged exc
 
 ## Phase 6 - Spec hardening
 
+The winner's spec was drafted by the spec-writer seat and hardened by five adversarial reviewers (design, security, stability, best-practices, infrastructure) over three rounds. Full findings are in `2026_11_28_20_06_SPEC_REVIEW_brevet_round1.md`, `_round2.md` and `_round3.md`; every disposition is in the spec's section 16 changelog.
+
+| Round | Blockers | Majors | Minors | Disposition |
+|---|---|---|---|---|
+| 0 (draft) | - | - | - | 1,585 lines; migrations 0365-0372 planned; port 4025 |
+| 1 | 5 | 25 | 13 | 43 findings: 35 accepted, 8 adapted, 0 rejected |
+| 2 | 1 | 29 | 11 | 41 findings: 37 accepted, 4 adapted, 0 rejected |
+| 3 | 2 | 22 | 7 | 31 findings: 26 accepted, 5 adapted, 0 rejected |
+
+**Round 1** found that the spec, as drafted, would have: blocked its own lead wedge (required training at a firm with no written policy refused to draft); leaked targeted-lesson membership through refresher, offer, audit and run rows; let an agent read anyone's friction through the self-tools; double-run every LLM engine because the worker's 30 s deadline was shorter than the 60 s LLM call; and created a fourth or fifth copy of several facts Bastion, Bursar and Burn each hold privately. The fold-in added a first-run wizard, a 90-day look-back, starter policy sources, platform bell notifications, lesson-keyed privacy (`brevet_is_targeted`), async-start LLM engines, and an M0 consolidation of those duplicated facts.
+
+**Round 2** found that Beacon's upsert always creates a Draft with Project visibility (so starter sources and captures were never eligible), that Bastion's attestation clock is per person and per version, that auto-assignment ignored source visibility, that there was no outbox, that grading had no claim row (the Bulwark #426 pattern), and that M0 was too large to revert. The orchestrator decided seven open questions (D1-D7). M0 was split into M0a/M0b/M0c inside one rebuild window. The infrastructure reviewer's rate-limit finding turned out to be a pre-existing suite-wide defect, filed as #431 and folded into M0.
+
+**Round 3** found Beacon's expiry sweep deletes unpublished Drafts at 60 days and moves Active entries to PendingReview about every 90 days (which would have flipped every mandate lesson to "needs update" and every Bastion `hr.training` reading to "not completed"), and that a deterministic BullMQ job id dedupes against retained completed jobs so a lane could stall indefinitely. The orchestrator reversed D7 (Beacon search-miss logging now defaults off and is turned on only from Brevet setup) and settled the remaining open items.
+
+**Convergence.** Round 3 still raised 2 blockers, so the spec did not reach a clean round; the skill caps hardening at three rounds, so the spec is declared converged for the build with an explicit status line at its top: round-3 fixes are not re-reviewed, so M0 and each milestone review must re-check them (section 15.3 lists the five: lane-runner lease, budget order, pool arithmetic, `mandateDueAt()`, four-eyes).
+
+**Side effects on the suite found during hardening:** #431 (rate limit keyed on nginx's IP in 23 satellites; apps/api trusts a spoofable header), filed and planned as M0a item a8.
+
 ## Outcome
+
+- **Winner:** Brevet (app id `brevet`), learning and enablement for 2-50 person firms. Seat B's submission (as "Boost", renamed because "boost" is existing ranking vocabulary in the codebase), 26 points.
+- **Runner-up:** Bevy, people/HR core plus joiner/mover/leaver (Seats A and D), 25 points, with a perfect 5 from every eligible voter. Second session running at one point behind; recommended as first in line next cycle. Then Bailey 24, Blazon 23, Bower 18, Byline 17.
+- **Session log:** `docs/brainstorming/2026_11_28_20_06_BRAINSTORMING_SESSION.md`
+- **Design spec:** `docs/brainstorming/2026_11_28_20_06_APP_DESIGN_brevet.md` (converged after three adversarial rounds; see its status line)
+- **Spec reviews:** `docs/brainstorming/2026_11_28_20_06_SPEC_REVIEW_brevet_round1.md`, `_round2.md`, `_round3.md`
+- **Next:** Phase 7 hands the spec to `app-build-from-spec`, after the Bastion close-out gates (the spec's decision D1 sequences Brevet's M0 after it).
+
