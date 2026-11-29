@@ -3,13 +3,14 @@ import postgres from 'postgres';
 
 /**
  * #466: the SECURITY DEFINER org enumerators (migrations 0367 bulwark, 0368 burn, 0369 bursar,
- * 0371 worker jobs; redefined by 0375) return only org ids that exist in organizations and are not
- * soft-deleted. An orphan bulwark_ingest_events row once made the Bulwark radar sweep fail on a
- * missing org's FK every 15 minutes.
+ * 0371 worker jobs, 0372 bulwark; redefined by 0377) return only org ids that exist in
+ * organizations and are not soft-deleted. An orphan bulwark_ingest_events row once made the
+ * Bulwark radar sweep fail on a missing org's FK every 15 minutes.
  *
  * Checked where it is consumed: the functions the sweeps call, on a row whose org is missing (an
- * orphan written behind the FK, rolled back) and on a soft-deleted org. Every enumerator is also
- * checked to join organizations with deleted_at IS NULL, so one added later cannot skip it.
+ * orphan written behind the FK, rolled back) and on a soft-deleted org. Every enumerator (any
+ * SECURITY DEFINER function returning uuid named *_org_id / *_org_ids, discovered from pg_proc,
+ * so one added later is covered) is also checked to join organizations with deleted_at IS NULL.
  *
  * Needs DATABASE_URL (superuser) on a migrated, disposable database (vitest.db-policy.mjs); skips
  * without it, fails in CI.
@@ -22,11 +23,15 @@ const usable = !!DB_URL && !DB_URL.includes('test:test@localhost:5432/test');
 /** Thrown to roll back a probe transaction. */
 class RollbackProbe extends Error {}
 
-/** Every org enumerator: the sweep-facing org-id lists and the two single-row org lookups. */
-const ENUMERATORS = [
+/**
+ * The enumerators known when #466 was fixed (the sweep-facing org-id lists and the two single-row
+ * org lookups). Discovery must find at least these; it also finds any added later.
+ */
+const KNOWN_ENUMERATORS = [
   'bulwark_engine_org_ids',
   'bulwark_armed_org_ids',
   'bulwark_stale_extraction_org_ids',
+  'bulwark_pending_extraction_org_ids',
   'burn_engine_org_ids',
   'burn_pending_ingest_org_ids',
   'bursar_pending_spend_org_ids',
@@ -65,7 +70,7 @@ if (IN_CI && !usable) {
 
   async function newOrg(tx: postgres.Sql, label: string): Promise<string> {
     const [o] = await tx`INSERT INTO organizations (name, slug) VALUES (${`Enumerator ${label}`}, ${`enum-${label}-${tag}`}) RETURNING id`;
-    return o!.id as string;
+    return o?.id as string;
   }
 
   /** Runs `body` in a transaction that is always rolled back. */
@@ -126,15 +131,21 @@ if (IN_CI && !usable) {
   });
 
   it('every enumerator is a pinned SECURITY DEFINER that joins live organizations', async () => {
+    // rls_org_of_* are RLS policy helpers (the org of a project or task), not sweep enumerators.
     const rows = await sql`
-      SELECT p.proname, p.prosecdef, p.proconfig, p.prosrc
+      SELECT p.proname, p.proconfig, p.prosrc
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-       WHERE n.nspname = 'public' AND p.proname = ANY (${ENUMERATORS})`;
-    expect(rows.map((r) => r.proname).sort()).toEqual([...ENUMERATORS].sort());
-    for (const r of rows) {
-      expect(r.prosecdef, r.proname).toBe(true);
-      expect(r.proconfig, r.proname).toContain('search_path=pg_catalog, public, pg_temp');
-      expect(r.prosrc, r.proname).toMatch(/JOIN organizations o ON o\.id = [^\n]+ AND o\.deleted_at IS NULL/);
-    }
+       WHERE n.nspname = 'public'
+         AND p.prosecdef
+         AND p.prorettype = 'uuid'::regtype
+         AND p.proname ~ '_org_ids?$'
+         AND p.proname NOT LIKE 'rls\\_org\\_of\\_%'`;
+    const names = rows.map((r) => r.proname as string);
+    for (const known of KNOWN_ENUMERATORS) expect(names).toContain(known);
+    const notLive = rows
+      .filter((r) => !/JOIN organizations o ON o\.id = [^\n]+ AND o\.deleted_at IS NULL/.test(r.prosrc as string))
+      .map((r) => r.proname);
+    expect(notLive, 'enumerators that can list a missing or soft-deleted org').toEqual([]);
+    for (const r of rows) expect(r.proconfig, r.proname).toContain('search_path=pg_catalog, public, pg_temp');
   });
 });

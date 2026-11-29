@@ -53,7 +53,7 @@ if (IN_CI && !usable) {
       const tx = raw as unknown as postgres.Sql;
       const [o] = await tx`INSERT INTO organizations (name, slug)
                            VALUES ('Orphan Probe', ${`orphan-probe-${Date.now().toString(36)}`}) RETURNING id`;
-      const org = o!.id as string;
+      const org = o?.id as string;
       await tx`INSERT INTO bursar_org_settings (organization_id) VALUES (${org})`;
       await tx`SET LOCAL session_replication_role = replica`;
       await tx`DELETE FROM organizations WHERE id = ${org}`;

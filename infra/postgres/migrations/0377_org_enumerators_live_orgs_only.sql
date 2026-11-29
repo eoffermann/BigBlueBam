@@ -1,6 +1,6 @@
--- 0375_org_enumerators_live_orgs_only.sql
--- Why: The SECURITY DEFINER org enumerators from 0367 (bulwark), 0368 (burn), 0369 (bursar) and
---   0371 (worker jobs) returned any organization_id found in their source rows, so a row left
+-- 0377_org_enumerators_live_orgs_only.sql
+-- Why: The SECURITY DEFINER org enumerators from 0367 (bulwark), 0368 (burn), 0369 (bursar),
+--   0371 (worker jobs) and 0372 (bulwark pending extraction) returned any organization_id found in their source rows, so a row left
 --   behind for an organization that no longer exists (#466: Bastion's DB test cleanup bypassed the
 --   FK cascades) made the Bulwark radar sweep try to write bulwark_org_settings for a missing org
 --   every 15 minutes and fail on the FK. Each function is redefined to return only org ids present
@@ -51,6 +51,21 @@ AS $$
     JOIN organizations o ON o.id = c.organization_id AND o.deleted_at IS NULL
    WHERE c.extraction_claim_token IS NOT NULL
      AND c.extraction_claimed_at < now() - make_interval(secs => p_stale_seconds)
+$$;
+
+-- 0372: orgs with a waiting document version and no claim held (the re-drive tick's second list).
+CREATE OR REPLACE FUNCTION bulwark_pending_extraction_org_ids()
+RETURNS SETOF uuid
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+  SELECT DISTINCT c.organization_id
+    FROM bulwark_contracts c
+    JOIN organizations o ON o.id = c.organization_id AND o.deleted_at IS NULL
+   WHERE c.extraction_pending_doc_hash IS NOT NULL
+     AND c.extraction_claim_token IS NULL
 $$;
 
 -- ── 0368 burn ────────────────────────────────────────────────────────────
