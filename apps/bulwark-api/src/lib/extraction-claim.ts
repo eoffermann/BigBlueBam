@@ -232,6 +232,78 @@ export async function listPendingExtractions(exec: ClaimExecutor, orgId: string,
   }));
 }
 
+// ── A job that ended before it could start (#465) ──
+//
+// The worker can end a job before it ever reaches run-extraction: the Bin asset has no stored
+// file, the file is gone from storage, its text is over the 32 MiB body cap, or the start answers a
+// 4xx no retry can change. Nothing claimed the contract, so nothing cleared a waiting version the
+// job was meant to cover, and the five-minute re-drive queued it again, re-downloading the document
+// each time, forever. The job now reports why it stopped; this records the reason on the contract
+// (shown on the contract page, like the #452 parked reason), sets a never-extracted contract failed,
+// and clears the waiting version it covered (recorded at or before the job was created), so the
+// re-drive has nothing left to queue. A person's re-extract clears the reason.
+
+export type ExtractionNotStartedReason = 'no_file' | 'unreadable' | 'too_large' | 'rejected';
+
+const NOT_STARTED_WHY: Record<ExtractionNotStartedReason, string> = {
+  no_file: 'the document has no stored file in Bin. Upload the document again in Bin',
+  unreadable: 'the document file could not be read from storage after several tries; it may have been deleted from Bin. Check that it is still there',
+  too_large: 'the document text is over the 32 MiB extraction limit. Split it into smaller documents',
+  rejected: 'the extraction service refused the request. If this keeps happening, contact your administrator',
+};
+
+/** The plain-words reason shown on the contract: never extracted (`first`) or a newer version not extracted. */
+export function extractionNotStartedText(reason: ExtractionNotStartedReason, first: boolean): string {
+  const why = NOT_STARTED_WHY[reason];
+  return first
+    ? `Extraction could not start: ${why}, then click Extract.`
+    : `The newest version of the document was not extracted: ${why}, then click Extract. The obligations shown come from the earlier version.`;
+}
+
+export interface ExtractionNotStartedOutcome {
+  recorded: boolean;
+  marked_failed: boolean;
+  cleared_pending_version: boolean;
+}
+
+/**
+ * Record why a job ended before starting. One statement, and only while no run holds the claim (a
+ * live run settles the contract itself and re-queues any waiting version when it ends).
+ */
+export async function recordExtractionNotStarted(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+  reason: ExtractionNotStartedReason,
+  requestedAt: Date,
+): Promise<ExtractionNotStartedOutcome> {
+  const requested = requestedAt.toISOString();
+  // `was` is the row as it stood, so the answer says what this statement changed.
+  const res = await exec.execute(sql`
+    UPDATE bulwark_contracts AS c
+       SET extraction_error = CASE WHEN was.extraction_status = 'pending'
+                                   THEN ${extractionNotStartedText(reason, true)}
+                                   ELSE ${extractionNotStartedText(reason, false)} END,
+           extraction_status = CASE WHEN was.extraction_status = 'pending' THEN 'failed' ELSE was.extraction_status END,
+           extraction_pending_doc_hash = CASE WHEN was.extraction_pending_at <= ${requested}::timestamptz
+                                              THEN NULL ELSE was.extraction_pending_doc_hash END,
+           extraction_pending_at = CASE WHEN was.extraction_pending_at <= ${requested}::timestamptz
+                                        THEN NULL ELSE was.extraction_pending_at END,
+           updated_at = now()
+      FROM (SELECT id, extraction_status, extraction_pending_doc_hash, extraction_pending_at FROM bulwark_contracts
+             WHERE id = ${contractId} AND organization_id = ${orgId}) AS was
+     WHERE c.id = was.id AND c.extraction_claim_token IS NULL
+    RETURNING was.extraction_status AS was_status, was.extraction_pending_at AS was_pending_at, c.extraction_pending_at
+  `);
+  const row = rows<{ was_status: string; was_pending_at: string | Date | null; extraction_pending_at: string | Date | null }>(res)[0];
+  if (!row) return { recorded: false, marked_failed: false, cleared_pending_version: false };
+  return {
+    recorded: true,
+    marked_failed: row.was_status === 'pending',
+    cleared_pending_version: row.was_pending_at !== null && row.extraction_pending_at === null,
+  };
+}
+
 // ── Abandoned runs (#452, migration 0373) ──
 //
 // A run whose process died leaves its claim to go stale; the re-drive tick re-queues the contract

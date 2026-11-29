@@ -62,6 +62,11 @@ vi.mock('../src/lib/extraction-claim.js', () => ({
       ? [{ contract_id: 'p-org-3', doc_hash: 'b'.repeat(64), pending_at: '2026-11-29T10:05:00.000Z' }]
       : [],
   ),
+  recordExtractionNotStarted: vi.fn(async (_db: unknown, orgId: string) => ({
+    recorded: currentScope === orgId,
+    marked_failed: true,
+    cleared_pending_version: true,
+  })),
 }));
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -127,7 +132,16 @@ describe('bulwark internal engine routes bind the org (#432)', () => {
 
     const decided = await post('/v1/internal/proposal-decided', { payload: { proposal: { id: 'p' }, org: { id: ORG } } });
     expect(decided.json().data.scope).toBe(ORG);
-    expect(scopes).toEqual([ORG, ORG, ORG, ORG, ORG]);
+
+    // #465: the not-started report writes the contract inside its org.
+    const notStarted = await post('/v1/internal/extraction-not-started', {
+      org_id: ORG,
+      contract_id: '22222222-2222-4222-8222-222222222222',
+      reason: 'no_file',
+      requested_at: '2026-11-29T10:00:00.000Z',
+    });
+    expect(notStarted.json().data).toEqual({ recorded: true, marked_failed: true, cleared_pending_version: true });
+    expect(scopes).toEqual([ORG, ORG, ORG, ORG, ORG, ORG]);
   });
 
   it('lists stale extraction claims org by org, inside each org', async () => {

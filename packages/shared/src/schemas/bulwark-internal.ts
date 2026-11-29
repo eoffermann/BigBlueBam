@@ -66,6 +66,36 @@ export const bulwarkExtractionCapacityDetailSchema = z.object({
 });
 export type BulwarkExtractionCapacityDetail = z.infer<typeof bulwarkExtractionCapacityDetailSchema>;
 
+// ── POST /v1/internal/extraction-not-started ──
+
+/**
+ * Why a worker job ended before it could start an extraction (#465), so bulwark-api can record the
+ * reason on the contract and clear the waiting-version marker the job was meant to cover:
+ * - no_file: the contract's Bin asset has no stored object key;
+ * - unreadable: the object could not be read from storage on any attempt (deleted or purged);
+ * - too_large: the extracted text is over BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES;
+ * - rejected: run-extraction refused the start with a 4xx that no retry can change.
+ */
+export const BulwarkExtractionNotStartedReason = z.enum(['no_file', 'unreadable', 'too_large', 'rejected']);
+export type BulwarkExtractionNotStartedReason = z.infer<typeof BulwarkExtractionNotStartedReason>;
+
+export const bulwarkExtractionNotStartedRequestSchema = z.object({
+  org_id: uuid,
+  contract_id: uuid,
+  reason: BulwarkExtractionNotStartedReason,
+  /** The worker's BullMQ job creation time: a waiting version recorded at or before it is the one this job covered. */
+  requested_at: z.string().datetime({ offset: true }),
+});
+export type BulwarkExtractionNotStartedRequest = z.infer<typeof bulwarkExtractionNotStartedRequestSchema>;
+
+/** What extraction-not-started did: whether the contract was found, set failed, and its waiting version cleared. */
+export const bulwarkExtractionNotStartedResultSchema = z.object({
+  recorded: z.boolean(),
+  marked_failed: z.boolean(),
+  cleared_pending_version: z.boolean(),
+});
+export type BulwarkExtractionNotStartedResult = z.infer<typeof bulwarkExtractionNotStartedResultSchema>;
+
 // ── POST /v1/internal/extraction-status ──
 
 export const bulwarkExtractionStatusRequestSchema = z.object({

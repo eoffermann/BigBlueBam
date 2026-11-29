@@ -6,7 +6,9 @@ import {
   EXTRACTION_PARKED_REASON,
   claimExtraction,
   clearPendingExtraction,
+  extractionNotStartedText,
   parkExtraction,
+  recordExtractionNotStarted,
   recordAbandonedRuns,
   extractionClaimState,
   heartbeatExtractionClaim,
@@ -139,6 +141,54 @@ if (IN_CI && !usable) {
     expect(row).toMatchObject({ extraction_status: 'failed', extraction_error: EXTRACTION_PARKED_REASON, extraction_abandon_count: 3 });
     expect(await releaseExtractionClaim(connA, org, contract, t1)).toBe(true);
     await a`UPDATE bulwark_contracts SET extraction_abandon_count = 0, extraction_error = NULL, extraction_status = 'pending' WHERE id = ${contract}`;
+  });
+
+  it('#465: a job that could not start records the reason, fails a never-extracted contract and clears the version it covered', async () => {
+    const reset = () =>
+      a`UPDATE bulwark_contracts SET extraction_status = 'pending', extraction_error = NULL,
+               extraction_pending_doc_hash = NULL, extraction_pending_at = NULL WHERE id = ${contract}`;
+    await reset();
+    // A waiting version recorded before the job: the job covered it, so it is cleared and the
+    // re-drive no longer lists it.
+    await recordPendingExtraction(connA, org, contract, 'e'.repeat(64));
+    const later = new Date(Date.now() + 60_000);
+    expect(await recordExtractionNotStarted(connB, org, contract, 'too_large', later)).toEqual({
+      recorded: true,
+      marked_failed: true,
+      cleared_pending_version: true,
+    });
+    let [row] = await a`SELECT extraction_status, extraction_error, extraction_pending_doc_hash FROM bulwark_contracts WHERE id = ${contract}`;
+    expect(row).toMatchObject({
+      extraction_status: 'failed',
+      extraction_error: extractionNotStartedText('too_large', true),
+      extraction_pending_doc_hash: null,
+    });
+    expect(await listPendingExtractions(connB, org)).toEqual([]);
+
+    // An already-extracted contract keeps its status (its obligations stand) and says the newest
+    // version was not extracted. A version recorded after the job was created is kept: a later job
+    // reads it.
+    await a`UPDATE bulwark_contracts SET extraction_status = 'extracted', extraction_error = NULL WHERE id = ${contract}`;
+    await recordPendingExtraction(connA, org, contract, 'f'.repeat(64));
+    const earlier = new Date(Date.now() - 60_000);
+    expect(await recordExtractionNotStarted(connB, org, contract, 'unreadable', earlier)).toEqual({
+      recorded: true,
+      marked_failed: false,
+      cleared_pending_version: false,
+    });
+    [row] = await a`SELECT extraction_status, extraction_error, extraction_pending_doc_hash FROM bulwark_contracts WHERE id = ${contract}`;
+    expect(row).toMatchObject({
+      extraction_status: 'extracted',
+      extraction_error: extractionNotStartedText('unreadable', false),
+      extraction_pending_doc_hash: 'f'.repeat(64),
+    });
+
+    // While a run holds the claim, nothing is written: that run settles the contract.
+    const t1 = must(await claimExtraction(connA, org, contract));
+    expect((await recordExtractionNotStarted(connB, org, contract, 'no_file', later)).recorded).toBe(false);
+    expect(await releaseExtractionClaim(connA, org, contract, t1)).toBe(true);
+    expect((await recordExtractionNotStarted(connB, org, randomUUID(), 'rejected', later)).recorded).toBe(false);
+    await reset();
   });
 
   it('an unknown contract has no claim state', async () => {

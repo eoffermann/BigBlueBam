@@ -5,10 +5,12 @@ import {
   BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
   type BulwarkExtractionBusyDetail,
   type BulwarkExtractionCapacityDetail,
+  type BulwarkExtractionNotStartedResult,
   type BulwarkExtractionRedriveResult,
   type BulwarkRunExtractionResult,
   type BulwarkStaleExtraction,
   bulwarkDrainEventRequestSchema,
+  bulwarkExtractionNotStartedRequestSchema,
   bulwarkExtractionStatusRequestSchema,
   bulwarkIngestEventSchema,
   bulwarkRunExtractionRequestSchema,
@@ -34,6 +36,7 @@ import {
   listStaleExtractionClaims,
   orgsWithPendingExtractions,
   orgsWithStaleExtractionClaims,
+  recordExtractionNotStarted,
 } from '../lib/extraction-claim.js';
 import { DB_POOL_MAX } from '../db/pool-size.js';
 import { createExtractionSlots, extractionSlotLimit } from '../lib/extraction-slots.js';
@@ -278,6 +281,25 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       });
     }
     return reply.send({ data: status });
+  });
+
+  // #465: the worker ended a job before it could start the extraction (no stored file, the file is
+  // gone, the text is over the body cap, or a 4xx start). Record the plain-words reason on the
+  // contract, set a never-extracted contract failed, and clear the waiting version the job covered,
+  // so the re-drive does not re-queue (and re-download) it every five minutes forever.
+  fastify.post('/internal/extraction-not-started', async (request, reply) => {
+    if (!requireInternalSecret(request, reply)) return reply;
+    const parsed = bulwarkExtractionNotStartedRequestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return sendValidationError(reply, request.id, 'Invalid extraction-not-started request', parsed.error);
+    const { org_id: orgId, contract_id: contractId, reason, requested_at: requestedAt } = parsed.data;
+    const outcome = await withOrgScope(orgId, () =>
+      recordExtractionNotStarted(db, orgId, contractId, reason, new Date(requestedAt)),
+    );
+    request.log.warn(
+      { orgId, contractId, reason, ...outcome },
+      `bulwark extraction-not-started: the extraction could not start (${reason}); the reason is shown on the contract`,
+    );
+    return reply.send({ data: outcome satisfies BulwarkExtractionNotStartedResult });
   });
 
   // Drain one durably-inboxed event against armed obligations (spec §4.2). Idempotent via the

@@ -600,9 +600,11 @@ async function prepareClaimedRun(args: RunExtractionArgs, claimToken: string): P
     .returning();
   const runId = (run as typeof bulwarkExtractionRuns.$inferSelect).id;
 
+  // A reason left by an earlier stop (#452 parked, #465 could not start) no longer applies once a
+  // run is going; a run that then fails must not show it.
   await db
     .update(bulwarkContracts)
-    .set({ extraction_status: 'running', updated_at: new Date() })
+    .set({ extraction_status: 'running', extraction_error: null, updated_at: new Date() })
     .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)));
 
   return { started: true, runId, providerId: providerId ?? null, chunks };

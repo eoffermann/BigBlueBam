@@ -37,6 +37,7 @@ vi.mock('../src/lib/extraction-claim.js', () => ({
   orgsWithStaleExtractionClaims: vi.fn(async () => []),
   listPendingExtractions: vi.fn(async () => []),
   orgsWithPendingExtractions: vi.fn(async () => []),
+  recordExtractionNotStarted: vi.fn(),
 }));
 
 const { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES } = await import('@bigbluebam/shared');
@@ -166,6 +167,8 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
       ['/v1/internal/gate-reconcile', { organization_id: 'nope' }, 'organization_id'],
       ['/v1/internal/retention', { organization_id: 'nope' }, 'organization_id'],
       ['/v1/internal/extraction-redrive', { organization_id: 'nope' }, 'organization_id'],
+      ['/v1/internal/extraction-not-started', { org_id: ORG, contract_id: CONTRACT, reason: 'bored', requested_at: '2026-11-29T10:00:00.000Z' }, 'reason'],
+      ['/v1/internal/extraction-not-started', { org_id: ORG, contract_id: CONTRACT, reason: 'no_file' }, 'requested_at'],
       ['/v1/internal/proposal-decided', { org_id: 'nope', payload: {} }, 'org_id'],
     ];
     for (const [url, payload, field] of cases) {
