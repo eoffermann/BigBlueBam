@@ -57,7 +57,7 @@ export const bulwarkContracts = pgTable(
     extraction_abandon_count: integer('extraction_abandon_count').notNull().default(0),
     extraction_error: text('extraction_error'),
     // Set when a run of this contract died while other runs shared its process (#463, migration
-    // 0376), so the death could not be pinned on it: its next runs start only with the process to
+    // 0377), so the death could not be pinned on it: its next runs start only with the process to
     // themselves, and only a death while running alone counts toward extraction_abandon_count.
     // Cleared when a run reaches its end.
     extraction_run_alone: boolean('extraction_run_alone').notNull().default(false),

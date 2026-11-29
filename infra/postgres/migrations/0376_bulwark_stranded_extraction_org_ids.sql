@@ -1,4 +1,4 @@
--- 0375_bulwark_stranded_extraction_org_ids.sql
+-- 0376_bulwark_stranded_extraction_org_ids.sql
 -- Why: a contract registered as pending gets one extraction job. When that job is lost (it ran out
 --   of attempts while bulwark-api stayed at its extraction cap during a bulk upload, or the enqueue
 --   failed) nothing holds a claim and no waiting version is recorded, so the re-drive never saw it

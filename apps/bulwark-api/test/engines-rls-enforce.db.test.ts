@@ -230,7 +230,7 @@ if (IN_CI && !usable) {
     expect(mine.map((c) => [c.contract_id, c.reason])).toEqual([
       [staleContract, 'stale_claim'],
       [pendingContract, 'pending_version'],
-      // #464: the never-extracted contract is found through the 0375 definer function; the freshly
+      // #464: the never-extracted contract is found through the 0376 definer function; the freshly
       // registered one is not (it has not sat untouched long enough).
       [strandedContract, 'stranded_pending'],
     ]);

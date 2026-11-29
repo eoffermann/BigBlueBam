@@ -232,7 +232,7 @@ export async function listPendingExtractions(exec: ClaimExecutor, orgId: string,
   }));
 }
 
-// ── Stranded never-extracted contracts (#464, migration 0375) ──
+// ── Stranded never-extracted contracts (#464, migration 0376) ──
 //
 // A contract is registered `pending` with one enqueue. If that job is lost (it ran out of attempts
 // while bulwark-api stayed at its extraction cap, or the enqueue itself failed), no claim is taken
@@ -250,7 +250,7 @@ export interface StrandedExtraction {
   since: string;
 }
 
-/** Orgs with a stranded never-extracted contract. Through the migration 0375 definer function. */
+/** Orgs with a stranded never-extracted contract. Through the migration 0376 definer function. */
 export async function orgsWithStrandedExtractions(exec: ClaimExecutor, afterMs = STRANDED_EXTRACTION_AFTER_MS): Promise<string[]> {
   const res = await exec.execute(sql`SELECT bulwark_stranded_extraction_org_ids(${seconds(afterMs)}) AS organization_id`);
   return rows<{ organization_id: string }>(res).map((r) => r.organization_id);
