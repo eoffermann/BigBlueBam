@@ -30,7 +30,9 @@ import { join } from 'node:path';
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
+import { StorageTimeoutError } from '@bigbluebam/storage';
 import { getDb } from '../utils/db.js';
+import { recordSystemError } from '../utils/record-error.js';
 import { downloadObjectToFile, putObjectFromFile } from '../utils/storage.js';
 
 export interface BinTranscodeJobData {
@@ -318,6 +320,20 @@ export async function processBinTranscodeJob(
         UPDATE bin_assets SET transcode_status = 'error'
         WHERE id = ${asset.id} AND transcode_status = 'pending'
       `);
+      // The sweep catches every per-asset failure, so the queue's 'failed' listener never sees
+      // it; this row is how a stalled download or an ffmpeg failure reaches the console (#494).
+      await recordSystemError(db, {
+        route: 'bin-transcode',
+        errorCode: err instanceof StorageTimeoutError ? err.code : 'TRANSCODE_FAILED',
+        message:
+          err instanceof StorageTimeoutError
+            ? `Storage stopped sending the source file for asset ${asset.id}; no preview was made.`
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        stack: err instanceof Error ? (err.stack ?? null) : null,
+        payload: { asset_id: asset.id, object_key: asset.object_key, kind },
+      });
     }
   }
 

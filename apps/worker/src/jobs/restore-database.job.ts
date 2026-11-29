@@ -33,7 +33,9 @@ import path from 'node:path';
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
+import { StorageTimeoutError } from '@bigbluebam/storage';
 import { getDb } from '../utils/db.js';
+import { recordSystemError } from '../utils/record-error.js';
 import { downloadObjectToFile } from '../utils/storage.js';
 import type { Env } from '../env.js';
 
@@ -151,8 +153,27 @@ export async function processRestoreJob(
     await runPgRestore(tmpUrl, tmpFile);
     logger.info({ restore_id, ms: Date.now() - start }, 'restore: archive restored into temp db, swapping in');
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.error({ restore_id, err: msg }, 'restore: failed before swap (live database untouched)');
+    const timedOut = err instanceof StorageTimeoutError;
+    // The Backups tab shows this column to the SuperUser: a stalled download gets a plain
+    // sentence, not the storage error text (#494).
+    const msg = timedOut
+      ? 'The backup file stopped arriving from storage, so nothing was restored and the live database is unchanged. Check that storage is reachable, then start the restore again.'
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    logger.error(
+      { restore_id, err: err instanceof Error ? err.message : String(err), ms: Date.now() - start },
+      'restore: failed before swap (live database untouched)',
+    );
+    if (timedOut) {
+      await recordSystemError(db, {
+        route: 'restore-database',
+        errorCode: err.code,
+        message: `Restore ${restore_id}: ${err.message}; the live database is unchanged.`,
+        stack: err.stack ?? null,
+        payload: { restore_id, backup_id: backupId, storage_key: storageKey },
+      });
+    }
     // Best-effort cleanup of the temp db; the live db and its restore row are intact.
     await runPsql(adminUrl, `DROP DATABASE IF EXISTS "${tmpDb}" WITH (FORCE)`).catch(() => {});
     await db.execute(

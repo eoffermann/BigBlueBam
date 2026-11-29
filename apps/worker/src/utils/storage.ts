@@ -14,7 +14,7 @@
 // (StorageNotConfiguredError when not configured).
 
 import { createReadStream, createWriteStream } from 'node:fs';
-import { stat as fsStat } from 'node:fs/promises';
+import { stat as fsStat, rm } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import {
   __setEnvBootstrapDriverForTests,
@@ -55,7 +55,8 @@ export interface StoredObjectStat {
 }
 
 /**
- * How long statObject, getObjectBuffer and readFirstByte wait for storage (#491): for a stat, for
+ * How long statObject, getObjectBuffer, readFirstByte and downloadObjectToFile (#494) wait for
+ * storage (#491): for a stat, for
  * the answer to a GET, and between two chunks of a GET's body (so a large object that keeps
  * arriving is never cut off). The minio client has no request timeout, so a black-holed endpoint
  * (network partition, dead NAT, a hung node) would otherwise hang the caller forever, and a sweep
@@ -130,6 +131,32 @@ function openStream<T extends { stream: NodeJS.ReadableStream }>(
 }
 
 /**
+ * Watch a GET's body for stalls: every chunk restarts an `idleMs` timer, and when a gap between
+ * chunks (or the wait for the first one) runs past it, the stream is destroyed (aborting the
+ * request) and `onStall` runs. Returns a function that stops watching. The one chunk-gap timer for
+ * every body read here (getObjectBuffer, readFirstByte, downloadObjectToFile; #491, #494).
+ */
+function watchBodyStall(stream: NodeJS.ReadableStream, idleMs: number, onStall: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    stream.removeListener('data', arm);
+  };
+  function arm() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      stop();
+      releaseStream(stream);
+      onStall();
+    }, idleMs);
+  }
+  stream.on('data', arm);
+  arm();
+  return stop;
+}
+
+/**
  * Collect a stream, waiting at most `idleMs` for each chunk. On a stall the stream is destroyed
  * (aborting the request) and StorageTimeoutError is thrown. With `firstOnly` it settles on the
  * first chunk (or the end) and releases the rest.
@@ -142,24 +169,13 @@ function collect(
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let done = false;
+    let stopWatching: () => void = () => undefined;
     const finish = (fn: () => void) => {
       if (done) return;
       done = true;
-      if (timer) clearTimeout(timer);
+      stopWatching();
       fn();
-    };
-    const arm = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(
-        () =>
-          finish(() => {
-            releaseStream(stream);
-            reject(new StorageTimeoutError(operation, idleMs));
-          }),
-        idleMs,
-      );
     };
     stream.on('data', (chunk: Buffer | string) => {
       if (done) return;
@@ -169,13 +185,13 @@ function collect(
           releaseStream(stream);
           resolve(Buffer.concat(chunks));
         });
-        return;
       }
-      arm();
     });
     stream.once('end', () => finish(() => resolve(Buffer.concat(chunks))));
     stream.once('error', (err) => finish(() => reject(err)));
-    arm();
+    stopWatching = watchBodyStall(stream, idleMs, () =>
+      finish(() => reject(new StorageTimeoutError(operation, idleMs))),
+    );
   });
 }
 
@@ -238,15 +254,39 @@ export async function readFirstByte(key: string, opts: StorageReadOptions = {}):
 /**
  * Stream an object straight to a local file (ffmpeg and pg_restore need a file
  * on disk). Returns false only when the object does not exist; storage trouble
- * and missing configuration are thrown (#469).
+ * and missing configuration are thrown (#469). Bounded like getObjectBuffer
+ * (#494): the GET's answer and every gap between body chunks wait at most
+ * WORKER_STORAGE_TIMEOUT_MS, a stalled body is aborted by destroying its
+ * response stream, and StorageTimeoutError is thrown. On any failure the
+ * partial file is removed, so no caller can feed half an object to ffmpeg or
+ * pg_restore.
  */
-export async function downloadObjectToFile(key: string, destPath: string): Promise<boolean> {
+export async function downloadObjectToFile(
+  key: string,
+  destPath: string,
+  opts: StorageReadOptions = {},
+): Promise<boolean> {
   const driver = requireDriver();
+  const timeoutMs = opts.timeoutMs ?? storageTimeoutMs;
   try {
-    const { stream } = await driver.getStream(key);
-    await pipeline(stream, createWriteStream(destPath));
+    const { stream } = await openStream('get', driver.getStream(key), timeoutMs);
+    let stalled = false;
+    // Attached in the same tick as the pipeline, so no chunk flows before the file is piped.
+    const stopWatching = watchBodyStall(stream, timeoutMs, () => {
+      stalled = true;
+    });
+    try {
+      await pipeline(stream, createWriteStream(destPath));
+    } catch (err) {
+      // The destroyed stream surfaces as a premature close; report it as the timeout it is.
+      if (stalled) throw new StorageTimeoutError('get', timeoutMs);
+      throw err;
+    } finally {
+      stopWatching();
+    }
     return true;
   } catch (err) {
+    await rm(destPath, { force: true }).catch(() => undefined);
     if (isStorageNotFoundError(err)) return false;
     throw err;
   }

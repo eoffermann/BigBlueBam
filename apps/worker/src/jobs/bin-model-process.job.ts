@@ -47,7 +47,9 @@ import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dedup, meshopt, prune, weld } from '@gltf-transform/functions';
 import { MeshoptEncoder } from 'meshoptimizer';
 import assimpjs from 'assimpjs';
+import { StorageTimeoutError } from '@bigbluebam/storage';
 import { getDb } from '../utils/db.js';
+import { recordSystemError } from '../utils/record-error.js';
 import { downloadObjectToFile, putObjectFromFile } from '../utils/storage.js';
 
 // assimpjs types live in ../types/assimpjs.d.ts (ambient).
@@ -445,6 +447,20 @@ export async function processBinModelProcessJob(
         UPDATE bin_assets SET transcode_status = 'error'
         WHERE id = ${asset.id} AND transcode_status = 'pending'
       `);
+      // The sweep catches every per-asset failure, so the queue's 'failed' listener never sees
+      // it; this row is how a stalled download or a conversion failure reaches the console (#494).
+      await recordSystemError(db, {
+        route: 'bin-model-process',
+        errorCode: err instanceof StorageTimeoutError ? err.code : 'MODEL_PROCESS_FAILED',
+        message:
+          err instanceof StorageTimeoutError
+            ? `Storage stopped sending the model file for asset ${asset.id}; no 3D preview was made.`
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        stack: err instanceof Error ? (err.stack ?? null) : null,
+        payload: { asset_id: asset.id, object_key: asset.object_key },
+      });
     }
   }
 
