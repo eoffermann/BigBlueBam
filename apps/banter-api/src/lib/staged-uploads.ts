@@ -17,14 +17,19 @@
  * transaction later rolled back) never writes it again. After the post, a reused URL can only write
  * the staging key, which nothing reads.
  */
-import { isStoragePreconditionFailedError, type StorageDriver } from '@bigbluebam/storage';
+import {
+  DEFAULT_PRESIGN_PUT_TTL_SECONDS,
+  StagedObjectChangedError,
+  materializeStagedObject,
+  type StorageDriver,
+} from '@bigbluebam/storage';
 import { BANTER_UPLOAD_PREFIX } from './attachment-download.js';
 
 /** Where presigned PUTs land. Never served (isServableAttachmentKey accepts only BANTER_UPLOAD_PREFIX). */
 export const BANTER_STAGING_PREFIX = 'banter/staging/';
 
 /** A presigned PUT URL is requested right before the PUT; S3 checks expiry when the request starts. */
-export const BANTER_PRESIGN_PUT_TTL_SECONDS = 120;
+export const BANTER_PRESIGN_PUT_TTL_SECONDS = DEFAULT_PRESIGN_PUT_TTL_SECONDS;
 
 /** The staging key for a final upload key, or null for a key that is not a Banter upload key. */
 export function banterStagingKey(finalKey: string): string | null {
@@ -51,20 +56,12 @@ export async function materializeStagedUploads(driver: StorageDriver, keys: read
   for (const key of keys) {
     const stagingKey = banterStagingKey(key);
     if (!stagingKey) continue;
-    const staged = await driver.stat(stagingKey);
-    if (!staged) continue;
-    // Write-once: an object already at the final key is never replaced.
-    if (!(await driver.stat(key))) {
-      if (!driver.copyTo) throw new Error('The storage provider cannot copy objects, so a presigned upload cannot be attached');
-      try {
-        await driver.copyTo(key, stagingKey, staged.integrity ? { ifMatch: staged.integrity } : undefined);
-      } catch (err) {
-        if (isStoragePreconditionFailedError(err)) throw new StagedUploadChangedError(key);
-        throw err;
-      }
+    try {
+      // The shared promotion (#498). Write-once: an object already at the final key is kept.
+      await materializeStagedObject(driver, { stagingKey, finalKey: key, keepExistingFinal: true });
+    } catch (err) {
+      if (err instanceof StagedObjectChangedError) throw new StagedUploadChangedError(key);
+      throw err;
     }
-    await driver.delete(stagingKey).catch(() => {
-      // Best effort: a leftover staging object is never served or read.
-    });
   }
 }

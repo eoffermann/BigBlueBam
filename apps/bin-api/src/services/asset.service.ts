@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, desc, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { binAssets, binAssetVersions } from '../db/schema/index.js';
-import { isStoragePreconditionFailedError } from '@bigbluebam/storage';
+import {
+  StagedCopyUnsupportedError,
+  StagedObjectChangedError,
+  StagedObjectNotLandedError,
+  materializeStagedObject,
+  type ObjectStat,
+} from '@bigbluebam/storage';
 import { getMediaDriver, buildBinObjectKey, buildBinStagingKey } from '../lib/storage.js';
 import { env } from '../env.js';
 import { NotFoundError } from './folder.service.js';
@@ -385,42 +391,48 @@ export async function completeVersion(versionId: string, orgId: string) {
     throw new StorageError('Active media provider does not support presigned uploads');
   }
   const stagingKey = buildBinStagingKey(orgId, version.asset_id, versionId);
-  const staged = await driver.stat(stagingKey);
-  if (!staged) {
-    throw new ConflictError('Uploaded object not found in storage. Was the PUT completed?');
-  }
 
-  // 2. Claim. Only one completion may write the final key.
-  const claimed = await db
-    .update(binAssetVersions)
-    .set({ size: staged.size, integrity: staged.integrity })
-    .where(and(eq(binAssetVersions.id, versionId), isNull(binAssetVersions.integrity)))
-    .returning({ id: binAssetVersions.id });
-  if (claimed.length === 0) {
-    throw new ConflictError('This version has already been completed');
-  }
-
-  // 3 + 4. Copy the inspected bytes to the server-only final key and stat what landed there.
-  let final: Awaited<ReturnType<typeof driver.stat>>;
+  // 1-4 are the shared staged-upload promotion (#498): stat the staging object, take the claim
+  // (step 2, as beforeCopy), copy pinned to the inspected ETag, verify what landed at the final key,
+  // remove a partial copy on failure, then delete the staging object (an orphan one is swept by
+  // deleteAsset). No DB transaction is open across these storage calls.
+  let claimed = false;
+  let final: ObjectStat;
   try {
-    await driver.copyTo(version.object_key, stagingKey, staged.integrity ? { ifMatch: staged.integrity } : undefined);
-    final = await driver.stat(version.object_key);
-    if (!final) throw new StorageError('The uploaded object did not arrive at its final location');
+    const result = await materializeStagedObject(driver, {
+      stagingKey,
+      finalKey: version.object_key,
+      beforeCopy: async (staged) => {
+        // 2. Claim. Only one completion may write the final key.
+        const rows = await db
+          .update(binAssetVersions)
+          .set({ size: staged.size, integrity: staged.integrity })
+          .where(and(eq(binAssetVersions.id, versionId), isNull(binAssetVersions.integrity)))
+          .returning({ id: binAssetVersions.id });
+        if (rows.length === 0) throw new ConflictError('This version has already been completed');
+        claimed = true;
+      },
+    });
+    if (result.outcome === 'not_staged') {
+      throw new ConflictError('Uploaded object not found in storage. Was the PUT completed?');
+    }
+    final = result.final;
   } catch (err) {
-    // Release the claim so the client can retry, and drop any partial copy.
-    await db
-      .update(binAssetVersions)
-      .set({ size: 0, integrity: null })
-      .where(eq(binAssetVersions.id, versionId));
-    await driver.delete(version.object_key).catch(() => undefined);
-    if (isStoragePreconditionFailedError(err)) {
+    // Release the claim so the client can retry (the helper already removed any partial copy).
+    if (claimed) {
+      await db
+        .update(binAssetVersions)
+        .set({ size: 0, integrity: null })
+        .where(eq(binAssetVersions.id, versionId));
+    }
+    if (err instanceof StagedObjectChangedError) {
       throw new ConflictError('The upload changed while it was being completed. Complete it again.');
+    }
+    if (err instanceof StagedObjectNotLandedError || err instanceof StagedCopyUnsupportedError) {
+      throw new StorageError(err.message);
     }
     throw err;
   }
-  await driver.delete(stagingKey).catch(() => {
-    // Best effort: an orphaned staging object is never read, and deleteAsset sweeps it.
-  });
 
   const finalizedVersion = await db
     .update(binAssetVersions)

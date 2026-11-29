@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { envBool } from '@bigbluebam/shared';
+import { DEFAULT_PRESIGN_PUT_TTL_SECONDS } from '@bigbluebam/storage';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -53,7 +54,7 @@ const envSchema = z.object({
   // and S3 checks expiry when a request begins (a long upload that started in time completes), so
   // two minutes is ample. It addresses only a staging key that nothing reads (#488); keeping it
   // short also bounds how long a leaked URL can litter that key.
-  PRESIGN_PUT_TTL_SECONDS: z.coerce.number().int().positive().default(120),
+  PRESIGN_PUT_TTL_SECONDS: z.coerce.number().int().positive().default(DEFAULT_PRESIGN_PUT_TTL_SECONDS),
   PRESIGN_GET_TTL_SECONDS: z.coerce.number().int().positive().default(900),
 
   COOKIE_DOMAIN: z.string().optional(),
