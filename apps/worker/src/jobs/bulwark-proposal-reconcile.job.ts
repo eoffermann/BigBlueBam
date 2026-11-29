@@ -21,12 +21,16 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import type { BulwarkSweepJobData } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
 import { bulwarkInternalUrl } from './bulwark-shared.js';
 
 function rows<T>(raw: unknown): T[] {
   return (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])) as T[];
 }
+
+const BULWARK_PROPOSAL_ACTIONS = ['bulwark.send_notice', 'bulwark.chase_compliance_doc'] as const;
+/** The same per-run ceiling the single cross-org query had. */
+const MAX_ROWS_PER_RUN = 500;
 
 interface PendingRow {
   proposal_id: string;
@@ -82,63 +86,78 @@ export async function processBulwarkProposalReconcileJob(
   job: Job<BulwarkSweepJobData>,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
   const started = Date.now();
   const scopeOrg = job.data?.organization_id;
 
-  const pending = rows<PendingRow>(
-    await db.execute(sql`
-      SELECT p.id AS proposal_id, p.org_id, p.status, p.approver_id, p.actor_id,
-             p.proposed_action, p.proposed_payload->>'bulwark_draft_id' AS draft_id
-        FROM agent_proposals p
-       WHERE p.proposed_action IN ('bulwark.send_notice', 'bulwark.chase_compliance_doc')
-         AND p.status IN ('approved', 'rejected', 'expired')
-         ${scopeOrg ? sql`AND p.org_id = ${scopeOrg}` : sql``}
-       ORDER BY p.updated_at DESC
-       LIMIT 500
-    `),
-  );
-
-  if (pending.length === 0) {
+  // agent_proposals and the bulwark_* drafts are RLS-protected, so the cross-org list comes from a
+  // definer function that returns org ids only, and each org's rows are read and reset with that
+  // org bound (#447).
+  const orgIds = scopeOrg ? [scopeOrg] : await listOrgIds('agent_proposal_decided', [...BULWARK_PROPOSAL_ACTIONS]);
+  if (orgIds.length === 0) {
     logger.info({ jobId: job.id }, 'bulwark-proposal-reconcile: nothing to reconcile');
     return;
   }
-  logger.info({ jobId: job.id, count: pending.length }, 'bulwark-proposal-reconcile: reconciling');
 
+  let found = 0;
   let driven = 0;
   let expiredCleared = 0;
   let errors = 0;
 
-  for (const row of pending) {
-    try {
-      if (row.status === 'expired') {
-        if (row.draft_id) {
-          // Reset the notice draft (or chase) so the radar re-drafts. Idempotent by column value.
-          await db.execute(sql`
-            UPDATE bulwark_notice_deadlines
-               SET notice_status = 'none', notice_proposal_id = NULL, updated_at = now()
-             WHERE id = ${row.draft_id} AND notice_proposal_id = ${row.proposal_id}
-          `);
-          await db.execute(sql`
-            UPDATE bulwark_compliance_docs
-               SET chase_status = 'none', chase_proposal_id = NULL, updated_at = now()
-             WHERE id = ${row.draft_id} AND chase_proposal_id = ${row.proposal_id}
-          `);
+  for (const orgId of orgIds) {
+    if (found >= MAX_ROWS_PER_RUN) break;
+    const pending = await withOrgScope(orgId, async () =>
+      rows<PendingRow>(
+        await orgDb().execute(sql`
+          SELECT p.id AS proposal_id, p.org_id, p.status, p.approver_id, p.actor_id,
+                 p.proposed_action, p.proposed_payload->>'bulwark_draft_id' AS draft_id
+            FROM agent_proposals p
+           WHERE p.proposed_action IN ('bulwark.send_notice', 'bulwark.chase_compliance_doc')
+             AND p.status IN ('approved', 'rejected', 'expired')
+             AND p.org_id = ${orgId}
+           ORDER BY p.updated_at DESC
+           LIMIT ${MAX_ROWS_PER_RUN - found}
+        `),
+      ),
+    );
+    if (pending.length === 0) continue;
+    found += pending.length;
+    logger.info({ jobId: job.id, orgId, count: pending.length }, 'bulwark-proposal-reconcile: reconciling');
+
+    for (const row of pending) {
+      try {
+        if (row.status === 'expired') {
+          if (row.draft_id) {
+            const draftId = row.draft_id;
+            // Reset the notice draft (or chase) so the radar re-drafts. Idempotent by column value.
+            await withOrgScope(orgId, async () => {
+              await orgDb().execute(sql`
+                UPDATE bulwark_notice_deadlines
+                   SET notice_status = 'none', notice_proposal_id = NULL, updated_at = now()
+                 WHERE id = ${draftId} AND notice_proposal_id = ${row.proposal_id}
+              `);
+              await orgDb().execute(sql`
+                UPDATE bulwark_compliance_docs
+                   SET chase_status = 'none', chase_proposal_id = NULL, updated_at = now()
+                 WHERE id = ${draftId} AND chase_proposal_id = ${row.proposal_id}
+              `);
+            });
+          }
+          expiredCleared += 1;
+          continue;
         }
-        expiredCleared += 1;
-        continue;
+        // The route call carries no DB work here; bulwark-api binds the org itself.
+        const ok = await driveDecision(row, logger);
+        if (ok) driven += 1;
+        else errors += 1;
+      } catch (err) {
+        errors += 1;
+        logger.error({ err, proposal_id: row.proposal_id }, 'bulwark-proposal-reconcile: row failed');
       }
-      const ok = await driveDecision(row, logger);
-      if (ok) driven += 1;
-      else errors += 1;
-    } catch (err) {
-      errors += 1;
-      logger.error({ err, proposal_id: row.proposal_id }, 'bulwark-proposal-reconcile: row failed');
     }
   }
 
   logger.info(
-    { jobId: job.id, driven, expiredCleared, errors, elapsedMs: Date.now() - started },
-    'bulwark-proposal-reconcile: done',
+    { jobId: job.id, orgs: orgIds.length, found, driven, expiredCleared, errors, elapsedMs: Date.now() - started },
+    found === 0 ? 'bulwark-proposal-reconcile: nothing to reconcile' : 'bulwark-proposal-reconcile: done',
   );
 }

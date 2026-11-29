@@ -18,11 +18,14 @@
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
 
 export interface BraidProposalReconcileJobData {
   organization_id?: string;
 }
+
+/** The same per-run ceiling the single cross-org query had. */
+const MAX_ROWS_PER_RUN = 500;
 
 function rows<T>(raw: unknown): T[] {
   return (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])) as T[];
@@ -95,58 +98,67 @@ export async function processBraidProposalReconcileJob(
   job: Job<BraidProposalReconcileJobData>,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
   const started = Date.now();
   const scopeOrg = job.data?.organization_id;
 
-  const pending = rows<PendingRow>(
-    await db.execute(sql`
-      SELECT p.id AS proposal_id, c.id AS candidate_id, p.org_id, p.status,
-             p.approver_id, p.actor_id
-        FROM agent_proposals p
-        JOIN braid_match_candidates c ON c.proposal_id = p.id
-       WHERE p.proposed_action = 'braid.merge_profiles'
-         AND c.status = 'pending'
-         AND p.status IN ('approved', 'rejected', 'expired')
-         ${scopeOrg ? sql`AND p.org_id = ${scopeOrg}` : sql``}
-       LIMIT 500
-    `),
-  );
+  // agent_proposals and braid_match_candidates are RLS-protected: the orgs come from a definer
+  // function that returns org ids only (migration 0371) and each org's rows are read and cleared
+  // with that org bound (#447).
+  const orgIds = scopeOrg ? [scopeOrg] : await listOrgIds('agent_proposal_decided', ['braid.merge_profiles']);
 
-  if (pending.length === 0) {
-    logger.info({ jobId: job.id }, 'braid-proposal-reconcile: nothing to reconcile');
-    return;
-  }
-  logger.info({ jobId: job.id, count: pending.length }, 'braid-proposal-reconcile: reconciling');
-
+  let found = 0;
   let merged = 0;
   let rejected = 0;
   let expiredCleared = 0;
   let errors = 0;
 
-  for (const row of pending) {
-    try {
-      if (row.status === 'expired') {
-        // Clear the stale pointer; the candidate stays pending for a human to decide.
-        await db.execute(sql`
-          UPDATE braid_match_candidates SET proposal_id = NULL
-           WHERE id = ${row.candidate_id} AND status = 'pending'
-        `);
-        expiredCleared += 1;
-        continue;
+  for (const orgId of orgIds) {
+    if (found >= MAX_ROWS_PER_RUN) break;
+    const pending = await withOrgScope(orgId, async () =>
+      rows<PendingRow>(
+        await orgDb().execute(sql`
+          SELECT p.id AS proposal_id, c.id AS candidate_id, p.org_id, p.status,
+                 p.approver_id, p.actor_id
+            FROM agent_proposals p
+            JOIN braid_match_candidates c ON c.proposal_id = p.id
+           WHERE p.proposed_action = 'braid.merge_profiles'
+             AND c.status = 'pending'
+             AND p.status IN ('approved', 'rejected', 'expired')
+             AND p.org_id = ${orgId}
+           LIMIT ${MAX_ROWS_PER_RUN - found}
+        `),
+      ),
+    );
+    if (pending.length === 0) continue;
+    found += pending.length;
+    logger.info({ jobId: job.id, orgId, count: pending.length }, 'braid-proposal-reconcile: reconciling');
+
+    for (const row of pending) {
+      try {
+        if (row.status === 'expired') {
+          // Clear the stale pointer; the candidate stays pending for a human to decide.
+          await withOrgScope(orgId, () =>
+            orgDb().execute(sql`
+              UPDATE braid_match_candidates SET proposal_id = NULL
+               WHERE id = ${row.candidate_id} AND status = 'pending'
+            `),
+          );
+          expiredCleared += 1;
+          continue;
+        }
+        const outcome = await driveDecision(row, logger);
+        if (outcome === 'merged') merged += 1;
+        else if (outcome === 'rejected') rejected += 1;
+        else if (outcome === 'error') errors += 1;
+      } catch (err) {
+        errors += 1;
+        logger.error({ err, candidate_id: row.candidate_id }, 'braid-proposal-reconcile: row failed');
       }
-      const outcome = await driveDecision(row, logger);
-      if (outcome === 'merged') merged += 1;
-      else if (outcome === 'rejected') rejected += 1;
-      else if (outcome === 'error') errors += 1;
-    } catch (err) {
-      errors += 1;
-      logger.error({ err, candidate_id: row.candidate_id }, 'braid-proposal-reconcile: row failed');
     }
   }
 
   logger.info(
-    { jobId: job.id, merged, rejected, expiredCleared, errors, elapsedMs: Date.now() - started },
-    'braid-proposal-reconcile: done',
+    { jobId: job.id, orgs: orgIds.length, found, merged, rejected, expiredCleared, errors, elapsedMs: Date.now() - started },
+    found === 0 ? 'braid-proposal-reconcile: nothing to reconcile' : 'braid-proposal-reconcile: done',
   );
 }

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@bigbluebam/egress-guard": "workspace:*",
+    "@bigbluebam/rls-connection": "workspace:*",
     "@bigbluebam/shared": "workspace:*",
     "@bigbluebam/smtp-resolver": "workspace:*",
     "@bigbluebam/storage": "workspace:*",

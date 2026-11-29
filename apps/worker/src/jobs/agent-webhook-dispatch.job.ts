@@ -35,7 +35,7 @@ import { createHmac } from 'node:crypto';
 import { readTextCapped, safeFetch } from '@bigbluebam/egress-guard';
 import { eq, sql } from 'drizzle-orm';
 import { pgTable, uuid, text, jsonb, integer, timestamp, boolean } from 'drizzle-orm/pg-core';
-import { getDb } from '../utils/db.js';
+import { orgDb, resolveOrgId, withOrgScope } from '../utils/org-scope.js';
 import { publishBoltEvent } from '../utils/bolt-events.js';
 
 // ---------------------------------------------------------------------------
@@ -177,19 +177,32 @@ export async function processAgentWebhookDispatchJob(
   opts: { fetchImpl?: typeof fetch; nowMs?: () => number } = {},
 ): Promise<void> {
   const now = opts.nowMs ? new Date(opts.nowMs()) : new Date();
-  const db = getDb();
   const deliveryId = job.data.delivery_id;
 
+  // agent_webhook_deliveries and agent_runners are RLS-protected and the job carries only the
+  // delivery id, so its org comes from a definer resolver (migration 0371) and every read and
+  // write below runs with that org bound (#447). Each DB step takes its own short scope so no
+  // connection is held across the receiver's HTTP round trip.
+  const orgId = await resolveOrgId('agent_webhook_delivery', deliveryId);
+  if (!orgId) {
+    logger.warn({ deliveryId }, 'agent-webhook-dispatch: delivery or runner missing; nothing to do');
+    return;
+  }
+  const inOrg = <T>(fn: (db: ReturnType<typeof orgDb>) => Promise<T>): Promise<T> =>
+    withOrgScope(orgId, () => fn(orgDb()));
+
   // 1. Load the delivery + runner row in a single join.
-  const rows = await db
-    .select({
-      delivery: agentWebhookDeliveries,
-      runner: agentRunners,
-    })
-    .from(agentWebhookDeliveries)
-    .leftJoin(agentRunners, eq(agentRunners.id, agentWebhookDeliveries.runner_id))
-    .where(eq(agentWebhookDeliveries.id, deliveryId))
-    .limit(1);
+  const rows = await inOrg((db) =>
+    db
+      .select({
+        delivery: agentWebhookDeliveries,
+        runner: agentRunners,
+      })
+      .from(agentWebhookDeliveries)
+      .leftJoin(agentRunners, eq(agentRunners.id, agentWebhookDeliveries.runner_id))
+      .where(eq(agentWebhookDeliveries.id, deliveryId))
+      .limit(1),
+  );
 
   const row = rows[0];
   if (!row || !row.runner) {
@@ -206,14 +219,16 @@ export async function processAgentWebhookDispatchJob(
     return;
   }
   if (!row.runner.webhook_enabled || !row.runner.webhook_url) {
-    await db
-      .update(agentWebhookDeliveries)
-      .set({
-        status: 'failed',
-        last_error: 'Runner webhook disabled or URL cleared',
-        last_attempt_at: now,
-      })
-      .where(eq(agentWebhookDeliveries.id, deliveryId));
+    await inOrg((db) =>
+      db
+        .update(agentWebhookDeliveries)
+        .set({
+          status: 'failed',
+          last_error: 'Runner webhook disabled or URL cleared',
+          last_attempt_at: now,
+        })
+        .where(eq(agentWebhookDeliveries.id, deliveryId)),
+    );
     return;
   }
 
@@ -223,14 +238,16 @@ export async function processAgentWebhookDispatchJob(
       { deliveryId, runnerId: row.runner.id },
       'agent-webhook-dispatch: signing secret missing from Redis; operator must rotate',
     );
-    await db
-      .update(agentWebhookDeliveries)
-      .set({
-        status: 'failed',
-        last_error: 'Signing secret missing; rotate the runner webhook secret',
-        last_attempt_at: now,
-      })
-      .where(eq(agentWebhookDeliveries.id, deliveryId));
+    await inOrg((db) =>
+      db
+        .update(agentWebhookDeliveries)
+        .set({
+          status: 'failed',
+          last_error: 'Signing secret missing; rotate the runner webhook secret',
+          last_attempt_at: now,
+        })
+        .where(eq(agentWebhookDeliveries.id, deliveryId)),
+    );
     return;
   }
 
@@ -305,27 +322,30 @@ export async function processAgentWebhookDispatchJob(
 
   const success = statusCode !== null && statusCode >= 200 && statusCode < 300;
 
+  const runnerId = row.runner.id;
   if (success) {
-    await db
-      .update(agentWebhookDeliveries)
-      .set({
-        status: 'delivered',
-        attempt_count: attemptNumber,
-        last_attempt_at: now,
-        delivered_at: now,
-        response_status_code: statusCode,
-        last_error: null,
-        next_retry_at: null,
-      })
-      .where(eq(agentWebhookDeliveries.id, deliveryId));
+    await inOrg(async (db) => {
+      await db
+        .update(agentWebhookDeliveries)
+        .set({
+          status: 'delivered',
+          attempt_count: attemptNumber,
+          last_attempt_at: now,
+          delivered_at: now,
+          response_status_code: statusCode,
+          last_error: null,
+          next_retry_at: null,
+        })
+        .where(eq(agentWebhookDeliveries.id, deliveryId));
 
-    await db
-      .update(agentRunners)
-      .set({
-        webhook_consecutive_failures: 0,
-        webhook_last_success_at: now,
-      })
-      .where(eq(agentRunners.id, row.runner.id));
+      await db
+        .update(agentRunners)
+        .set({
+          webhook_consecutive_failures: 0,
+          webhook_last_success_at: now,
+        })
+        .where(eq(agentRunners.id, runnerId));
+    });
 
     logger.info(
       {
@@ -347,31 +367,34 @@ export async function processAgentWebhookDispatchJob(
 
   const nextRetryAt = willDeadLetter ? null : new Date(now.getTime() + retryDelay * 1000);
 
-  await db
-    .update(agentWebhookDeliveries)
-    .set({
-      status: willDeadLetter ? 'dead_lettered' : 'pending',
-      attempt_count: attemptNumber,
-      last_attempt_at: now,
-      response_status_code: statusCode,
-      last_error: errMessage.slice(0, 4000),
-      next_retry_at: nextRetryAt,
-    })
-    .where(eq(agentWebhookDeliveries.id, deliveryId));
+  const updatedRunner = await inOrg(async (db) => {
+    await db
+      .update(agentWebhookDeliveries)
+      .set({
+        status: willDeadLetter ? 'dead_lettered' : 'pending',
+        attempt_count: attemptNumber,
+        last_attempt_at: now,
+        response_status_code: statusCode,
+        last_error: errMessage.slice(0, 4000),
+        next_retry_at: nextRetryAt,
+      })
+      .where(eq(agentWebhookDeliveries.id, deliveryId));
 
-  // Bump runner failure counter.
-  const [updatedRunner] = await db
-    .update(agentRunners)
-    .set({
-      webhook_consecutive_failures: sql`${agentRunners.webhook_consecutive_failures} + 1`,
-      webhook_last_failure_at: now,
-    })
-    .where(eq(agentRunners.id, row.runner.id))
-    .returning({
-      id: agentRunners.id,
-      org_id: agentRunners.org_id,
-      consecutive_failures: agentRunners.webhook_consecutive_failures,
-    });
+    // Bump runner failure counter.
+    const [bumped] = await db
+      .update(agentRunners)
+      .set({
+        webhook_consecutive_failures: sql`${agentRunners.webhook_consecutive_failures} + 1`,
+        webhook_last_failure_at: now,
+      })
+      .where(eq(agentRunners.id, runnerId))
+      .returning({
+        id: agentRunners.id,
+        org_id: agentRunners.org_id,
+        consecutive_failures: agentRunners.webhook_consecutive_failures,
+      });
+    return bumped;
+  });
 
   // Circuit breaker: auto-disable at CIRCUIT_BREAKER_THRESHOLD and emit
   // an `agent.webhook.disabled` event so operators see it in Bolt.
@@ -379,10 +402,12 @@ export async function processAgentWebhookDispatchJob(
     updatedRunner &&
     updatedRunner.consecutive_failures >= CIRCUIT_BREAKER_THRESHOLD
   ) {
-    await db
-      .update(agentRunners)
-      .set({ webhook_enabled: false })
-      .where(eq(agentRunners.id, updatedRunner.id));
+    await inOrg((db) =>
+      db
+        .update(agentRunners)
+        .set({ webhook_enabled: false })
+        .where(eq(agentRunners.id, updatedRunner.id)),
+    );
 
     await publishBoltEvent(
       'agent.webhook.disabled',

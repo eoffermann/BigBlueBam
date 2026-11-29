@@ -18,6 +18,7 @@ import {
 } from '@bigbluebam/smtp-resolver';
 import { assertSafeSmtpTarget } from '@bigbluebam/egress-guard';
 import type { Env } from '../env.js';
+import { orgDb, withOrgScope } from './org-scope.js';
 
 export { clearSmtpConfigCache, clearOrgSmtpConfigCache } from '@bigbluebam/smtp-resolver';
 export type { ResolvedSmtpConfig, ResolvedSmtpConfigWithLayer } from '@bigbluebam/smtp-resolver';
@@ -83,12 +84,16 @@ export async function isSmtpConfigured(
  * read fails), which makes the resolver fall straight through to the
  * platform layer. The org's `settings` column is JSONB, so the `smtp`
  * sub-object is already-parsed by the driver.
+ *
+ * organizations is RLS-protected, so the read runs with that org bound
+ * (#447). On the worker's unbound pool it saw no row under enforce, and every
+ * tenant's own relay was silently skipped for the platform relay.
  */
-function makeOrgLoader(db: { execute: (q: ReturnType<typeof sql>) => Promise<unknown> }) {
+function makeOrgLoader() {
   return async (orgId: string): Promise<OrgSmtpOverride | null> => {
     try {
-      const result = await db.execute(
-        sql`SELECT settings -> 'smtp' AS smtp FROM organizations WHERE id = ${orgId} LIMIT 1`,
+      const result: unknown = await withOrgScope(orgId, () =>
+        orgDb().execute(sql`SELECT settings -> 'smtp' AS smtp FROM organizations WHERE id = ${orgId} LIMIT 1`),
       );
       const rows = Array.isArray(result)
         ? (result as Array<{ smtp: unknown }>)
@@ -114,7 +119,7 @@ export async function getSmtpConfigForOrg(
   orgId: string,
   env: Env,
 ): Promise<ResolvedSmtpConfigWithLayer | null> {
-  const cfg = await _getSmtpConfigForOrg(orgId, makeOrgLoader(db), makeLoader(db), toSmtpEnv(env));
+  const cfg = await _getSmtpConfigForOrg(orgId, makeOrgLoader(), makeLoader(db), toSmtpEnv(env));
   // Every org-scoped send path resolves its relay here, so the SMTP egress
   // policy (an org-supplied host must not be private/internal) is applied
   // once for all of them, the same check the api SMTP test route runs (#321).

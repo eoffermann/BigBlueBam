@@ -36,6 +36,7 @@ import {
   type BanterPatternSpec,
 } from '@bigbluebam/shared';
 import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 
 // ---------------------------------------------------------------------------
 // Tuning knobs
@@ -98,9 +99,10 @@ interface ActiveSubscriptionRow {
 export interface PatternMatchDeps {
   /** Query active subs for a channel. */
   listActiveSubscriptions: (channelId: string) => Promise<ActiveSubscriptionRow[]>;
-  /** Look up §15 agent_policy row. Null when the row is missing. */
+  /** Look up §15 agent_policy row in the subscription's org. Null when the row is missing. */
   loadAgentPolicy: (
     agentUserId: string,
+    orgId: string,
   ) => Promise<{ enabled: boolean; channel_subscriptions: string[] } | null>;
   /** Run the visibility preflight. Returns true when the subscriber can see the channel. */
   canAccessChannel: (subscriberUserId: string, channelId: string) => Promise<boolean>;
@@ -113,8 +115,8 @@ export interface PatternMatchDeps {
   ) => Promise<boolean>;
   /** Publish the matched event. */
   publishMatched: (payload: MatchedEventPayload, orgId: string) => Promise<void>;
-  /** Bump match_count + last_matched_at. */
-  markMatched: (subscriptionId: string) => Promise<void>;
+  /** Bump match_count + last_matched_at on the subscription (in its org). */
+  markMatched: (subscriptionId: string, orgId: string) => Promise<void>;
   logger: Logger;
   perSubscriberHourlyCap?: number;
 }
@@ -175,7 +177,7 @@ export async function handleIncomingMessage(
       if (message.author_id === sub.subscriber_user_id) continue;
 
       // 2. §15 agent_policy gate.
-      const policy = await deps.loadAgentPolicy(sub.subscriber_user_id);
+      const policy = await deps.loadAgentPolicy(sub.subscriber_user_id, sub.org_id);
       if (policy) {
         if (!policy.enabled) {
           internalCounters.dropped_policy_disabled += 1;
@@ -241,7 +243,7 @@ export async function handleIncomingMessage(
         org: { id: sub.org_id },
       };
       await deps.publishMatched(eventPayload, sub.org_id);
-      await deps.markMatched(sub.id);
+      await deps.markMatched(sub.id, sub.org_id);
       internalCounters.emitted += 1;
     } catch (err) {
       deps.logger.error(
@@ -296,7 +298,8 @@ export async function startBanterPatternMatchConsumer(
   return { stop };
 }
 
-function buildProductionDeps(
+/** The production dependencies (exported for the RLS-enforce DB test, #447). */
+export function buildProductionDeps(
   rateLimiterRedis: Redis,
   logger: Logger,
   opts: {
@@ -306,15 +309,20 @@ function buildProductionDeps(
 ): PatternMatchDeps {
   return {
     async listActiveSubscriptions(channelId: string) {
-      const db = getDb();
+      // banter_agent_subscriptions is RLS-protected: read it with the channel's org bound (#447).
+      const orgId = await channelOrgId(channelId);
+      if (!orgId) return [];
       // Raw SQL - the worker doesn't import the banter-api Drizzle schema.
-      const res = await db.execute(sql`
-        SELECT id, org_id, subscriber_user_id, channel_id,
-               pattern_spec, rate_limit_per_hour
-          FROM banter_agent_subscriptions
-         WHERE channel_id = ${channelId}
-           AND disabled_at IS NULL
-      `);
+      const res = await withOrgScope(orgId, () =>
+        orgDb().execute(sql`
+          SELECT id, org_id, subscriber_user_id, channel_id,
+                 pattern_spec, rate_limit_per_hour
+            FROM banter_agent_subscriptions
+           WHERE channel_id = ${channelId}
+             AND org_id = ${orgId}
+             AND disabled_at IS NULL
+        `),
+      );
       const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
         id: string;
         org_id: string;
@@ -326,13 +334,16 @@ function buildProductionDeps(
       return rows;
     },
 
-    async loadAgentPolicy(agentUserId: string) {
-      const db = getDb();
-      const res = await db.execute(sql`
-        SELECT enabled, channel_subscriptions
-          FROM agent_policies
-         WHERE agent_user_id = ${agentUserId}
-      `);
+    async loadAgentPolicy(agentUserId: string, orgId: string) {
+      // agent_policies is RLS-protected. Unbound, the §15 kill switch read no row under enforce
+      // and a disabled agent's matches went out as if it had no policy (#447).
+      const res = await withOrgScope(orgId, () =>
+        orgDb().execute(sql`
+          SELECT enabled, channel_subscriptions
+            FROM agent_policies
+           WHERE agent_user_id = ${agentUserId}
+        `),
+      );
       const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
         enabled: boolean;
         channel_subscriptions: string[];
@@ -415,14 +426,15 @@ function buildProductionDeps(
       );
     },
 
-    async markMatched(subscriptionId: string) {
-      const db = getDb();
-      await db.execute(sql`
-        UPDATE banter_agent_subscriptions
-           SET match_count = match_count + 1,
-               last_matched_at = NOW()
-         WHERE id = ${subscriptionId}
-      `);
+    async markMatched(subscriptionId: string, orgId: string) {
+      await withOrgScope(orgId, () =>
+        orgDb().execute(sql`
+          UPDATE banter_agent_subscriptions
+             SET match_count = match_count + 1,
+                 last_matched_at = NOW()
+           WHERE id = ${subscriptionId}
+        `),
+      );
     },
 
     logger,
@@ -431,6 +443,13 @@ function buildProductionDeps(
 
 function hourBucket(now: Date = new Date()): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}T${String(now.getUTCHours()).padStart(2, '0')}`;
+}
+
+/** The org that owns a Banter channel (banter_channels is not RLS-protected), or null. */
+async function channelOrgId(channelId: string): Promise<string | null> {
+  const res = await getDb().execute(sql`SELECT org_id FROM banter_channels WHERE id = ${channelId} LIMIT 1`);
+  const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{ org_id: string }>;
+  return rows[0]?.org_id ?? null;
 }
 
 /**

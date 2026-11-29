@@ -84,7 +84,10 @@ describe('handleIncomingMessage', () => {
     await handleIncomingMessage(makeEnvelope(), deps);
 
     expect(deps.publishMatched).toHaveBeenCalledTimes(1);
-    expect(deps.markMatched).toHaveBeenCalledWith(SUB_ID);
+    // The subscription's org travels with the policy read and the counter bump, so both run with
+    // that org bound (#447).
+    expect(deps.markMatched).toHaveBeenCalledWith(SUB_ID, ORG);
+    expect(deps.loadAgentPolicy).toHaveBeenCalledWith(SUBSCRIBER, ORG);
     const call = (deps.publishMatched as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
     const payload = call[0];
     expect(payload.message.id).toBe('msg-1');

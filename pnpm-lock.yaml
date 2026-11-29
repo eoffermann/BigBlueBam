@@ -4820,6 +4820,9 @@ importers:
       '@bigbluebam/egress-guard':
         specifier: workspace:*
         version: link:../../packages/egress-guard
+      '@bigbluebam/rls-connection':
+        specifier: workspace:*
+        version: link:../../packages/rls-connection
       '@bigbluebam/shared':
         specifier: workspace:*
         version: link:../../packages/shared

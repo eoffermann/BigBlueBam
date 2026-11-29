@@ -6,6 +6,9 @@ import type { Logger } from 'pino';
 // LLM_TIMEOUT_MS and never told the proxy, which cut at 60 s), and a 504 counts the row failed.
 
 const execute = vi.fn();
+// #447: jobs bind their org through utils/org-scope; run it as a pass-through over the fake db.
+vi.mock('../src/utils/org-scope.js', async () =>
+  (await import('./fixtures/org-scope-passthrough.js')).orgScopePassthrough());
 vi.mock('../src/utils/db.js', () => ({ getDb: () => ({ execute }) }));
 vi.mock('@bigbluebam/shared', async (orig) => ({ ...(await orig<object>()), publishBoltEvent: vi.fn(async () => undefined) }));
 

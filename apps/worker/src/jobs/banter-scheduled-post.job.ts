@@ -19,7 +19,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import type Redis from 'ioredis';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, resolveOrgId, withOrgScope } from '../utils/org-scope.js';
 import { publishBoltEvent } from '../utils/bolt-events.js';
 
 export interface BanterScheduledPostJobData {
@@ -72,12 +72,29 @@ export async function processBanterScheduledPostJob(
   redis: Redis,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
   const scheduledId = job.data?.scheduled_message_id;
   if (!scheduledId) {
     logger.warn({ jobId: job.id }, 'banter-scheduled-post: missing scheduled_message_id');
     return;
   }
+
+  // banter_scheduled_messages is RLS-protected and the job carries only the row id: its org comes
+  // from a definer resolver (migration 0371) and the delivery runs with that org bound (#447).
+  const orgId = await resolveOrgId('banter_scheduled_message', scheduledId);
+  if (!orgId) {
+    logger.warn({ jobId: job.id, scheduledId }, 'banter-scheduled-post: row not found');
+    return;
+  }
+  await withOrgScope(orgId, () => deliverScheduledPost(job, redis, logger, scheduledId));
+}
+
+async function deliverScheduledPost(
+  job: Job<BanterScheduledPostJobData>,
+  redis: Redis,
+  logger: Logger,
+  scheduledId: string,
+): Promise<void> {
+  const db = orgDb();
 
   const rowsRaw = await db.execute(sql`
     SELECT id, org_id, channel_id, author_id, content, content_format,
@@ -280,18 +297,29 @@ export async function reconcileScheduledPosts(
   logger: Logger,
   opts: ReconcileScheduledPostsOptions = {},
 ): Promise<number> {
-  const db = getDb();
   const limit = opts.limit ?? 5000;
-  const rowsRaw = await db.execute(sql`
-    SELECT id, scheduled_at
-    FROM banter_scheduled_messages
-    WHERE status = 'pending'
-      AND scheduled_at BETWEEN (NOW() - INTERVAL '1 hour')
-                          AND (NOW() + INTERVAL '30 days')
-    ORDER BY scheduled_at ASC
-    LIMIT ${limit}
-  `);
-  const rows = normaliseRows<{ id: string; scheduled_at: Date }>(rowsRaw);
+  // banter_scheduled_messages is RLS-protected: the orgs come from a definer function that returns
+  // org ids only (migration 0371) and each org's pending rows are read with that org bound (#447).
+  const orgIds = await listOrgIds('banter_scheduled_pending');
+  const rows: Array<{ id: string; scheduled_at: Date }> = [];
+  for (const orgId of orgIds) {
+    if (rows.length >= limit) break;
+    const rowsRaw = await withOrgScope(orgId, () =>
+      orgDb().execute(sql`
+        SELECT id, scheduled_at
+        FROM banter_scheduled_messages
+        WHERE status = 'pending'
+          AND org_id = ${orgId}
+          AND scheduled_at BETWEEN (NOW() - INTERVAL '1 hour')
+                              AND (NOW() + INTERVAL '30 days')
+        ORDER BY scheduled_at ASC
+        LIMIT ${limit - rows.length}
+      `),
+    );
+    rows.push(...normaliseRows<{ id: string; scheduled_at: Date }>(rowsRaw));
+  }
+  // Across orgs, soonest first, as the single cross-org query ordered them.
+  rows.sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime());
   const now = Date.now();
   let reEnqueued = 0;
   for (const r of rows) {

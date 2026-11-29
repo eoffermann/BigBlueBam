@@ -21,6 +21,7 @@ import { sql } from 'drizzle-orm';
 import { publishBoltEvent } from '@bigbluebam/shared';
 import { callInternalLlm, type InternalLlmMessage } from '@bigbluebam/shared/internal-llm-client';
 import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
 
 export interface BasisExplainJobData {
   limit?: number;
@@ -52,12 +53,10 @@ function rows<T>(raw: unknown): T[] {
 // Resolve the org's effective LLM provider id directly (the worker has no session
 // to use the cookie-auth /llm-providers/resolve route). Precedence: an org-scoped
 // enabled provider (its default first), then a system-wide provider. Null if none.
-async function resolveProviderId(
-  db: ReturnType<typeof getDb>,
-  orgId: string,
-): Promise<string | null> {
+// llm_providers is not RLS-protected, so this reads the worker's pool.
+async function resolveProviderId(orgId: string): Promise<string | null> {
   const found = rows<{ id: string }>(
-    await db.execute(sql`
+    await getDb().execute(sql`
       SELECT id FROM llm_providers
       WHERE enabled = true AND (organization_id = ${orgId} OR organization_id IS NULL)
       ORDER BY (organization_id = ${orgId}) DESC, is_default DESC
@@ -127,7 +126,6 @@ export async function processBasisExplainJob(
   job: Job<BasisExplainJobData>,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
   const limit = Math.min(job.data?.limit ?? 25, 100);
   // #192: the worker's one name for the api's private base is BBB_API_INTERNAL_URL (the name its
   // deploy catalog entry lists and Railway computes). API_INTERNAL_URL is not set for the worker.
@@ -140,21 +138,32 @@ export async function processBasisExplainJob(
     return;
   }
 
-  // Recent Class-A explanations still missing a narrative, on certified metrics.
-  const pending = rows<Row>(
-    await db.execute(sql`
-      SELECT e.cache_key, e.metric_id, e.organization_id, e.dimension,
-             e.delta_abs, e.delta_pct, e.drivers,
-             m.name AS metric_name, m.unit AS unit
-      FROM basis_explanations e
-      JOIN basis_metrics m ON m.id = e.metric_id AND m.certification = 'certified'
-      WHERE e.narrative IS NULL
-        AND e.dimension_class = 'A'
-        AND e.computed_at > now() - interval '2 hours'
-      ORDER BY e.computed_at DESC
-      LIMIT ${limit}
-    `),
-  );
+  // basis_explanations and basis_metrics are RLS-protected: the orgs come from a definer function
+  // that returns org ids only (migration 0371) and each org's rows are read and written with that
+  // org bound (#447). The LLM call itself runs outside any scope.
+  const pending: Row[] = [];
+  for (const orgId of await listOrgIds('basis_engine')) {
+    if (pending.length >= limit) break;
+    // Recent Class-A explanations still missing a narrative, on certified metrics.
+    const orgRows = await withOrgScope(orgId, async () =>
+      rows<Row>(
+        await orgDb().execute(sql`
+          SELECT e.cache_key, e.metric_id, e.organization_id, e.dimension,
+                 e.delta_abs, e.delta_pct, e.drivers,
+                 m.name AS metric_name, m.unit AS unit
+          FROM basis_explanations e
+          JOIN basis_metrics m ON m.id = e.metric_id AND m.certification = 'certified'
+          WHERE e.narrative IS NULL
+            AND e.dimension_class = 'A'
+            AND e.organization_id = ${orgId}
+            AND e.computed_at > now() - interval '2 hours'
+          ORDER BY e.computed_at DESC
+          LIMIT ${limit - pending.length}
+        `),
+      ),
+    );
+    pending.push(...orgRows);
+  }
 
   // Cache provider resolution per org so a multi-row sweep does one lookup each.
   const providerByOrg = new Map<string, string | null>();
@@ -165,7 +174,7 @@ export async function processBasisExplainJob(
   for (const row of pending) {
     try {
       if (!providerByOrg.has(row.organization_id)) {
-        providerByOrg.set(row.organization_id, await resolveProviderId(db, row.organization_id));
+        providerByOrg.set(row.organization_id, await resolveProviderId(row.organization_id));
       }
       const providerId = providerByOrg.get(row.organization_id) ?? null;
       if (!providerId) {
@@ -178,12 +187,14 @@ export async function processBasisExplainJob(
         continue;
       }
       // Only set if still null (a concurrent read may have re-derived it).
-      const updated = rows<{ cache_key: string }>(
-        await db.execute(sql`
-          UPDATE basis_explanations SET narrative = ${narrative}
-          WHERE cache_key = ${row.cache_key} AND narrative IS NULL
-          RETURNING cache_key
-        `),
+      const updated = await withOrgScope(row.organization_id, async () =>
+        rows<{ cache_key: string }>(
+          await orgDb().execute(sql`
+            UPDATE basis_explanations SET narrative = ${narrative}
+            WHERE cache_key = ${row.cache_key} AND narrative IS NULL
+            RETURNING cache_key
+          `),
+        ),
       );
       if (updated.length > 0) {
         narrated++;

@@ -11,6 +11,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Logger } from 'pino';
 import { internalEnsureProjectSchema } from '@bigbluebam/shared';
 
+// #447: jobs bind their org through utils/org-scope; run it as a pass-through over the fake db.
+vi.mock('../src/utils/org-scope.js', async () =>
+  (await import('./fixtures/org-scope-passthrough.js')).orgScopePassthrough());
 vi.mock('../src/utils/db.js', () => ({
   getDb: vi.fn(),
 }));

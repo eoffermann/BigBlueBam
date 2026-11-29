@@ -22,7 +22,10 @@ import type { Queue } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import type { BraidMatchOnIngestJobData } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
+
+/** The org-bound database every per-org helper below reads through. */
+type OrgBoundDb = ReturnType<typeof orgDb>;
 import { publishBoltEvent } from '../utils/bolt-events.js';
 
 export interface BraidRescanJobData {
@@ -94,89 +97,94 @@ export async function processBraidRescanJob(
   queue: Queue<BraidMatchOnIngestJobData>,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
   const started = Date.now();
   const scopeOrg = job.data?.organization_id;
 
-  // Orgs to sweep: those with braid_org_settings (thresholds + enabled sources) plus any org
-  // that already has braid identities (settings row may be absent).
-  const orgRows = rows<{ organization_id: string; enabled_source_types: unknown }>(
-    await db.execute(sql`
-      SELECT s.organization_id, s.enabled_source_types
-        FROM braid_org_settings s
-       ${scopeOrg ? sql`WHERE s.organization_id = ${scopeOrg}` : sql``}
-    `),
-  );
+  // Orgs to sweep: those with braid_org_settings (thresholds + enabled sources). Every braid_*
+  // table is RLS-protected, so the list comes from a definer function that returns org ids only
+  // (migration 0371) and each org's pass runs with that org bound (#447).
+  const orgIds = scopeOrg ? [scopeOrg] : await listOrgIds('braid_engine');
 
-  logger.info({ jobId: job.id, orgs: orgRows.length, scopeOrg }, 'braid-rescan: starting');
+  logger.info({ jobId: job.id, orgs: orgIds.length, scopeOrg }, 'braid-rescan: starting');
 
   let enqueued = 0;
   let orgsDone = 0;
   let capped = false;
-  const total = orgRows.length || 1;
+  const total = orgIds.length || 1;
   let nextLogPct = 25;
 
-  for (const org of orgRows) {
-    const enabled = Array.isArray(org.enabled_source_types) ? (org.enabled_source_types as string[]) : [];
-    let orgFullyProcessed = true;
-
-    // (c) needs_rescan DLQ give-ups first (cheapest to clear).
-    if (enqueued < MAX_ENQUEUE_PER_TICK) {
-      const dlq = rows<{ source_type: string; source_id: string }>(
+  for (const orgId of orgIds) {
+    await withOrgScope(orgId, async () => {
+      const db = orgDb();
+      const org = rows<{ organization_id: string; enabled_source_types: unknown }>(
         await db.execute(sql`
-          SELECT source_type, source_id FROM braid_identities
-           WHERE organization_id = ${org.organization_id} AND needs_rescan
-           LIMIT ${BATCH}
+          SELECT s.organization_id, s.enabled_source_types
+            FROM braid_org_settings s
+           WHERE s.organization_id = ${orgId}
         `),
-      );
-      for (const r of dlq) {
+      )[0];
+      if (!org) return;
+      const enabled = Array.isArray(org.enabled_source_types) ? (org.enabled_source_types as string[]) : [];
+      let orgFullyProcessed = true;
+
+      // (c) needs_rescan DLQ give-ups first (cheapest to clear).
+      if (enqueued < MAX_ENQUEUE_PER_TICK) {
+        const dlq = rows<{ source_type: string; source_id: string }>(
+          await db.execute(sql`
+            SELECT source_type, source_id FROM braid_identities
+             WHERE organization_id = ${org.organization_id} AND needs_rescan
+             LIMIT ${BATCH}
+          `),
+        );
+        for (const r of dlq) {
+          if (enqueued >= MAX_ENQUEUE_PER_TICK) { capped = true; orgFullyProcessed = false; break; }
+          await enqueue(queue, org.organization_id, r.source_type, r.source_id);
+          enqueued += 1;
+        }
+        if (dlq.length === BATCH) orgFullyProcessed = false; // more remain than one batch
+      }
+
+      for (const sourceType of enabled) {
+        const cfg = SOURCE_CFG[sourceType];
+        if (!cfg) {
+          // book.event_attendee (org-via-parent) handled below; unknown types skipped.
+          if (sourceType !== 'book.event_attendee') continue;
+        }
         if (enqueued >= MAX_ENQUEUE_PER_TICK) { capped = true; orgFullyProcessed = false; break; }
-        await enqueue(queue, org.organization_id, r.source_type, r.source_id);
-        enqueued += 1;
+
+        const ids =
+          sourceType === 'book.event_attendee'
+            ? await diffBookAttendees(db, org.organization_id)
+            : await diffGenericSource(db, org.organization_id, sourceType, cfg!);
+
+        for (const id of ids) {
+          if (enqueued >= MAX_ENQUEUE_PER_TICK) { capped = true; orgFullyProcessed = false; break; }
+          await enqueue(queue, org.organization_id, sourceType, id);
+          enqueued += 1;
+        }
+        if (ids.length >= BATCH * 2) orgFullyProcessed = false; // batch ceiling hit; more remain
       }
-      if (dlq.length === BATCH) orgFullyProcessed = false; // more remain than one batch
-    }
 
-    for (const sourceType of enabled) {
-      const cfg = SOURCE_CFG[sourceType];
-      if (!cfg) {
-        // book.event_attendee (org-via-parent) handled below; unknown types skipped.
-        if (sourceType !== 'book.event_attendee') continue;
+      // (outbox) re-publish profile.* events whose marker lags updated_at.
+      if (!capped) {
+        await reconcileOutbox(db, org.organization_id, logger);
       }
-      if (enqueued >= MAX_ENQUEUE_PER_TICK) { capped = true; orgFullyProcessed = false; break; }
 
-      const ids =
-        sourceType === 'book.event_attendee'
-          ? await diffBookAttendees(db, org.organization_id)
-          : await diffGenericSource(db, org.organization_id, sourceType, cfg!);
-
-      for (const id of ids) {
-        if (enqueued >= MAX_ENQUEUE_PER_TICK) { capped = true; orgFullyProcessed = false; break; }
-        await enqueue(queue, org.organization_id, sourceType, id);
-        enqueued += 1;
+      // Advance last_rescan_at only after a fully-successful (uncapped) org pass (spec ST-r2-7).
+      if (orgFullyProcessed && !capped) {
+        await db.execute(sql`
+          UPDATE braid_org_settings SET last_rescan_at = now()
+           WHERE organization_id = ${org.organization_id}
+        `);
       }
-      if (ids.length >= BATCH * 2) orgFullyProcessed = false; // batch ceiling hit; more remain
-    }
 
-    // (outbox) re-publish profile.* events whose marker lags updated_at.
-    if (!capped) {
-      await reconcileOutbox(db, org.organization_id, logger);
-    }
-
-    // Advance last_rescan_at only after a fully-successful (uncapped) org pass (spec ST-r2-7).
-    if (orgFullyProcessed && !capped) {
-      await db.execute(sql`
-        UPDATE braid_org_settings SET last_rescan_at = now()
-         WHERE organization_id = ${org.organization_id}
-      `);
-    }
-
-    orgsDone += 1;
-    const pct = Math.floor((orgsDone / total) * 100);
-    if (pct >= nextLogPct) {
-      logger.info({ jobId: job.id, orgsDone, total, enqueued, pct }, 'braid-rescan: progress');
-      nextLogPct += 25;
-    }
+      orgsDone += 1;
+      const pct = Math.floor((orgsDone / total) * 100);
+      if (pct >= nextLogPct) {
+        logger.info({ jobId: job.id, orgsDone, total, enqueued, pct }, 'braid-rescan: progress');
+        nextLogPct += 25;
+      }
+    });
     if (capped) break;
   }
 
@@ -188,7 +196,7 @@ export async function processBraidRescanJob(
 
 // Generic changed-since + anti-join for org-scoped sources with an updated_at column.
 async function diffGenericSource(
-  db: ReturnType<typeof getDb>,
+  db: OrgBoundDb,
   org: string,
   sourceType: string,
   cfg: SourceCfg,
@@ -225,7 +233,7 @@ async function diffGenericSource(
 }
 
 // book.event_attendee derives org via book_events; no deleted_at.
-async function diffBookAttendees(db: ReturnType<typeof getDb>, org: string): Promise<string[]> {
+async function diffBookAttendees(db: OrgBoundDb, org: string): Promise<string[]> {
   const changed = rows<{ id: string }>(
     await db.execute(sql`
       SELECT src.id
@@ -261,7 +269,7 @@ async function diffBookAttendees(db: ReturnType<typeof getDb>, org: string): Pro
 // golden record's updated_at (a lost post-commit publish), then stamp the marker to the
 // OBSERVED updated_at (spec ST3-1). Lone singletons (identity_count <= 1) never had a merge
 // event so are intentionally excluded to avoid spurious frames.
-async function reconcileOutbox(db: ReturnType<typeof getDb>, org: string, logger: Logger): Promise<void> {
+async function reconcileOutbox(db: OrgBoundDb, org: string, logger: Logger): Promise<void> {
   const lagging = rows<{ id: string; updated_at: string | Date; identity_count: number }>(
     await db.execute(sql`
       SELECT id, updated_at, identity_count FROM braid_profiles

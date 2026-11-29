@@ -32,6 +32,7 @@ import { getWorkerStorageDriver } from '../utils/storage.js';
 import crypto from 'node:crypto';
 import { readBodyCapped, safeFetch } from '@bigbluebam/egress-guard';
 import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import type { InternalEnsureProjectInput } from '@bigbluebam/shared';
 
 // ---------------------------------------------------------------------------
@@ -638,11 +639,20 @@ async function mapUsers(ctx: ImportContext): Promise<UserMap> {
   return map;
 }
 
+// organization_memberships is RLS-protected: the stub lookup runs with the import's org bound
+// (#447). Unbound, no stub was ever found and every re-import minted duplicates.
 async function findExistingStub(
   orgId: string,
   entry: UserMappingEntry,
 ): Promise<{ id: string } | null> {
-  const db = getDb();
+  return withOrgScope(orgId, () => findExistingStubInOrg(orgId, entry));
+}
+
+async function findExistingStubInOrg(
+  orgId: string,
+  entry: UserMappingEntry,
+): Promise<{ id: string } | null> {
+  const db = orgDb();
   const email = entry.slack_email?.toLowerCase().trim();
   if (email) {
     // users.email is globally unique, but constrain to org-membership so a
@@ -716,21 +726,25 @@ async function ensureMembership(
   invitedBy: string,
   groupId: string,
 ): Promise<void> {
-  const db = getDb();
-  await db.execute(sql`
-    INSERT INTO organization_memberships (user_id, org_id, is_default, invited_by)
-    VALUES (${userId}, ${orgId}, false, ${invitedBy})
-    ON CONFLICT (user_id, org_id) DO NOTHING
-  `);
-  await db.execute(sql`
-    INSERT INTO account_group_memberships (user_id, group_id, scope_type, scope_id, granted_by)
-    VALUES (${userId}, ${groupId}, 'org', ${orgId}, ${invitedBy})
-    ON CONFLICT (user_id, scope_type, scope_id) DO UPDATE
-      SET group_id = EXCLUDED.group_id,
-          granted_at = NOW(),
-          detached_at = NULL,
-          detached_by = NULL
-  `);
+  // organization_memberships and account_group_memberships are RLS-protected: both writes run
+  // with the import's org bound (#447), so the policies' WITH CHECK admits them.
+  await withOrgScope(orgId, async () => {
+    const db = orgDb();
+    await db.execute(sql`
+      INSERT INTO organization_memberships (user_id, org_id, is_default, invited_by)
+      VALUES (${userId}, ${orgId}, false, ${invitedBy})
+      ON CONFLICT (user_id, org_id) DO NOTHING
+    `);
+    await db.execute(sql`
+      INSERT INTO account_group_memberships (user_id, group_id, scope_type, scope_id, granted_by)
+      VALUES (${userId}, ${groupId}, 'org', ${orgId}, ${invitedBy})
+      ON CONFLICT (user_id, scope_type, scope_id) DO UPDATE
+        SET group_id = EXCLUDED.group_id,
+            granted_at = NOW(),
+            detached_at = NULL,
+            detached_by = NULL
+    `);
+  });
 }
 
 async function maybeSendInvite(

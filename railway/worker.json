@@ -13,7 +13,8 @@
       "apps/worker/Dockerfile",
       "packages/smtp-resolver/**",
       "packages/storage/**",
-      "packages/egress-guard/**"
+      "packages/egress-guard/**",
+      "packages/rls-connection/**"
     ]
   },
   "deploy": {

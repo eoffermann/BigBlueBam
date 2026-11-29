@@ -22,7 +22,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { and, eq, gte } from 'drizzle-orm';
 import { pgTable, uuid, text, jsonb, integer, timestamp } from 'drizzle-orm/pg-core';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
 import { publishBoltEvent } from '../utils/bolt-events.js';
 
 const agentWebhookDeliveries = pgTable('agent_webhook_deliveries', {
@@ -57,20 +57,29 @@ export async function processAgentWebhookDlqJob(
   _job: Job<AgentWebhookDlqJobData>,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
-
   const horizon = new Date(Date.now() - SWEEP_WINDOW_MINUTES * 60_000);
 
-  const rows = await db
-    .select()
-    .from(agentWebhookDeliveries)
-    .where(
-      and(
-        eq(agentWebhookDeliveries.status, 'dead_lettered'),
-        gte(agentWebhookDeliveries.last_attempt_at, horizon),
-      ),
-    )
-    .limit(SCAN_LIMIT);
+  // agent_webhook_deliveries is RLS-protected: the orgs come from a definer function that returns
+  // org ids only (migration 0371) and each org's rows are read with that org bound (#447).
+  const orgIds = await listOrgIds('agent_webhook_dead_letter', horizon);
+  const rows: Array<typeof agentWebhookDeliveries.$inferSelect> = [];
+  for (const orgId of orgIds) {
+    if (rows.length >= SCAN_LIMIT) break;
+    const orgRows = await withOrgScope(orgId, () =>
+      orgDb()
+        .select()
+        .from(agentWebhookDeliveries)
+        .where(
+          and(
+            eq(agentWebhookDeliveries.org_id, orgId),
+            eq(agentWebhookDeliveries.status, 'dead_lettered'),
+            gte(agentWebhookDeliveries.last_attempt_at, horizon),
+          ),
+        )
+        .limit(SCAN_LIMIT - rows.length),
+    );
+    rows.push(...orgRows);
+  }
 
   if (rows.length === 0) {
     logger.debug('agent-webhook-dlq: no new dead-lettered rows in sweep window');

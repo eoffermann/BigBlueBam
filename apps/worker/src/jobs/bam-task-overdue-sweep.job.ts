@@ -34,7 +34,7 @@
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
 import { publishBoltEvent } from '../utils/bolt-events.js';
 
 export interface BamTaskOverdueSweepJobData {
@@ -76,48 +76,18 @@ export async function processBamTaskOverdueSweepJob(
     'bam-task-overdue-sweep: sweep start',
   );
 
-  const db = getDb();
-
-  // Candidate set: overdue, not completed, not yet alerted, and not in a done-category state.
-  // The org owner comes from tasks.org_id (denormalized) with a projects fallback so a task whose
-  // org_id was never backfilled still resolves an org. task_states LEFT JOIN + the category guard
-  // keeps tasks with a NULL state (no board state yet) eligible, while excluding terminal states.
-  const rowsRaw = await db.execute(sql`
-    SELECT
-      t.id,
-      COALESCE(t.org_id, p.org_id) AS org_id,
-      t.human_id,
-      t.title,
-      t.project_id,
-      t.phase_id,
-      t.priority,
-      t.due_date,
-      (CURRENT_DATE - t.due_date)::int AS days_overdue,
-      t.assignee_id,
-      u.display_name AS assignee_name,
-      u.email AS assignee_email,
-      p.name AS project_name,
-      o.name AS org_name,
-      o.slug AS org_slug
-    FROM tasks t
-    INNER JOIN projects p ON p.id = t.project_id
-    INNER JOIN organizations o ON o.id = COALESCE(t.org_id, p.org_id)
-    LEFT JOIN task_states s ON s.id = t.state_id
-    LEFT JOIN users u ON u.id = t.assignee_id
-    WHERE t.due_date < CURRENT_DATE
-      AND t.overdue_alerted_at IS NULL
-      AND t.completed_at IS NULL
-      AND (s.category IS NULL OR s.category <> 'done')
-      ${organization_id ? sql`AND COALESCE(t.org_id, p.org_id) = ${organization_id}` : sql``}
-    ORDER BY t.due_date ASC
-    LIMIT ${cap}
-  `);
-
-  // drizzle-orm's db.execute returns an array-like on postgres-js and a { rows } wrapper on some
-  // other drivers. Normalise both, matching the bond-stale-deals pattern.
-  const rows: OverdueTaskRow[] = (
-    Array.isArray(rowsRaw) ? rowsRaw : ((rowsRaw as { rows?: unknown[] }).rows ?? [])
-  ) as OverdueTaskRow[];
+  // tasks, projects and organizations are RLS-protected: the orgs come from a definer function
+  // that returns org ids only (migration 0371) and each org's candidates are read and stamped with
+  // that org bound (#447). Unbound, the sweep found nothing and task.overdue never fired.
+  const orgIds = organization_id ? [organization_id] : await listOrgIds('bam_overdue_task');
+  const rows: Array<OverdueTaskRow & { scope_org: string }> = [];
+  for (const orgId of orgIds) {
+    if (rows.length >= cap) break;
+    const orgRows = await withOrgScope(orgId, () => readOverdueCandidates(orgId, cap - rows.length));
+    rows.push(...orgRows.map((r) => ({ ...r, scope_org: orgId })));
+  }
+  // Across orgs, oldest due date first, as the single cross-org query ordered them.
+  rows.sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime());
 
   logger.info({ jobId: job.id, count: rows.length }, 'bam-task-overdue-sweep: candidates found');
 
@@ -133,45 +103,7 @@ export async function processBamTaskOverdueSweepJob(
     const batch = rows.slice(start, start + batchSize);
     for (const row of batch) {
       try {
-        // trigger_at MUST equal the task's due_date (as ISO) so the live event and the Bulwark
-        // state-reconcile derive the SAME UTC-day arm key. Payload is NESTED (task.*, project.*,
-        // org.*) to match the Bolt catalog field names and the bolt-api -> bulwark dispatch hook,
-        // which lifts scope_fields via nested paths like `task.id` / `task.project_id`.
-        const triggerAt = new Date(row.due_date).toISOString();
-        await publishBoltEvent(
-          'task.overdue',
-          'bam',
-          {
-            task: {
-              id: row.id,
-              human_id: row.human_id,
-              title: row.title,
-              project_id: row.project_id,
-              phase_id: row.phase_id,
-              priority: row.priority,
-              due_date: row.due_date,
-              days_overdue: row.days_overdue,
-              url: `/b3/tasks/${row.human_id}`,
-              assignee_id: row.assignee_id,
-              assignee_name: row.assignee_name,
-              assignee_email: row.assignee_email,
-            },
-            project: { id: row.project_id, name: row.project_name },
-            org: { id: row.org_id, name: row.org_name, slug: row.org_slug },
-            trigger_at: triggerAt,
-          },
-          row.org_id,
-          undefined,
-          'system',
-        );
-
-        // Stamp the marker AFTER emit (see header). One task per arming.
-        await db.execute(sql`
-          UPDATE tasks
-          SET overdue_alerted_at = NOW()
-          WHERE id = ${row.id}
-        `);
-
+        await alertOverdueTask(row);
         alerted += 1;
       } catch (err) {
         // publishBoltEvent swallows its own errors, but the UPDATE can still fail. Log per-task
@@ -202,5 +134,91 @@ export async function processBamTaskOverdueSweepJob(
   logger.info(
     { jobId: job.id, found: rows.length, alerted, failed },
     'bam-task-overdue-sweep: sweep complete',
+  );
+}
+
+/** One org's overdue candidates, read inside that org's scope. */
+async function readOverdueCandidates(orgId: string, cap: number): Promise<OverdueTaskRow[]> {
+  // Candidate set: overdue, not completed, not yet alerted, and not in a done-category state.
+  // The org owner comes from tasks.org_id (denormalized) with a projects fallback so a task whose
+  // org_id was never backfilled still resolves an org. task_states LEFT JOIN + the category guard
+  // keeps tasks with a NULL state (no board state yet) eligible, while excluding terminal states.
+  const rowsRaw = await orgDb().execute(sql`
+    SELECT
+      t.id,
+      COALESCE(t.org_id, p.org_id) AS org_id,
+      t.human_id,
+      t.title,
+      t.project_id,
+      t.phase_id,
+      t.priority,
+      t.due_date,
+      (CURRENT_DATE - t.due_date)::int AS days_overdue,
+      t.assignee_id,
+      u.display_name AS assignee_name,
+      u.email AS assignee_email,
+      p.name AS project_name,
+      o.name AS org_name,
+      o.slug AS org_slug
+    FROM tasks t
+    INNER JOIN projects p ON p.id = t.project_id
+    INNER JOIN organizations o ON o.id = COALESCE(t.org_id, p.org_id)
+    LEFT JOIN task_states s ON s.id = t.state_id
+    LEFT JOIN users u ON u.id = t.assignee_id
+    WHERE t.due_date < CURRENT_DATE
+      AND t.overdue_alerted_at IS NULL
+      AND t.completed_at IS NULL
+      AND (s.category IS NULL OR s.category <> 'done')
+      AND COALESCE(t.org_id, p.org_id) = ${orgId}
+    ORDER BY t.due_date ASC
+    LIMIT ${cap}
+  `);
+
+  // drizzle-orm's db.execute returns an array-like on postgres-js and a { rows } wrapper on some
+  // other drivers. Normalise both, matching the bond-stale-deals pattern.
+  return (Array.isArray(rowsRaw) ? rowsRaw : ((rowsRaw as { rows?: unknown[] }).rows ?? [])) as OverdueTaskRow[];
+}
+
+/** Emit task.overdue for one task, then stamp its marker inside the task's org scope. */
+async function alertOverdueTask(row: OverdueTaskRow & { scope_org: string }): Promise<void> {
+  // trigger_at MUST equal the task's due_date (as ISO) so the live event and the Bulwark
+  // state-reconcile derive the SAME UTC-day arm key. Payload is NESTED (task.*, project.*,
+  // org.*) to match the Bolt catalog field names and the bolt-api -> bulwark dispatch hook,
+  // which lifts scope_fields via nested paths like `task.id` / `task.project_id`.
+  const triggerAt = new Date(row.due_date).toISOString();
+  await publishBoltEvent(
+    'task.overdue',
+    'bam',
+    {
+      task: {
+        id: row.id,
+        human_id: row.human_id,
+        title: row.title,
+        project_id: row.project_id,
+        phase_id: row.phase_id,
+        priority: row.priority,
+        due_date: row.due_date,
+        days_overdue: row.days_overdue,
+        url: `/b3/tasks/${row.human_id}`,
+        assignee_id: row.assignee_id,
+        assignee_name: row.assignee_name,
+        assignee_email: row.assignee_email,
+      },
+      project: { id: row.project_id, name: row.project_name },
+      org: { id: row.org_id, name: row.org_name, slug: row.org_slug },
+      trigger_at: triggerAt,
+    },
+    row.org_id,
+    undefined,
+    'system',
+  );
+
+  // Stamp the marker AFTER emit (see header). One task per arming.
+  await withOrgScope(row.scope_org, () =>
+    orgDb().execute(sql`
+      UPDATE tasks
+      SET overdue_alerted_at = NOW()
+      WHERE id = ${row.id}
+    `),
   );
 }

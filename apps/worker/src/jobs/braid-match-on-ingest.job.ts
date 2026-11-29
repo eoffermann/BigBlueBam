@@ -18,10 +18,10 @@
 
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { BraidMatchOnIngestJobData } from '@bigbluebam/shared';
 import { publishBoltEvent } from '../utils/bolt-events.js';
-import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { processBraidIngest } from '../lib/braid/engine.js';
 import { braidProfiles, braidIdentities } from '../lib/braid/schema.js';
 
@@ -38,8 +38,11 @@ export async function processBraidMatchOnIngestJob(
     'braid-match-on-ingest: starting',
   );
 
-  const db = getDb() as never;
-  const result = await processBraidIngest(db, { orgId: org_id, sourceType: source_type, sourceId: source_id }, logger);
+  // Every braid_* table is RLS-protected: the whole locked match transaction runs with the job's
+  // org bound (#447). No AI or network call happens inside it.
+  const result = await withOrgScope(org_id, () =>
+    processBraidIngest(orgDb() as never, { orgId: org_id, sourceType: source_type, sourceId: source_id }, logger),
+  );
 
   if (result.status === 'skipped') {
     logger.info({ jobId: job.id, reason: result.reason, elapsedMs: Date.now() - started }, 'braid-match-on-ingest: skipped');
@@ -53,10 +56,14 @@ export async function processBraidMatchOnIngestJob(
     await publishBoltEvent(ev.event, ev.source, ev.payload, org_id, ev.actorId, ev.actorType);
     if (ev.stampProfileId && ev.stampUpdatedAt) {
       try {
-        await getDb()
-          .update(braidProfiles)
-          .set({ last_event_published_at: ev.stampUpdatedAt })
-          .where(and(eq(braidProfiles.id, ev.stampProfileId), eq(braidProfiles.updated_at, ev.stampUpdatedAt)));
+        const profileId = ev.stampProfileId;
+        const observed = ev.stampUpdatedAt;
+        await withOrgScope(org_id, () =>
+          orgDb()
+            .update(braidProfiles)
+            .set({ last_event_published_at: observed })
+            .where(and(eq(braidProfiles.id, profileId), eq(braidProfiles.updated_at, observed))),
+        );
       } catch (err) {
         logger.warn({ err, profileId: ev.stampProfileId }, 'braid-match-on-ingest: outbox marker stamp failed (rescan will reconcile)');
       }
@@ -88,17 +95,19 @@ export async function braidIngestDlq(
   logger: Logger,
 ): Promise<void> {
   try {
-    const db = getDb();
-    await db
-      .update(braidIdentities)
-      .set({ needs_rescan: true })
-      .where(
-        and(
-          eq(braidIdentities.source_type, data.source_type),
-          eq(braidIdentities.source_id, data.source_id),
-          sql`${braidIdentities.organization_id} IS NOT NULL`,
+    // braid_identities is RLS-protected: flag the row with the job's org bound (#447).
+    await withOrgScope(data.org_id, () =>
+      orgDb()
+        .update(braidIdentities)
+        .set({ needs_rescan: true })
+        .where(
+          and(
+            eq(braidIdentities.organization_id, data.org_id),
+            eq(braidIdentities.source_type, data.source_type),
+            eq(braidIdentities.source_id, data.source_id),
+          ),
         ),
-      );
+    );
     logger.warn({ source_type: data.source_type, source_id: data.source_id }, 'braid-match-on-ingest: DLQ, flagged needs_rescan');
   } catch (err) {
     logger.error({ err, data }, 'braid-match-on-ingest: DLQ handler failed');
