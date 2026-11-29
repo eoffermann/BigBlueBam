@@ -16,15 +16,31 @@
  * On any rejection (disallowed type, MIME mismatch, missing object) the
  * submission flips to `failed` with a human-readable `file_processing_error`;
  * otherwise it flips to `completed`. Storage trouble (an outage, not a missing
- * object) throws out of the stat, so the submission stays `pending` and the next
- * sweep retries it (#469).
+ * object) throws out of the stat, so the submission stays `pending` and a later
+ * sweep retries it (#469). That deferral is bounded (#482): each one counts on the
+ * row (file_processing_attempts) and pushes the next try out on a backoff
+ * (file_processing_next_attempt_at); the sweep picks rows whose time has come,
+ * fewest deferrals first; and at STORAGE_DEFER_CAP the submission is marked
+ * `failed` with a system_errors row. A worker with no storage settings records
+ * STORAGE_NOT_CONFIGURED, and a sweep that deferred rows records
+ * BLANK_STORAGE_DEFERRED (both at most hourly).
  */
 
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { getDb } from '../utils/db.js';
+import { StorageNotConfiguredError } from '@bigbluebam/storage';
 import { statObject, presignedGetUrl } from '../utils/storage.js';
+import { STORAGE_DEFER_CAP, recordSweepError, storageDeferral } from '../utils/storage-deferral.js';
+
+/** Reading an attachment failed because storage is failing (#469); the submission is deferred. */
+class StorageUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StorageUnavailableError';
+  }
+}
 
 export interface BlankFileProcessJobData {
   /** Optional: scope to a single submission for targeted runs. */
@@ -41,6 +57,7 @@ export interface BlankFileProcessJobData {
 interface PendingSubmissionRow {
   id: string;
   attachments: unknown;
+  file_processing_attempts?: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -145,7 +162,15 @@ async function processAttachment(
     return reject('No stored object for this attachment (storage_key missing)');
   }
 
-  const stat = await statObject(storageKey);
+  let stat: Awaited<ReturnType<typeof statObject>>;
+  try {
+    stat = await statObject(storageKey);
+  } catch (err) {
+    // Not configured is a sweep-wide configuration error; anything else is storage trouble
+    // with no verdict yet, deferred by the sweep (#469, #482).
+    if (err instanceof StorageNotConfiguredError) throw err;
+    throw new StorageUnavailableError(err instanceof Error ? err.message : String(err));
+  }
   if (!stat) {
     return reject(`Stored object not found in storage: ${storageKey}`);
   }
@@ -243,7 +268,7 @@ export async function processBlankFileProcessJob(
   let rows: PendingSubmissionRow[];
   if (submission_id) {
     const rowsRaw = await db.execute(sql`
-      SELECT id, attachments FROM blank_submissions
+      SELECT id, attachments, file_processing_attempts FROM blank_submissions
       WHERE id = ${submission_id} AND file_processing_status = 'pending'
       LIMIT 1
     `);
@@ -251,10 +276,13 @@ export async function processBlankFileProcessJob(
       Array.isArray(rowsRaw) ? rowsRaw : ((rowsRaw as { rows?: unknown[] }).rows ?? [])
     ) as PendingSubmissionRow[];
   } else {
+    // Rows whose backoff has passed, fewest deferrals first, so submissions that keep failing
+    // never sit ahead of new ones (#482).
     const rowsRaw = await db.execute(sql`
-      SELECT id, attachments FROM blank_submissions
+      SELECT id, attachments, file_processing_attempts FROM blank_submissions
       WHERE file_processing_status = 'pending'
-      ORDER BY submitted_at ASC
+        AND (file_processing_next_attempt_at IS NULL OR file_processing_next_attempt_at <= now())
+      ORDER BY file_processing_attempts ASC, submitted_at ASC
       LIMIT ${cap}
     `);
     rows = (
@@ -271,12 +299,68 @@ export async function processBlankFileProcessJob(
 
   let processed = 0;
   let failed = 0;
+  let deferred = 0;
+  let lastStorageError: string | null = null;
   for (const row of rows) {
     try {
       const outcome = await advanceSubmission(row, forceSuccess ?? false, logger);
       if (outcome === 'completed') processed += 1;
       else failed += 1;
     } catch (err) {
+      if (err instanceof StorageNotConfiguredError) {
+        // A configuration error, not the submission's fault: no attempt is counted, and the
+        // operator is told instead of every row waiting silently (#482).
+        logger.error(
+          { jobId: job.id, candidates: rows.length },
+          'blank-file-process: storage is not configured on the worker (S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY); no attachment can be checked',
+        );
+        await recordSweepError(db, {
+          route: 'blank-file-process',
+          errorCode: 'STORAGE_NOT_CONFIGURED',
+          message: `Blank form attachments cannot be processed: ${err.message}. ${rows.length} submission(s) are waiting.`,
+          payload: { pending: rows.length },
+        });
+        return;
+      }
+      if (err instanceof StorageUnavailableError) {
+        lastStorageError = err.message;
+        const next = storageDeferral(Number(row.file_processing_attempts ?? 0));
+        if (next.kind === 'defer') {
+          deferred += 1;
+          await db.execute(sql`
+            UPDATE blank_submissions
+               SET file_processing_attempts = ${next.attempts}, file_processing_next_attempt_at = ${next.nextAttemptAt.toISOString()}::timestamptz
+             WHERE id = ${row.id} AND file_processing_status = 'pending'
+          `);
+          logger.warn(
+            { submissionId: row.id, attempts: next.attempts, nextAttemptAt: next.nextAttemptAt, err: err.message },
+            'blank-file-process: storage unavailable; leaving the submission pending and trying it again later',
+          );
+          continue;
+        }
+        failed += 1;
+        const reason = `Storage could not be read for this submission's files after ${STORAGE_DEFER_CAP} attempts over several hours: ${err.message}`;
+        await db.execute(sql`
+          UPDATE blank_submissions
+             SET file_processing_status = 'failed',
+                 file_processing_error = ${reason.slice(0, 500)},
+                 file_processing_attempts = ${next.attempts},
+                 file_processing_next_attempt_at = NULL
+           WHERE id = ${row.id} AND file_processing_status = 'pending'
+        `);
+        await recordSweepError(db, {
+          route: 'blank-file-process',
+          errorCode: 'BLANK_STORAGE_RETRIES_EXHAUSTED',
+          message: reason,
+          payload: { submission_id: row.id, attempts: next.attempts },
+          throttle: false,
+        });
+        logger.error(
+          { submissionId: row.id, attempts: next.attempts, err: err.message },
+          'blank-file-process: storage stayed unreadable for this submission; marking it failed',
+        );
+        continue;
+      }
       failed += 1;
       logger.error(
         {
@@ -288,8 +372,18 @@ export async function processBlankFileProcessJob(
     }
   }
 
+  if (deferred > 0) {
+    // A lasting outage shows on the System Console, not only in the worker's log (#482).
+    await recordSweepError(db, {
+      route: 'blank-file-process',
+      errorCode: 'BLANK_STORAGE_DEFERRED',
+      message: `${deferred} Blank submission(s) could not have their files read from storage and wait for a later sweep: ${lastStorageError ?? 'storage error'}`,
+      payload: { deferred, candidates: rows.length },
+    });
+  }
+
   logger.info(
-    { jobId: job.id, candidates: rows.length, processed, failed },
+    { jobId: job.id, candidates: rows.length, processed, failed, deferred },
     'blank-file-process: sweep complete',
   );
 }

@@ -5,6 +5,7 @@ import {
   text,
   jsonb,
   boolean,
+  integer,
   timestamp,
   inet,
   index,
@@ -33,6 +34,10 @@ export const blankSubmissions = pgTable(
     file_processing_status: varchar('file_processing_status', { length: 20 }).default('pending'),
     file_processing_error: text('file_processing_error'),
     processed_files: jsonb('processed_files').default({}),
+    // 0379: storage-read deferrals and when the worker may try again (#482); at the cap the
+    // worker marks the submission 'failed'.
+    file_processing_attempts: integer('file_processing_attempts').notNull().default(0),
+    file_processing_next_attempt_at: timestamp('file_processing_next_attempt_at', { withTimezone: true }),
     // 0090_blank_submission_event_emission.sql: Bolt event emission idempotency.
     bolt_events_emitted: boolean('bolt_events_emitted').default(false),
     bolt_event_emit_error: text('bolt_event_emit_error'),

@@ -22,7 +22,14 @@
  * Any fetch/scan failure marks the asset `error` so an operator notices; the
  * asset stays unservable (only clean/skipped are served). Storage trouble while
  * reading the bytes (an outage, not a missing object) is not a verdict: the asset
- * stays `pending` and the next sweep scans it again (#469).
+ * stays `pending` and a later sweep scans it again (#469). That deferral is
+ * bounded (#482): each one counts on the row (scan_attempts) and pushes the next
+ * try out on a backoff (scan_next_attempt_at); the sweep picks rows whose time has
+ * come, fewest deferrals first, so stuck rows never starve new uploads; and at
+ * STORAGE_DEFER_CAP the asset is marked `error` with a system_errors row. A worker
+ * with no storage settings records STORAGE_NOT_CONFIGURED instead of deferring
+ * every row silently, and a sweep that deferred rows records AV_STORAGE_DEFERRED
+ * (both at most hourly).
  */
 
 import net from 'node:net';
@@ -31,7 +38,9 @@ import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { getDb } from '../utils/db.js';
+import { StorageNotConfiguredError } from '@bigbluebam/storage';
 import { getObjectBuffer } from '../utils/storage.js';
+import { STORAGE_DEFER_CAP, recordSweepError, storageDeferral } from '../utils/storage-deferral.js';
 import { resolveAvConfig, type ResolvedAvConfig } from '../utils/av-config.js';
 
 export interface BinAvScanJobData {
@@ -54,6 +63,7 @@ interface ScanResult {
 interface PendingAssetRow {
   id: string;
   object_key: string;
+  scan_attempts?: number | null;
 }
 
 // The EICAR anti-virus test file — a harmless 68-byte string every scanner is
@@ -127,7 +137,9 @@ async function scanAsset(
   try {
     body = await getObjectBuffer(asset.object_key);
   } catch (err) {
-    // #469: storage is failing, not the object missing. No verdict; the next sweep retries it.
+    // No storage settings on the worker is a configuration error for the whole sweep (#482).
+    if (err instanceof StorageNotConfiguredError) throw err;
+    // #469: storage is failing, not the object missing. No verdict yet; a later sweep retries it.
     throw new StorageUnavailableError(err instanceof Error ? err.message : String(err));
   }
   if (!body) {
@@ -200,16 +212,19 @@ export async function processBinAvScanJob(
   const { asset_id, limit } = job.data ?? {};
   const cap = limit ?? 50;
 
+  // A targeted run scans its asset now; the sweep takes rows whose backoff has passed, fewest
+  // deferrals first, so rows that keep failing never sit ahead of new uploads (#482).
   const raw = asset_id
     ? await db.execute(sql`
-        SELECT id, object_key FROM bin_assets
+        SELECT id, object_key, scan_attempts FROM bin_assets
         WHERE id = ${asset_id} AND scan_status = 'pending' AND object_key <> ''
         LIMIT 1
       `)
     : await db.execute(sql`
-        SELECT id, object_key FROM bin_assets
+        SELECT id, object_key, scan_attempts FROM bin_assets
         WHERE scan_status = 'pending' AND object_key <> ''
-        ORDER BY created_at ASC
+          AND (scan_next_attempt_at IS NULL OR scan_next_attempt_at <= now())
+        ORDER BY scan_attempts ASC, created_at ASC
         LIMIT ${cap}
       `);
 
@@ -227,28 +242,63 @@ export async function processBinAvScanJob(
   let infected = 0;
   let errored = 0;
   let deferred = 0;
+  let lastStorageError: string | null = null;
   for (const asset of pending) {
     let result: ScanResult;
     try {
       result = await scanAsset(asset, cfg, logger);
     } catch (err) {
-      if (err instanceof StorageUnavailableError) {
-        deferred += 1;
-        logger.warn(
-          { assetId: asset.id, key: asset.object_key, err: err.message },
-          'bin-av-scan: storage unavailable; leaving the asset pending for the next sweep',
+      if (err instanceof StorageNotConfiguredError) {
+        // Every remaining asset needs the same missing storage. Not the assets' fault, so no
+        // attempt is counted; the operator is told instead of each row waiting silently.
+        logger.error(
+          { jobId: job.id, candidates: pending.length },
+          'bin-av-scan: storage is not configured on the worker (S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY); no asset can be scanned',
         );
-        continue;
+        await recordSweepError(db, {
+          route: 'bin-av-scan',
+          errorCode: 'STORAGE_NOT_CONFIGURED',
+          message: `Bin uploads cannot be virus-scanned: ${err.message}. ${pending.length} asset(s) are waiting.`,
+          payload: { pending: pending.length, mode: cfg.mode },
+        });
+        return;
       }
-      result = {
-        verdict: 'error',
-        errorCode: 'AV_SCAN_THREW',
-        message: err instanceof Error ? err.message : String(err),
-      };
-      logger.error(
-        { assetId: asset.id, err: err instanceof Error ? err.message : String(err) },
-        'bin-av-scan: scan threw',
-      );
+      if (err instanceof StorageUnavailableError) {
+        lastStorageError = err.message;
+        const next = storageDeferral(Number(asset.scan_attempts ?? 0));
+        if (next.kind === 'defer') {
+          deferred += 1;
+          await db.execute(sql`
+            UPDATE bin_assets
+               SET scan_attempts = ${next.attempts}, scan_next_attempt_at = ${next.nextAttemptAt.toISOString()}::timestamptz
+             WHERE id = ${asset.id} AND scan_status = 'pending'
+          `);
+          logger.warn(
+            { assetId: asset.id, key: asset.object_key, attempts: next.attempts, nextAttemptAt: next.nextAttemptAt, err: err.message },
+            'bin-av-scan: storage unavailable; leaving the asset pending and trying it again later',
+          );
+          continue;
+        }
+        logger.error(
+          { assetId: asset.id, key: asset.object_key, attempts: next.attempts, err: err.message },
+          'bin-av-scan: storage stayed unreadable for this asset; marking it error',
+        );
+        result = {
+          verdict: 'error',
+          errorCode: 'AV_STORAGE_RETRIES_EXHAUSTED',
+          message: `Storage could not be read for this file after ${STORAGE_DEFER_CAP} attempts over several hours: ${err.message}`,
+        };
+      } else {
+        result = {
+          verdict: 'error',
+          errorCode: 'AV_SCAN_THREW',
+          message: err instanceof Error ? err.message : String(err),
+        };
+        logger.error(
+          { assetId: asset.id, err: err instanceof Error ? err.message : String(err) },
+          'bin-av-scan: scan threw',
+        );
+      }
     }
     const verdict = result.verdict;
     // Only advance rows still pending (a new version may have re-set it).
@@ -267,6 +317,16 @@ export async function processBinAvScanJob(
         message: result.message ?? 'AV scan failed',
       });
     } else clean += 1;
+  }
+
+  if (deferred > 0) {
+    // A lasting outage shows on the System Console, not only in the worker's log (#482).
+    await recordSweepError(db, {
+      route: 'bin-av-scan',
+      errorCode: 'AV_STORAGE_DEFERRED',
+      message: `${deferred} Bin upload(s) could not be read from storage for their virus scan and wait for a later sweep: ${lastStorageError ?? 'storage error'}`,
+      payload: { deferred, candidates: pending.length, mode: cfg.mode },
+    });
   }
 
   logger.info(

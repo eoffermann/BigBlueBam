@@ -7,6 +7,7 @@ import {
   index,
   text,
   doublePrecision,
+  integer,
   jsonb,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -47,6 +48,10 @@ export const binAssets = pgTable(
     integrity: varchar('integrity', { length: 255 }),
     // pending | clean | infected | error | skipped  (CHECK in migration).
     scan_status: varchar('scan_status', { length: 20 }).notNull().default('pending'),
+    // Storage-read deferrals of the pending scan and when the worker may try again (0379, #482).
+    // Reset with every return to 'pending'; at the cap the worker marks the asset 'error'.
+    scan_attempts: integer('scan_attempts').notNull().default(0),
+    scan_next_attempt_at: timestamp('scan_next_attempt_at', { withTimezone: true }),
     // Media transcode bookkeeping (0216). The worker generates a web-friendly
     // proxy + poster for clean media versions; serving prefers them. Reset to
     // 'pending' (and keys nulled) on every new version.
