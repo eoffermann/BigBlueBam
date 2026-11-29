@@ -62,9 +62,19 @@ vi.mock('../src/services/scheduled-post.service.js', () => ({
 }));
 
 // Issue #156: attachment keys are claimed against upload grants before the insert.
-const { claimAttachmentKeys } = vi.hoisted(() => ({ claimAttachmentKeys: vi.fn() }));
+const { claimAttachmentKeys, leaseGrantsForPromotion, releaseGrantLeases } = vi.hoisted(() => ({
+  claimAttachmentKeys: vi.fn(),
+  // #499: by default the poster leases every key it attaches (its own fresh uploads).
+  leaseGrantsForPromotion: vi.fn(async (p: { keys: string[]; token?: string }) => ({
+    leased: [...new Set(p.keys)],
+    busy: [] as string[],
+  })),
+  releaseGrantLeases: vi.fn(async (..._a: unknown[]) => undefined),
+}));
 vi.mock('../src/lib/upload-grants.js', () => ({
   claimAttachmentKeys: (...a: unknown[]) => claimAttachmentKeys(...a),
+  leaseGrantsForPromotion: (p: { keys: string[]; token?: string }) => leaseGrantsForPromotion(p),
+  releaseGrantLeases: (...a: unknown[]) => releaseGrantLeases(...a),
 }));
 
 // #493: the claimed keys' staged presigned bytes are moved to their final key inside the post.
@@ -287,7 +297,10 @@ describe('malformed :id is rejected with 400 (not a 500 from Postgres 22P02)', (
     expect(res.json().error.details[0].key).toBe(key);
     // The claim runs on the post transaction (issue #168), and the rejection
     // aborts it, which rolls back any grant the claim consumed.
-    expect(claimAttachmentKeys).toHaveBeenCalledWith({ keys: [key], orgId: ORG, userId: USER, channelId: CH }, tx.handle);
+    expect(claimAttachmentKeys).toHaveBeenCalledWith(
+      { keys: [key], orgId: ORG, userId: USER, channelId: CH, leaseToken: expect.any(String) },
+      tx.handle,
+    );
     expect(tx.outcome).toBe('rolled_back');
     // Nothing is written: no message, no attachment row.
     expect(mockDb.insert).not.toHaveBeenCalled();
@@ -404,31 +417,78 @@ describe('POST message is one transaction: grant claim + message + attachments (
     await app.close();
   });
 
-  it('#493: the keys the post claimed are materialized from staging inside the transaction', async () => {
+  it('#499: the leased keys are materialized from staging BEFORE the transaction opens, then claimed under the lease', async () => {
     materializeStagedUploads.mockClear();
-    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
+    const order: string[] = [];
+    leaseGrantsForPromotion.mockImplementationOnce(async (p: { keys: string[] }) => {
+      order.push('lease');
+      return { leased: p.keys, busy: [] };
+    });
+    materializeStagedUploads.mockImplementationOnce(async () => {
+      order.push('materialize');
+      return new Map<string, number>();
+    });
+    claimAttachmentKeys.mockImplementationOnce(async () => {
+      order.push('claim');
+      return { ok: true, claimed: [key] };
+    });
     const tx = makeTx();
+    mockDb.transaction.mockReset(); // replace makeTx's transaction with one that records when it opens
+    mockDb.transaction.mockImplementationOnce(async (cb: (tx: unknown) => Promise<unknown>) => {
+      order.push('tx-open');
+      tx.outcome = 'committed';
+      return cb(tx.handle);
+    });
     selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
     const app = await buildApp();
     const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
     expect(res.statusCode).toBe(201);
+    expect(order).toEqual(['lease', 'materialize', 'tx-open', 'claim']);
     expect(materializeStagedUploads).toHaveBeenCalledWith(fakeStore, [key], { maxBytes: ORG_MAX_BYTES });
-    expect(tx.outcome).toBe('committed');
+    const leaseToken = leaseGrantsForPromotion.mock.calls.at(-1)?.[0]?.token;
+    expect(leaseToken).toEqual(expect.any(String));
+    expect(claimAttachmentKeys.mock.calls.at(-1)?.[0]).toMatchObject({ leaseToken });
     await app.close();
   });
 
-  it('#493: an upload overwritten mid-post is a 409 and rolls the post (and the claim) back', async () => {
+  it('#493: an upload overwritten mid-post is a 409; no transaction opens and the lease is released', async () => {
     materializeStagedUploads.mockRejectedValueOnce(new StagedUploadChangedError(key) as never);
-    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
-    const tx = makeTx();
+    releaseGrantLeases.mockClear();
     selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
     const app = await buildApp();
     const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
     expect(res.statusCode).toBe(409);
     expect(res.json().error.details[0]).toMatchObject({ issue: 'upload_changed', key });
-    expect(tx.outcome).toBe('rolled_back');
+    expect(mockDb.transaction).not.toHaveBeenCalled();
+    expect(claimAttachmentKeys).not.toHaveBeenCalled();
+    expect(releaseGrantLeases).toHaveBeenCalledWith([key], expect.any(String));
     const rt = await import('../src/services/realtime.js');
     expect(rt.broadcastToChannel).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('#499: a stalled object store answers 504 STORAGE_TIMEOUT without ever opening the transaction', async () => {
+    const { StorageTimeoutError } = await import('@bigbluebam/storage');
+    materializeStagedUploads.mockRejectedValueOnce(new StorageTimeoutError('copy', 300_000) as never);
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(504);
+    expect(res.json().error).toMatchObject({ code: 'STORAGE_TIMEOUT' });
+    expect(mockDb.transaction).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('#499: a key another post is promoting right now is a 409 upload_in_progress, with nothing copied', async () => {
+    materializeStagedUploads.mockClear();
+    leaseGrantsForPromotion.mockResolvedValueOnce({ leased: [], busy: [key] });
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.details[0]).toMatchObject({ issue: 'upload_in_progress', key });
+    expect(materializeStagedUploads).not.toHaveBeenCalled();
+    expect(mockDb.transaction).not.toHaveBeenCalled();
     await app.close();
   });
 
@@ -443,6 +503,7 @@ describe('POST message is one transaction: grant claim + message + attachments (
     expect(res.json().error).toMatchObject({ code: 'FILE_TOO_LARGE' });
     expect(res.json().error.details[0]).toMatchObject({ issue: 'too_large', key, max_size_bytes: ORG_MAX_BYTES });
     expect(tx.handle.insert).not.toHaveBeenCalled();
+    expect(mockDb.transaction).not.toHaveBeenCalled();
     const rt = await import('../src/services/realtime.js');
     expect(rt.broadcastToChannel).not.toHaveBeenCalled();
     await app.close();
@@ -457,7 +518,7 @@ describe('POST message is one transaction: grant claim + message + attachments (
     const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
     expect(res.statusCode).toBe(201);
     const attachmentRows = tx.values[1] as Array<Record<string, unknown>>;
-    expect(attachmentRows[0]!.size_bytes).toBe(734);
+    expect(attachmentRows[0]?.size_bytes).toBe(734);
     await app.close();
   });
 

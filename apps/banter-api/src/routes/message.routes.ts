@@ -43,7 +43,9 @@ import {
 // Banter Feed fan-in (docs/plans/banter-feed-design-document.md §10)
 import { enqueueFeedFanin } from '../services/feed-queue.js';
 import { BANTER_UPLOAD_PREFIX, attachmentDownloadUrl } from '../lib/attachment-download.js';
-import { claimAttachmentKeys } from '../lib/upload-grants.js';
+import { randomUUID } from 'node:crypto';
+import { StagedCopyUnsupportedError, StagedObjectNotLandedError, StorageTimeoutError } from '@bigbluebam/storage';
+import { claimAttachmentKeys, leaseGrantsForPromotion, releaseGrantLeases } from '../lib/upload-grants.js';
 import { StagedObjectTooLargeError, StagedUploadChangedError, materializeStagedUploads } from '../lib/staged-uploads.js';
 import { getOrgMaxFileSizeBytes } from '../lib/file-limits.js';
 import { getBanterStorageDriver } from '../lib/storage-driver.js';
@@ -52,6 +54,13 @@ import { getBanterStorageDriver } from '../lib/storage-driver.js';
 class AttachmentNotAllowed extends Error {
   constructor(public readonly rejected: string[]) {
     super('attachment not allowed');
+  }
+}
+
+/** Another in-flight post holds the promotion lease on these upload keys (#499). */
+class UploadBusy extends Error {
+  constructor(public readonly keys: string[]) {
+    super('upload is being attached by another post');
   }
 }
 import { RELATIONSHIP_FLAGS, type FeedDirectRecipient } from '@bigbluebam/shared';
@@ -594,30 +603,53 @@ export default async function messageRoutes(fastify: FastifyInstance) {
         url: string;
       }> = [];
       let realSizes = new Map<string, number>();
+      const attachmentKeys = (body.attachments ?? []).map((a) => a.key);
+      const leaseToken = randomUUID();
+      let leasedKeys: string[] = [];
       try {
+        // #493: a presigned upload's bytes sit at a staging key its URL can still overwrite; they
+        // are moved to the write-once final key when the message is posted.
+        // #499: that move (object-storage stat + copy, each bounded) runs BEFORE the transaction
+        // opens, following Bin's completion order, so a slow or stalled object store never holds
+        // a pooled connection or the grant row lock. The poster first takes a short promotion
+        // lease on each of their own live grants (its own statement), which serializes concurrent
+        // posts of one key across the copy, as the grant row lock used to. A key another post is
+        // promoting right now is a 409. The transaction below then claims only grants this post
+        // leased (or unleased ones), so the copy and the claim belong to the same post.
+        if (attachmentKeys.length > 0) {
+          const storage = getBanterStorageDriver();
+          if (storage) {
+            const lease = await leaseGrantsForPromotion({
+              keys: attachmentKeys,
+              orgId: user.org_id,
+              userId: user.id,
+              token: leaseToken,
+            });
+            leasedKeys = lease.leased;
+            if (lease.busy.length > 0) throw new UploadBusy(lease.busy);
+            if (leasedKeys.length > 0) {
+              // #496: the staged object's real size is checked against the org limit before it
+              // is copied, and the attachment rows record what was actually stored.
+              realSizes = await materializeStagedUploads(storage, leasedKeys, {
+                maxBytes: await getOrgMaxFileSizeBytes(user.org_id),
+              });
+            }
+          }
+        }
+
         await db.transaction(async (tx) => {
-          if (body.attachments && body.attachments.length > 0) {
+          if (attachmentKeys.length > 0) {
             const result = await claimAttachmentKeys(
               {
-                keys: body.attachments.map((a) => a.key),
+                keys: attachmentKeys,
                 orgId: user.org_id,
                 userId: user.id,
                 channelId: id,
+                leaseToken,
               },
               tx,
             );
             if (!result.ok) throw new AttachmentNotAllowed(result.rejected);
-            // #493: a presigned upload's bytes sit at a staging key its URL can still overwrite.
-            // Move them to the write-once final key now, for the keys this post just claimed (the
-            // claim serializes concurrent posts of one key). A failure rolls the claim back.
-            const storage = result.claimed.length > 0 ? getBanterStorageDriver() : null;
-            if (storage) {
-              // #496: the staged object's real size is checked against the org limit before it
-              // is copied, and the attachment rows record what was actually stored.
-              realSizes = await materializeStagedUploads(storage, result.claimed, {
-                maxBytes: await getOrgMaxFileSizeBytes(user.org_id),
-              });
-            }
           }
 
           [message] = await tx
@@ -709,8 +741,8 @@ export default async function messageRoutes(fastify: FastifyInstance) {
         }
         if (err instanceof StagedObjectTooLargeError) {
           // #496: the presigned PUT carried more than the org allows. The staged object is
-          // already deleted and nothing was posted; the grant is intact (the transaction rolled
-          // back), so a smaller upload to a new presigned URL can be attached.
+          // already deleted, nothing was copied and nothing was posted (the transaction never
+          // opened); a smaller file uploaded again can be attached.
           return reply.status(413).send({
             error: {
               code: 'FILE_TOO_LARGE',
@@ -732,7 +764,43 @@ export default async function messageRoutes(fastify: FastifyInstance) {
             },
           });
         }
+        if (err instanceof UploadBusy) {
+          // #499: another post of the same upload is moving its bytes right now.
+          return reply.status(409).send({
+            error: {
+              code: 'CONFLICT',
+              message: 'An attached file is still being attached to another message. Try again in a moment.',
+              details: err.keys.map((key) => ({ field: 'attachments', issue: 'upload_in_progress', key })),
+              request_id: request.id,
+            },
+          });
+        }
+        if (
+          err instanceof StorageTimeoutError ||
+          err instanceof StagedObjectNotLandedError ||
+          err instanceof StagedCopyUnsupportedError
+        ) {
+          // #499: object storage is slow, down, or cannot copy. Only posts that attach a
+          // presigned upload are affected; nothing was posted, and posting again retries.
+          request.log.error({ err }, 'banter post: attaching a presigned upload failed in object storage');
+          return reply.status(err.statusCode).send({
+            error: {
+              code: err.code,
+              message: 'An attached file could not be stored right now. Post the message again in a moment.',
+              details: [],
+              request_id: request.id,
+            },
+          });
+        }
         throw err;
+      } finally {
+        // #499: a successful post deleted the leased grants (a no-op here); a failed one frees
+        // them so the uploader can post again at once. Best effort: a lease also lapses on its own.
+        if (leasedKeys.length > 0) {
+          await releaseGrantLeases(leasedKeys, leaseToken).catch((releaseErr) =>
+            request.log.warn({ err: releaseErr }, 'banter post: releasing upload grant leases failed'),
+          );
+        }
       }
 
       broadcastToChannel(id, {

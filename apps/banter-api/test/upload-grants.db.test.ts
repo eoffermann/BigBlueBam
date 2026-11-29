@@ -194,4 +194,45 @@ describe.skipIf(!DATABASE_URL)('banter upload grants (issue #156, real DB)', () 
     expect(seenMidway).toBe(1);
     expect(await sql`SELECT 1 FROM banter_upload_grants WHERE storage_key = ${key}`).toHaveLength(1);
   });
+
+  it('#499: one post at a time holds the promotion lease, and only it can claim the grant', async () => {
+    const key = `banter/uploads/${randomUUID()}-lease.pdf`;
+    await lib.recordUploadGrant(key, ORG_A, ALICE);
+    const first = randomUUID();
+    const second = randomUUID();
+    expect(await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: first })).toEqual({
+      leased: [key],
+      busy: [],
+    });
+    // A concurrent post of the same key is told it is busy, and cannot claim the grant either.
+    expect(await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: second })).toEqual({
+      leased: [],
+      busy: [key],
+    });
+    expect((await claim({ keys: [key], orgId: ORG_A, userId: ALICE, channelId: GENERAL })).ok).toBe(false);
+    // Someone else's key is neither leased nor busy for Bob.
+    expect(await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: BOB, token: second })).toEqual({
+      leased: [],
+      busy: [],
+    });
+    // The holder claims it.
+    let out: Awaited<ReturnType<typeof lib.claimAttachmentKeys>> | undefined;
+    await dbMod.db.transaction(async (tx) => {
+      out = await lib.claimAttachmentKeys({ keys: [key], orgId: ORG_A, userId: ALICE, channelId: GENERAL, leaseToken: first }, tx);
+    });
+    expect(out).toEqual({ ok: true, claimed: [key] });
+  });
+
+  it('#499: a released (failed-post) lease frees the key for the next post at once', async () => {
+    const key = `banter/uploads/${randomUUID()}-release.pdf`;
+    await lib.recordUploadGrant(key, ORG_A, ALICE);
+    const first = randomUUID();
+    await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: first });
+    await lib.releaseGrantLeases([key], first);
+    const next = randomUUID();
+    expect((await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: next })).leased).toEqual([key]);
+    // A stale holder's release does not free the new holder's lease.
+    await lib.releaseGrantLeases([key], first);
+    expect((await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: first })).busy).toEqual([key]);
+  });
 });

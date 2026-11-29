@@ -17,6 +17,10 @@ export const banterUploadGrants = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
+    // #499 (migration 0384): the post that holds this lease is the only one that may promote the
+    // key's staged presigned bytes and then claim the grant. Taken before the message transaction.
+    materialize_lease_token: uuid('materialize_lease_token'),
+    materialize_lease_until: timestamp('materialize_lease_until', { withTimezone: true }),
   },
   (table) => [index('banter_upload_grants_expires_idx').on(table.expires_at)],
 );

@@ -74,6 +74,83 @@ export async function originalChannelForKey(key: string): Promise<string | null>
 }
 
 /**
+ * How long a post may hold a grant's promotion lease (#499). Longer than the whole promotion can
+ * take (stats at DEFAULT_STORAGE_TIMEOUT_MS plus the copy at DEFAULT_STAGED_COPY_TIMEOUT_MS), so a
+ * lease never lapses under a live copy; a post that dies mid-promotion frees the key after this.
+ */
+export const MATERIALIZE_LEASE_SECONDS = 15 * 60;
+
+export interface GrantLease {
+  /** Keys this post now holds the promotion lease for: its own live grants. */
+  leased: string[];
+  /** Keys of the poster's own live grants that another in-flight post is promoting right now. */
+  busy: string[];
+}
+
+/**
+ * Take the promotion lease on the poster's own live grants for `keys` (#499), in its own statement
+ * (no transaction stays open). Posting promotes a presigned upload's staged bytes to the write-once
+ * final key BEFORE the message transaction opens, so the grant row lock no longer serializes two
+ * posts of one key across the copy; this lease does. Only the holder may copy, and only the holder
+ * (or nobody, once the lease lapses) may then claim the grant in the message transaction
+ * (claimAttachmentKeys with `leaseToken`).
+ */
+export async function leaseGrantsForPromotion(params: {
+  keys: string[];
+  orgId: string;
+  userId: string;
+  token: string;
+}): Promise<GrantLease> {
+  const keys = [...new Set(params.keys)];
+  if (keys.length === 0) return { leased: [], busy: [] };
+  const list = sql.join(
+    keys.map((k) => sql`${k}`),
+    sql`, `,
+  );
+  const leasedRes = await db.execute(sql`
+    UPDATE banter_upload_grants
+    SET materialize_lease_token = ${params.token}::uuid,
+        materialize_lease_until = now() + ${MATERIALIZE_LEASE_SECONDS}::int * interval '1 second'
+    WHERE storage_key IN (${list})
+      AND org_id = ${params.orgId}
+      AND uploader_id = ${params.userId}
+      AND expires_at > now()
+      AND (materialize_lease_until IS NULL OR materialize_lease_until <= now())
+    RETURNING storage_key
+  `);
+  const leased = rowsOf(leasedRes).map((r) => String(r.storage_key));
+  const leasedSet = new Set(leased);
+  const rest = keys.filter((k) => !leasedSet.has(k));
+  if (rest.length === 0) return { leased, busy: [] };
+  const busyRes = await db.execute(sql`
+    SELECT storage_key FROM banter_upload_grants
+    WHERE storage_key IN (${sql.join(
+      rest.map((k) => sql`${k}`),
+      sql`, `,
+    )})
+      AND org_id = ${params.orgId}
+      AND uploader_id = ${params.userId}
+      AND expires_at > now()
+      AND materialize_lease_until > now()
+  `);
+  return { leased, busy: rowsOf(busyRes).map((r) => String(r.storage_key)) };
+}
+
+/** Give up this post's promotion leases (after a failed post; a successful one deleted the grants). */
+export async function releaseGrantLeases(keys: string[], token: string): Promise<void> {
+  if (keys.length === 0) return;
+  await db.execute(sql`
+    UPDATE banter_upload_grants
+    SET materialize_lease_token = NULL, materialize_lease_until = NULL
+    WHERE storage_key IN (${sql.join(
+      keys.map((k) => sql`${k}`),
+      sql`, `,
+    )})
+      AND materialize_lease_token = ${token}::uuid
+  `);
+}
+
+/**
  * `claimed` lists the keys whose grant this call consumed: the poster's own fresh uploads, the only
  * keys whose staged presigned bytes may be moved to their final key (#493).
  */
@@ -95,18 +172,24 @@ export async function claimAttachmentKeys(
     orgId: string;
     userId: string;
     channelId: string;
+    /** This post's promotion lease (#499). A grant another post holds a live lease on is not claimed. */
+    leaseToken?: string | null;
   },
   tx: SqlExecutor,
 ): Promise<ClaimResult> {
   const keys = [...new Set(params.keys)];
   if (keys.length === 0) return { ok: true, claimed: [] };
 
+  const leaseOk = params.leaseToken
+    ? sql`(materialize_lease_until IS NULL OR materialize_lease_until <= now() OR materialize_lease_token = ${params.leaseToken}::uuid)`
+    : sql`(materialize_lease_until IS NULL OR materialize_lease_until <= now())`;
   const claimedRes = await tx.execute(sql`
     DELETE FROM banter_upload_grants
     WHERE storage_key IN (${sql.join(keys.map((k) => sql`${k}`), sql`, `)})
       AND org_id = ${params.orgId}
       AND uploader_id = ${params.userId}
       AND expires_at > now()
+      AND ${leaseOk}
     RETURNING storage_key, org_id, uploader_id, created_at, expires_at
   `);
   const claimedKeys = new Set(rowsOf(claimedRes).map((r) => String(r.storage_key)));
