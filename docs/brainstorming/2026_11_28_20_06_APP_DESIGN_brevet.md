@@ -1,7 +1,8 @@
 # Brevet - App Design Specification
 
 > **Spec status:** Converged after 3 adversarial rounds (2026-11-29); round-3 fixes not re-reviewed,
-> so M0 and each milestone review must re-check them.
+> so M0 and each milestone review must re-check them. Post-convergence edit (2026-11-29, issues #442
+> and #443): the document is self-contained, and the row-lease helper is M0a item a9.
 >
 > **Review record:** round 1: 43 findings (35 accepted, 8 adapted); round 2: 41 findings (37
 > accepted, 4 adapted); round 3: 31 findings (26 accepted, 5 adapted); 0 rejected in any round.
@@ -400,7 +401,17 @@ surviving `dirty_at` (or null). The nightly full-hash backstop ignores the quiet
 Beacon status changed (via `brevet_beacon_entry_state_v1`, since the expiry sweep emits no event) are
 re-evaluated by the same pass.
 
-**Re-anchoring and materiality** as before; `materiality` runs on the batch lane.
+**Re-anchoring.** A changed source is re-split and its paragraphs matched to the previous set: same
+anchor = unchanged (even if moved); otherwise the best candidate by trigram similarity >= 0.6 =
+`edited`; no candidate = `removed`. Each affected pin's `state` is updated.
+
+**Materiality.** Deterministic first: a change touching only whitespace, punctuation, case or
+markdown emphasis is `immaterial`; a change to a number, date, amount, negation (`not`, `never`, `no
+longer`) or modal (`must`, `must not`, `should`, `may`, `always`) is `material`. Otherwise a
+`materiality` run on the batch lane asks the LLM, with both texts (prescanned) and the lesson
+sentences citing the pin, "Would someone who learned the old text now act wrongly?", output
+`material | not_material | unsure`; `unsure` goes to the expert. A removed pin is always
+`material`.
 
 **At once:** Needs update, inline new text, affected checks suppressed; **if fewer than half of the
 checks remain gradable, new attempts are held** and open due dates move by `mandateDueAt()` with `H`
@@ -486,8 +497,11 @@ by id on targeted assignments except by the system; summary uses the same combin
 
 ### 3.2 Server-side enforcement
 
-- Self routes and impersonation as round 2 (`GET /me/friction` session and NI; `GET /me/training` and
-  `GET /me/certifications` omit `why` and targeted rows under impersonation, audited).
+- **Self routes.** Every `/me` route acts on `request.user.id` only; with an API key it must be the
+  person's own human `bbam_` key, and a service account gets 403 `SELF_ONLY`; `asker_user_id` never
+  changes the subject. `GET /me/friction` requires a session and refuses impersonation. `GET
+  /me/training/:id` refuses impersonation. `GET /me/training` and `GET /me/certifications` under
+  impersonation omit `why` and filter out targeted rows, and the read is audited.
 - The route and service scan fails on friction reads outside `services/me.service.ts` and engines, on
   person-level projections of assignments, completions, attempts, audit, outbox or run rows without
   the targeted filter, and on any gap-derived surface (2.2 list) without `gapAtOrAboveK`.
@@ -527,82 +541,206 @@ ON DELETE CASCADE`, are covered by the generated RLS loop, declare every FK in D
 
 ### 4.1 Tables
 
-Default `id uuid PRIMARY KEY DEFAULT gen_random_uuid()`; timestamps on mutable tables; enumerations
-CHECKed and pinned to `packages/shared/src/schemas/brevet.ts`.
+Default `id uuid PRIMARY KEY DEFAULT gen_random_uuid()` unless a composite key is stated; mutable
+tables have `created_at` and `updated_at timestamptz NOT NULL DEFAULT now()`; enumerations are `text`
+with a CHECK, pinned to the shared Zod enums in `packages/shared/src/schemas/brevet.ts` by a test.
+User references on append-only tables are plain uuids with no FK (a `SET NULL` would be an UPDATE of a
+protected column).
 
 **Core (`<tip+3>_brevet_core.sql`)**
 
-1. **`brevet_org_settings`** (PK org): `setup_completed_at`, `default_work_location`, `k_floor DEFAULT
-   5 CHECK (k_floor >= 3)`, `signals jsonb`, `ai_on_chat_text`, `auto_draft DEFAULT true`,
-   `auto_capture DEFAULT false`, `min_gap_signals DEFAULT 4 CHECK (>= 2)`, `min_gap_people DEFAULT 2
-   CHECK (>= 2)`, `min_coverage`, `stagger_default DEFAULT false`, `stagger_min_audience DEFAULT 16`,
-   `meaningful_change`, `recert_grace_days DEFAULT 14`, `llm_provider_id`, `ai_use` (`normal`, `low`),
-   `collect_minute_offset`, `brief_folder_ids`.
-2-4. **`brevet_roles`**, **`brevet_role_members`**, **`brevet_role_leads`**.
-5. **`brevet_learner_profiles`** (PK `(organization_id, user_id)`): `work_location`, `is_supervisor`,
-   `started_on`, `targeting_opt_out`, `source` (`brevet`, `bevy`), `updated_by`; read through
+1. **`brevet_org_settings`** (PK `organization_id`): `setup_completed_at timestamptz NULL`,
+   `default_work_location varchar(6) NULL`, `k_floor int NOT NULL DEFAULT 5 CHECK (k_floor >= 3)`,
+   `signals jsonb NOT NULL` (ticket and task on by default; chat and search off; turning search on
+   also writes Beacon's org setting, D7), `ai_on_chat_text boolean NOT NULL DEFAULT true`,
+   `auto_draft boolean NOT NULL DEFAULT true`, `auto_capture boolean NOT NULL DEFAULT false`,
+   `min_gap_signals int NOT NULL DEFAULT 4 CHECK (min_gap_signals >= 2)`, `min_gap_people int NOT
+   NULL DEFAULT 2 CHECK (min_gap_people >= 2)`, `min_coverage numeric(3,2) NOT NULL DEFAULT 0.50`,
+   `stagger_default boolean NOT NULL DEFAULT false`, `stagger_min_audience int NOT NULL DEFAULT 16`,
+   `meaningful_change numeric(3,2) NOT NULL DEFAULT 0.20`, `recert_grace_days int NOT NULL DEFAULT
+   14`, `llm_provider_id uuid NULL` (validated, 5.1 rows 70-71), `ai_use text NOT NULL DEFAULT
+   'normal' CHECK (ai_use IN ('normal', 'low'))`, `collect_minute_offset int NOT NULL` (0-59, set at
+   row creation), `brief_folder_ids uuid[] NOT NULL DEFAULT '{}'`.
+2. **`brevet_roles`**: `name varchar(80) NOT NULL`, `description text`, `ramp_lesson_ids uuid[] NOT
+   NULL DEFAULT '{}'` (ordered), `archived_at timestamptz NULL`. Unique `(organization_id,
+   lower(name))` where `archived_at IS NULL`. UI word: "Role".
+3. **`brevet_role_members`** (PK `(role_id, user_id)`): `organization_id`, `role_id` FK
+   `brevet_roles` cascade, `user_id` FK `users` cascade, `added_by uuid`, `added_at`. Index
+   `(organization_id, user_id)`.
+4. **`brevet_role_leads`** (PK `(role_id, user_id)`): same shape as table 3. A lead sees the role's
+   required-training status and aggregates (3.1).
+5. **`brevet_learner_profiles`** (PK `(organization_id, user_id)`): `work_location varchar(6) NULL`
+   (NULL means the org default), `is_supervisor boolean NULL` (NULL means not set; suggested from role
+   leads), `started_on date NULL` (NULL means `organization_memberships.joined_at`,
+   `apps/api/src/db/schema/organization-memberships.ts:20`), `targeting_opt_out boolean NOT NULL
+   DEFAULT false` (writable only by the person through `/me`), `source text NOT NULL DEFAULT 'brevet'
+   CHECK (source IN ('brevet', 'bevy'))` (D2), `updated_by uuid`. Read only through
    `effectiveProfile()`.
-6. **`brevet_review_phases`**.
-7. **`brevet_runs`**: `kind` (`source_sync`, `signal_collect`, `classify`, `gap_detect`, `compile`,
-   `regenerate`, `materiality`, `grade`, `capture_turn`, `capture_extract`, `assign`, `effect`,
-   `backfill`), `lane` (`live`, `batch`, `none`), `priority int` (capture turns 0, grades 1, others
-   2), `scope jsonb NOT NULL DEFAULT '{}'`, `status`, `claimed_by`, `slice_token`, `heartbeat_at`,
-   `resume_count`, `generation`, `charged_calls int DEFAULT 0` (7.3), `params`, `progress`, `error`,
-   `llm_calls`, timestamps. Partial unique `(organization_id, kind, scope)` WHERE status in
-   (`queued`, `running`). No person ids.
-8. **`brevet_audit_log`** (append-only), 9. **`brevet_inbox`**, 10. **`brevet_signal_watermarks`**.
-11. **`brevet_llm_usage`** (PK `(organization_id, day, lane)`): `used`, `cap` (7.3).
-12. **`brevet_outbox`**: `kind` (`notification`, `bolt_event`, `proposal_close`), `ordering_key`
-    (7), `payload`, `idempotency_key`, `status` (`pending`, `delivered`, `dead`), `attempts`,
-    `next_attempt_at`, `last_error`, `created_at DEFAULT clock_timestamp()`, `delivered_at`; no actor
-    column. Unique `(organization_id, idempotency_key)`.
+6. **`brevet_review_phases`** (PK `(organization_id, project_id)`): `phase_id uuid NOT NULL`,
+   `confirmed_by uuid`, `confirmed_at`. FKs to `projects` and `phases` cascade.
+7. **`brevet_runs`**: `kind` CHECK in (`source_sync`, `signal_collect`, `classify`, `gap_detect`,
+   `compile`, `regenerate`, `materiality`, `grade`, `capture_turn`, `capture_extract`, `assign`,
+   `effect`, `backfill`); `lane` CHECK in (`live`, `batch`, `none`); `priority int NOT NULL` (capture
+   turns 0, grades 1, others 2); `scope jsonb NOT NULL DEFAULT '{}'` (attempt, pin, lesson version,
+   section or capture id); `status` CHECK in (`queued`, `running`, `succeeded`, `partial`, `failed`);
+   the claim columns managed by the shared row lease (12.1 a9): `claim_token uuid NULL`,
+   `heartbeat_at timestamptz NULL`; `slice_token uuid NULL` (the per-slice write fence);
+   `resume_count int NOT NULL DEFAULT 0`, `generation int NOT NULL DEFAULT 0`, `charged_calls int NOT
+   NULL DEFAULT 0` (7.3), `params jsonb`, `progress jsonb` (counts only), `error text`, `llm_calls int
+   NOT NULL DEFAULT 0`, `started_at`, `finished_at`. Partial unique `(organization_id, kind, scope)`
+   WHERE `status IN ('queued', 'running')`. Index `(organization_id, lane, status, priority,
+   created_at)`. No person ids anywhere in the row (3.2).
+8. **`brevet_audit_log`**: `actor_id uuid`, `actor_kind text`, `impersonator_id uuid NULL`,
+   `auth_method text NULL`, `action text NOT NULL`, `subject_type text`, `subject_id uuid`,
+   `subject_user_id uuid NULL` (readable only by that person for targeted rows, 3.2), `details jsonb`,
+   `created_at`. Append-only: a trigger rejects UPDATE and TRUNCATE (DELETE stays for the org
+   cascade), Bastion's `0274_bastion_core.sql` pattern.
+9. **`brevet_inbox`**: `source text`, `event text`, `idempotency_key text NOT NULL`, `payload
+   jsonb`, `received_at`, `processed_at NULL`, `attempts int NOT NULL DEFAULT 0`. Unique
+   `(organization_id, idempotency_key)`. Fed by the bolt-api dispatcher row (8.2).
+10. **`brevet_signal_watermarks`** (PK `(organization_id, kind)`): `collected_until timestamptz NOT
+    NULL`, `updated_at`.
+11. **`brevet_llm_usage`** (PK `(organization_id, day, lane)`): `used int NOT NULL DEFAULT 0`, `cap
+    int NOT NULL`. Created by `INSERT ... ON CONFLICT DO NOTHING` and charged after the permit (7.3);
+    never refunded.
+12. **`brevet_outbox`**: `kind` CHECK in (`notification`, `bolt_event`, `proposal_close`),
+    `ordering_key text NOT NULL` (per kind and entity, 7.5), `payload jsonb NOT NULL`,
+    `idempotency_key text NOT NULL`, `status` CHECK in (`pending`, `delivered`, `dead`), `attempts
+    int NOT NULL DEFAULT 0`, `next_attempt_at`, `last_error text`, `created_at timestamptz NOT NULL
+    DEFAULT clock_timestamp()` (rows written in one transaction keep their order), `delivered_at`.
+    No actor column. Unique `(organization_id, idempotency_key)`.
 13. **`brevet_lane_runners`** (PK `(organization_id, lane)`): `generation int NOT NULL DEFAULT 0`,
-    `heartbeat_at timestamptz NULL`, `claimed_by text NULL`, `released_at`. The runner lease (7).
+    and the shared row-lease columns `claim_token uuid NULL`, `heartbeat_at timestamptz NULL`;
+    `released_at timestamptz NULL`. The runner lease (7.1).
 
-Plus the Brevet System user `...0000b6`.
+Also in the core migration: the **Brevet System** service-account user
+`00000000-0000-0000-0000-0000000000b6` (`system-brevet@bigbluebam.internal`, sentinel org
+`00000000-0000-0000-0000-000000000002`, `password_hash '!'`, `kind 'service'`), after b1-b5 in
+`0274_bastion_core.sql`'s sequence, so engine-created proposals have a valid `actor_id`.
 
 **Content (`<tip+4>_brevet_content.sql`)**
 
-14. **`brevet_sources`**: `source_type` (`beacon.entry`, `brief.document`, `brevet.capture`,
-    `brevet.starter`), `source_id`, `title`, `visibility`, `beacon_status`, `project_id`,
-    `folder_id`, `last_version`, `last_text_sha256`, `dirty_at`, `first_dirty_at`, `seen_watermark`,
-    `draft_created_at` (for the 60-day notice), `status` (`active`, `waiting_publish`, `review_due`
-    (PendingReview), `gone`, `ineligible`, `draft_removed`). Unique per source.
-15. **`brevet_source_paragraphs`**.
-16. **`brevet_lessons`**: as round 2 (`root_lesson_kind`, `audience_project_id`, `trend_baseline
-    jsonb` with rates, people counts and collection conditions, `held_for_update`, approval stall
-    columns, `expert_choice_note`).
-17. **`brevet_lesson_versions`** (immutable once approved; per-sentence authorship; `content_rev`
-    per section).
-18. **`brevet_pins`**, 19. **`brevet_captures`**, 20. **`brevet_feedback`**.
-21. **`brevet_rubric_views`** (PK `(organization_id, user_id, lesson_id)`): `first_viewed_at`.
+14. **`brevet_sources`**: `source_type` CHECK in (`beacon.entry`, `brief.document`,
+    `brevet.capture`, `brevet.starter`), `source_id uuid NOT NULL`, `title varchar(512)`,
+    `visibility text`, `beacon_status text NULL`, `project_id uuid NULL`, `folder_id uuid NULL`,
+    `last_version int NULL`, `last_text_sha256 char(64)`, `dirty_at timestamptz NULL`,
+    `first_dirty_at timestamptz NULL`, `seen_watermark timestamptz NULL`, `draft_created_at
+    timestamptz NULL` (for the 60-day notice), `status` CHECK in (`active`, `waiting_publish`,
+    `review_due` (Beacon PendingReview), `gone`, `ineligible`, `draft_removed`). Unique
+    `(organization_id, source_type, source_id)`.
+15. **`brevet_source_paragraphs`**: `source_ref uuid NOT NULL` FK `brevet_sources` cascade, `anchor
+    char(64) NOT NULL`, `ordinal int NOT NULL`, `heading_path text`, `body text NOT NULL`, `tsv
+    tsvector GENERATED ALWAYS AS (to_tsvector('english', coalesce(heading_path, '') || ' ' || body))
+    STORED`, `first_seen_at`, `last_seen_at`, `removed_at NULL`. Indexes: GIN on `tsv`;
+    `(source_ref, anchor)`; trigram GIN on `body` (`pg_trgm` is installed for Helpdesk similarity).
+16. **`brevet_lessons`**: `kind` CHECK in (`gap`, `required`, `ramp`, `delta`, `manual`),
+    `root_lesson_kind text NOT NULL` (own kind, or the root parent's kind for a delta), `gap_id uuid
+    NULL`, `mandate_id uuid NULL`, `parent_lesson_id uuid NULL`, `title varchar(200) NOT NULL`,
+    `status` CHECK in (`drafting`, `drafting_failed`, `awaiting_approval`, `published`,
+    `needs_update`, `paused`, `retired`), `current_version_id uuid NULL`, `expert_user_id uuid NULL`,
+    `expert_choice_note text NULL` (for example "chose a signal person: no one else could"),
+    `audience_project_id uuid NULL` (2.3), `stagger boolean NOT NULL DEFAULT false`,
+    `hold_assignment boolean NOT NULL DEFAULT false`, `held_for_update boolean NOT NULL DEFAULT false`,
+    `trend_baseline jsonb NULL` (before-rate, people count and collection conditions, stored at first
+    assignment, 2.6), `approval_requested_at`, `approval_reminded_at`, `approval_escalated_at`,
+    `created_by uuid`, `created_by_kind text`, `retired_reason text`. Index `(organization_id,
+    status)`.
+17. **`brevet_lesson_versions`**: `lesson_id` FK, `version int NOT NULL`, `content jsonb NOT NULL`
+    (sections, each with `content_rev int`; sentences with citations and `author_user_id`,
+    `author_kind`), `checks jsonb` (questions, rubric criteria with citations and authors, model
+    answers), `required_elements jsonb NULL`, `validation jsonb` (dropped and partial sentences),
+    `coverage numeric(3,2)`, `prompt_version text`, `provider_id uuid NULL`, `status` CHECK in
+    (`draft`, `awaiting_approval`, `approved`, `rejected`, `superseded`), `approved_by uuid`,
+    `approved_at`, `approved_auth_method text`, `content_sha256 char(64)` (set at approval). Unique
+    `(lesson_id, version)`. Immutable once approved (trigger; only `status -> superseded` allowed). A
+    compile slice writes a section only `WHERE content_rev = <rev at slice start>`.
+18. **`brevet_pins`**: `lesson_version_id` FK cascade, `paragraph_id` FK `brevet_source_paragraphs`
+    SET NULL, `source_ref` FK, `anchor char(64)`, `text_sha256 char(64)`, `source_version_at_pin int
+    NULL`, `state` CHECK in (`current`, `moved`, `edited`, `removed`), `materiality` CHECK in
+    (`immaterial`, `material`, `not_material_by_expert`, `unsure`) NULL, `changed_at`, `judged_by`,
+    `judged_at`, `change jsonb NULL` (old and new excerpts). Index `(source_ref, state)`.
+19. **`brevet_captures`**: `gap_id`, `expert_user_id uuid NOT NULL`, `requested_by uuid`,
+    `requested_by_kind text`, `status` CHECK in (`requested`, `in_progress`, `submitted`, `approved`,
+    `declined`, `expired`), `transcript jsonb` (turns, each with a prescan flag), `statements jsonb`
+    (each with a transcript quote and the expert's decision), `beacon_entry_id uuid NULL`,
+    `expires_at` (14 days), `purge_after NULL`.
+20. **`brevet_feedback`**: `lesson_version_id`, `user_id`, `kind` CHECK in (`wrong`, `unclear`,
+    `outdated`, `other`), `sentence_ref text NULL`, `note text` (max 1000), `may_contact boolean NOT
+    NULL DEFAULT false`, `status` CHECK in (`open`, `accepted`, `dismissed`), `handled_by uuid`.
+    Readable by the lesson's expert and `lesson.write` holders; the reader's name only when
+    `may_contact`.
+21. **`brevet_rubric_views`** (PK `(organization_id, user_id, lesson_id)`): `first_viewed_at
+    timestamptz NOT NULL`. Written at rubric read time (2.10).
 
 **Friction and learning (`<tip+5>_brevet_learning.sql`)**
 
-22. **`brevet_friction_signals`** (event-keyed unique; `classified_at`).
-23. **`brevet_gaps`**: as round 2 plus `decision` (`undecided`, `write_lessons`, `not_training`)
-    and `from_backfill` cleared when the gap gains a signal detected after setup.
-24. **`brevet_mandates`**: `status` (`draft`, `waiting_policy`, `source_not_shared`, `active`,
-    `retired`), `bastion_policy_id`, statutory `cadence_days`, `first_due_days`, `first_due_min_days`.
-25. **`brevet_waves`**.
-26. **`brevet_assignments`**: as round 2 plus `due_recomputed_at`, `late_risk boolean`.
-27. **`brevet_attempts`**: `outcome` (`passed`, `not_yet`, `needs_review`), `review_reason`
-    (`waited`, `prescan`, `low_confidence`, `rubric_viewed`, `requested`, `second_not_yet`),
-    `reviewer_id`, `decided_by_person boolean`; grading writes are guarded (7).
-28. **`brevet_completions`**: `assignment_id` UNIQUE; certificate fields (`certificate_bin_asset_id`,
-    `certificate_bin_version_id`, `certificate_sha256`, `uploaded_by = user_id`), `certificate_decision`
-    (`pending_review`, `accepted`, `rejected`), `certificate_decided_by`, `sole_decider`; `status`
-    (`pending_review`, `current`, `outdated`, `expired`, `superseded`). Certificate completions start
-    `pending_review`; only `accepted` ones become `current`. Unique `(organization_id, mandate_id,
-    certificate_sha256)`. Append-only for content; allowed transitions `pending_review -> current |
-    superseded`, `current -> outdated | expired | superseded`, `outdated -> current`.
-29. **`brevet_effect_runs`**.
+22. **`brevet_friction_signals`**: `user_id uuid NOT NULL`, `kind` CHECK (2.2), `source_type text`,
+    `source_id uuid`, `source_event_id text NOT NULL`, `occurred_at`, `excerpt varchar(300)`,
+    `lexemes tsvector`, `prescan_hit boolean NOT NULL DEFAULT false`, `classified_at timestamptz NULL`
+    (pending questions), `exposure_ref jsonb NULL`, `gap_id uuid NULL`, `collected_at`. **Unique
+    `(organization_id, kind, source_event_id)`.** Indexes `(organization_id, gap_id)`,
+    `(organization_id, user_id, occurred_at)`, `(organization_id, kind, classified_at)`.
+23. **`brevet_gaps`**: `label varchar(60)`, `plain_summary text`, `topic_query text`,
+    `topic_query_frozen_at NULL`, `status` CHECK in (`detected`, `confirmed`, `needs_knowledge`,
+    `covered`, `dismissed`, `resolved`), `decision` CHECK in (`undecided`, `write_lessons`,
+    `not_training`) DEFAULT `undecided`, `from_backfill boolean NOT NULL DEFAULT false` (cleared when
+    the gap gains a signal detected after setup), `primary_kind text`, `kind_counts jsonb`,
+    `signal_count int`, `people_count int`, `first_seen_at`, `last_seen_at`, `role_ids uuid[]`,
+    `cluster_lexemes text[]`, `confirmed_by`, `dismissed_by`, `dismissed_reason`, `findability jsonb
+    NULL`.
+24. **`brevet_mandates`**: `template_key text NOT NULL`, `template_version int NOT NULL`, `title`,
+    `audience jsonb` (`{role_ids, locations, supervisors_only, new_hires_within_days}`),
+    `cadence_days int NOT NULL` (statutory `C`), `first_due_days int NOT NULL` (`F`),
+    `first_due_min_days int NOT NULL DEFAULT 14` (`Fmin`), `delivery` CHECK in (`lesson`,
+    `external`), `lesson_id uuid NULL`, `bastion_tag text NULL` (`security_awareness` for the probe),
+    `bastion_policy_id uuid NULL`, `status` CHECK in (`draft`, `waiting_policy`,
+    `source_not_shared`, `active`, `retired`), `confirmed_by`, `confirmed_at`.
+25. **`brevet_waves`**: `lesson_id`, `wave` CHECK in (`all`, `a`, `b`), `planned_for timestamptz`,
+    `assigned_at timestamptz NULL` (NULL until claimed; wave B is claimed by a conditional UPDATE),
+    `audience_size int`, `design` CHECK in (`staggered`, `everyone_now`).
+26. **`brevet_assignments`**: `user_id uuid NOT NULL`, `lesson_id`, `lesson_version_id`, `reason`
+    CHECK in (`gap`, `gap_offer`, `required`, `ramp`, `recert`, `manual`), `reason_ref uuid NULL`,
+    `wave_id uuid NULL`, `due_at timestamptz NULL`, `due_recomputed_at NULL`, `late_risk boolean NOT
+    NULL DEFAULT false`, `status` CHECK in (`assigned`, `in_progress`, `completed`, `excused`,
+    `cancelled`), `excused_reason text`, `excuse_proposal_id uuid NULL`, `assigned_by uuid`,
+    `assigned_by_kind text`, `completed_at`, `created_notified_at`, `due_soon_notified_at`,
+    `overdue_notified_at`. Partial unique `(organization_id, user_id, lesson_id)` WHERE `status IN
+    ('assigned', 'in_progress')`. Index `(organization_id, status, due_at)`.
+27. **`brevet_attempts`**: `assignment_id`, `user_id`, `lesson_version_id`, `attempt_no int`,
+    `started_at`, `submitted_at NULL`, `answers jsonb` (learner-only), `excluded_anchors char(64)[]`,
+    `grade jsonb` (per criterion: met or not, quoted basis), `outcome` CHECK in (`passed`, `not_yet`,
+    `needs_review`) NULL, `review_reason` CHECK in (`waited`, `prescan`, `low_confidence`,
+    `rubric_viewed`, `requested`, `second_not_yet`) NULL, `graded_by_kind` CHECK in (`model`,
+    `human`) NULL, `reviewer_id uuid NULL`, `decided_by_person boolean NOT NULL DEFAULT false`,
+    `answers_purge_after`. Grading writes are guarded (7.2).
+28. **`brevet_completions`**: `user_id uuid NOT NULL`, `lesson_id`, `lesson_version_id`,
+    `assignment_id` **UNIQUE**, `mandate_id NULL`, `method` CHECK in (`checks_passed`,
+    `human_review`, `external_certificate`), `certificate_bin_asset_id NULL`,
+    `certificate_bin_version_id NULL`, `certificate_sha256 char(64) NULL`, `uploaded_by uuid NULL`
+    (CHECK `uploaded_by = user_id` when a certificate is present), `certificate_decision` CHECK in
+    (`pending_review`, `accepted`, `rejected`) NULL, `certificate_decided_by uuid NULL`,
+    `sole_decider boolean NOT NULL DEFAULT false`, `auth_method text NOT NULL`, `completed_at`,
+    `submitted_before_due boolean`, `valid_until NULL`, `pin_anchors char(64)[]`, `excluded_anchors
+    char(64)[]`, `status` CHECK in (`pending_review`, `current`, `outdated`, `expired`,
+    `superseded`), `status_changed_at`, `expired_notified_at NULL`. Unique `(organization_id,
+    mandate_id, certificate_sha256)` where a certificate is present. Certificate completions start
+    `pending_review`; only `accepted` ones become `current`. Append-only for content: a trigger allows
+    only `pending_review -> current | superseded`, `current -> outdated | expired | superseded`,
+    `outdated -> current`, and setting `expired_notified_at` once. Index `(organization_id,
+    mandate_id, user_id, completed_at DESC)` for the Bastion probe.
+29. **`brevet_effect_runs`**: `lesson_id`, `wave_id NULL`, `computed_at`, `design text`, `windows
+    jsonb`, `treated_n int NULL`, `comparison_n int NULL`, `cells jsonb NULL` (cells for a group
+    under k stored as NULL, never computed), `estimate numeric NULL`, `ci_low numeric NULL`,
+    `ci_high numeric NULL`, `verdict` CHECK in (`helped`, `worse`, `no_meaningful_effect`,
+    `no_clear_effect_yet`, `below_floor`), `team_trend jsonb` (rates, people counts, or the withheld
+    reason), `cautions text[]`, `method_version int NOT NULL`.
 
 #### 4.1.1 Enumerated table list
 
-29 Brevet tables, asserted by `apps/brevet-api/test/db/rls-coverage.test.ts`. One Beacon-owned table,
-`beacon_search_misses`, declared in `apps/beacon-api/src/db/schema/beacon-search-misses.ts` in the same
-commit as its migration.
+29 Brevet tables, enumerated by the RLS loop over `brevet\_%` and asserted by
+`apps/brevet-api/test/db/rls-coverage.test.ts`. One Beacon-owned table, `beacon_search_misses`,
+declared in `apps/beacon-api/src/db/schema/beacon-search-misses.ts` in the same commit as its
+migration.
 
 ### 4.2 Reused platform tables
 
@@ -630,9 +768,14 @@ params bound as text), PL/pgSQL.
 | Function | Returns |
 | --- | --- |
 | `brevet_orgs_with_work()`, `brevet_is_targeted(lesson_id)`, `brevet_gap_at_or_above_k(gap_id)` | as named |
-| `brevet_source_changes_v1`, `brevet_source_hashes_v1`, `brevet_source_text_v1` | as round 2; text only for eligible statuses (Active, PendingReview) |
+| `brevet_source_changes_v1(org, since)` | eligible sources whose watermark (Beacon `GREATEST(updated_at, yjs_last_saved_at)`, Brief `updated_at`) moved since `since`: id, type, visibility, folder, version, watermark; no text |
+| `brevet_source_hashes_v1(org, ids)` | `sha256(text)` for the given ids (nightly backstop and quiet-period check) |
+| `brevet_source_text_v1(org, source_type, ids)` | text of eligible sources only: Beacon entries with status Active or PendingReview and visibility Organization or Project; Brief documents with visibility `organization` or `project` in opted-in folders |
 | `brevet_beacon_entry_state_v1(org, ids)` | per entry: `status`, `visibility`, `created_at`, `expires_at`, and `missing` when deleted |
-| `brevet_collect_reopens_v1`, `_bounces_v1`, `_questions_v1`, `brevet_exposure_v1` | as round 2 |
+| `brevet_collect_reopens_v1(org, since, until, cursor)` | `ticket.reopened` events with event id, ticket id, subject, a 500-character description excerpt and the attributed resolver |
+| `brevet_collect_bounces_v1(org, since, until, cursor)` | `task.moved` events out of the confirmed review phase with event id, task id, title and the assignee at the time of the move |
+| `brevet_collect_questions_v1(org, since, until, cursor)` | public-channel thread roots passing the lexical prefilter, not bot, not system, not deleted |
+| `brevet_exposure_v1(org, user_ids, kind, topic_query, since, until)` | per-person exposure counts for the effect test and the trend |
 | `brevet_bastion_policies_v1(org)` | active policies with id, title, Beacon entry, its `visibility` and `status`, `cadence_days` |
 | `brevet_bastion_ack_due_v1(org, policy_id, user_ids)` | per person: acknowledgement due date when a current acknowledgement exists, else null |
 
@@ -640,9 +783,10 @@ params bound as text), PL/pgSQL.
 
 ### 4.5 Migration plan (symbolic numbers)
 
-The tip on `suite-brainstorm` is `0364_bastion_export_dismiss.sql`, but **0365 and 0366 are already
-used by local branch `fix/review-batch-51` (`13d8932a`: `0365_bulwark_radar_sweep_lease.sql`,
-`0366_bulwark_extraction_claim.sql`)**. Every file below is named `<tip+n>`; at each milestone start
+At the post-convergence edit (2026-11-29) the tip on `suite-brainstorm` is
+`0366_bulwark_extraction_claim.sql`: `fix/review-batch-51` (`13d8932a`) has merged
+`0365_bulwark_radar_sweep_lease.sql` and `0366_bulwark_extraction_claim.sql`, which is why no number
+is ever fixed in this spec. Every file below is named `<tip+n>`; at each milestone start
 the builder resolves `tip` from `ls infra/postgres/migrations/*.sql | tail -1` **after checking local
 branches and other worktrees** (`git branch -a`, `git worktree list`) for pending numbers. Prose
 elsewhere refers to migrations by name, never by number.
@@ -795,7 +939,7 @@ model answers, expert rankings, or per-person targeted rows for anyone but the c
 
 ### 5.5 Permissions (authoring input for HAND_AUTHORED)
 
-Unchanged from round 2: 30 actions, 15 of them `is_read`, 13 floored, 7 granted to viewers.
+30 actions, 15 of them `is_read`, 13 floored, 7 granted to viewers (the table below).
 **Grants:** owner and admin 30; member 17; viewer 7; guest 0. Expert-scoped actions
 (`lesson.approve`, `review.read`, `review.grade`, `capture.read`, `capture.answer`, `feedback.read`)
 are member grants behind service-layer expert checks (route-tested). Four-eyes per 2.9. Enforcement:
@@ -848,16 +992,23 @@ and sanitizer).
 
 ### 6.1 Pages and empty states
 
-As round 2, plus: **Required training** shows `waiting_policy` with the publish-by date,
-`draft_removed` with "Your draft was removed [Recreate it]", `source_not_shared` with "This policy is
-no longer shared with everyone", the review-due notice for a cited article in `PendingReview`,
-`late_risk` warnings, and certificates waiting for a second person ("Waiting for someone to check
-Ginger's certificate"). **Skill gaps** shows the chosen expert (to `gap.manage` only), never a ranked
-list. **Settings** wording: "Brevet or AI agents may write lessons without checking with you" (on),
-"Brevet or AI agents may ask experts for interviews without checking with you" (off), "Give half the
-team new lessons 6 weeks later so you can compare" (off), "Hide numbers smaller than [5] people" with
-the inline warning "Small numbers can point at individuals" when set below 5 (minimum 3). **Answers
-to check** never lists the reviewer's own attempts.
+| Page | Route | Who | Content | Empty state (one sentence, one action) |
+| --- | --- | --- | --- | --- |
+| My training | `/brevet/` | everyone | Due and overdue first (with "This will be late unless the update is approved by <date>" when `late_risk`), then refreshers, then "available to your role"; linked Bastion acknowledgements; "Your answer was checked" results; before setup is complete, members see "Your admin is setting Brevet up." | "Nothing to do right now." |
+| Lesson | `/brevet/learn/:assignment_id` | the assignee | Summary, key points, worked example, source markers opening Beacon or Brief at the paragraph; inline "The source changed on <date>. It now says:" notices; "This lesson is being updated; we'll tell you when it's ready" while held; checks; result per criterion with missed criteria linked to their paragraph; immediate retake after "Not yet"; a second "Not yet" goes to a person automatically; "Ask a person to look at this" says first who will see the answer ("the lesson's expert, without your name") | n/a |
+| Skill gaps | `/brevet/gaps` | `gap.read` (gaps below k only for `gap.manage`) | With "write lessons automatically" off: a work queue ("Write a lesson", "Ask someone who knows", "Not a training problem"); with it on: an exceptions view (gaps needing someone who knows, undecided backfilled gaps, waiting gaps) plus findability notes; the chosen expert shown to `gap.manage` only, never a ranked list | "Brevet checks for repeated problems every night. Nothing yet. [Look back 90 days]" |
+| Lessons | `/brevet/lessons` | `lesson.read` (below-k gap lesson titles per 2.2) | Tabs: Waiting for an expert, Needs update (red), Published (with the team trend line for readers allowed by 2.6), Paused, Retired | "No lessons yet. Brevet writes them when it finds a repeated problem, or [add required training]." |
+| Lesson review | `/brevet/lessons/:id/review` | the expert | Each sentence beside its quoted paragraph; dropped and partly supported sentences marked; non-expert edits highlighted; required-content checklist for mandates; Approve (with "Hold, don't assign yet"), Reject, Regenerate section, Pause | n/a |
+| Source changes | `/brevet/lessons/:id/changes` | the expert | Old and new paragraph text, Brevet's judgment and why; "This change matters" / "This change does not matter" (a request for a second person on required training) | "No source changes." |
+| Ask the expert | `/brevet/capture/:id` | the invited expert | The gap (label only below k) and example cases at or above k; one question at a time; then the statements to approve, edit or drop; then "Publish to Beacon", with the publish-by date while the article is still a draft | n/a |
+| Answers to check | `/brevet/reviews` | experts | Anonymized answers ("Learner A") with rubric criteria; never the reviewer's own attempts | "No answers waiting for you." |
+| Required training | `/brevet/required` | `required.read` | Adopted items ("12 of 14 done, 2 overdue"); the legal note; the unresolved-audience banner ("3 people have no work location, so Brevet can't tell if this applies to them [Fix]"); states `waiting_policy` (publish-by date), `draft_removed` ("Your draft was removed [Recreate it]"), `source_not_shared`, a cited article due for re-check in Beacon; certificates waiting for a second person; requests waiting for a decision; the catalog ("Add required training"); per-person status for leads and admins; CSV download | "No required training yet. [Choose from the list]" |
+| Team | `/brevet/team` | role leads, admins | Per role: required and role training per person; targeted lessons as one combined count ("Fewer than 5 people" when suppressed); ramp outcome averages | "Add people to a role to see your team here. [People and roles]" |
+| Did it help? | `/brevet/results` (hidden until any lesson has a comparison verdict) | `effect.read` | Comparison cards with the verdict sentence, the interval in words and the cautions | n/a (hidden) |
+| People and roles | `/brevet/people` | `role.manage`, `people.manage` | Roles, members, leads, ramp order; each person's effective work location (place names), supervisor and start date with their origin ("from the company default", "joined 3 March") and timezone hints to confirm | "No roles yet. [Add a role]" |
+| Settings | `/brevet/settings` | `settings.read` | Signal switches (search misses also switch Beacon's logging, D7); "Hide numbers smaller than [5] people" (minimum 3, with "Small numbers can point at individuals" below 5); review phase per project (a phase picker by name); "Brevet or AI agents may write lessons without checking with you" (on); "Brevet or AI agents may ask experts for interviews without checking with you" (off); "Give half the team new lessons 6 weeks later so you can compare" (off); "AI use per day: [normal / low]"; "Don't send chat and search text to AI"; the AI provider | n/a |
+| Setup | `/brevet/setup` | admins until complete | 6.2 | n/a |
+| What Brevet looks at | `/brevet/what-we-look-at` | everyone | 3.3 | n/a |
 
 ### 6.2 Setup and first run
 
@@ -917,52 +1068,78 @@ refused slice returns `{ complete: false, retry_after_ms }`.
 
 ### 7.1 Lane runners and their lease (exact rule)
 
-Each `(org, lane)` has one row in `brevet_lane_runners`. Queueing an LLM run, the `tick` engine, and a
-runner's exit all use the same two statements.
+Each `(org, lane)` has one row in `brevet_lane_runners`. The lease on that row is **not hand-written**:
+it is a binding of the shared row-lease helper (12.1 a9, issue #443), the same helper Bulwark, Burn,
+Bursar and Bastion move onto in M0a:
 
-**Acquire** (after the run row is committed):
+```ts
+// apps/brevet-api/src/engine/lane-lease.ts (the whole file is this binding)
+export const laneRunnerLease = rowLease({
+  table: 'brevet_lane_runners',
+  keyColumns: ['organization_id', 'lane'],
+  tokenColumn: 'claim_token',
+  timeColumn: 'heartbeat_at',
+  mode: 'heartbeat_at',               // the holder renews heartbeat_at; stale after leaseMs
+  leaseMs: 90_000,                    // RUNNER_LEASE
+  createIfMissing: true,              // INSERT ... ON CONFLICT DO NOTHING before the claim
+  onAcquireSet: sql`generation = generation + 1, released_at = NULL`,
+  onReleaseSet: sql`released_at = now()`,
+  returning: ['generation'],
+});
+```
+
+What the helper guarantees (and tests once, for every binding): **acquire** is one statement that sets
+a fresh random token and the time column only when the row has no live holder (token null, or time
+older than the lease) and returns the token plus `returning` columns, else null; **renew** updates the
+time column only while the row carries the caller's token; **release** clears token and time only
+while the row carries the caller's token, so a holder can never free its successor; **state** reads
+holder and age. For this binding acquire emits:
 
 ```sql
 INSERT INTO brevet_lane_runners (organization_id, lane) VALUES ($org, $lane) ON CONFLICT DO NOTHING;
 UPDATE brevet_lane_runners
-   SET generation = generation + 1, heartbeat_at = now(), claimed_by = NULL
+   SET claim_token = $fresh_uuid, heartbeat_at = now(), generation = generation + 1, released_at = NULL
  WHERE organization_id = $org AND lane = $lane
-   AND (heartbeat_at IS NULL OR heartbeat_at < now() - make_interval(secs => $RUNNER_LEASE_S))
-RETURNING generation;
+   AND (claim_token IS NULL OR heartbeat_at < now() - make_interval(secs => 90))
+RETURNING claim_token, generation;
 ```
 
-A returned `generation` means the caller won: it `add`s the runner job with `jobId =
-brevet-<lane>-<org>-g<generation>`, which is new by construction, so a retained completed job
-(`SCHEDULED_JOB_RETENTION` keeps 100 completed, `apps/worker/src/lib/job-retention.ts:12-15`) can never
-swallow it. No row means a live runner holds the lease and will take the run.
+**Acquire** (by an enqueuer after its run row commits, by `tick`, or by a runner handing over): a
+returned row means the caller won; it `add`s the runner job with data `{ org, lane, token }` and
+`jobId = brevet-<lane>-<org>-g<generation>`, new by construction, so a retained completed job
+(`SCHEDULED_JOB_RETENTION` keeps 100 completed, `apps/worker/src/lib/job-retention.ts:12-15`) can
+never swallow it. No row means a live runner holds the lease and will take the run.
 
-**Run** (inside the runner job, which carries `g`): before each pick and on every poll,
-`UPDATE ... SET heartbeat_at = now(), claimed_by = $job WHERE organization_id = $org AND lane = $lane
-AND generation = $g RETURNING 1`; no row means the lease was lost and the job exits. The pick takes
-the org's queued run in that lane ordered by `priority, created_at` (capture turns before grades),
-claims it with `UPDATE brevet_runs SET status = 'running', ... WHERE id = $id AND status = 'queued'
-RETURNING`, starts the async slice and polls it (5 s live, 15 s batch).
+**Run:** before each pick and on every poll the runner calls `laneRunnerLease.renew(key, token)`;
+`false` means the lease was lost and the job exits at once. The pick takes the org's queued run in
+that lane ordered by `priority, created_at` (capture turns before grades) and claims it through the
+run-row binding of the same helper (`brevetRunLease`, table `brevet_runs`, key `id`, `mode:
+'heartbeat_at'`, `leaseMs = BREVET_RUN_LEASE_MS`, `onAcquireSet: sql\`status = 'running'\``, acquire
+additionally filtered `status = 'queued'`), then starts the async slice and polls it (5 s live, 15 s
+batch).
 
-**Handover after every run (fairness):** when a run ends, the runner releases
-(`UPDATE ... SET heartbeat_at = NULL, released_at = now() WHERE ... AND generation = $g`) and then
-performs **Acquire** itself; if it wins it `add`s a fresh job (`g + 1`) and exits, so the next run for
-this org joins the back of the BullMQ queue behind other orgs' runners.
+**Handover after every run (fairness):** when a run ends, the runner calls
+`laneRunnerLease.release(key, token)` and then **Acquire**; if it wins it `add`s a fresh job with the
+new token and generation and exits, so the next run for this org joins the back of the BullMQ queue
+behind other orgs' runners.
 
-**Exit when empty:** release as above, then check `EXISTS (queued run for org and lane)`; if one
-exists, perform **Acquire** (and `add` if it wins). Because every enqueuer commits its run before its
-own Acquire, and the runner checks for queued runs only after its release commits, a run queued at
-any moment is seen either by the runner's check or by the enqueuer's Acquire (which then finds
-`heartbeat_at IS NULL`). `tick` performs Acquire for every `(org, lane)` with queued runs and a stale
-or null heartbeat as a backstop.
+**Exit when empty:** release, then check `EXISTS (queued run for org and lane)`; if one exists,
+**Acquire** (and `add` if it wins). Every enqueuer commits its run before its own Acquire, and the
+runner checks for queued runs only after its release commits, so a run queued at any moment is seen
+either by the runner's check or by the enqueuer's Acquire (which then finds `claim_token IS NULL`).
+`tick` performs Acquire for every `(org, lane)` with queued runs as a backstop. A poll cap (Bastion
+#201) also ends in release plus Acquire.
 
-`RUNNER_LEASE_S` = 90; heartbeats every poll (at most 15 s), so a lease lapses only when a runner
-dies. A poll cap (Bastion #201) also ends in release plus Acquire.
+Heartbeats happen every poll (at most 15 s), so the 90 s lease lapses only when a runner dies.
 
-**Tests:** (1) drain an org's lane to empty, queue a grade, assert it starts within one poll
-interval, repeated 120 times so retained job ids would collide under the old scheme; (2) inject a
-pause between the runner's release and its check while another process queues a run, assert exactly
-one runner proceeds; (3) kill a runner, assert `tick` re-acquires after the lease; (4) starvation:
-org A with 6 queued grades and org B with 1, B's grade starts before A's third.
+**Tests:** the helper's own suite (from Bulwark's `test/fake-lease-db.ts`, `sweep-lease.db.test.ts`,
+`extraction-claim.db.test.ts`) covers acquire, renew, release-only-by-holder and stale takeover for
+every mode; Brevet adds: (1) drain an org's lane to empty, queue a grade, assert it starts within one
+poll interval, repeated 120 times so retained job ids would collide under a fixed-id scheme; (2)
+inject a pause between the runner's release and its check while another process queues a run, assert
+exactly one runner proceeds; (3) kill a runner, assert `tick` re-acquires after the lease; (4)
+starvation: org A with 6 queued grades and org B with 1, B's grade starts before A's third; (5) a
+runner whose lease was taken over cannot release the new holder's lease.
 
 ### 7.2 Grading, the wait cap, re-drive (exact rules)
 
@@ -1147,18 +1324,66 @@ and in their `services.mjs` `env.optional`. **mcp-server** gains `BREVET_API_URL
 `http://brevet-api:4025/v1`, compose, `MCP_SERVICE_URL_VARS`). `sibling-url-names` and
 `internal-secret-wiring` updated.
 
-### 9.2-9.3 nginx and frontend image
+### 9.2 nginx
 
-As round 1 (SPA and runtime-resolved API blocks, no-cache and asset regexes, CSP hashes, literal
-upstream in `nginx.conf`, regenerated Railway conf, gates; four Dockerfile lines).
+`infra/nginx/nginx-with-site.conf` (compose-mounted): `location /brevet/` (the SPA), the
+runtime-resolved `/brevet/api/` proxy (`set $brevet_upstream brevet-api:4025;` with the existing
+`127.0.0.11` resolver line), and the asset and `index.html` no-cache regexes (`pnpm check:nginx-spa`);
+CSP hashes regenerated (`check-csp-hashes`). The internal deny already covers
+`/brevet/api/v1/internal/*` (`nginx-with-site.conf:171`). `infra/nginx/nginx.conf` gets the same
+blocks with a literal `brevet-api:4025` upstream (Bastion build decision "M1 nginx.conf upstream");
+`nginx.railway.conf` and `railway/brevet-api.json` are regenerated by `gen-railway-configs`. Gates:
+`grep -c 'brevet-api.railway.internal:8080' infra/nginx/nginx.railway.conf` >= 1, `grep -c
+127.0.0.11 infra/nginx/nginx.railway.conf` = 0, `nginx -t` on all three configs.
+
+### 9.3 Frontend image
+
+`apps/frontend/Dockerfile`: four lines beside Bastion's: `COPY apps/brevet/package.json
+./apps/brevet/`, `COPY apps/brevet/ ./apps/brevet/`, `pnpm --filter @bigbluebam/brevet build`, and
+`COPY --from=build /app/apps/brevet/dist /usr/share/nginx/html/brevet`. Serving `/brevet/` needs
+`docker compose build frontend`.
 
 ### 9.4 Deploy catalog and env hints
 
-`services.mjs` entry as round 2 minus any Brevet-specific trust variable; `TRUST_PROXY_HOPS` is in
-`env.optional` of every catalog entry (M0a a8) with one env-hints literal `'2'` for Railway; worker and
-bolt-api list `BREVET_API_INTERNAL_URL`; mcp-server lists `BREVET_API_URL`. Hints: computed URLs with
-propagate, timing literals, draining seconds. Gate: `syncNew` dry-run adds the URL to the existing
-worker and bolt-api.
+`scripts/deploy/shared/services.mjs`, modeled on the bastion entry (line 445), with the env block in
+the same commit as the hints:
+
+```js
+{
+  name: 'brevet-api',
+  description: 'Brevet API - training from your own docs, required training, outcomes',
+  dockerfile: 'apps/brevet-api/Dockerfile',
+  port: 4025,
+  healthcheck: '/health',
+  start_command: 'node dist/server.js',
+  required: true,
+  // BBB_PERMISSIONS_ENFORCE deliberately ABSENT: hardcoded boot invariant (burn issue #83).
+  needs: ['postgres', 'redis', 'api', 'bolt-api'],
+  public_paths: ['/brevet/api/'],
+  extra_watch_patterns: ['packages/permissions/**', 'packages/auth-core/**',
+                         'packages/rls-connection/**', 'packages/satellite-engine/**'],
+  env: {
+    required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'INTERNAL_SERVICE_SECRET',
+               'BBB_API_INTERNAL_URL', 'BOLT_API_INTERNAL_URL'],
+    optional: ['DATABASE_READ_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'BREVET_LLM_TIMEOUT_MS',
+               'BREVET_ENGINE_TIMEOUT_MS', 'BREVET_RUN_LEASE_MS', 'STOP_GRACE_SECONDS',
+               'RAILWAY_DEPLOYMENT_DRAINING_SECONDS', 'BBB_RLS_ENFORCE', 'TRUST_PROXY_HOPS'],
+  },
+}
+```
+
+Also: `brevet-api` in the frontend entry's `needs`; `BREVET_API_INTERNAL_URL` in `env.optional` of the
+`worker` and `bolt-api` entries (`buildPropagatedVariables`, `scripts/deploy/shared/railway-orchestrator.mjs:234`,
+propagates only listed variables), and `BREVET_LIVE_CONCURRENCY`, `BREVET_BATCH_CONCURRENCY` on the
+worker entry; `BREVET_API_URL` in `MCP_SERVICE_URL_VARS` (`services.mjs:8`) and mcp-server's
+`env.optional`; `TRUST_PROXY_HOPS` in every entry (M0a a8).
+
+`env-hints.mjs`: `BREVET_API_INTERNAL_URL` (computed, `internal('brevet-api')`, `propagate: true`),
+`BREVET_API_URL` (computed, `${internal('brevet-api')}/v1`, `propagate: true`),
+`BREVET_LLM_TIMEOUT_MS` (`60000`), `BREVET_ENGINE_TIMEOUT_MS` (`30000`), `BREVET_RUN_LEASE_MS`
+(`180000`), the existing `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` hint extended to brevet-api, and the
+suite-wide `TRUST_PROXY_HOPS` literal `'2'` from M0a a8. `.env.example` documents each. Gate: the
+`syncNew` dry-run adds `BREVET_API_INTERNAL_URL` to the existing worker and bolt-api.
 
 ### 9.5 Health and scaling
 
@@ -1169,9 +1394,16 @@ transaction-scoped locks.
 
 ### 9.6 Registration checklist
 
-As round 2 (M1 compose, nginx, catalog with worker and bolt-api `env.optional`, `NOT_ROUTE_SCANNED`,
-Bolt-source and notifications CHECK migrations; M4 Beacon schema, setting reader and search-page
-notice; M10 Launchpad merge unit).
+| File | Change | Milestone |
+| --- | --- | --- |
+| `docker-compose.yml` (brevet-api; worker, bolt-api and mcp-server env; frontend `depends_on`), `apps/frontend/Dockerfile`, nginx (three configs), Railway conf, CSP hashes | 9.1-9.3 | M1 |
+| `services.mjs` (brevet-api entry; worker and bolt-api `env.optional`; `MCP_SERVICE_URL_VARS`), `env-hints.mjs`, `railway/brevet-api.json`, `.env.example`, `NOT_ROUTE_SCANNED` and the `permission-manifest-prefixes.test.mjs` fixture, `sibling-url-names` FACTS, `internal-secret-wiring` | 9.4, 4.5.1 | M1 |
+| The Bolt-source migration plus `BOLT_SOURCES`; the notifications CHECK migration plus the `NotificationJobData` comment | 8.4 | M1 |
+| `event-catalog.ts` `brevetEvents`; the dispatcher row with `admits` | 8.1, 8.2 | M1 stub, M3 live |
+| `docs/reference/mcp-endpoint-mapping.md` (every 5.1 row in CLAUDE.md's marker form, self-check `0`) | 5.1 | every milestone |
+| Beacon: `beacon_search_misses` schema and migration, the setting reader, the search-page notice | 8.4 | M4 |
+| One merge unit at M10: `brevet-tools`, `APP_TOOL_MODULES` (`scripts/docs/lib/tool-source.mjs`), `pnpm docs:catalog`, published tool counts, CLAUDE.md per-module line and app rows, `LAUNCHPAD_APP_IDS` (`packages/shared/src/launchpad-apps.ts`) and `LAUNCHPAD_CATALOG` (`apps/api/src/routes/system-settings.routes.ts:88`), `graduation-cap` in `ICONS` (`packages/ui/launchpad.tsx:69`), `APP_ICON`/`APP_COLOR` in `site/src/pages/docs.tsx`, marketing section, site screenshots, `pnpm docs:readme` | | M10 |
+| `scripts/seed-gilligan/run-all.mjs` Learning phase after Compliance; `brevet.mjs`, `brevet.expectations.mjs` | 10 | M3 onward |
 
 ---
 
@@ -1296,6 +1528,7 @@ merge, a `scripts/lib` single-source guard. M0 has no migrations.
 | a6 | Vouching guards, auth method | bastion-api `lib/guards.ts`, `proposals.routes.ts:347` | `createVouchingGuards({ appLabel })`, `authMethodOf` | auth-core RULES |
 | a7 | Boot invariants | burn, bursar, bastion `boot/assert-*.ts` | `assertPermissionsEnforcement(resolved, onUnknown, { appLabel })`; `readRlsBackstopStatus(execute)`, `assertRlsBound({ execute, logger, appLabel })` | file-name and local-definition guard |
 | a8 | **Trust proxy (#431)** | `apps/bastion-api/src/lib/trust-proxy.ts` and `lib/fastify-options.ts`; most satellites set none; apps/api uses `trustProxy: true` | `buildFastifyOptions` / `resolveTrustProxy` move to `@bigbluebam/service-health` as the **Fastify constructor-options helper** (trust proxy is a constructor option); one suite-wide **`TRUST_PROXY_HOPS`** (compose default 1), **`BASTION_TRUST_PROXY_HOPS` a deprecated alias**, `registerGlobalRateLimit` only asserts `fastify.initialConfig.trustProxy` was resolved; every `services.mjs` entry lists `TRUST_PROXY_HOPS` in `env.optional` with one env-hints literal `'2'` for Railway (`env-hints.mjs:355` today has it only for Bastion); **apps/api stays on its current setting until the Railway hint is confirmed live**, then moves in a follow-up | guard on local trust-proxy resolution; `check:env-hints`; unit test: two-hop chain `X-Forwarded-For: spoofed, client` resolves to `client`; `syncNew` dry-run shows the variable on every service |
+| a9 | **Row lease (#443):** claim a row with a random token and a time bound in one statement, renew or heartbeat while the token matches, release only while the token matches, take over when stale | Bulwark `apps/bulwark-api/src/lib/sweep-lease.ts` (radar sweep lease, `expires_at` mode) and `lib/extraction-claim.ts` (extraction claim, heartbeat mode), each with its own executor interface, `rows()` and `seconds()` helpers; Burn ingest-event claims (`apps/burn-api/src/services/engines/attribution.engine.ts`, `claimed_by`/`claimed_at`) and the cold-claim reclaim in `services/engines/sweeps.engine.ts`; Bursar run claims in `apps/bursar-api/src/services/engines/derivation.store.ts`, `leveling.store.ts` and `reaper.store.ts` (`claimed_by`/`heartbeat_at`); Bastion run claims in `apps/bastion-api/src/engine/evaluator.ts` and the compile, questionnaire-autofill and packet claims in `src/services/compile-ai.service.ts`, `questionnaire-autofill.service.ts`, `packet.service.ts`. The exact set is the guard's scan output at M0a (`grep -rnE "claimed_by = \|claim_token\|lease_token" apps/*-api/src`), and every hit is either migrated or allowlisted with a reason | `rowLease({ table, keyColumns, tokenColumn, timeColumn, mode: 'expires_at' \| 'heartbeat_at', leaseMs, createIfMissing?, claimableWhere?, onAcquireSet?, onReleaseSet?, returning? })` in `@bigbluebam/satellite-engine`, returning `acquire`, `renew`, `release` and `state` (each one statement on a minimal `execute(sql)` executor, with a postgres.js adapter for raw-SQL callers) plus `acquireSql()` / `releaseSql()` fragment builders for callers whose claim is fused with a status change in one statement; the shared `rows()` normalizer. Every copy above becomes a thin binding in the same merge (Bulwark's two files keep their exported names as bindings); column names stay as they are in each app (`tokenColumn` and `timeColumn` are parameters), so a9 needs no migration. Brevet's lane-runner and run-row leases (7.1) are bindings from the start | the helper's suite is Bulwark's `test/fake-lease-db.ts`, `sweep-lease.db.test.ts` and `extraction-claim.db.test.ts`, generalized to both modes; `scripts/lib/row-lease-single-source.test.mjs` fails on an UPDATE that sets a `*_token`, `claimed_by` or `claim_token` column together with a lease-time column outside `packages/satellite-engine` and the registered bindings, modeled on `rls-reserved-connection.test.mjs` |
 
 LLM error classes stay in `@bigbluebam/shared/internal-llm-client`; Bursar's `LlmMalformedError` moves
 there.
@@ -1316,13 +1549,15 @@ when present (the request schema is non-strict, so a reverted api simply drops t
 burn-api, bulwark-api, braid-api and bond-api, each satellite booted with `BBB_RLS_ENFORCE=1`. After
 M0a: everything boots; a Bastion AI compile through the shared permits; a bond-api session and API-key
 smoke; rate limit keyed on the client address behind nginx (1 hop) and in a 2-hop Railway-style
-chain. After M0b: every satellite engine answers 2xx with nothing thrown; Burn's gate with its URL
+chain; through the a9 row-lease bindings, one Bulwark radar sweep and one extraction claim, one Burn
+ingest claim and cold reclaim, one Bursar leveling run and one Bastion evaluation run each acquire,
+renew and release, and a second claimant is refused while the first holds the lease. After M0b: every satellite engine answers 2xx with nothing thrown; Burn's gate with its URL
 unset logs `BURN_GATE_NOT_CONFIGURED` and passes; scheduler and Worker snapshot identical; one event
 per satellite through the dispatcher. After M0c: a Bastion proposal closes via the new route; another
 org's provider is refused. Then rebuild every image serially and run every satellite's smoke.
 **Rollback:** each sub-step is one merge commit and reverts as one commit on `stable`; no migrations.
 One promotion. **Done when** guards are green, rehearsal artifacts exist, and Bastion, Bursar, Burn,
-Bulwark and Braid gates are as green as before.
+Bulwark and Braid gates are no less green than at the start of M0.
 
 ### 12.2 Brevet milestones
 
@@ -1343,16 +1578,57 @@ Bulwark and Braid gates are as green as before.
 
 ## 13. Reuse ledger
 
-As round 2, plus: Bastion's `SHARED_VISIBILITIES` rule for the policy question; Beacon's real
-lifecycle read through a definer function; `users.created_by` for four-eyes; the trust-proxy and
-Fastify options helper from `@bigbluebam/service-health`; `resolveSatelliteBase` optional mode for
-optional gates. Tables 29; permissions 30; events 12 kinds; one Bolt template.
+| Capability | Reuses | New in Brevet |
+| --- | --- | --- |
+| Auth (session, API key, org context, impersonation) | `createSatelliteAuth` (`packages/auth-core/src/satellite-plugin.ts`), a ~30-line binding like `apps/bastion-api/src/plugins/auth.ts` | none |
+| Vouching guards | `createVouchingGuards({ appLabel })` and `authMethodOf` in `@bigbluebam/auth-core` (M0a a6) | none |
+| Permissions | `@bigbluebam/permissions` (`httpPermissionsPlugin`), manifest, codegen and delta scripts, `assertPermissionsEnforcement` (M0a a7) | 30 `brevet.*` rows |
+| Tenant isolation | `@bigbluebam/rls-connection` (`requestRlsBinding`, `reserveOrgConnection`, `releaseOrgConnection`, `assertRlsBound`, M0a a7); RLS loop with the NULLIF cast | none |
+| Health, metrics, rate limit, trust proxy, logging | `@bigbluebam/service-health` (`healthCheckPlugin`, `registerGlobalRateLimit`, the Fastify options helper with `TRUST_PROXY_HOPS`, M0a a8), `@bigbluebam/logging` | none |
+| Engine plumbing | `@bigbluebam/satellite-engine` (M0a): leased LLM permits with lanes (a1), budgets, run-lease refinement, slice lock, `pruneInBatches`, stop-grace wrapper (a2), outbox (a3), injection prescan (a4), Bin asset gate (a5), **row lease (a9, #443)** | lane configuration |
+| Internal transport and URL resolution | `postSatelliteInternal`, `resolveSatelliteBase` (M0b b1) | none |
+| Worker queues | `registerSatelliteQueue`, `addSatelliteSchedule` (M0b b2) | Brevet's queues and engines |
+| Event intake | table-driven bolt-api dispatcher (M0b b3) | one row with `admits` |
+| LLM access | `callInternalLlm` (`@bigbluebam/shared/internal-llm-client`), api `POST /internal/llm/chat`, org-scoped provider check (M0c c2) | prompts and output schemas |
+| Visibility | `can_access`, `preflightMany` (`@bigbluebam/shared/visibility-client`) | two entity types |
+| Expert finding | `expertise_for_topic` / `apps/api/src/services/expertise.service.ts` | one internal route |
+| Topic trends, similar cases | `helpdesk_ticket_count_by_phrase`, `bam_task_count_by_phrase`, `helpdesk_find_similar_tickets` | none |
+| Sources and their lifecycle | Beacon entries and versions, Brief documents and versions, Beacon's expiry sweep states read through a definer function | paragraph index |
+| Publishing captured and starter knowledge | Beacon `POST /v1/entries/upsert` and `POST /v1/beacons/:id/publish` under the person's session | the interview, starter texts |
+| HITL | `agent_proposals` (`owning_app`, `require_human_decider`, `DECIDE_IN_APP`), generalized close route (M0c c1) | none |
+| Two-step confirms | `confirmTokenStore` (`apps/mcp-server/src/lib/confirm-token-store.ts`) | `BREVET_CONFIRM_ACTIONS` |
+| Agent policy and audit | `registerTool` policy check, `agent_audit` | none |
+| Notifications | `notifications` table, worker notification job, `NotificationsBell` | categories, wording |
+| Events | `publishBoltEventChecked`, Bolt catalog and drift guard, `BOLT_SOURCES` | 12 event kinds |
+| Nudges (opt-in channel post) | Bolt templates | one template |
+| Certificates | Bin assets and AV scan through the shared Bin gate | none |
+| Audit evidence | Bastion probes and `hr.training`; Bastion's `SHARED_VISIBILITIES` rule for the policy question | one probe |
+| Policy acknowledgement | Bastion attestation (linked, never rebuilt) | none |
+| Four-eyes | `users.created_by` for the effective proposer | `fourEyesDecider()` |
+| Org settings write (Beacon search logging) | api `PATCH /org` (`apps/api/src/routes/org.routes.ts:72`) under the admin's session | none |
+| Setup | Bastion's setup page pattern (`apps/bastion/src/pages/setup.tsx`) | Brevet's six steps |
+| SPA shell | `@bigbluebam/ui`, `@bigbluebam/bureau-client`, shared session loader and test setup | pages |
+| Search | `search_everything` arm pattern | one arm |
+| Docs and completeness | help index builder, docs-capture recipes, `check:app-completeness` | content |
+| **Considered and not reused** | Blank (checks are private, rubric-graded and per learner; Blank's public submit path is rate-capped); Qdrant (embeddings are stubs today); voice-agent (no interview flow); `v_activity_unified` (privacy, 3.2) | |
+
+Counts: 29 tables, 30 permissions, 12 event kinds, one Bolt template.
 
 ---
 
 ## 14. Non-goals and v1.1
 
-As round 2. v1.1 also: moving apps/api onto `TRUST_PROXY_HOPS` once the Railway hint is confirmed live.
+**Non-goals:** SCORM or xAPI packages, a course marketplace, video authoring, live classroom
+scheduling, external certification bodies, performance reviews, any per-person productivity or
+friction score, ranking people, policy acknowledgement (Bastion owns it), HR records (Bevy's job),
+sending email or chat directly.
+
+**v1.1:** voice capture interviews (voice-agent or a Banter call transcript); a priority-raised ticket
+signal; Bam starter tasks and Book buddy sessions (`book_find_meeting_time_for_users`) in role ramps;
+reading roles, locations and start dates from Bevy (D2); semantic retrieval once platform embeddings
+are real; live co-review over WebSocket; making `organization_id` required on internal LLM calls (the
+contract step after M0c c2); moving apps/api onto `TRUST_PROXY_HOPS` once the Railway hint is
+confirmed live.
 
 ---
 
@@ -1391,8 +1667,8 @@ As round 2. v1.1 also: moving apps/api onto `TRUST_PROXY_HOPS` once the Railway 
   through Bastion's exception process; M6 verifies against Bastion's exception code.
 - **D-k (privacy floor).** k may be lowered to 3 with the inline warning "Small numbers can point at
   individuals"; default 5.
-- **D-mig (migrations).** Symbolic `<tip+n>` numbering resolved at milestone start; 0365 and 0366 are
-  taken by `fix/review-batch-51`.
+- **D-mig (migrations).** Symbolic `<tip+n>` numbering resolved at milestone start; 0365 and 0366 were
+  taken by `fix/review-batch-51` (since merged into `suite-brainstorm`).
 
 ### 15.2 Open questions
 
@@ -1604,3 +1880,8 @@ D-mig); 15.2 items 1-4 closed.
 - [security] major - External certificates complete with nobody checking: **accepted**; `pending_review`, second-person acceptance with four-eyes, probe counts only accepted (4.1, 5.1 row 9b, 8.4).
 - [security] major - Search-miss logging on by default: **accepted**; D7 revised (default off, enabled from setup step 4 through the org route with an audit row, Beacon notice) (6.2, 8.4, 15.1).
 - [security] minor - `GET /runs` leaks below-k attempt counts: **accepted**; targeted filter, k-floored totals, `scope` and `error` stripped (3.2, 5.1 row 74).
+
+### Post-convergence (2026-11-29, no review round)
+
+- [best-practices] #442 - The converged spec was not self-contained: **accepted**; every section that pointed at an earlier revision now carries its full text, restored from `498d0c63`, `12da8bb2` and `2ba1c060` and updated for all later changes: 4.1 (all 29 table definitions), 4.4 (source and signal function rows), 3.2 (self-route rules), 2.8 (re-anchoring and materiality), 5.5 (permission summary), 6.1 (the full pages table), 9.2-9.4 (nginx, frontend image, catalog entry and env hints), 9.6 (registration checklist), 13 (the full reuse ledger) and 14 (non-goals and v1.1). A whole-file grep for the history-pointer phrases named in #442 returns nothing. The suggested `scripts/lib` check against such pointers in `APP_DESIGN_*.md` is left to the build's convention gates.
+- [best-practices] #443 - The row lease/claim primitive is hand-written in Bulwark, Burn, Bursar and Bastion, and 7.1 would have added a fifth copy: **accepted**; new M0a item a9: one `rowLease` helper in `@bigbluebam/satellite-engine` (acquire, renew, release, state, SQL fragment builders, `expires_at` and `heartbeat_at` modes), every verified copy migrated in the same merge, Bulwark's lease tests promoted to the helper's suite, and a single-source guard (12.1 a9, rehearsal step). 7.1's lane-runner lease and the run-row claim are bindings of it (`claim_token` replaces `claimed_by` on `brevet_lane_runners` and `brevet_runs`, 4.1 tables 7 and 13). Also recorded: `fix/review-batch-51` has merged 0365 and 0366, so the tip is now 0366 (4.5, D-mig).
