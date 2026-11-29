@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, desc, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { binAssets, binAssetVersions } from '../db/schema/index.js';
-import { getMediaDriver, buildBinObjectKey } from '../lib/storage.js';
+import { isStoragePreconditionFailedError } from '@bigbluebam/storage';
+import { getMediaDriver, buildBinObjectKey, buildBinStagingKey } from '../lib/storage.js';
 import { env } from '../env.js';
 import { NotFoundError } from './folder.service.js';
 
@@ -188,7 +189,7 @@ export async function deleteAsset(id: string, orgId: string): Promise<DeleteAsse
   // Gather every object key this asset owns: each version's bytes plus the
   // asset's active/derived keys. De-dupe and drop empties.
   const versionRows = await db
-    .select({ object_key: binAssetVersions.object_key })
+    .select({ id: binAssetVersions.id, object_key: binAssetVersions.object_key })
     .from(binAssetVersions)
     .where(eq(binAssetVersions.asset_id, id));
   const keys = new Set<string>();
@@ -200,6 +201,20 @@ export async function deleteAsset(id: string, orgId: string): Promise<DeleteAsse
   const driver = getMediaDriver();
   let removed = 0;
   let missing = 0;
+  // Presigned-upload staging objects (#488): an upload that was never completed, or a PUT URL
+  // reused after completion, leaves one. They are only counted when actually present, since most
+  // versions never had one.
+  for (const v of versionRows) {
+    const stagingKey = buildBinStagingKey(orgId, id, v.id);
+    try {
+      if (await driver.stat(stagingKey)) {
+        await driver.delete(stagingKey);
+        removed += 1;
+      }
+    } catch {
+      // Best effort, exactly like the version bytes below.
+    }
+  }
   for (const key of keys) {
     try {
       // stat first so a genuinely-gone object is counted as missing rather
@@ -280,6 +295,11 @@ export interface PresignedVersionUpload {
  * back a presigned PUT so the browser uploads bytes directly to the provider
  * (bytes skip the API). The row is finalized by completeVersion() after the PUT.
  * In this slice we use the bootstrap `local` driver (binding_id stays null).
+ *
+ * The PUT targets the version's staging key, never its final key (#488). The
+ * version row records the final key, which holds no object until completeVersion
+ * copies the staged bytes there, and which no client is ever given a URL for.
+ * `object_key` in the response is that final key; `upload_url` addresses staging.
  */
 export async function presignVersionUpload(
   assetId: string,
@@ -289,7 +309,9 @@ export async function presignVersionUpload(
 ): Promise<PresignedVersionUpload> {
   const asset = await getAsset(assetId, orgId);
   const driver = getMediaDriver();
-  if (!driver.presignPut) {
+  // completeVersion moves the staged bytes with a server-side copy, so a provider without one
+  // cannot finish a presigned upload: refuse before handing out a URL.
+  if (!driver.presignPut || !driver.copyTo) {
     throw new StorageError('Active media provider does not support presigned uploads');
   }
   const contentType = opts.content_type ?? asset.content_type ?? 'application/octet-stream';
@@ -312,7 +334,9 @@ export async function presignVersionUpload(
     })
     .returning();
 
-  const url = await driver.presignPut(objectKey, env.PRESIGN_PUT_TTL_SECONDS, { contentType });
+  const url = await driver.presignPut(buildBinStagingKey(orgId, assetId, versionUuid), env.PRESIGN_PUT_TTL_SECONDS, {
+    contentType,
+  });
   return {
     version_id: inserted[0]!.id,
     object_key: objectKey,
@@ -333,22 +357,74 @@ async function nextVersionNumber(assetId: string): Promise<number> {
 }
 
 /**
- * Step 2 of upload: the client confirms the PUT landed. stat() the object to
- * verify size/integrity, finalize the version row, advance the asset's
- * current_version_id + active reference shape, and (re)set scan_status='pending'
- * so the (net-new, later slice) AV scan job gates serving.
+ * Step 2 of upload: the client confirms the PUT landed. The bytes are at the
+ * version's staging key, which the client's presigned URL can still overwrite
+ * until it expires (#488), so they are moved to the version's final key, which
+ * no client can write, before anything trusts them:
+ *
+ *   1. HEAD the staging object (size + ETag).
+ *   2. Claim the version: a compare-and-set on `integrity IS NULL`, so a version
+ *      completes exactly once and the final key is written exactly once. A second
+ *      complete (a replay after the PUT URL was reused) is a 409.
+ *   3. Server-side copy staging -> final, conditional on the ETag from step 1, so
+ *      the copy carries exactly the bytes that were inspected.
+ *   4. HEAD the final object and record ITS size/integrity (what the AV scan reads
+ *      and what is served), then delete the staging object.
+ *   5. Advance the asset to the final key with scan_status='pending'.
+ *
+ * After this, a reused PUT URL can only write the staging key, which nothing
+ * reads: the scan verdict and every download are bound to the final key's bytes.
  */
 export async function completeVersion(versionId: string, orgId: string) {
   const version = await getVersion(versionId, orgId);
-  const driver = getMediaDriver();
-  const stat = await driver.stat(version.object_key);
-  if (!stat) {
-    throw new ConflictError('Uploaded object not found in storage — was the PUT completed?');
+  if (version.integrity !== null) {
+    throw new ConflictError('This version has already been completed');
   }
+  const driver = getMediaDriver();
+  if (!driver.copyTo) {
+    throw new StorageError('Active media provider does not support presigned uploads');
+  }
+  const stagingKey = buildBinStagingKey(orgId, version.asset_id, versionId);
+  const staged = await driver.stat(stagingKey);
+  if (!staged) {
+    throw new ConflictError('Uploaded object not found in storage. Was the PUT completed?');
+  }
+
+  // 2. Claim. Only one completion may write the final key.
+  const claimed = await db
+    .update(binAssetVersions)
+    .set({ size: staged.size, integrity: staged.integrity })
+    .where(and(eq(binAssetVersions.id, versionId), isNull(binAssetVersions.integrity)))
+    .returning({ id: binAssetVersions.id });
+  if (claimed.length === 0) {
+    throw new ConflictError('This version has already been completed');
+  }
+
+  // 3 + 4. Copy the inspected bytes to the server-only final key and stat what landed there.
+  let final: Awaited<ReturnType<typeof driver.stat>>;
+  try {
+    await driver.copyTo(version.object_key, stagingKey, staged.integrity ? { ifMatch: staged.integrity } : undefined);
+    final = await driver.stat(version.object_key);
+    if (!final) throw new StorageError('The uploaded object did not arrive at its final location');
+  } catch (err) {
+    // Release the claim so the client can retry, and drop any partial copy.
+    await db
+      .update(binAssetVersions)
+      .set({ size: 0, integrity: null })
+      .where(eq(binAssetVersions.id, versionId));
+    await driver.delete(version.object_key).catch(() => undefined);
+    if (isStoragePreconditionFailedError(err)) {
+      throw new ConflictError('The upload changed while it was being completed. Complete it again.');
+    }
+    throw err;
+  }
+  await driver.delete(stagingKey).catch(() => {
+    // Best effort: an orphaned staging object is never read, and deleteAsset sweeps it.
+  });
 
   const finalizedVersion = await db
     .update(binAssetVersions)
-    .set({ size: stat.size, integrity: stat.integrity })
+    .set({ size: final.size, integrity: final.integrity })
     .where(eq(binAssetVersions.id, versionId))
     .returning();
 
@@ -357,8 +433,8 @@ export async function completeVersion(versionId: string, orgId: string) {
     .set({
       current_version_id: versionId,
       object_key: version.object_key,
-      size: stat.size,
-      integrity: stat.integrity,
+      size: final.size,
+      integrity: final.integrity,
       content_type: version.content_type,
       scan_status: 'pending',
       // New bytes get a fresh set of scan attempts (#482).

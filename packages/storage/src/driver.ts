@@ -60,5 +60,12 @@ export interface StorageDriver {
 
   list(prefix: string, cursor?: string): Promise<{ objects: ObjectStat[]; cursor?: string }>;
 
-  copyTo?(destKey: string, sourceKey: string): Promise<void>;
+  /**
+   * Server-side copy. With `ifMatch`, the copy happens only while the source's integrity token
+   * (ETag) still equals it, and otherwise rejects with an error isStoragePreconditionFailedError
+   * recognizes. That pins the copy to bytes the caller already inspected: a client still holding a
+   * presigned PUT for the source cannot slip other bytes in between the inspection and the copy
+   * (#488).
+   */
+  copyTo?(destKey: string, sourceKey: string, opts?: { ifMatch?: string }): Promise<void>;
 }

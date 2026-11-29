@@ -49,8 +49,11 @@ const envSchema = z.object({
   BIN_SECRETS_KEY: z.string().default('dev-bin-secrets-key-change-me-0000000000'),
   BIN_SECRETS_KEY_ID: z.string().default('local-1'),
 
-  // Presigned URL TTLs (seconds).
-  PRESIGN_PUT_TTL_SECONDS: z.coerce.number().int().positive().default(900),
+  // Presigned URL TTLs (seconds). The PUT URL is requested immediately before the upload starts,
+  // and S3 checks expiry when a request begins (a long upload that started in time completes), so
+  // two minutes is ample. It addresses only a staging key that nothing reads (#488); keeping it
+  // short also bounds how long a leaked URL can litter that key.
+  PRESIGN_PUT_TTL_SECONDS: z.coerce.number().int().positive().default(120),
   PRESIGN_GET_TTL_SECONDS: z.coerce.number().int().positive().default(900),
 
   COOKIE_DOMAIN: z.string().optional(),

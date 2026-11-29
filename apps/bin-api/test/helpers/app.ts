@@ -42,7 +42,7 @@ export function testEnv() {
     SESSION_SECRET: 's'.repeat(40),
     PUBLIC_URL: 'https://bigbluebam.test',
     UPLOAD_MAX_FILE_SIZE: 1024 * 1024,
-    PRESIGN_PUT_TTL_SECONDS: 900,
+    PRESIGN_PUT_TTL_SECONDS: 120,
     PRESIGN_GET_TTL_SECONDS: 900,
     BIN_ALLOW_UNSCANNED_ACCESS: false,
     BBB_PERMISSIONS_ENFORCE: 'off',
@@ -93,8 +93,28 @@ export function memoryDriver() {
     async delete(key: string) {
       objects.delete(key);
     },
+    // A presigned PUT URL names the key it writes. Like S3's, it can be used any number of times
+    // (#488): putToUrl below plays the client.
+    async presignPut(key: string, ttlSeconds: number) {
+      return `memory://put/${encodeURIComponent(key)}?ttl=${ttlSeconds}`;
+    },
+    // Server-side copy, conditional on the source's integrity token like S3's x-amz-copy-source-if-match.
+    async copyTo(destKey: string, sourceKey: string, opts: { ifMatch?: string } = {}) {
+      const o = objects.get(sourceKey);
+      if (!o) throw Object.assign(new Error(`no object ${sourceKey}`), { code: 'NoSuchKey' });
+      if (opts.ifMatch && opts.ifMatch !== (await stat(sourceKey))?.integrity) {
+        throw Object.assign(new Error('precondition failed'), { code: 'PreconditionFailed', statusCode: 412 });
+      }
+      objects.set(destKey, { body: Buffer.from(o.body), contentType: o.contentType });
+    },
   };
-  return { objects, driver };
+  /** The client side of a presigned PUT: write `body` to whatever key the URL addresses. */
+  const putToUrl = (url: string, body: Buffer, contentType = 'application/octet-stream') => {
+    const key = decodeURIComponent(new URL(url).pathname.replace(/^\//, ''));
+    objects.set(key, { body: Buffer.from(body), contentType });
+    return key;
+  };
+  return { objects, driver, putToUrl };
 }
 
 /** A multipart/form-data body with one file field, for app.inject. */

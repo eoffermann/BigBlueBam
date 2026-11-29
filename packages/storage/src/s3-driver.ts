@@ -200,9 +200,11 @@ export class S3Driver implements StorageDriver {
     });
   }
 
-  async copyTo(destKey: string, sourceKey: string): Promise<void> {
+  async copyTo(destKey: string, sourceKey: string, opts?: { ifMatch?: string }): Promise<void> {
     await this.ensureBucket();
     const conds = new Minio.CopyConditions();
+    // S3 answers 412 PreconditionFailed when the source ETag no longer matches (#488).
+    if (opts?.ifMatch) conds.setMatchETag(opts.ifMatch);
     await this.client.copyObject(this.bucket, this.k(destKey), `/${this.bucket}/${this.k(sourceKey)}`, conds);
   }
 }

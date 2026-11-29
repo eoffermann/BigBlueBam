@@ -16,12 +16,18 @@ const DATABASE_URL = process.env.DATABASE_URL;
 
 const mem = vi.hoisted(() => ({ store: null as null | ReturnType<typeof import('./helpers/app.js').memoryDriver> }));
 
+/** The in-memory driver the storage mock below installs. */
+function memStore() {
+  if (!mem.store) throw new Error('the memory driver is installed by the storage mock');
+  return mem.store;
+}
+
 vi.mock('../src/env.js', async () => ({ env: (await import('./helpers/app.js')).testEnv() }));
 vi.mock('../src/lib/storage.js', async (orig) => {
   const real = await orig<typeof import('../src/lib/storage.js')>();
   const { memoryDriver } = await import('./helpers/app.js');
   mem.store = memoryDriver();
-  return { ...real, getMediaDriver: () => mem.store!.driver };
+  return { ...real, getMediaDriver: () => memStore().driver };
 });
 
 describe.skipIf(!DATABASE_URL)('bin-api routes (#178, real DB)', () => {
@@ -112,7 +118,7 @@ describe.skipIf(!DATABASE_URL)('bin-api routes (#178, real DB)', () => {
       expect(asset.size).toBe(BYTES.length);
       expect(asset.scan_status).toBe('pending');
       expect(version.object_key).toContain(w.orgA);
-      expect(mem.store!.objects.get(version.object_key)?.body.equals(BYTES)).toBe(true);
+      expect(memStore().objects.get(version.object_key)?.body.equals(BYTES)).toBe(true);
     });
 
     it('a storage blip on a HEAD after the write does not fail a landed upload (#480)', async () => {
@@ -181,7 +187,7 @@ describe.skipIf(!DATABASE_URL)('bin-api routes (#178, real DB)', () => {
       const objectKey: string = up.json().data.version.object_key;
       const del = await app.inject({ method: 'DELETE', url: `/v1/assets/${id}`, headers: as(w.sessions.skipper) });
       expect(del.statusCode, del.body).toBe(200);
-      expect(mem.store!.objects.has(objectKey)).toBe(false);
+      expect(memStore().objects.has(objectKey)).toBe(false);
       expect(await sql`SELECT id FROM bin_assets WHERE id = ${id}`).toHaveLength(0);
     });
 
@@ -209,6 +215,126 @@ describe.skipIf(!DATABASE_URL)('bin-api routes (#178, real DB)', () => {
       expect(inFolder.json().data.map((a: { id: string }) => a.id)).toEqual([id]);
       const tags = await app.inject({ method: 'GET', url: '/v1/tags', headers: as(w.sessions.skipper) });
       expect(tags.json().data).toEqual(expect.arrayContaining(['island', 'lagoon']));
+    });
+  });
+
+  describe('presigned upload: a reused PUT URL never changes scanned or served bytes (#488)', () => {
+    const A = Buffer.from('Castaway Rescue Request: signal fire lit at dawn.');
+    const B = Buffer.from('MALWARE pretending to be a rescue request');
+
+    async function presign(session: string, assetId: string) {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/v1/assets/${assetId}/versions`,
+        headers: as(session),
+        payload: { filename: 'rescue.txt', content_type: 'text/plain' },
+      });
+      expect(res.statusCode, res.body).toBe(201);
+      return res.json().data as { version_id: string; object_key: string; upload_url: string; expires_in: number };
+    }
+    const complete = (session: string, versionId: string) =>
+      app.inject({ method: 'POST', url: `/v1/versions/${versionId}/complete`, headers: as(session) });
+    /** What the bin-av-scan sweep writes for a clean verdict: a compare-and-set on the key and version it read (#484). */
+    async function scanClean(assetId: string) {
+      const [row] = await sql`SELECT object_key, current_version_id FROM bin_assets WHERE id = ${assetId}`;
+      if (!row) throw new Error(`no asset ${assetId}`);
+      const key = String(row.object_key);
+      const scanned = memStore().objects.get(key)?.body ?? Buffer.alloc(0);
+      await sql`UPDATE bin_assets SET scan_status = 'clean'
+                 WHERE id = ${assetId} AND scan_status = 'pending'
+                   AND object_key = ${key} AND current_version_id = ${row.current_version_id}`;
+      return { key, scanned };
+    }
+
+    it('the URL writes a staging key; complete moves the bytes to a final key no URL addresses', async () => {
+      const id = await newAsset(w.sessions.skipper, 'Castaway Rescue Request');
+      const p = await presign(w.sessions.skipper, id);
+      expect(p.expires_in).toBe(120);
+      const stagingKey = memStore().putToUrl(p.upload_url, A, 'text/plain');
+      expect(stagingKey).not.toBe(p.object_key);
+      expect(stagingKey).toContain(`${w.orgA}/bin-staging/`);
+      expect(memStore().objects.has(p.object_key)).toBe(false);
+
+      const res = await complete(w.sessions.skipper, p.version_id);
+      expect(res.statusCode, res.body).toBe(200);
+      const { version, asset } = res.json().data;
+      expect(asset.object_key).toBe(p.object_key);
+      expect(version.object_key).toBe(p.object_key);
+      expect(asset.scan_status).toBe('pending');
+      expect(asset.size).toBe(A.length);
+      expect(memStore().objects.get(p.object_key)?.body.equals(A)).toBe(true);
+      expect(memStore().objects.has(stagingKey)).toBe(false);
+    });
+
+    it('presign, PUT A, complete, scan clean, PUT B to the same URL: B is never served and never inherits the verdict', async () => {
+      const id = await newAsset(w.sessions.skipper, 'Howell Luau RSVP');
+      const p = await presign(w.sessions.skipper, id);
+      memStore().putToUrl(p.upload_url, A, 'text/plain');
+      expect((await complete(w.sessions.skipper, p.version_id)).statusCode).toBe(200);
+      const verdict = await scanClean(id);
+      expect(verdict.scanned.equals(A)).toBe(true);
+
+      // The attack: reuse the still-valid upload URL.
+      const reusedKey = memStore().putToUrl(p.upload_url, B, 'text/plain');
+      expect(reusedKey).not.toBe(verdict.key);
+
+      // Every serve path still returns A, the bytes the verdict was for.
+      const full = await raw(w.sessions.gilligan, id);
+      expect(full.statusCode, full.body).toBe(200);
+      expect(full.body).toBe(A.toString());
+      const ranged = await raw(w.sessions.gilligan, id, { range: `bytes=0-${A.length - 1}` });
+      expect(ranged.body).toBe(A.toString());
+      expect(memStore().objects.get(verdict.key)?.body.equals(A)).toBe(true);
+
+      // Replaying complete cannot pull B in either: a version completes exactly once.
+      const replay = await complete(w.sessions.skipper, p.version_id);
+      expect(replay.statusCode, replay.body).toBe(409);
+      expect((await raw(w.sessions.gilligan, id)).body).toBe(A.toString());
+      const [row] = await sql`SELECT scan_status, object_key FROM bin_assets WHERE id = ${id}`;
+      expect(row).toMatchObject({ scan_status: 'clean', object_key: verdict.key });
+    });
+
+    it('bytes swapped at the staging key during complete are not copied; a retry copies, and scans, the new bytes', async () => {
+      const id = await newAsset(w.sessions.skipper, 'Daily Coconut Count');
+      const p = await presign(w.sessions.skipper, id);
+      const stagingKey = memStore().putToUrl(p.upload_url, A, 'text/plain');
+      const driver = memStore().driver as { stat: (key: string) => Promise<unknown> };
+      const realStat = driver.stat;
+      // The client PUTs B right after complete's HEAD of the staging object.
+      driver.stat = async (key: string) => {
+        const s = await realStat(key);
+        if (key === stagingKey) {
+          driver.stat = realStat;
+          memStore().putToUrl(p.upload_url, B, 'text/plain');
+        }
+        return s;
+      };
+      try {
+        const res = await complete(w.sessions.skipper, p.version_id);
+        expect(res.statusCode, res.body).toBe(409);
+      } finally {
+        driver.stat = realStat;
+      }
+      expect(memStore().objects.has(p.object_key)).toBe(false);
+      const [before] = await sql`SELECT current_version_id FROM bin_assets WHERE id = ${id}`;
+      expect(before?.current_version_id).toBeNull();
+
+      // The claim was released, so the client may complete again; what lands is pending, not clean.
+      const retry = await complete(w.sessions.skipper, p.version_id);
+      expect(retry.statusCode, retry.body).toBe(200);
+      expect(retry.json().data.asset.scan_status).toBe('pending');
+      expect(memStore().objects.get(p.object_key)?.body.equals(B)).toBe(true);
+      expect((await scanClean(id)).scanned.equals(B)).toBe(true);
+    });
+
+    it('complete before any PUT is a 409, and delete sweeps a leftover staging object', async () => {
+      const id = await newAsset(w.sessions.skipper, 'Radio parts list');
+      const p = await presign(w.sessions.skipper, id);
+      expect((await complete(w.sessions.skipper, p.version_id)).statusCode).toBe(409);
+      const stagingKey = memStore().putToUrl(p.upload_url, A, 'text/plain');
+      const del = await app.inject({ method: 'DELETE', url: `/v1/assets/${id}`, headers: as(w.sessions.skipper) });
+      expect(del.statusCode, del.body).toBe(200);
+      expect(memStore().objects.has(stagingKey)).toBe(false);
     });
   });
 
@@ -265,7 +391,7 @@ describe.skipIf(!DATABASE_URL)('bin-api routes (#178, real DB)', () => {
 
       const [row] = await sql`SELECT name, archived_at FROM bin_assets WHERE id = ${assetId}`;
       expect(row).toMatchObject({ name: 'Skipper private log', archived_at: null });
-      expect(mem.store!.objects.get(objectKey)?.body.equals(BYTES)).toBe(true);
+      expect(memStore().objects.get(objectKey)?.body.equals(BYTES)).toBe(true);
       expect(await sql`SELECT id FROM bin_folders WHERE id = ${folderId}`).toHaveLength(1);
     });
 

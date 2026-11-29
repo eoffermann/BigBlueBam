@@ -17,6 +17,7 @@ import {
   StorageNotConfiguredError,
   StorageTimeoutError,
   isStorageNotFoundError,
+  isStoragePreconditionFailedError,
   withStorageTimeout,
 } from './errors.js';
 
@@ -308,5 +309,35 @@ describe('S3Driver.put reports a landed write as landed (#480)', () => {
     const { d } = driverPutting(denied);
     (d as unknown as { client: { putObject: () => Promise<unknown> } }).client.putObject = denied;
     await expect(d.put('k', Buffer.from('x'))).rejects.toMatchObject({ code: 'AccessDenied' });
+  });
+});
+
+describe('S3Driver.copyTo pins the copy to the inspected ETag (#488)', () => {
+  const driverCopying = () => {
+    const d = new S3Driver({ kind: 's3', endpoint: 'http://minio:9000', region: 'us-east-1', bucket: 'b', accessKey: 'a', secretKey: 's' });
+    const copies: { dest: string; source: string; conds: { matchETag?: string } }[] = [];
+    (d as unknown as { client: unknown }).client = {
+      bucketExists: () => Promise.resolve(true),
+      copyObject: (_bucket: string, dest: string, source: string, conds: { matchETag?: string }) => {
+        copies.push({ dest, source, conds });
+        return Promise.resolve({});
+      },
+    };
+    return { d, copies };
+  };
+
+  it('sends x-amz-copy-source-if-match when ifMatch is given, and no condition otherwise', async () => {
+    const { d, copies } = driverCopying();
+    await d.copyTo('final', 'staging', { ifMatch: 'etag-a' });
+    await d.copyTo('final2', 'staging');
+    expect(copies[0]).toMatchObject({ dest: 'final', source: '/b/staging', conds: { matchETag: 'etag-a' } });
+    expect(copies).toHaveLength(2);
+    expect(copies[1]?.conds.matchETag).toBeFalsy();
+  });
+
+  it('a 412 from S3 is what isStoragePreconditionFailedError recognizes', () => {
+    expect(isStoragePreconditionFailedError(Object.assign(new Error('x'), { code: 'PreconditionFailed' }))).toBe(true);
+    expect(isStoragePreconditionFailedError(Object.assign(new Error('x'), { statusCode: 412 }))).toBe(true);
+    expect(isStoragePreconditionFailedError(Object.assign(new Error('x'), { code: 'NoSuchKey' }))).toBe(false);
   });
 });

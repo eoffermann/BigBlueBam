@@ -38,3 +38,16 @@ export function buildBinObjectKey(
 ): string {
   return buildStorageKey(orgId, 'bin', assetId, versionUuid, filename);
 }
+
+/**
+ * The staging key a presigned PUT for a version targets (#488). It is the ONLY key Bin ever
+ * presigns for writing, and nothing ever serves, scans or parses it: completeVersion copies the
+ * bytes from here to the version's final key (buildBinObjectKey), which no client can write, and
+ * deletes this object. A presigned URL stays valid for its whole TTL and S3 accepts any number of
+ * PUTs to it, so a key a client can write must never be the key a verdict or a download reads.
+ * Derived from the version id, so it needs no column and cannot collide with a final key
+ * (different scope segment).
+ */
+export function buildBinStagingKey(orgId: string, assetId: string, versionId: string): string {
+  return `${orgId}/bin-staging/${assetId}/${versionId}`;
+}

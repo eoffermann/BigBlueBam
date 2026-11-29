@@ -1385,9 +1385,9 @@ omitted from each row; see the per-app header line). UI call sites are best-effo
 | `GET /scan/overview` | `— _(skip: org scan-progress dashboard data)_` | Scan counts + policy + override capability | `apps/bin/src/hooks/use-bin.ts` |
 | `PUT /scan/policy` | `— _(skip: SuperUser/admin org policy — in-handler role gate)_` | Set org allow-unscanned override | `apps/bin/src/hooks/use-bin.ts` |
 | `GET /assets/:id/versions` | `bin_version_list` | List immutable versions | — |
-| `POST /assets/:id/versions` | `— _(skip: presigned PUT/binary)_` | Reserve version + presigned PUT | — |
+| `POST /assets/:id/versions` | `— _(skip: presigned PUT/binary)_` | Reserve version + presigned PUT (default TTL 120 s). `upload_url` writes a per-upload staging key; `object_key` is the version's final key, which no URL can write (#488) | — |
 | `GET /versions/:id` | `— _(skip: covered by bin_version_list)_` | Get one version | — |
-| `POST /versions/:id/complete` | `— _(skip: upload-finalize, pairs with presigned PUT)_` | Finalize an uploaded version | — |
+| `POST /versions/:id/complete` | `— _(skip: upload-finalize, pairs with presigned PUT)_` | Finalize an uploaded version: copies the staged bytes (ETag-conditional) to the final key, deletes the staging object, sets `scan_status` pending. 409 if nothing was PUT, if the staged bytes changed mid-complete, or if the version was already completed (#488) | — |
 | `GET /folders` | `bin_folder_list` | List folders | `apps/bin/src/hooks/use-bin.ts` |
 | `POST /folders` | `bin_folder_create` | Create a folder | — |
 | `PATCH /folders/:id` | `— _(skip: deferred — no folder-edit tool yet)_` | Rename/move a folder | — |
