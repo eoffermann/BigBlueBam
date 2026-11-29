@@ -532,10 +532,9 @@ pnpm lint
 
 # Run type checking
 pnpm typecheck
-
-# Format code
-pnpm format
 ```
+
+The Biome formatter is off repo-wide (#429), so there is no format step; `pnpm lint` covers each workspace's `src/` and `test/` folders.
 
 ---
 
