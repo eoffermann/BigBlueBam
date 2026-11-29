@@ -25,7 +25,7 @@ run('organizations.settings merge patch (real Postgres)', () => {
   let org = '';
 
   const settingsOf = async () =>
-    ((await sql`SELECT settings FROM organizations WHERE id = ${org}`)[0]!.settings) as Record<string, unknown>;
+    ((await sql`SELECT settings FROM organizations WHERE id = ${org}`)[0]?.settings ?? {}) as Record<string, unknown>;
 
   beforeAll(async () => {
     const seed = {

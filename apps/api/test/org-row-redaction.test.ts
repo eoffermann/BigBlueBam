@@ -45,6 +45,7 @@ vi.mock('../src/db/index.js', () => {
     c.limit = () => c;
     c.for = async () => resolve();
     c.returning = async () => resolve();
+    // biome-ignore lint/suspicious/noThenProperty: the fake must be awaitable like a Drizzle query builder.
     c.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) =>
       Promise.resolve(resolve()).then(ok, bad);
     return c;
@@ -199,20 +200,20 @@ describe('organization rows never carry settings secrets (#449)', () => {
     expect(res.statusCode).toBe(200);
     expectNoSecret(res.json());
     expect(res.json().data.settings.launchpad_apps).toEqual(['bam', 'banter']);
-    expect(store.row!.settings.smtp).toEqual(SMTP);
+    expect(store.row?.settings.smtp).toEqual(SMTP);
   });
 
   it('sending the GET /org settings back through PATCH /org keeps the stored password', async () => {
     const read = (await call('admin', 'GET', '/org')).json();
     const res = await call('admin', 'PATCH', '/org', { settings: read.data.settings });
     expect(res.statusCode).toBe(200);
-    expect(store.row!.settings.smtp).toEqual(SMTP);
-    expect((store.row!.settings.oauth as Record<string, unknown>).client_secret).toBe(OAUTH_SECRET);
+    expect(store.row?.settings.smtp).toEqual(SMTP);
+    expect((store.row?.settings.oauth as Record<string, unknown>).client_secret).toBe(OAUTH_SECRET);
   });
 
   it('a PATCH /org that echoes the mask sentinel does not overwrite the password', async () => {
     await call('admin', 'PATCH', '/org', { settings: { smtp: { password: SECRET_MASK, host: 'relay.gilligantravel.example' } } });
-    expect(store.row!.settings.smtp).toEqual({ ...SMTP, host: 'relay.gilligantravel.example' });
+    expect(store.row?.settings.smtp).toEqual({ ...SMTP, host: 'relay.gilligantravel.example' });
   });
 
   it('GET /org/smtp-settings still shows the masked password to the admin', async () => {
@@ -227,7 +228,7 @@ describe('organization rows never carry settings secrets (#449)', () => {
     const res = await call('admin', 'PUT', '/org/smtp-settings', { ...form, port: 465 });
     expect(res.statusCode).toBe(200);
     expect(res.json().data.password).toBe(SECRET_MASK);
-    expect(store.row!.settings.smtp).toEqual({ ...SMTP, port: 465 });
+    expect(store.row?.settings.smtp).toEqual({ ...SMTP, port: 465 });
   });
 
   it('GET /v1/platform/orgs (list) redacts every row', async () => {
@@ -259,7 +260,7 @@ describe('organization rows never carry settings secrets (#449)', () => {
     expect(JSON.stringify(res.json())).not.toContain('new-lagoon-pass');
     expect(audit.length).toBeGreaterThan(0);
     expect(JSON.stringify(audit)).not.toContain('new-lagoon-pass');
-    expect((store.row!.settings.smtp as Record<string, unknown>).password).toBe('new-lagoon-pass');
+    expect((store.row?.settings.smtp as Record<string, unknown>).password).toBe('new-lagoon-pass');
   });
 
   it('GET /superuser/organizations/:id redacts settings', async () => {
