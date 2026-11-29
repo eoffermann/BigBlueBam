@@ -37,6 +37,8 @@ const DEFAULT_UPSTREAM_TIMEOUT_MS = 4000;
 // deadline passes, remaining ids are simply never confirmed, which is the fail-closed
 // outcome already (unconfirmed means absent from the result set).
 const DEFAULT_BATCH_DEADLINE_MS = 15000;
+/** A batch with less time than this left before the deadline is not started (#492). */
+const MIN_USEFUL_BATCH_MS = 5;
 
 // Matches the identical `BBB_API_INTERNAL_URL` default in every consuming app's env.ts, so
 // consolidating here is behaviour-preserving.
@@ -235,7 +237,12 @@ export async function preflightManyWith(
 
   for (let i = 0; i < unique.length; i += PREFLIGHT_CONCURRENCY) {
     const remaining = deadlineAt - Date.now();
-    if (remaining <= 0) {
+    // #492: never start a batch that cannot finish. A timer can fire a millisecond or so before
+    // Date.now() reaches the deadline, so a later call sharing the same deadlineAt (the next
+    // entity type in readersMayMany) used to see ~1 ms left and send a whole batch of checks
+    // after the deadline had in effect passed. Below MIN_USEFUL_BATCH_MS the deadline counts
+    // as hit.
+    if (remaining < MIN_USEFUL_BATCH_MS) {
       hit(i);
       break;
     }
