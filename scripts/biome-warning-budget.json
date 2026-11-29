@@ -50,11 +50,15 @@
   "@bigbluebam/bursar-api": 56,
   "@bigbluebam/db-stubs": 1,
   "@bigbluebam/docs-capture": 14,
+  "@bigbluebam/e2e": 280,
   "@bigbluebam/egress-guard": 3,
   "@bigbluebam/frontend": 487,
+  "@bigbluebam/helpdesk": 48,
+  "@bigbluebam/helpdesk-api": 39,
   "@bigbluebam/integration-tests": 0,
   "@bigbluebam/livekit-tokens": 0,
   "@bigbluebam/logging": 2,
+  "@bigbluebam/mcp-server": 84,
   "@bigbluebam/permissions": 9,
   "@bigbluebam/rls-connection": 0,
   "@bigbluebam/service-health": 1,
@@ -62,5 +66,6 @@
   "@bigbluebam/smtp-resolver": 1,
   "@bigbluebam/storage": 5,
   "@bigbluebam/structured-data": 8,
-  "@bigbluebam/ui": 23
+  "@bigbluebam/ui": 23,
+  "@bigbluebam/worker": 168
 }

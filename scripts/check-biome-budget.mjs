@@ -21,7 +21,7 @@
  * baseline entry that matches no discovered package (renamed, removed, or no
  * longer linted by Biome) fails until --update drops it.
  * A workspace under apps/ or packages/ that holds TypeScript but has no Biome
- * `lint` script fails too (issue #429), unless it is listed in KNOWN_UNLINTED.
+ * `lint` script fails too (issue #429); there are no exemptions (issue #445).
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -41,20 +41,6 @@ function log(msg) {
   const secs = ((Date.now() - started) / 1000).toFixed(1);
   process.stdout.write(`[biome-budget +${secs}s] ${msg}\n`);
 }
-
-/**
- * Workspaces that hold TypeScript but have no Biome `lint` script yet. Issue #429: every
- * packages/* workspace had silently dropped out of CI lint this way, so a TypeScript
- * workspace without a Biome lint script now fails this check unless it is listed here.
- * Remove an entry when its workspace gains a Biome lint script (a stale entry fails too).
- */
-const KNOWN_UNLINTED = new Set([
-  'apps/e2e',
-  'apps/helpdesk',
-  'apps/helpdesk-api',
-  'apps/mcp-server',
-  'apps/worker',
-]);
 
 /** True when the workspace has TypeScript sources in src/, test/, or at its top level. */
 function hasTypeScript(dir) {
@@ -136,16 +122,13 @@ async function main() {
     process.exit(1);
   }
   const { pkgs, unlinted } = discoverPackages();
-  const newlyUnlinted = unlinted.filter((w) => !KNOWN_UNLINTED.has(w));
-  const nowLinted = [...KNOWN_UNLINTED].filter((w) => !unlinted.includes(w));
-  if (newlyUnlinted.length || nowLinted.length) {
-    for (const w of newlyUnlinted) {
+  // Issue #429: a TypeScript workspace with no Biome lint script silently drops out of CI
+  // lint. There is no exemption list (#445 linted the last five): every such workspace fails.
+  if (unlinted.length) {
+    for (const w of unlinted) {
       console.error(`FAIL: ${w} has TypeScript but no Biome "lint" script, so CI never lints it.`);
     }
-    for (const w of nowLinted) {
-      console.error(`FAIL: ${w} is in KNOWN_UNLINTED but no longer needs to be; remove it.`);
-    }
-    console.error('Add "lint": "biome check ./src" (see any apps/* package.json), or edit KNOWN_UNLINTED in scripts/check-biome-budget.mjs.');
+    console.error('Add "lint": "biome check ./src" (see any apps/* package.json).');
     process.exit(1);
   }
   log(`running Biome in ${pkgs.length} package(s), ${CONCURRENCY} at a time (takes a minute or two)`);
