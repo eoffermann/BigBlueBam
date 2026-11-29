@@ -39,7 +39,7 @@ import {
   TASK_LINK_TITLE_FETCH_QUEUE,
   type TaskLinkTitleFetchJobData,
 } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { orgDb, resolveOrgId, withOrgScope } from '../utils/org-scope.js';
 
 // ── Job types ─────────────────────────────────────────────────────
 // Queue name + payload are the shared cross-service contract (one source
@@ -244,14 +244,20 @@ export async function processTaskLinkTitleFetchJob(
     return;
   }
 
-  const db = getDb();
+  // tasks is RLS-protected: the task's org comes from the definer resolver (migration 0325) and
+  // the patch runs with that org bound (#447). The title fetch above stays outside the scope.
+  const orgId = await resolveOrgId('task', task_id);
+  if (!orgId) {
+    logger.info({ jobId: job.id, task_id, link_id }, 'task-link-title-fetch: task gone, skipping');
+    return;
+  }
 
   // Rebuild the links array, patching only the matching entry — and only
   // while its title is still null with title_source 'none'. The WHERE
   // EXISTS guard makes the whole UPDATE a no-op if a user assigned a
   // title (or removed the link) while this job sat in the queue, and
   // guarantees jsonb_agg never collapses a non-matching row set to NULL.
-  const updated = await db.execute<{ id: string }>(sql`
+  const updated = await withOrgScope(orgId, () => orgDb().execute<{ id: string }>(sql`
     UPDATE tasks
     SET links = (
       SELECT jsonb_agg(
@@ -275,7 +281,7 @@ export async function processTaskLinkTitleFetchJob(
           AND pending->>'title_source' = 'none'
       )
     RETURNING id
-  `);
+  `));
 
   const row = updated[0] as { id: string } | undefined;
   if (!row) {

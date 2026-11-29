@@ -34,7 +34,7 @@ import {
   type BulwarkExtractObligationsJobData,
   type BulwarkRunExtractionRequest,
 } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { BulwarkHttpError, parseBulwarkData, parseBulwarkErrorDetail, postBulwark } from './bulwark-shared.js';
 
@@ -141,16 +141,18 @@ async function startExtraction(
 ): Promise<string | null> {
   const { org_id, contract_id } = job.data;
 
-  const db = getDb();
-  const contract = rows<{ bin_asset_id: string; object_key: string | null; content_type: string | null }>(
-    await db.execute(sql`
-      SELECT c.bin_asset_id, a.object_key, a.content_type
-        FROM bulwark_contracts c
-        LEFT JOIN bin_assets a ON a.id = c.bin_asset_id
-       WHERE c.id = ${contract_id} AND c.organization_id = ${org_id}
-       LIMIT 1
-    `),
-  )[0];
+  // bulwark_contracts is RLS-protected: read it with the job's org bound (#447).
+  const contract = await withOrgScope(org_id, async () =>
+    rows<{ bin_asset_id: string; object_key: string | null; content_type: string | null }>(
+      await orgDb().execute(sql`
+        SELECT c.bin_asset_id, a.object_key, a.content_type
+          FROM bulwark_contracts c
+          LEFT JOIN bin_assets a ON a.id = c.bin_asset_id
+         WHERE c.id = ${contract_id} AND c.organization_id = ${org_id}
+         LIMIT 1
+      `),
+    )[0],
+  );
   if (!contract) {
     logger.warn({ jobId: job.id, contract_id }, 'bulwark-extract: contract not found; skipping');
     return null;

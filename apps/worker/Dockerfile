@@ -12,6 +12,7 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/smtp-resolver/package.json ./packages/smtp-resolver/
 COPY packages/storage/package.json ./packages/storage/
 COPY packages/egress-guard/package.json ./packages/egress-guard/
+COPY packages/rls-connection/package.json ./packages/rls-connection/
 
 RUN pnpm install --no-frozen-lockfile
 
@@ -24,6 +25,7 @@ COPY packages/shared/tsconfig.json packages/shared/tsup.config.ts ./packages/sha
 COPY packages/smtp-resolver/ ./packages/smtp-resolver/
 COPY packages/storage/ ./packages/storage/
 COPY packages/egress-guard/ ./packages/egress-guard/
+COPY packages/rls-connection/ ./packages/rls-connection/
 COPY apps/worker/src ./apps/worker/src
 COPY apps/worker/tsconfig.json apps/worker/tsup.config.ts ./apps/worker/
 
@@ -31,6 +33,7 @@ RUN pnpm --filter @bigbluebam/shared build \
  && pnpm --filter @bigbluebam/smtp-resolver build \
  && pnpm --filter @bigbluebam/storage build \
  && pnpm --filter @bigbluebam/egress-guard build \
+ && pnpm --filter @bigbluebam/rls-connection build \
  && pnpm --filter @bigbluebam/worker build
 
 RUN pnpm --filter @bigbluebam/worker deploy --prod /app/deployed
@@ -52,6 +55,7 @@ COPY packages/shared/ ./packages/shared/
 COPY packages/smtp-resolver/ ./packages/smtp-resolver/
 COPY packages/storage/ ./packages/storage/
 COPY packages/egress-guard/ ./packages/egress-guard/
+COPY packages/rls-connection/ ./packages/rls-connection/
 COPY apps/worker/ ./apps/worker/
 
 WORKDIR /app/apps/worker

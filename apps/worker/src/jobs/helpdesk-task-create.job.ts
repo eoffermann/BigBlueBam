@@ -1,7 +1,7 @@
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import { getDb } from '../utils/db.js';
+import { orgDb, resolveOrgId, withOrgScope } from '../utils/org-scope.js';
 
 // ── Job types ─────────────────────────────────────────────────────
 
@@ -51,7 +51,23 @@ export async function processHelpdeskTaskCreateJob(
     'Processing helpdesk task create job',
   );
 
-  const db = getDb();
+  // tasks and projects are RLS-protected: the project's org comes from the definer resolver
+  // (migration 0325) and the insert runs with that org bound (#447). Unbound, the insert's
+  // org subselect read no project and the task landed with a NULL org.
+  const orgId = await resolveOrgId('project', data.project_id);
+  if (!orgId) {
+    logger.warn({ jobId: job.id, project_id: data.project_id }, 'Project not found, skipping task creation');
+    return;
+  }
+  await withOrgScope(orgId, () => createAndLinkTask(job, data, logger));
+}
+
+async function createAndLinkTask(
+  job: Job<HelpdeskTaskCreateJobData>,
+  data: HelpdeskTaskCreateJobData,
+  logger: Logger,
+): Promise<void> {
+  const db = orgDb();
 
   // Idempotency guard: skip if ticket already has a linked task.
   const existing = await db.execute<{ task_id: string | null }>(sql`

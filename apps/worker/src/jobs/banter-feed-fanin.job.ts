@@ -36,7 +36,7 @@ import {
   type FeedSubscriptionState,
   type SubscriptionRow,
 } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 
 export type { BanterFeedFaninJobData };
 
@@ -303,8 +303,12 @@ function dedupeDirectRecipients(recipients: FeedDirectRecipient[]): FeedDirectRe
 
 export function buildFeedFaninDeps(
   logger: Logger,
-  opts: { apiInternalUrl: string; internalServiceSecret: string },
+  opts: { apiInternalUrl: string; internalServiceSecret: string; orgId: string },
 ): FeedFaninDeps {
+  // Every read and write runs with the job's org bound (#447), each in its own short scope so no
+  // connection is held across the can_access round trips.
+  const inOrg = <T>(fn: (db: ReturnType<typeof orgDb>) => Promise<T>): Promise<T> =>
+    withOrgScope(opts.orgId, () => fn(orgDb()));
   return {
     async canAccess(userId, entityType, entityId) {
       try {
@@ -339,55 +343,62 @@ export function buildFeedFaninDeps(
     },
 
     async resolveState(userId, scopes) {
-      const db = getDb();
-      const res = await db.execute(sql`
-        SELECT scope_type, scope_source, scope_id, state
-          FROM banter_feed_subscriptions
-         WHERE user_id = ${userId}
-      `);
+      const res = await inOrg((db) =>
+        db.execute(sql`
+          SELECT scope_type, scope_source, scope_id, state
+            FROM banter_feed_subscriptions
+           WHERE user_id = ${userId}
+        `),
+      );
       const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as SubscriptionRow[];
       return resolveSubscriptionState(rows, scopes);
     },
 
     async enumerateBroadCandidates(scope, scopeId, orgId) {
-      const db = getDb();
+      // organization_memberships is RLS-protected: the member lists are read with the job's org
+      // bound (#447). Unbound, a public post fanned in to nobody.
       if (scope === 'channel') {
         if (!scopeId) return [];
         // Public channels are org-readable, so a public post is a Feed candidate
         // for EVERY org member (the followed/unfollowed subscription, applied by
         // the caller via resolveState, is the opt-out). Private channels fan in
         // to their members only.
-        const res = await db.execute(sql`
-          SELECT bcm.user_id
-            FROM banter_channel_memberships bcm
-           WHERE bcm.channel_id = ${scopeId}
-          UNION
-          SELECT om.user_id
-            FROM organization_memberships om
-            JOIN banter_channels bc ON bc.id = ${scopeId}
-           WHERE bc.type = 'public' AND bc.is_archived = false AND om.org_id = bc.org_id
-        `);
+        const res = await inOrg((db) =>
+          db.execute(sql`
+            SELECT bcm.user_id
+              FROM banter_channel_memberships bcm
+             WHERE bcm.channel_id = ${scopeId}
+            UNION
+            SELECT om.user_id
+              FROM organization_memberships om
+              JOIN banter_channels bc ON bc.id = ${scopeId}
+             WHERE bc.type = 'public' AND bc.is_archived = false AND om.org_id = bc.org_id
+          `),
+        );
         return extractUserIds(res);
       }
       if (scope === 'project') {
         if (!scopeId) return [];
-        const res = await db.execute(sql`
-          SELECT user_id FROM project_memberships WHERE project_id = ${scopeId}
-        `);
+        const res = await inOrg((db) =>
+          db.execute(sql`
+            SELECT user_id FROM project_memberships WHERE project_id = ${scopeId}
+          `),
+        );
         return extractUserIds(res);
       }
       // 'source' — every member of the org follows by default. Cross-app
       // producers (Phase 5) exercise this; Banter only uses 'channel'.
       // NB: organization_memberships keys org on org_id (not organization_id).
-      const res = await db.execute(sql`
-        SELECT user_id FROM organization_memberships WHERE org_id = ${orgId}
-      `);
+      const res = await inOrg((db) =>
+        db.execute(sql`
+          SELECT user_id FROM organization_memberships WHERE org_id = ${orgId}
+        `),
+      );
       return extractUserIds(res);
     },
 
     async upsertEntry(p) {
-      const db = getDb();
-      const res = await db.execute(sql`
+      const res = await inOrg((db) => db.execute(sql`
         INSERT INTO banter_feed_entries (
           org_id, user_id, category, entity_type, entity_id,
           root_entity_type, root_entity_id, source, channel_id, project_id,
@@ -405,7 +416,7 @@ export function buildFeedFaninDeps(
           relationship_flags = banter_feed_entries.relationship_flags | EXCLUDED.relationship_flags,
           updated_at = now()
         RETURNING id
-      `);
+      `));
       const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
         id: string;
       }>;
@@ -413,11 +424,10 @@ export function buildFeedFaninDeps(
     },
 
     async dispatchNotification(p) {
-      const db = getDb();
       // Mirrors the columns banter-api's emitNotification writes; the bell
       // (NotificationsBell) already reads this table. metadata carries the
       // feed permalink target so a click lands on the feed entry (§12.2/§12.3).
-      await db.execute(sql`
+      await inOrg((db) => db.execute(sql`
         INSERT INTO notifications (
           id, user_id, org_id, type, title, body,
           source_app, deep_link, category, metadata, is_read, created_at
@@ -439,7 +449,7 @@ export function buildFeedFaninDeps(
           false,
           now()
         )
-      `);
+      `));
     },
 
     logger,
@@ -455,6 +465,7 @@ export async function processBanterFeedFaninJob(
   const deps = buildFeedFaninDeps(logger, {
     apiInternalUrl: env.BBB_API_INTERNAL_URL,
     internalServiceSecret: env.INTERNAL_SERVICE_SECRET,
+    orgId: job.data.org_id,
   });
   await handleFeedFanin(job.data, deps);
 }

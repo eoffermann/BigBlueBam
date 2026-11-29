@@ -17,7 +17,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import type { BurnExtractDeliverablesJobData } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { postBurn } from './burn-shared.js';
 
@@ -50,16 +50,18 @@ export async function processBurnExtractDeliverablesJob(
   const started = Date.now();
   logger.info({ jobId: job.id, organization_id, engagement_id, attempt: job.attemptsMade + 1 }, 'burn-extract-deliverables: starting');
 
-  const db = getDb();
-  const eng = rows<{ bin_asset_id: string | null; object_key: string | null; content_type: string | null }>(
-    await db.execute(sql`
-      SELECT e.bin_asset_id, a.object_key, a.content_type
-        FROM burn_engagements e
-        LEFT JOIN bin_assets a ON a.id = e.bin_asset_id
-       WHERE e.id = ${engagement_id} AND e.organization_id = ${organization_id}
-       LIMIT 1
-    `),
-  )[0];
+  // burn_engagements is RLS-protected: read it with the job's org bound (#447).
+  const eng = await withOrgScope(organization_id, async () =>
+    rows<{ bin_asset_id: string | null; object_key: string | null; content_type: string | null }>(
+      await orgDb().execute(sql`
+        SELECT e.bin_asset_id, a.object_key, a.content_type
+          FROM burn_engagements e
+          LEFT JOIN bin_assets a ON a.id = e.bin_asset_id
+         WHERE e.id = ${engagement_id} AND e.organization_id = ${organization_id}
+         LIMIT 1
+      `),
+    )[0],
+  );
   if (!eng) {
     logger.warn({ jobId: job.id, engagement_id }, 'burn-extract-deliverables: engagement not found; skipping');
     return;
@@ -97,21 +99,23 @@ export async function burnExtractDeliverablesDlq(
   logger: Logger,
 ): Promise<void> {
   try {
-    const db = getDb();
-    await db.execute(sql`
-      UPDATE burn_extraction_runs
-         SET status = 'failed',
-             error = ${String(err?.message ?? 'extraction failed after retries').slice(0, 500)},
-             finished_at = now()
-       WHERE id = (
-         SELECT id FROM burn_extraction_runs
-          WHERE organization_id = ${data.organization_id}
-            AND engagement_id = ${data.engagement_id}
-            AND status IN ('running', 'partial')
-          ORDER BY started_at DESC
-          LIMIT 1
-       )
-    `);
+    // burn_extraction_runs is RLS-protected: the give-up write runs with the job's org bound.
+    await withOrgScope(data.organization_id, () =>
+      orgDb().execute(sql`
+        UPDATE burn_extraction_runs
+           SET status = 'failed',
+               error = ${String(err?.message ?? 'extraction failed after retries').slice(0, 500)},
+               finished_at = now()
+         WHERE id = (
+           SELECT id FROM burn_extraction_runs
+            WHERE organization_id = ${data.organization_id}
+              AND engagement_id = ${data.engagement_id}
+              AND status IN ('running', 'partial')
+            ORDER BY started_at DESC
+            LIMIT 1
+         )
+      `),
+    );
     logger.error(
       { organization_id: data.organization_id, engagement_id: data.engagement_id },
       'burn-extract-deliverables: DLQ give-up, marked latest run failed',

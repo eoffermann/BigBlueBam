@@ -18,7 +18,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import type { BursarParseOfferJobData } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { postBursar } from './bursar-shared.js';
 
@@ -46,30 +46,31 @@ export async function processBursarParseOfferJob(
   let declaredFormat: string | null = null;
   let byteLen = 0;
 
-  const db = getDb();
-
   // Always read the offer's declared source_format for content-type pinning, plus its pinned Bin
-  // pointer when there is no inline text.
-  const offer = rows<{
-    request_id: string;
-    source_format: string | null;
-    bin_asset_id: string | null;
-    bin_asset_version_id: string | null;
-    object_key: string | null;
-    content_type: string | null;
-    scan_status: string | null;
-    asset_org: string | null;
-  }>(
-    await db.execute(sql`
-      SELECT o.request_id, o.source_format, o.bin_asset_id, o.bin_asset_version_id,
-             v.object_key, v.content_type, a.scan_status, a.org_id AS asset_org
-        FROM bursar_offers o
-        LEFT JOIN bin_asset_versions v ON v.id = o.bin_asset_version_id
-        LEFT JOIN bin_assets a ON a.id = o.bin_asset_id
-       WHERE o.id = ${offer_id} AND o.organization_id = ${organization_id}
-       LIMIT 1
-    `),
-  )[0];
+  // pointer when there is no inline text. bursar_offers is RLS-protected: read it with the job's
+  // org bound (#447).
+  const offer = await withOrgScope(organization_id, async () =>
+    rows<{
+      request_id: string;
+      source_format: string | null;
+      bin_asset_id: string | null;
+      bin_asset_version_id: string | null;
+      object_key: string | null;
+      content_type: string | null;
+      scan_status: string | null;
+      asset_org: string | null;
+    }>(
+      await orgDb().execute(sql`
+        SELECT o.request_id, o.source_format, o.bin_asset_id, o.bin_asset_version_id,
+               v.object_key, v.content_type, a.scan_status, a.org_id AS asset_org
+          FROM bursar_offers o
+          LEFT JOIN bin_asset_versions v ON v.id = o.bin_asset_version_id
+          LEFT JOIN bin_assets a ON a.id = o.bin_asset_id
+         WHERE o.id = ${offer_id} AND o.organization_id = ${organization_id}
+         LIMIT 1
+      `),
+    )[0],
+  );
   if (!offer) {
     logger.warn({ jobId: job.id, offer_id }, 'bursar-parse-offer: offer not found; skipping');
     return;

@@ -18,7 +18,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import type { BursarDeriveScopeJobData } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { postBursar } from './bursar-shared.js';
 
@@ -59,23 +59,25 @@ export async function processBursarDeriveScopeJob(
 
   if (!sourceText) {
     // Resolve the PINNED Bin version and re-assert readability at read time (spec 5.8).
-    const db = getDb();
-    const row = rows<{
-      bin_asset_version_id: string | null;
-      object_key: string | null;
-      content_type: string | null;
-      scan_status: string | null;
-      asset_org: string | null;
-    }>(
-      await db.execute(sql`
-        SELECT r.bin_asset_version_id, v.object_key, v.content_type, a.scan_status, a.org_id AS asset_org
-          FROM bursar_requests r
-          LEFT JOIN bin_asset_versions v ON v.id = r.bin_asset_version_id
-          LEFT JOIN bin_assets a ON a.id = r.bin_asset_id
-         WHERE r.id = ${request_id} AND r.organization_id = ${organization_id}
-         LIMIT 1
-      `),
-    )[0];
+    // bursar_requests is RLS-protected: read it with the job's org bound (#447).
+    const row = await withOrgScope(organization_id, async () =>
+      rows<{
+        bin_asset_version_id: string | null;
+        object_key: string | null;
+        content_type: string | null;
+        scan_status: string | null;
+        asset_org: string | null;
+      }>(
+        await orgDb().execute(sql`
+          SELECT r.bin_asset_version_id, v.object_key, v.content_type, a.scan_status, a.org_id AS asset_org
+            FROM bursar_requests r
+            LEFT JOIN bin_asset_versions v ON v.id = r.bin_asset_version_id
+            LEFT JOIN bin_assets a ON a.id = r.bin_asset_id
+           WHERE r.id = ${request_id} AND r.organization_id = ${organization_id}
+           LIMIT 1
+        `),
+      )[0],
+    );
     if (!row || !row.object_key) {
       logger.warn({ jobId: job.id, request_id }, 'bursar-derive-scope: no pinned Bin version / object key; nothing to derive');
       return;

@@ -15,7 +15,7 @@
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
 
 export interface BasisMetricSnapshotJobData {
   grain?: 'hour' | 'day';
@@ -91,7 +91,6 @@ export async function processBasisMetricSnapshotJob(
   job: Job<BasisMetricSnapshotJobData>,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
   const grain = job.data?.grain ?? 'hour';
   const start = Date.now();
 
@@ -104,33 +103,46 @@ export async function processBasisMetricSnapshotJob(
   const windowMs = grain === 'day' ? 30 * 86400_000 : 3600_000;
   const from = new Date(capturedAt.getTime() - windowMs);
 
-  const metrics = rows<MetricRow>(
-    await db.execute(sql`
-      SELECT m.id, m.organization_id, m.current_version_id AS version_id, v.definition
-      FROM basis_metrics m
-      JOIN basis_metric_versions v ON v.id = m.current_version_id
-      WHERE m.certification = 'certified'
-    `),
-  );
+  // basis_metrics, basis_metric_versions and basis_metric_snapshots are RLS-protected: the orgs
+  // come from a definer function that returns org ids only (migration 0371), and each org's reads
+  // and writes run with that org bound (#447). The Bench call runs outside any scope.
+  const metrics: MetricRow[] = [];
+  for (const orgId of await listOrgIds('basis_engine')) {
+    const orgMetrics = await withOrgScope(orgId, async () =>
+      rows<MetricRow>(
+        await orgDb().execute(sql`
+          SELECT m.id, m.organization_id, m.current_version_id AS version_id, v.definition
+          FROM basis_metrics m
+          JOIN basis_metric_versions v ON v.id = m.current_version_id
+          WHERE m.certification = 'certified' AND m.organization_id = ${orgId}
+        `),
+      ),
+    );
+    metrics.push(...orgMetrics);
+  }
 
   let captured = 0;
   let failed = 0;
   for (const m of metrics) {
+    const inOrg = <T>(fn: (db: ReturnType<typeof orgDb>) => Promise<T>): Promise<T> =>
+      withOrgScope(m.organization_id, () => fn(orgDb()));
     try {
       const value = await benchScalar(m.organization_id, m, from, capturedAt);
       if (value == null) continue;
-      await db.execute(sql`
-        INSERT INTO basis_metric_snapshots (metric_id, organization_id, version_id, captured_at, grain, value)
-        VALUES (${m.id}, ${m.organization_id}, ${m.version_id}, ${capturedAt.toISOString()}, ${grain}, ${value})
-        ON CONFLICT (metric_id, grain, captured_at, version_id) DO UPDATE SET value = EXCLUDED.value
-      `);
-      // Clear a prior resolve_failed once the definition resolves again.
-      await db
-        .execute(sql`
-          UPDATE basis_metrics SET resolve_status = 'ok', resolve_failed_at = NULL
-          WHERE id = ${m.id} AND resolve_status = 'resolve_failed'
-        `)
-        .catch(() => {});
+      await inOrg(async (db) => {
+        await db.execute(sql`
+          INSERT INTO basis_metric_snapshots (metric_id, organization_id, version_id, captured_at, grain, value)
+          VALUES (${m.id}, ${m.organization_id}, ${m.version_id}, ${capturedAt.toISOString()}, ${grain}, ${value})
+          ON CONFLICT (metric_id, grain, captured_at, version_id) DO UPDATE SET value = EXCLUDED.value
+        `);
+        // Clear a prior resolve_failed once the definition resolves again.
+        await db
+          .execute(sql`
+            UPDATE basis_metrics SET resolve_status = 'ok', resolve_failed_at = NULL
+            WHERE id = ${m.id} AND resolve_status = 'resolve_failed'
+          `)
+          .catch(() => {});
+      });
       captured++;
     } catch (err) {
       failed++;
@@ -139,13 +151,13 @@ export async function processBasisMetricSnapshotJob(
       // mark every certified metric broken.
       const transient = err instanceof BenchQueryError ? err.transient : false;
       if (!transient) {
-        await db
-          .execute(sql`
+        await inOrg((db) =>
+          db.execute(sql`
             UPDATE basis_metrics
             SET resolve_status = 'resolve_failed', resolve_failed_at = now()
             WHERE id = ${m.id}
-          `)
-          .catch(() => {});
+          `),
+        ).catch(() => {});
       }
       logger.warn(
         { jobId: job.id, metricId: m.id, transient, err: (err as Error).message },

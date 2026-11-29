@@ -15,6 +15,9 @@ vi.mock('nodemailer', () => ({
 }));
 
 // Mock the db module
+// #447: jobs bind their org through utils/org-scope; run it as a pass-through over the fake db.
+vi.mock('../src/utils/org-scope.js', async () =>
+  (await import('./fixtures/org-scope-passthrough.js')).orgScopePassthrough());
 vi.mock('../src/utils/db.js', () => ({
   getDb: vi.fn(),
 }));

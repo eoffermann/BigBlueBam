@@ -2,7 +2,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { neutralizeCsvValue } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { orgDb, resolveOrgId, withOrgScope } from '../utils/org-scope.js';
 
 export interface ExportJobData {
   project_id: string;
@@ -13,7 +13,8 @@ export interface ExportJobData {
 
 interface TaskRow {
   id: string;
-  task_number: number;
+  /** The task's human id (e.g. LAG-12); tasks have no numeric task_number column. */
+  task_number: string;
   title: string;
   description: string | null;
   phase_name: string;
@@ -70,14 +71,21 @@ export async function processExportJob(
     'Processing export job',
   );
 
-  const db = getDb();
+  // tasks, phases and sprints are RLS-protected: the project's org comes from the definer
+  // resolver (migration 0325) and the read runs with that org bound (#447). Unbound, the export
+  // was silently empty.
+  const orgId = await resolveOrgId('project', project_id);
+  if (!orgId) {
+    logger.warn({ jobId: job.id, project_id }, 'Export: project not found, skipping');
+    return;
+  }
 
   const sprintFilter = sprint_id ? sql`AND t.sprint_id = ${sprint_id}` : sql``;
 
-  const tasks = (await db.execute(sql`
+  const tasks = (await withOrgScope(orgId, () => orgDb().execute(sql`
     SELECT
       t.id,
-      t.task_number,
+      t.human_id AS task_number,
       t.title,
       t.description,
       p.name AS phase_name,
@@ -95,8 +103,8 @@ export async function processExportJob(
     LEFT JOIN sprints s ON s.id = t.sprint_id
     WHERE t.project_id = ${project_id}
     ${sprintFilter}
-    ORDER BY t.task_number ASC
-  `)) as unknown as TaskRow[];
+    ORDER BY t.created_at ASC, t.human_id ASC
+  `))) as unknown as TaskRow[];
 
   let output: string;
 

@@ -18,6 +18,7 @@ import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import Redis from 'ioredis';
 import { getDb } from '../utils/db.js';
+import { orgDb, withOrgScope } from '../utils/org-scope.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -55,27 +56,67 @@ export async function processBearingRecomputeJob(
   const { key_result_id } = job.data;
   logger.info({ jobId: job.id, key_result_id }, 'Starting bearing recompute job');
 
-  const db = getDb();
-
   // -------------------------------------------------------------------------
   // Step 1: Load the KR and its definition
   // -------------------------------------------------------------------------
 
-  const krRows: any[] = await db.execute(sql`
-    SELECT kr.id, kr.goal_id, kr.start_value, kr.target_value, kr.current_value,
-           kr.progress, kr.weight, kr.unit,
-           g.status_override AS goal_status_override
-    FROM bearing_key_results kr
-    JOIN bearing_goals g ON g.id = kr.goal_id
-    WHERE kr.id = ${key_result_id}
-  `);
-
-  if (krRows.length === 0) {
+  const kr = await loadKeyResult(key_result_id);
+  if (!kr) {
     logger.warn({ key_result_id }, 'KR not found, skipping recompute');
     return;
   }
 
-  const kr = krRows[0];
+  // The progress reads count Bam tasks, which are RLS-protected: steps 2-5 run with the goal's
+  // org bound (#447). Unbound, every linked project read as zero tasks and the KR fell to 0%.
+  const recomputed = await withOrgScope(kr.org_id, () => recomputeInOrg(kr, key_result_id, logger));
+  if (!recomputed) return;
+
+  // -------------------------------------------------------------------------
+  // Step 6: Invalidate Redis cache
+  // -------------------------------------------------------------------------
+
+  await invalidateCache(key_result_id, kr.goal_id, logger);
+
+  logger.info(
+    { jobId: job.id, key_result_id, progress: recomputed.progress, goalProgress: recomputed.goalProgress },
+    'Bearing recompute job completed',
+  );
+}
+
+interface KeyResultRow {
+  id: string;
+  goal_id: string;
+  start_value: string | number | null;
+  target_value: string | number | null;
+  current_value: string | number | null;
+  progress: string | number | null;
+  weight: string | number | null;
+  unit: string | null;
+  goal_status_override: string | null;
+  org_id: string;
+}
+
+/** The KR with its goal's org (bearing_* tables are not RLS-protected), or null. */
+async function loadKeyResult(keyResultId: string): Promise<KeyResultRow | null> {
+  const krRows = (await getDb().execute(sql`
+    SELECT kr.id, kr.goal_id, kr.start_value, kr.target_value, kr.current_value,
+           kr.progress, kr.weight, kr.unit,
+           g.status_override AS goal_status_override,
+           g.organization_id AS org_id
+    FROM bearing_key_results kr
+    JOIN bearing_goals g ON g.id = kr.goal_id
+    WHERE kr.id = ${keyResultId}
+  `)) as unknown as KeyResultRow[];
+  return krRows[0] ?? null;
+}
+
+/** Steps 2-5, run inside the goal's org scope. Null when the KR has no links (nothing changes). */
+async function recomputeInOrg(
+  kr: KeyResultRow,
+  key_result_id: string,
+  logger: Logger,
+): Promise<{ progress: number; goalProgress: number } | null> {
+  const db = orgDb();
 
   // -------------------------------------------------------------------------
   // Step 2: Load links and compute progress from Bam data
@@ -93,7 +134,7 @@ export async function processBearingRecomputeJob(
   if (links.length === 0) {
     // No links — keep current value as-is (manually updated KR)
     logger.info({ key_result_id }, 'No links found, keeping current value');
-    return;
+    return null;
   }
 
   let totalWeight = 0;
@@ -262,10 +303,11 @@ export async function processBearingRecomputeJob(
     );
   }
 
-  // -------------------------------------------------------------------------
-  // Step 6: Invalidate Redis cache
-  // -------------------------------------------------------------------------
+  return { progress: clampedProgress, goalProgress };
+}
 
+/** Step 6, outside the org scope: drop the KR and goal cache keys. Non-fatal. */
+async function invalidateCache(key_result_id: string, goalId: string, logger: Logger): Promise<void> {
   let cacheRedis: Redis | null = null;
   try {
     const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
@@ -275,8 +317,8 @@ export async function processBearingRecomputeJob(
     // Invalidate KR-specific and goal-specific cache keys
     const keysToDelete = [
       `bearing:kr:${key_result_id}`,
-      `bearing:goal:${kr.goal_id}`,
-      `bearing:goal:${kr.goal_id}:krs`,
+      `bearing:goal:${goalId}`,
+      `bearing:goal:${goalId}:krs`,
     ];
 
     await cacheRedis.del(...keysToDelete);
@@ -290,9 +332,4 @@ export async function processBearingRecomputeJob(
       await cacheRedis.quit().catch(() => {});
     }
   }
-
-  logger.info(
-    { jobId: job.id, key_result_id, progress: clampedProgress, goalProgress },
-    'Bearing recompute job completed',
-  );
 }

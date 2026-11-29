@@ -10,7 +10,7 @@
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
 
 export interface BraidCandidateRetentionJobData {
   organization_id?: string;
@@ -24,29 +24,36 @@ export async function processBraidCandidateRetentionJob(
   job: Job<BraidCandidateRetentionJobData>,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
   const started = Date.now();
   const scopeOrg = job.data?.organization_id;
 
-  // Per-org windows. rescan_max_age_days NULL = never expire a candidate (spec 3.1).
-  const policies = rows<{ organization_id: string; rescan_max_age_days: number | null }>(
-    await db.execute(sql`
-      SELECT organization_id, rescan_max_age_days FROM braid_org_settings
-       ${scopeOrg ? sql`WHERE organization_id = ${scopeOrg}` : sql``}
-    `),
-  );
+  // braid_org_settings and braid_match_candidates are RLS-protected: the orgs come from a definer
+  // function that returns org ids only (migration 0371) and each org's window is read and applied
+  // with that org bound (#447).
+  const orgIds = scopeOrg ? [scopeOrg] : await listOrgIds('braid_engine');
 
   let deleted = 0;
   let orgsSwept = 0;
-  for (const p of policies) {
-    if (p.rescan_max_age_days == null) continue;
-    const res = await db.execute(sql`
-      DELETE FROM braid_match_candidates
-       WHERE organization_id = ${p.organization_id}
-         AND status IN ('merged', 'rejected', 'superseded')
-         AND created_at < now() - (${p.rescan_max_age_days} || ' days')::interval
-    `);
-    deleted += (res as { count?: number }).count ?? 0;
+  for (const orgId of orgIds) {
+    const swept = await withOrgScope(orgId, async () => {
+      const db = orgDb();
+      // Per-org window. rescan_max_age_days NULL = never expire a candidate (spec 3.1).
+      const policy = rows<{ rescan_max_age_days: number | null }>(
+        await db.execute(sql`
+          SELECT rescan_max_age_days FROM braid_org_settings WHERE organization_id = ${orgId}
+        `),
+      )[0];
+      if (policy?.rescan_max_age_days == null) return null;
+      const res = await db.execute(sql`
+        DELETE FROM braid_match_candidates
+         WHERE organization_id = ${orgId}
+           AND status IN ('merged', 'rejected', 'superseded')
+           AND created_at < now() - (${policy.rescan_max_age_days} || ' days')::interval
+      `);
+      return (res as { count?: number }).count ?? 0;
+    });
+    if (swept === null) continue;
+    deleted += swept;
     orgsSwept += 1;
   }
 

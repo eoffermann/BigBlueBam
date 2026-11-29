@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import postgres from 'postgres';
+import { randomUUID } from 'node:crypto';
 
 /**
  * Standing probe of bursar-api's ROW-LEVEL-SECURITY backstop (spec 6.3).
@@ -40,10 +41,13 @@ import postgres from 'postgres';
 const DATABASE_URL = process.env.RLS_PROBE_DATABASE_URL || process.env.DATABASE_URL;
 const IN_CI = process.env.CI === 'true' || process.env.CI === '1';
 
-const ORG_A = '00000000-0000-0000-0000-0000b0a50001';
-const ORG_B = '00000000-0000-0000-0000-0000b0a50002';
-const USER_A = '00000000-0000-0000-0000-0000b0a50003';
-const USER_B = '00000000-0000-0000-0000-0000b0a50004';
+// Fresh ids and slugs per run (#447). Fixed ids meant an aborted run left its vendors behind and
+// the next run failed on idx_bursar_vendors_org_name before it tested anything.
+const RUN = Date.now().toString(36);
+const ORG_A = randomUUID();
+const ORG_B = randomUUID();
+const USER_A = randomUUID();
+const USER_B = randomUUID();
 
 /**
  * Reads the effective posture up front so the skip reason can name the actual cause rather
@@ -123,8 +127,8 @@ describe.skipIf(skipReason !== null)('bursar_vendors RLS org isolation', () => {
   beforeAll(async () => {
     sql = postgres(DATABASE_URL as string, { max: 4, onnotice: () => {} });
     for (const [org, user, slug] of [
-      [ORG_A, USER_A, 'bursar-rls-org-a'],
-      [ORG_B, USER_B, 'bursar-rls-org-b'],
+      [ORG_A, USER_A, `bursar-rls-org-a-${RUN}`],
+      [ORG_B, USER_B, `bursar-rls-org-b-${RUN}`],
     ] as const) {
       await inOrgScope(org, async (tx) => {
         await tx`
@@ -147,10 +151,18 @@ describe.skipIf(skipReason !== null)('bursar_vendors RLS org isolation', () => {
       [ORG_A, USER_A],
       [ORG_B, USER_B],
     ] as const) {
+      // The vendors go in their own transaction so they are gone even if the org delete below
+      // loses a lock race. The org delete cascades over every org-scoped table and can deadlock
+      // with a concurrent suite's TRUNCATE ... CASCADE (baseline-immutability); with fresh ids per
+      // run, an org row left behind by that race collides with nothing, so it is best-effort.
       await inOrgScope(org, async (tx) => {
         await tx`DELETE FROM bursar_vendors WHERE organization_id = ${org}`;
+      });
+      await inOrgScope(org, async (tx) => {
         await tx`DELETE FROM users WHERE id = ${user}`;
         await tx`DELETE FROM organizations WHERE id = ${org}`;
+      }).catch((err: unknown) => {
+        console.warn(`[bursar-api/rls-backstop] org ${org} cleanup skipped: ${(err as Error).message}`);
       });
     }
     await sql.end({ timeout: 5 });

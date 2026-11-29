@@ -10,7 +10,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { publishBoltEvent } from '@bigbluebam/shared';
-import { getDb } from '../utils/db.js';
+import { listOrgIds, orgDb, withOrgScope } from '../utils/org-scope.js';
 
 export interface BasisMovementScanJobData {
   grain?: 'hour' | 'day';
@@ -48,8 +48,27 @@ export async function processBasisMovementScanJob(
   job: Job<BasisMovementScanJobData>,
   logger: Logger,
 ): Promise<void> {
-  const db = getDb();
   const grain = job.data?.grain ?? 'day';
+
+  // basis_metrics and basis_metric_snapshots are RLS-protected: the orgs come from a definer
+  // function that returns org ids only (migration 0371) and each org is scanned with that org
+  // bound (#447).
+  let fired = 0;
+  let recovered = 0;
+  let scanned = 0;
+  for (const orgId of await listOrgIds('basis_engine')) {
+    const r = await withOrgScope(orgId, () => scanOrg(orgId, grain));
+    fired += r.fired;
+    recovered += r.recovered;
+    scanned += r.scanned;
+  }
+
+  logger.info({ jobId: job.id, grain, fired, recovered, scanned }, 'basis-movement-scan: done');
+}
+
+/** One org's scan, run inside its org scope. */
+async function scanOrg(orgId: string, grain: string): Promise<{ fired: number; recovered: number; scanned: number }> {
+  const db = orgDb();
 
   // Latest + prior snapshot per metric, sharing the metric's current version.
   const scan = rows<ScanRow>(
@@ -63,6 +82,7 @@ export async function processBasisMovementScanJob(
                 ORDER BY s.captured_at DESC OFFSET 1 LIMIT 1) AS prior
       FROM basis_metrics m
       WHERE m.certification = 'certified' AND m.target IS NOT NULL
+        AND m.organization_id = ${orgId}
     `),
   );
 
@@ -106,5 +126,5 @@ export async function processBasisMovementScanJob(
     }
   }
 
-  logger.info({ jobId: job.id, grain, fired, recovered, scanned: scan.length }, 'basis-movement-scan: done');
+  return { fired, recovered, scanned: scan.length };
 }

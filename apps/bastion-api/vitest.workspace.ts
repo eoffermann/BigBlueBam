@@ -18,8 +18,6 @@ export default defineWorkspace([
       environment: 'node',
       include: ['test/**/*.test.ts'],
       exclude: ['test/db/**', '**/node_modules/**'],
-      // permission-catalog.test.ts opens a database connection in a hook when DATABASE_URL is set.
-      hookTimeout: 60_000,
     },
   },
   {
