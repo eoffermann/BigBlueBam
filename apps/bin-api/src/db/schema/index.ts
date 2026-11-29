@@ -16,4 +16,5 @@ export {
 export { binFolders } from './bin-folders.js';
 export { binAssets } from './bin-assets.js';
 export { binAssetVersions } from './bin-asset-versions.js';
+export { binScanOverrideAudit } from './bin-scan-override-audit.js';
 export { binDataSessions, binDataSchemas, binDataComments } from './bin-data-editor.js';

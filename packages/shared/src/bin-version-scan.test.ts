@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BIN_SERVE_READ_POLICY,
+  BURSAR_BIN_READ_POLICY,
   binVerdictReadable,
   binVersionReadAction,
   binVersionVerdict,
@@ -24,8 +26,9 @@ function row(over: Partial<BinVersionScanRow> = {}): BinVersionScanRow {
 }
 
 const want = (versionId = V1) => ({ orgId: ORG, assetId: ASSET, versionId });
-const STRICT = { acceptSkipped: false };
-const LENIENT = { acceptSkipped: true };
+const STRICT = { acceptSkipped: false, acceptOverride: false };
+const LENIENT = { acceptSkipped: true, acceptOverride: false };
+const SERVE = { acceptSkipped: true, acceptOverride: true };
 
 describe('binVersionVerdict (#493)', () => {
   it('answers the version row verdict, never anything asset-level', () => {
@@ -77,5 +80,47 @@ describe('binVersionVerdict (#493)', () => {
     expect(binVersionReadAction(row({ version_scan_status: 'skipped' }), want(), STRICT)).toBe('refuse');
     expect(binVersionReadAction(row({ version_scan_status: 'skipped' }), want(), LENIENT)).toBe('read');
     expect(binVersionReadAction(null, want(), LENIENT)).toBe('refuse');
+  });
+});
+
+describe('scan override covers exactly one version (#495)', () => {
+  const AT = '2026-11-29T10:00:00Z';
+
+  it('an override on v1 lets v1 be read under a policy that honours overrides', () => {
+    const v1 = row({ version_id: V1, version_scan_status: 'infected', version_scan_override_at: AT });
+    expect(isBinVersionReadable(v1, want(V1), SERVE)).toBe(true);
+    expect(isBinVersionReadable(v1, want(V1), BIN_SERVE_READ_POLICY)).toBe(true);
+    expect(binVersionReadAction(v1, want(V1), SERVE)).toBe('read');
+    // A Date (postgres-js timestamptz) counts too.
+    expect(isBinVersionReadable({ ...v1, version_scan_override_at: new Date(AT) }, want(V1), SERVE)).toBe(true);
+  });
+
+  it('v2 uploaded after the override (pending or infected) carries none of its own and is not read', () => {
+    for (const s of ['pending', 'infected', 'error', null]) {
+      const v2 = row({ version_id: V2, version_scan_status: s, version_scan_override_at: null });
+      expect(isBinVersionReadable(v2, want(V2), SERVE)).toBe(false);
+    }
+    expect(binVersionReadAction(row({ version_id: V2, version_scan_status: 'pending' }), want(V2), SERVE)).toBe('wait');
+    expect(binVersionReadAction(row({ version_id: V2, version_scan_status: 'infected' }), want(V2), SERVE)).toBe('refuse');
+  });
+
+  it('an override read for a different version than the one wanted does not apply', () => {
+    // The row is v1's (overridden) but the caller wants v2: not found, never read.
+    const v1 = row({ version_id: V1, version_scan_status: 'infected', version_scan_override_at: AT });
+    expect(isBinVersionReadable(v1, want(V2), SERVE)).toBe(false);
+    expect(isBinVersionReadable({ ...v1, version_asset_id: 'asset-2' }, want(V1), SERVE)).toBe(false);
+    expect(isBinVersionReadable({ ...v1, asset_org_id: 'org-b' }, want(V1), SERVE)).toBe(false);
+  });
+
+  it('Bursar never honours an override (clean only, spec 5.8)', () => {
+    const v1 = row({ version_scan_status: 'infected', version_scan_override_at: AT });
+    expect(isBinVersionReadable(v1, want(), BURSAR_BIN_READ_POLICY)).toBe(false);
+    expect(binVersionReadAction(v1, want(), BURSAR_BIN_READ_POLICY)).toBe('refuse');
+    expect(isBinVersionReadable(v1, want(), LENIENT)).toBe(false);
+  });
+
+  it('a caller that does not select the override gets none', () => {
+    expect(isBinVersionReadable(row({ version_scan_status: 'infected' }), want(), SERVE)).toBe(false);
+    expect(isBinVersionReadable(row({ version_scan_status: 'infected', version_scan_override_at: '' }), want(), SERVE)).toBe(false);
   });
 });

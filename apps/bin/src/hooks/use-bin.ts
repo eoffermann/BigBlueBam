@@ -13,9 +13,9 @@ export interface BinAsset {
   content_type: string | null;
   size: number | null;
   scan_status: ScanStatus;
-  // Set when an admin/SuperUser has persistently cleared this file's scan
-  // block (false-positive resolution) — servable to everyone regardless of
-  // scan_status.
+  // Set when an admin/SuperUser has cleared the scan block of the CURRENT
+  // version (false-positive resolution), servable to everyone regardless of
+  // scan_status. A new upload starts with none (#495).
   scan_override_at?: string | null;
   folder_id: string | null;
   project_id: string | null;
@@ -178,9 +178,11 @@ export function useSetScanPolicy() {
 export function useScanOverride() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, allow, reason }: { id: string; allow: boolean; reason?: string }) =>
-      api.post<{ data: unknown }>(`/v1/assets/${id}/scan-override`, { allow, reason }),
-    onSuccess: () => {
+    // version_id: the version the admin is looking at. The override covers only that version
+    // (#495); if a newer one was uploaded meanwhile the server answers 409 instead.
+    mutationFn: ({ id, allow, reason, version_id }: { id: string; allow: boolean; reason?: string; version_id?: string }) =>
+      api.post<{ data: unknown }>(`/v1/assets/${id}/scan-override`, { allow, reason, version_id }),
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ['bin', 'assets'] });
       qc.invalidateQueries({ queryKey: ['bin', 'scan-overview'] });
     },

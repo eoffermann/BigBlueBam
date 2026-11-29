@@ -1378,7 +1378,7 @@ omitted from each row; see the per-app header line). UI call sites are best-effo
 | `POST /assets/:id/archive` | `bin_asset_archive` | Archive (soft delete) | — |
 | `DELETE /assets/:id` | `bin_asset_delete` | Hard-delete (row + bytes, decoupled) | `apps/bin/src/hooks/use-bin.ts` |
 | `POST /assets/bulk-delete` | `— _(skip: bulk convenience over bin_asset_delete; same bin.asset.delete gate)_` | Hard-delete many assets | `apps/bin/src/hooks/use-bin.ts` |
-| `POST /assets/:id/scan-override` | `— _(skip: SuperUser/admin scan-block override — in-handler role gate)_` | Persistent per-file false-positive clear | `apps/bin/src/hooks/use-bin.ts` |
+| `POST /assets/:id/scan-override` | `— _(skip: SuperUser/admin scan-block override — in-handler role gate)_` | False-positive clear for the asset's current version only (`bin_asset_versions.scan_override_at`, #495); optional `version_id` gets a 409 if a newer version was uploaded; every call audited in `bin_scan_override_audit` | `apps/bin/src/hooks/use-bin.ts` |
 | `POST /assets/:id/upload` | `— _(skip: multipart/binary upload)_` | Proxied multipart upload → new version | `apps/bin/src/lib/api.ts` |
 | `GET /assets/:id/raw` | `— _(skip: binary stream)_` | Scan-gated byte stream (`?acknowledge_risk` opens unscanned) | `apps/bin/src/hooks/use-bin.ts` |
 | `GET /assets/:id/download` | `— _(skip: presigned URL/binary)_` | Presigned GET (public-endpoint deploys) | — |

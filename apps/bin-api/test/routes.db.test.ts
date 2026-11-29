@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import postgres from 'postgres';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import { BIN_SERVE_READ_POLICY, isBinVersionReadable, type BinVersionScanRow } from '@bigbluebam/shared';
 import { createWorld, destroyWorld, type World } from './helpers/world.js';
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -179,6 +180,61 @@ describe.skipIf(!DATABASE_URL)('bin-api routes (#178, real DB)', () => {
       const ok = await override(w.sessions.skipper);
       expect(ok.statusCode, ok.body).toBe(200);
       expect((await raw(w.sessions.gilligan, id)).statusCode).toBe(200);
+    });
+
+    it('an override covers one version: v2 uploaded after it is not served; v1 keeps it; every call is audited (#495)', async () => {
+      const id = await newAsset(w.sessions.skipper, 'Daily Coconut Count (flagged)');
+      const up1 = await upload(w.sessions.skipper, id);
+      expect(up1.statusCode, up1.body).toBe(201);
+      const v1: string = up1.json().data.version.id;
+      await sql`UPDATE bin_assets SET scan_status = 'infected' WHERE id = ${id}`;
+
+      const override = (payload: Record<string, unknown>) =>
+        app.inject({ method: 'POST', url: `/v1/assets/${id}/scan-override`, headers: as(w.sessions.skipper), payload });
+      const granted = await override({ allow: true, reason: 'Only coconuts.', version_id: v1 });
+      expect(granted.statusCode, granted.body).toBe(200);
+      expect(granted.json().data).toMatchObject({ id, version_id: v1, scan_overridden_by: w.skipper });
+      expect((await raw(w.sessions.gilligan, id)).statusCode).toBe(200);
+
+      const [v1Row] = await sql`SELECT scan_override_at, scan_overridden_by, scan_status FROM bin_asset_versions WHERE id = ${v1}`;
+      expect(v1Row?.scan_override_at).not.toBeNull();
+      expect(v1Row?.scan_status).toBe('infected');
+
+      // v2 arrives: pending, then infected. Neither is served on v1's override.
+      const up2 = await upload(w.sessions.skipper, id, Buffer.from('not a coconut'));
+      expect(up2.statusCode, up2.body).toBe(201);
+      const v2: string = up2.json().data.version.id;
+      expect(up2.json().data.asset.scan_override_at).toBeNull(); // 0383 mirror reset on the version move
+      expect((await raw(w.sessions.gilligan, id)).statusCode).toBe(409);
+      await sql`UPDATE bin_assets SET scan_status = 'infected' WHERE id = ${id}`;
+      expect((await raw(w.sessions.gilligan, id)).statusCode).toBe(409);
+
+      // v1 still carries its own override when read by version (the shared check every reader uses).
+      const byVersion = async (versionId: string) => {
+        const [row] = await sql<BinVersionScanRow[]>`
+          SELECT a.id AS asset_id, a.org_id AS asset_org_id, v.id AS version_id, v.asset_id AS version_asset_id,
+                 v.scan_status AS version_scan_status, v.scan_override_at AS version_scan_override_at
+            FROM bin_assets a LEFT JOIN bin_asset_versions v ON v.id = ${versionId}
+           WHERE a.id = ${id}`;
+        return isBinVersionReadable(row, { orgId: w.orgA, assetId: id, versionId }, BIN_SERVE_READ_POLICY);
+      };
+      expect(await byVersion(v1)).toBe(true);
+      expect(await byVersion(v2)).toBe(false);
+
+      // An override aimed at the version the admin reviewed (v1) is refused now that v2 is current.
+      expect((await override({ allow: true, reason: 'stale view', version_id: v1 })).statusCode).toBe(409);
+      const [v2Row] = await sql`SELECT scan_override_at FROM bin_asset_versions WHERE id = ${v2}`;
+      expect(v2Row?.scan_override_at).toBeNull();
+
+      // Revoke on the current version, then the audit trail: grant on v1, revoke on v2, by the admin.
+      expect((await override({ allow: false })).statusCode).toBe(200);
+      const audit = await sql`
+        SELECT version_id, action, actor_id, reason, scan_status FROM bin_scan_override_audit
+         WHERE asset_id = ${id} ORDER BY created_at, action`;
+      expect(audit.map((a) => [a.version_id, a.action, a.actor_id, a.scan_status])).toEqual([
+        [v1, 'grant', w.skipper, 'infected'],
+        [v2, 'revoke', w.skipper, 'infected'],
+      ]);
     });
 
     it('delete removes the row and the bytes', async () => {

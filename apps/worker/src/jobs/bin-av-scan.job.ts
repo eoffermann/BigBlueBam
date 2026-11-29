@@ -57,7 +57,8 @@ import {
   STORAGE_RECOVERY_CAP,
   STORAGE_RECOVERY_CHECK_MS,
   SWEEP_ERROR_THROTTLE_MS,
-  SWEEP_TIME_BUDGET_MS,
+  SweepBudget,
+  type SweepClock,
   StorageBreaker,
   storageDeferral,
 } from '../utils/storage-deferral.js';
@@ -238,7 +239,7 @@ async function recoverStorageCappedAssets(
   db: ReturnType<typeof getDb>,
   logger: Logger,
   breaker: StorageBreaker,
-  sweep: { jobId: string | undefined; started: number },
+  sweep: { jobId: string | undefined; budget: SweepBudget },
 ): Promise<number> {
   const capped = rows<PendingAssetRow>(
     await db.execute(sql`
@@ -253,15 +254,15 @@ async function recoverStorageCappedAssets(
   if (capped.length === 0) return 0;
   // Logged before the first storage call, so a stall in this pass shows in the log (#491).
   logger.info(
-    { jobId: sweep.jobId, capped: capped.length, elapsed_ms: Date.now() - sweep.started },
+    { jobId: sweep.jobId, capped: capped.length, elapsed_ms: sweep.budget.elapsed() },
     `bin-av-scan: checking ${capped.length} asset(s) the storage cap failed for whether their files read again`,
   );
   let recovered = 0;
   let lastError: string | null = null;
   for (const asset of capped) {
-    if (Date.now() - sweep.started > SWEEP_TIME_BUDGET_MS) {
+    if (sweep.budget.spent()) {
       logger.warn(
-        { jobId: sweep.jobId, elapsed_ms: Date.now() - sweep.started },
+        { jobId: sweep.jobId, elapsed_ms: sweep.budget.elapsed() },
         'bin-av-scan: the sweep is out of time; the remaining capped assets are checked next sweep',
       );
       break;
@@ -282,7 +283,7 @@ async function recoverStorageCappedAssets(
       `);
       if (await breaker.failed()) {
         logger.error(
-          { jobId: sweep.jobId, elapsed_ms: Date.now() - sweep.started, err: lastError },
+          { jobId: sweep.jobId, elapsed_ms: sweep.budget.elapsed(), err: lastError },
           'bin-av-scan: storage does not answer; stopping the check of capped assets',
         );
         await recordSystemError(db, {
@@ -317,14 +318,16 @@ export async function processBinAvScanJob(
   job: Job<BinAvScanJobData>,
   env: Env,
   logger: Logger,
+  opts: { clock?: SweepClock } = {},
 ): Promise<void> {
   const db = getDb();
-  const started = Date.now();
+  // The sweep's time budget, on an injectable clock so a test can spend it exactly (#495).
+  const budget = new SweepBudget(opts.clock);
   // One breaker for the whole sweep: it stops the recovery pass and the scans once storage does
   // not answer at all, and its last probe result feeds the charge decision below (#491).
   const breaker = new StorageBreaker(() => statObject(STORAGE_PROBE_KEY));
   // A sweep (not a targeted run) first gives assets the storage cap failed a way back (#485).
-  if (!job.data?.asset_id) await recoverStorageCappedAssets(db, logger, breaker, { jobId: job.id, started });
+  if (!job.data?.asset_id) await recoverStorageCappedAssets(db, logger, breaker, { jobId: job.id, budget });
   const { asset_id, limit } = job.data ?? {};
   const cap = limit ?? 50;
 
@@ -353,7 +356,7 @@ export async function processBinAvScanJob(
   const cfg = await resolveAvConfig(env);
 
   logger.info(
-    { jobId: job.id, candidates: pending.length, mode: cfg.mode, elapsed_ms: Date.now() - started },
+    { jobId: job.id, candidates: pending.length, mode: cfg.mode, elapsed_ms: budget.elapsed() },
     'bin-av-scan: sweep start',
   );
 
@@ -428,11 +431,11 @@ export async function processBinAvScanJob(
       notReached = pending.slice(i);
       break;
     }
-    if (Date.now() - started > SWEEP_TIME_BUDGET_MS) {
+    if (budget.spent()) {
       // Untouched: the next sweep picks them up as usual.
       outOfTime = pending.length - i;
       logger.warn(
-        { jobId: job.id, done: i, candidates: pending.length, elapsed_ms: Date.now() - started },
+        { jobId: job.id, done: i, candidates: pending.length, elapsed_ms: budget.elapsed() },
         'bin-av-scan: the sweep is out of time; the remaining assets are scanned next sweep',
       );
       break;
@@ -467,7 +470,7 @@ export async function processBinAvScanJob(
         if (await breaker.failed()) {
           stoppedForOutage = true;
           logger.error(
-            { jobId: job.id, done: i + 1, candidates: pending.length, elapsed_ms: Date.now() - started, err: err.message },
+            { jobId: job.id, done: i + 1, candidates: pending.length, elapsed_ms: budget.elapsed(), err: err.message },
             'bin-av-scan: reads keep failing and the storage probe does not answer; storage is down, so the sweep stops reading',
           );
         }
@@ -578,7 +581,7 @@ export async function processBinAvScanJob(
       waitingOnOutage,
       superseded,
       outOfTime,
-      elapsed_ms: Date.now() - started,
+      elapsed_ms: budget.elapsed(),
     },
     'bin-av-scan: sweep complete',
   );

@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { env } from '../env.js';
 import { NotFoundError } from './folder.service.js';
+import { ConflictError } from './asset.service.js';
 
 // ---------------------------------------------------------------------------
 // AV scan policy + progress (Bin master §9.3, this slice).
@@ -147,32 +148,94 @@ export async function getScanOverview(
   };
 }
 
-/** Set or clear the persistent per-file scan override (false-positive clear).
- *  Org-scoped; 404 if the asset is not in this org. Returns the updated row. */
+export interface ScanOverrideOpts {
+  /** The version the admin looked at. When given and it is no longer current, nothing changes. */
+  versionId?: string | null;
+  /** The real user behind an impersonated session, for the audit record. */
+  impersonatorId?: string | null;
+}
+
+/** Set or clear the scan override (false-positive clear) on the asset's CURRENT version (#495).
+ *
+ *  An override covers exactly one version's bytes: it is written to bin_asset_versions, and a later
+ *  upload starts with none, so an override granted for a benign file can never be carried onto
+ *  whatever is uploaded next. The asset row is locked first, so a concurrent upload either lands
+ *  before (and this overrides the new version only if the caller did not pin `versionId`) or after
+ *  (and the new version starts clear). The bin_assets columns are kept as a mirror of the current
+ *  version's override for the expand/contract window (0383). Every call is recorded in
+ *  bin_scan_override_audit with the version and its verdict at the time.
+ *
+ *  Org-scoped; 404 if the asset is not in this org, 409 if it has no bytes yet or `versionId` is no
+ *  longer the current version. */
 export async function setScanOverride(
   assetId: string,
   orgId: string,
   userId: string,
   allow: boolean,
   reason: string | null,
+  opts: ScanOverrideOpts = {},
 ) {
   // An ISO string, not a Date: a raw db.execute parameter goes to postgres-js untyped, and a
   // Date there threw ERR_INVALID_ARG_TYPE, so every override was a 500 (found by #178's tests).
   const now = allow ? new Date().toISOString() : null;
-  const rows = await db.execute(sql`
-    UPDATE bin_assets
-    SET scan_override_at = ${now}::timestamptz,
-        scan_overridden_by = ${allow ? userId : null},
-        scan_override_reason = ${allow ? reason : null}
-    WHERE id = ${assetId} AND org_id = ${orgId}
-    RETURNING id, scan_override_at, scan_overridden_by, scan_override_reason
-  `);
-  const list = rowsOf<{
-    id: string;
-    scan_override_at: string | null;
-    scan_overridden_by: string | null;
-    scan_override_reason: string | null;
-  }>(rows);
-  if (list.length === 0) throw new NotFoundError('Asset not found');
-  return list[0]!;
+  const by = allow ? userId : null;
+  const why = allow ? reason : null;
+  return db.transaction(async (tx) => {
+    const locked = rowsOf<{ current_version_id: string | null; scan_status: string }>(
+      await tx.execute(sql`
+        SELECT current_version_id, scan_status FROM bin_assets
+        WHERE id = ${assetId} AND org_id = ${orgId}
+        FOR UPDATE
+      `),
+    );
+    const asset = locked[0];
+    if (!asset) throw new NotFoundError('Asset not found');
+    const versionId = asset.current_version_id;
+    if (!versionId) throw new ConflictError('Asset has no uploaded content to override');
+    if (opts.versionId && opts.versionId !== versionId) {
+      throw new ConflictError('A newer version of this file was uploaded. Review it before overriding.');
+    }
+
+    const updated = rowsOf<{
+      scan_override_at: string | null;
+      scan_overridden_by: string | null;
+      scan_override_reason: string | null;
+      scan_status: string | null;
+    }>(
+      await tx.execute(sql`
+        UPDATE bin_asset_versions
+        SET scan_override_at = ${now}::timestamptz,
+            scan_overridden_by = ${by},
+            scan_override_reason = ${why}
+        WHERE id = ${versionId} AND asset_id = ${assetId}
+        RETURNING scan_override_at, scan_overridden_by, scan_override_reason, scan_status
+      `),
+    );
+    const v = updated[0];
+    if (!v) throw new NotFoundError('Asset version not found');
+
+    // Expand/contract mirror (0383): the asset columns follow the current version's override.
+    await tx.execute(sql`
+      UPDATE bin_assets
+      SET scan_override_at = ${now}::timestamptz,
+          scan_overridden_by = ${by},
+          scan_override_reason = ${why}
+      WHERE id = ${assetId} AND org_id = ${orgId}
+    `);
+
+    await tx.execute(sql`
+      INSERT INTO bin_scan_override_audit
+        (org_id, asset_id, version_id, action, actor_id, impersonator_id, reason, scan_status)
+      VALUES (${orgId}, ${assetId}, ${versionId}, ${allow ? 'grant' : 'revoke'}, ${userId},
+              ${opts.impersonatorId ?? null}, ${reason}, ${v.scan_status ?? asset.scan_status})
+    `);
+
+    return {
+      id: assetId,
+      version_id: versionId,
+      scan_override_at: v.scan_override_at,
+      scan_overridden_by: v.scan_overridden_by,
+      scan_override_reason: v.scan_override_reason,
+    };
+  });
 }

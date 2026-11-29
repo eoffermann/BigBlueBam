@@ -8,9 +8,10 @@
 // authorized upstream by a valid, unexpired, unrevoked review link (its media
 // ticket, lib/review-token.ts).
 //
-// Only clean/skipped assets are ever served (mirrors Bin's §9.3 gate).
+// Only clean/skipped versions, or a version an admin overrode, are ever served
+// (mirrors Bin's §9.3 gate).
 
-import { BIN_SERVE_READ_POLICY, binVerdictReadable } from '@bigbluebam/shared';
+import { BIN_SERVE_READ_POLICY, type BinVersionScanRow, isBinVersionReadable } from '@bigbluebam/shared';
 import { requireEnvBootstrapDriver, type StorageDriver } from '@bigbluebam/storage';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
@@ -23,11 +24,11 @@ function getDriver(): StorageDriver {
   return requireEnvBootstrapDriver(env);
 }
 
-interface BinAssetMediaRow {
+/** The asset row (the keys Bay streams) joined to the version those keys belong to. */
+interface BinAssetMediaRow extends BinVersionScanRow {
+  current_version_id: string | null;
   object_key: string;
   content_type: string | null;
-  scan_status: string;
-  scan_override_at: string | null;
   proxy_object_key: string | null;
   poster_object_key: string | null;
   proxy_content_type: string | null;
@@ -37,11 +38,20 @@ interface BinAssetMediaRow {
 // directly, with no bin-api boundary to enforce Bin's org gate. On the public
 // review surface the caller has no identity, so the org comes from the review
 // link itself (bay_review_links.org_id): a link only serves its own org's bytes.
+//
+// The verdict and the override come from the CURRENT version's own row (#495), joined on the
+// current_version_id read in the same row as the object keys, so they describe exactly the bytes
+// streamed. bin_assets.scan_override_at is a deprecated mirror and is not read.
 async function getBinAssetMedia(binAssetId: string, orgId: string): Promise<BinAssetMediaRow | null> {
   const raw = await db.execute(sql`
-    SELECT object_key, content_type, scan_status, scan_override_at,
-           proxy_object_key, poster_object_key, proxy_content_type
-    FROM bin_assets WHERE id = ${binAssetId} AND org_id = ${orgId} LIMIT 1
+    SELECT a.id AS asset_id, a.org_id AS asset_org_id, a.current_version_id,
+           a.object_key, a.content_type,
+           a.proxy_object_key, a.poster_object_key, a.proxy_content_type,
+           v.id AS version_id, v.asset_id AS version_asset_id,
+           v.scan_status AS version_scan_status, v.scan_override_at AS version_scan_override_at
+    FROM bin_assets a
+    LEFT JOIN bin_asset_versions v ON v.id = a.current_version_id
+    WHERE a.id = ${binAssetId} AND a.org_id = ${orgId} LIMIT 1
   `);
   const list = (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])) as BinAssetMediaRow[];
   return list[0] ?? null;
@@ -52,18 +62,24 @@ async function getBinAssetMedia(binAssetId: string, orgId: string): Promise<BinA
  *  doesn't exist (the caller maps null to 404). */
 function resolveTarget(
   row: BinAssetMediaRow,
+  binAssetId: string,
+  orgId: string,
   variant: ServeVariant,
 ): { objectKey: string; contentType: string } | null {
   // Guest links are anonymous (no session/role/policy), so only the two
-  // safe-by-default states OR a persistent per-file override (false-positive
-  // clear, set by an admin/SuperUser) extend servability here. Risk-ack and
-  // admin-inspect deliberately do NOT apply on the guest path.
+  // safe-by-default states OR an admin override recorded on this exact version
+  // (false-positive clear) extend servability here. Risk-ack and admin-inspect
+  // deliberately do NOT apply on the guest path.
   //
-  // Bay serves the asset's CURRENT bytes (object_key and its proxy/poster), and the asset row's
-  // scan_status is the verdict of exactly that version (bin-av-scan writes it with a
-  // compare-and-set on current_version_id, #484), read in the same row, so the asset-level verdict
-  // is the right one here. It is judged by the one shared rule (#493).
-  const servable = binVerdictReadable(row.scan_status, BIN_SERVE_READ_POLICY) || row.scan_override_at != null;
+  // Bay serves the asset's CURRENT bytes (object_key and its proxy/poster). They are judged by the
+  // one shared rule (#493) on the current version's own verdict and override (#495), so an
+  // override granted for an earlier upload never serves a later one.
+  if (!row.current_version_id) return null;
+  const servable = isBinVersionReadable(
+    row,
+    { orgId, assetId: binAssetId, versionId: row.current_version_id },
+    BIN_SERVE_READ_POLICY,
+  );
   if (!servable) return null;
   if (variant === 'proxy') {
     if (!row.proxy_object_key) return null;
@@ -94,7 +110,7 @@ export async function statBinMedia(
 ): Promise<{ total: number; contentType: string } | null> {
   const row = await getBinAssetMedia(binAssetId, orgId);
   if (!row) return null;
-  const target = resolveTarget(row, variant);
+  const target = resolveTarget(row, binAssetId, orgId, variant);
   if (!target) return null;
   const stat = await getDriver().stat(target.objectKey);
   if (!stat) return null;
@@ -108,7 +124,7 @@ export async function streamBinMedia(
 ): Promise<{ stream: NodeJS.ReadableStream; contentType: string; size: number } | null> {
   const row = await getBinAssetMedia(binAssetId, orgId);
   if (!row) return null;
-  const target = resolveTarget(row, variant);
+  const target = resolveTarget(row, binAssetId, orgId, variant);
   if (!target) return null;
   const r = await getDriver().getStream(target.objectKey);
   return { stream: r.stream, contentType: target.contentType || r.contentType, size: r.size };
@@ -123,7 +139,7 @@ export async function rangeBinMedia(
 ): Promise<{ stream: NodeJS.ReadableStream; contentType: string; size: number; total: number } | null> {
   const row = await getBinAssetMedia(binAssetId, orgId);
   if (!row) return null;
-  const target = resolveTarget(row, variant);
+  const target = resolveTarget(row, binAssetId, orgId, variant);
   if (!target) return null;
   const driver = getDriver();
   if (!driver.getRange) return null;

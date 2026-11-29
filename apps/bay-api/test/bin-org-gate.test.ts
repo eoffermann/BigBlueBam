@@ -27,7 +27,19 @@ vi.mock('../src/db/index.js', () => ({
       if (q.sql.includes('FROM bin_assets') && q.sql.includes('org_id')) {
         const [id, org] = q.params as string[];
         if (id === OWN_BIN && org === ORG) {
-          return [{ ok: 1, object_key: 'k', content_type: 'video/mp4', scan_status: 'clean' }];
+          return [
+            {
+              ok: 1,
+              object_key: 'k',
+              content_type: 'video/mp4',
+              asset_id: id,
+              asset_org_id: org,
+              current_version_id: 'ver-1',
+              version_id: 'ver-1',
+              version_asset_id: id,
+              version_scan_status: 'clean',
+            },
+          ];
         }
         return [];
       }
