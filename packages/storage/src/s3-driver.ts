@@ -91,8 +91,13 @@ export class S3Driver implements StorageDriver {
     // runtime is a Readable, so narrow for the type checker.
     const payload = body as Buffer | Readable;
     const res = await this.client.putObject(this.bucket, this.k(key), payload, size, meta);
-    const stat = await this.stat(key);
-    return { key, size: stat?.size ?? size ?? 0, integrity: res.etag };
+    // The write has succeeded once putObject resolves; nothing after this may report it failed
+    // (#480). When the size is already known there is no HEAD at all, so write-only credentials
+    // (an off-site bucket without GetObject) keep working. Only a stream of unknown length asks
+    // storage for the stored size, and a failed HEAD there falls back to 0 instead of throwing.
+    if (size !== undefined) return { key, size, integrity: res.etag };
+    const stat = await this.stat(key).catch(() => null);
+    return { key, size: stat?.size ?? 0, integrity: res.etag };
   }
 
   async getStream(

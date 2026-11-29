@@ -408,11 +408,10 @@ export async function uploadVersionBytes(
   const versionUuid = randomUUID();
   const objectKey = buildBinObjectKey(orgId, assetId, versionUuid, filename);
 
-  await driver.put(objectKey, body, { contentType, size: body.length });
-  const stat = await driver.stat(objectKey);
-  if (!stat) {
-    throw new StorageError('Upload did not land in storage');
-  }
+  // put() resolving means the bytes landed, and it reports their size and integrity. A second
+  // HEAD here would let a storage blip between the write and the read fail a completed upload,
+  // answer 500 and orphan the object under a key no row references (#480).
+  const stat = await driver.put(objectKey, body, { contentType, size: body.length });
 
   const nextNumber = await nextVersionNumber(assetId);
   const inserted = await db

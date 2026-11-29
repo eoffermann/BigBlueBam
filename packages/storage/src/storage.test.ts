@@ -267,3 +267,46 @@ describe('S3Driver.stat tells a missing object from storage trouble (#469)', () 
     expect(await d.stat('k')).toMatchObject({ key: 'k', size: 3, contentType: 'text/plain' });
   });
 });
+
+describe('S3Driver.put reports a landed write as landed (#480)', () => {
+  const driverPutting = (statObject: () => Promise<unknown>) => {
+    const d = new S3Driver({ kind: 's3', endpoint: 'http://minio:9000', region: 'us-east-1', bucket: 'b', accessKey: 'a', secretKey: 's' });
+    const calls = { stat: 0 };
+    (d as unknown as { client: unknown }).client = {
+      bucketExists: () => Promise.resolve(true),
+      putObject: () => Promise.resolve({ etag: 'etag-1', versionId: null }),
+      statObject: () => {
+        calls.stat += 1;
+        return statObject();
+      },
+    };
+    return { d, calls };
+  };
+  const denied = () => Promise.reject(Object.assign(new Error('Access Denied'), { code: 'AccessDenied' }));
+
+  it('a known size needs no HEAD, so write-only credentials still succeed', async () => {
+    const { d, calls } = driverPutting(denied);
+    await expect(d.put('k', Buffer.from('hello'))).resolves.toEqual({ key: 'k', size: 5, integrity: 'etag-1' });
+    await expect(d.put('k', Readable.from([Buffer.from('abc')]), { size: 3 })).resolves.toEqual({ key: 'k', size: 3, integrity: 'etag-1' });
+    expect(calls.stat).toBe(0);
+  });
+
+  it('a failed post-write HEAD on a stream of unknown length does not fail the write', async () => {
+    for (const err of ['AccessDenied', 'SlowDown', 'ECONNRESET']) {
+      const { d, calls } = driverPutting(() => Promise.reject(Object.assign(new Error(err), { code: err })));
+      await expect(d.put('k', Readable.from([Buffer.from('abc')]))).resolves.toEqual({ key: 'k', size: 0, integrity: 'etag-1' });
+      expect(calls.stat).toBe(1);
+    }
+  });
+
+  it('a stream of unknown length reports the stored size when the HEAD answers', async () => {
+    const { d } = driverPutting(() => Promise.resolve({ size: 7, etag: 'etag-1', lastModified: new Date(0), metaData: {} }));
+    await expect(d.put('k', Readable.from([Buffer.from('abcdefg')]))).resolves.toEqual({ key: 'k', size: 7, integrity: 'etag-1' });
+  });
+
+  it('a failed PUT still fails', async () => {
+    const { d } = driverPutting(denied);
+    (d as unknown as { client: { putObject: () => Promise<unknown> } }).client.putObject = denied;
+    await expect(d.put('k', Buffer.from('x'))).rejects.toMatchObject({ code: 'AccessDenied' });
+  });
+});

@@ -68,29 +68,33 @@ export function memoryDriver() {
       integrity: `sha256-${createHash('sha256').update(o.body).digest('base64')}`,
     };
   };
-  return {
-    objects,
-    driver: {
-      async put(key: string, body: Buffer, opts: { contentType?: string } = {}) {
-        objects.set(key, { body: Buffer.from(body), contentType: opts.contentType ?? 'application/octet-stream' });
-      },
-      stat,
-      async getStream(key: string) {
-        const o = objects.get(key);
-        if (!o) throw new Error(`no object ${key}`);
-        return { stream: Readable.from([o.body]), contentType: o.contentType, size: o.body.length };
-      },
-      async getRange(key: string, start: number, end: number) {
-        const o = objects.get(key);
-        if (!o) throw new Error(`no object ${key}`);
-        const slice = o.body.subarray(start, end + 1);
-        return { stream: Readable.from([slice]), contentType: o.contentType, size: slice.length };
-      },
-      async delete(key: string) {
-        objects.delete(key);
-      },
+  const driver = {
+    // Like the real driver, a put reports what landed (#480).
+    async put(key: string, body: Buffer, opts: { contentType?: string } = {}) {
+      objects.set(key, { body: Buffer.from(body), contentType: opts.contentType ?? 'application/octet-stream' });
+      return {
+        key,
+        size: body.length,
+        integrity: `sha256-${createHash('sha256').update(body).digest('base64')}`,
+      };
+    },
+    stat,
+    async getStream(key: string) {
+      const o = objects.get(key);
+      if (!o) throw new Error(`no object ${key}`);
+      return { stream: Readable.from([o.body]), contentType: o.contentType, size: o.body.length };
+    },
+    async getRange(key: string, start: number, end: number) {
+      const o = objects.get(key);
+      if (!o) throw new Error(`no object ${key}`);
+      const slice = o.body.subarray(start, end + 1);
+      return { stream: Readable.from([slice]), contentType: o.contentType, size: slice.length };
+    },
+    async delete(key: string) {
+      objects.delete(key);
     },
   };
+  return { objects, driver };
 }
 
 /** A multipart/form-data body with one file field, for app.inject. */

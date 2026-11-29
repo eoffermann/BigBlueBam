@@ -115,6 +115,26 @@ describe.skipIf(!DATABASE_URL)('bin-api routes (#178, real DB)', () => {
       expect(mem.store!.objects.get(version.object_key)?.body.equals(BYTES)).toBe(true);
     });
 
+    it('a storage blip on a HEAD after the write does not fail a landed upload (#480)', async () => {
+      const id = await newAsset(w.sessions.skipper, 'Howell Luau RSVP');
+      const store = mem.store;
+      if (!store) throw new Error('the memory driver is installed in beforeAll');
+      const driver = store.driver as { stat: (key: string) => Promise<unknown> };
+      const realStat = driver.stat;
+      driver.stat = () => Promise.reject(Object.assign(new Error('slow down'), { code: 'SlowDown' }));
+      try {
+        const res = await upload(w.sessions.skipper, id);
+        expect(res.statusCode, res.body).toBe(201);
+        const { version, asset } = res.json().data;
+        expect(asset.size).toBe(BYTES.length);
+        const rows = await sql`SELECT integrity FROM bin_assets WHERE id = ${id}`;
+        expect(String(rows[0]?.integrity)).toMatch(/^sha256-/);
+        expect(store.objects.get(version.object_key)?.body.equals(BYTES)).toBe(true);
+      } finally {
+        driver.stat = realStat;
+      }
+    });
+
     it('the AV-scan gate: pending bytes are refused, an admin may inspect with acknowledge_risk, clean bytes serve', async () => {
       const id = await newAsset(w.sessions.skipper, 'Rescue Sighting Report');
       expect((await upload(w.sessions.skipper, id)).statusCode).toBe(201);

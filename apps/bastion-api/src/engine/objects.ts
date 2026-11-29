@@ -16,7 +16,7 @@
 // only in bastion-api (spec 9.1).
 
 import type { Readable } from 'node:stream';
-import { type StorageDriver, isStorageNotFoundError, withStorageTimeout } from '@bigbluebam/storage';
+import { type ObjectStat, type StorageDriver, isStorageNotFoundError, withStorageTimeout } from '@bigbluebam/storage';
 import {
   BASTION_MIRROR_COPY_FLOOR_MS,
   BASTION_MIRROR_MAX_COPY_MS,
@@ -186,6 +186,22 @@ export function mirrorCopyTimeoutMs(sizeBytes: number, timeoutMs: number): numbe
   );
 }
 
+/**
+ * The mirror's "is it already there?" HEAD on the destination. An off-site bucket is often given
+ * write-only credentials, and a HEAD under those answers AccessDenied; that means "unknown, copy
+ * it", as it did before #469 (#480). Credentials that cannot write either still end the pass,
+ * because the copy that follows fails with the same AccessDenied. Any other error is thrown.
+ */
+export async function destinationStat(dest: StorageDriver, key: string, timeoutMs: number): Promise<ObjectStat | null> {
+  try {
+    return await withStorageTimeout('stat', dest.stat(key), timeoutMs);
+  } catch (err) {
+    const e = err as { code?: unknown; name?: unknown };
+    if (String(e?.code ?? '') === 'AccessDenied' || String(e?.name ?? '') === 'AccessDenied') return null;
+    throw err;
+  }
+}
+
 async function copyObject(source: StorageDriver, dest: StorageDriver, key: string, timeoutMs: number, sizeBytes = 0): Promise<number> {
   const got = await withStorageTimeout('get', source.getStream(key), timeoutMs);
   try {
@@ -322,7 +338,7 @@ export async function mirrorObjects(deps: EngineDeps, dest: StorageDriver | null
             listed += 1;
             const unchanged = since !== null && o.modifiedAt && new Date(o.modifiedAt).getTime() < since;
             if (!unchanged) {
-              const there = await withStorageTimeout('stat', dest.stat(o.key), deps.putTimeoutMs);
+              const there = await destinationStat(dest, o.key, deps.putTimeoutMs);
               if (!there || there.size !== o.size) {
                 await copyObject(source, dest, o.key, deps.putTimeoutMs, o.size ?? 0);
                 out.seals_and_records += 1;
