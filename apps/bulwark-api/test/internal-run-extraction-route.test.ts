@@ -41,6 +41,11 @@ vi.mock('../src/lib/extraction-claim.js', () => ({
 
 const { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES } = await import('@bigbluebam/shared');
 
+const ORG = '11111111-1111-4111-8111-111111111111';
+const CONTRACT = '22222222-2222-4222-8222-222222222222';
+const RUN = '33333333-3333-4333-8333-333333333333';
+const OTHER_RUN = '44444444-4444-4444-8444-444444444444';
+
 const done = (status: string, run_id: string | null = null) => ({
   started: false,
   result: { status, obligations_extracted: 0, low_confidence_count: 0, run_id },
@@ -68,7 +73,7 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
     });
   const post = (payload: string) => inject('/v1/internal/run-extraction', payload);
   const body = (chars: number, extra: Record<string, unknown> = {}) =>
-    JSON.stringify({ org_id: 'o', contract_id: 'c', source_text: 'x'.repeat(chars), source_doc_hash: 'h', ...extra });
+    JSON.stringify({ org_id: ORG, contract_id: CONTRACT, source_text: 'x'.repeat(chars), source_doc_hash: 'a'.repeat(64), ...extra });
 
   it('accepts a contract body well over the 1 MiB Fastify default', async () => {
     beginExtraction.mockResolvedValueOnce(done('skipped', 'r'));
@@ -129,22 +134,49 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
     expect(beginExtraction.mock.calls.at(-1)?.[0]).toMatchObject({ requestedAt: new Date('2026-11-29T10:00:00.000Z') });
     // One scope for the start. The background run binds the org per database step itself (#450),
     // so the route opens no scope around it.
-    expect(scopes).toEqual(['o']);
+    expect(scopes).toEqual([ORG]);
     expect(finish).toHaveBeenCalledTimes(1);
     release();
   });
 
   it('reports a run through extraction-status, and 404s an unknown run', async () => {
     extractionRunStatus.mockResolvedValueOnce({ run_id: 'r', status: 'running', live: true });
-    const ok = await inject('/v1/internal/extraction-status', JSON.stringify({ org_id: 'o', contract_id: 'c', run_id: 'r' }));
+    const ok = await inject('/v1/internal/extraction-status', JSON.stringify({ org_id: ORG, contract_id: CONTRACT, run_id: RUN }));
     expect(ok.statusCode).toBe(200);
     expect(ok.json().data).toMatchObject({ status: 'running', live: true });
 
     extractionRunStatus.mockResolvedValueOnce(null);
-    const gone = await inject('/v1/internal/extraction-status', JSON.stringify({ org_id: 'o', contract_id: 'c', run_id: 'x' }));
+    const gone = await inject('/v1/internal/extraction-status', JSON.stringify({ org_id: ORG, contract_id: CONTRACT, run_id: OTHER_RUN }));
     expect(gone.statusCode).toBe(404);
 
-    const bad = await inject('/v1/internal/extraction-status', JSON.stringify({ org_id: 'o' }));
+    const bad = await inject('/v1/internal/extraction-status', JSON.stringify({ org_id: ORG }));
     expect(bad.statusCode).toBe(400);
+  });
+
+  it('#456: a malformed body is a 400 VALIDATION_ERROR naming the field, on every internal route, and starts nothing', async () => {
+    beginExtraction.mockClear();
+    scopes.length = 0;
+    const cases: Array<[string, unknown, string]> = [
+      ['/v1/internal/run-extraction', { org_id: 'not-a-uuid', contract_id: CONTRACT, source_text: 'x', source_doc_hash: 'a'.repeat(64) }, 'org_id'],
+      ['/v1/internal/run-extraction', { org_id: ORG, contract_id: CONTRACT, source_text: 'x', source_doc_hash: 'h' }, 'source_doc_hash'],
+      ['/v1/internal/extraction-status', { org_id: ORG, contract_id: CONTRACT, run_id: 'r' }, 'run_id'],
+      ['/v1/internal/drain-event', { org_id: "o'; drop", ingest_event_id: RUN }, 'org_id'],
+      ['/v1/internal/radar-sweep', { organization_id: 'nope' }, 'organization_id'],
+      ['/v1/internal/state-reconcile', { organization_id: 'nope' }, 'organization_id'],
+      ['/v1/internal/gate-reconcile', { organization_id: 'nope' }, 'organization_id'],
+      ['/v1/internal/retention', { organization_id: 'nope' }, 'organization_id'],
+      ['/v1/internal/extraction-redrive', { organization_id: 'nope' }, 'organization_id'],
+      ['/v1/internal/proposal-decided', { org_id: 'nope', payload: {} }, 'org_id'],
+    ];
+    for (const [url, payload, field] of cases) {
+      const res = await inject(url, JSON.stringify(payload));
+      expect(res.statusCode, url).toBe(400);
+      const error = res.json().error;
+      expect(error.code, url).toBe('VALIDATION_ERROR');
+      expect(error.request_id, url).toEqual(expect.any(String));
+      expect((error.details as Array<{ path: string }>).map((d) => d.path), url).toContain(field);
+    }
+    expect(beginExtraction).not.toHaveBeenCalled();
+    expect(scopes).toEqual([]); // no malformed org id ever reached an org scope (set_config)
   });
 });

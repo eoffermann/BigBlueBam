@@ -1,8 +1,18 @@
 import type { FastifyInstance } from 'fastify';
+import type { FastifyReply } from 'fastify';
+import { z } from 'zod';
 import {
   BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
+  type BulwarkExtractionBusyDetail,
+  type BulwarkExtractionCapacityDetail,
+  type BulwarkExtractionRedriveResult,
+  type BulwarkRunExtractionResult,
   type BulwarkStaleExtraction,
+  bulwarkDrainEventRequestSchema,
+  bulwarkExtractionStatusRequestSchema,
   bulwarkIngestEventSchema,
+  bulwarkRunExtractionRequestSchema,
+  bulwarkSweepRequestSchema,
 } from '@bigbluebam/shared';
 import { createInternalSecretGuard } from '@bigbluebam/service-health';
 import { env } from '../env.js';
@@ -30,6 +40,23 @@ import { createExtractionSlots, extractionSlotLimit } from '../lib/extraction-sl
 
 /** How long the worker is told to wait before retrying a start refused at the extraction cap (#450). */
 const EXTRACTION_CAPACITY_RETRY_AFTER_MS = 30_000;
+
+const uuidSchema = z.string().uuid();
+
+/**
+ * The standard 400 envelope for an internal body that does not match its shared contract (#456),
+ * naming each field that failed.
+ */
+function sendValidationError(reply: FastifyReply, requestId: string, message: string, error: z.ZodError) {
+  return reply.status(400).send({
+    error: {
+      code: 'VALIDATION_ERROR',
+      message,
+      details: error.errors.map((e) => ({ path: e.path.join('.'), message: e.message })),
+      request_id: requestId,
+    },
+  });
+}
 
 // The suite-wide internal-route guard (#252, @bigbluebam/service-health): constant-time compare,
 // fails CLOSED with no secret configured, direct private-network peers only.
@@ -133,24 +160,10 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // (skipped, in_progress, already_ran) started nothing.
   fastify.post('/internal/run-extraction', { bodyLimit: BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES }, async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
-    const body = (request.body ?? {}) as {
-      org_id?: string;
-      contract_id?: string;
-      source_text?: string;
-      source_doc_hash?: string;
-      provider_id?: string | null;
-      requested_at?: string | null;
-    };
-    if (!body.org_id || !body.contract_id || typeof body.source_text !== 'string' || !body.source_doc_hash) {
-      return reply.status(400).send({
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'org_id, contract_id, source_text, source_doc_hash are required',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
+    // #456: the shared contract, so a malformed org id is a 400 here and never reaches set_config.
+    const parsed = bulwarkRunExtractionRequestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return sendValidationError(reply, request.id, 'Invalid run-extraction request', parsed.error);
+    const body = parsed.data;
     const orgId = body.org_id;
     const contractId = body.contract_id;
     const sourceText = body.source_text;
@@ -172,7 +185,11 @@ export default async function internalRoutes(fastify: FastifyInstance) {
             code: 'EXTRACTION_CAPACITY',
             message: 'This service is already running as many extractions as it allows; retry shortly',
             details: [
-              { active: extractionSlots.active(), limit: extractionSlots.limit, retry_after_ms: EXTRACTION_CAPACITY_RETRY_AFTER_MS },
+              {
+                active: extractionSlots.active(),
+                limit: extractionSlots.limit,
+                retry_after_ms: EXTRACTION_CAPACITY_RETRY_AFTER_MS,
+              } satisfies BulwarkExtractionCapacityDetail,
             ],
             request_id: request.id,
           },
@@ -210,18 +227,17 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         const holder = begun.result.holder ?? null;
         const chunkCount = holder?.chunk_count ?? null;
         const lastChunk = holder?.last_processed_chunk ?? -1;
+        const detail = {
+          run_id: begun.result.run_id,
+          chunk_count: chunkCount,
+          last_processed_chunk: lastChunk,
+          remaining_chunks: chunkCount === null ? null : Math.max(0, chunkCount - (lastChunk + 1)),
+        } satisfies BulwarkExtractionBusyDetail;
         return reply.status(409).send({
           error: {
             code: 'EXTRACTION_BUSY',
             message: 'Another version of this contract is being extracted; this version runs after it',
-            details: [
-              {
-                run_id: begun.result.run_id,
-                chunk_count: chunkCount,
-                last_processed_chunk: lastChunk,
-                remaining_chunks: chunkCount === null ? null : Math.max(0, chunkCount - (lastChunk + 1)),
-              },
-            ],
+            details: [detail],
             request_id: request.id,
           },
         });
@@ -238,9 +254,13 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         (err) => fastify.log.error({ err, orgId, contractId, runId }, 'bulwark run-extraction: background run failed'),
       )
       .finally(releaseSlot);
-    return reply.status(202).send({
-      data: { status: 'started', run_id: runId, obligations_extracted: 0, low_confidence_count: 0 },
-    });
+    const started = {
+      status: 'started',
+      run_id: runId,
+      obligations_extracted: 0,
+      low_confidence_count: 0,
+    } satisfies BulwarkRunExtractionResult;
+    return reply.status(202).send({ data: started });
   });
 
   // The worker's poll of a started extraction (#434): the run's progress and outcome. `live` is
@@ -248,18 +268,9 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // mid-run); the stale-claim re-drive tick re-enqueues such a contract.
   fastify.post('/internal/extraction-status', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
-    const body = (request.body ?? {}) as { org_id?: string; contract_id?: string; run_id?: string };
-    if (!body.org_id || !body.contract_id || !body.run_id) {
-      return reply.status(400).send({
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'org_id, contract_id, run_id are required',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-    const { org_id: orgId, contract_id: contractId, run_id: runId } = body;
+    const parsed = bulwarkExtractionStatusRequestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return sendValidationError(reply, request.id, 'Invalid extraction-status request', parsed.error);
+    const { org_id: orgId, contract_id: contractId, run_id: runId } = parsed.data;
     const status = await withOrgScope(orgId, () => extractionRunStatus(orgId, contractId, runId));
     if (!status) {
       return reply.status(404).send({
@@ -273,18 +284,9 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // deterministic arm key.
   fastify.post('/internal/drain-event', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
-    const body = (request.body ?? {}) as { org_id?: string; ingest_event_id?: string };
-    if (!body.org_id || !body.ingest_event_id) {
-      return reply.status(400).send({
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'org_id and ingest_event_id are required',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-    const { org_id: orgId, ingest_event_id: ingestEventId } = body;
+    const parsed = bulwarkDrainEventRequestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return sendValidationError(reply, request.id, 'Invalid drain-event request', parsed.error);
+    const { org_id: orgId, ingest_event_id: ingestEventId } = parsed.data;
     const result = await withOrgScope(orgId, () => drainIngestEvent(orgId, ingestEventId));
     return reply.send({ data: result });
   });
@@ -293,7 +295,9 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // CAS-guarded capped auto-draft, missed detection, calendar/recurring arming.
   fastify.post('/internal/radar-sweep', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
-    const scope = (request.body as { organization_id?: string } | undefined)?.organization_id;
+    const sweep = bulwarkSweepRequestSchema.safeParse(request.body ?? {});
+    if (!sweep.success) return sendValidationError(reply, request.id, 'Invalid sweep request', sweep.error);
+    const scope = sweep.data.organization_id;
     const summary = await sweepAllOrgs(fastify, 'radar-sweep', scope, radarSweep);
     return reply.send({ data: summary });
   });
@@ -302,7 +306,9 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // state for state-reflecting bindings + rebuild the Redis gate.
   fastify.post('/internal/state-reconcile', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
-    const scope = (request.body as { organization_id?: string } | undefined)?.organization_id;
+    const sweep = bulwarkSweepRequestSchema.safeParse(request.body ?? {});
+    if (!sweep.success) return sendValidationError(reply, request.id, 'Invalid sweep request', sweep.error);
+    const scope = sweep.data.organization_id;
     const summary = await sweepAllOrgs(fastify, 'state-reconcile', scope, stateReconcile);
     return reply.send({ data: summary });
   });
@@ -310,7 +316,9 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // Scheduled gate-reconcile (spec §6 / STJ3): rebuild the per-org dispatch gate cache.
   fastify.post('/internal/gate-reconcile', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
-    const scope = (request.body as { organization_id?: string } | undefined)?.organization_id;
+    const sweep = bulwarkSweepRequestSchema.safeParse(request.body ?? {});
+    if (!sweep.success) return sendValidationError(reply, request.id, 'Invalid sweep request', sweep.error);
+    const scope = sweep.data.organization_id;
     if (scope) {
       const members = await withOrgScope(scope, () => rebuildGate(scope));
       return reply.send({ data: { orgs: 1, members } });
@@ -325,7 +333,9 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // re-enqueues each contract returned; the stale claim is reclaimable, so the new job runs.
   fastify.post('/internal/extraction-redrive', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
-    const scope = (request.body as { organization_id?: string } | undefined)?.organization_id;
+    const sweep = bulwarkSweepRequestSchema.safeParse(request.body ?? {});
+    if (!sweep.success) return sendValidationError(reply, request.id, 'Invalid sweep request', sweep.error);
+    const scope = sweep.data.organization_id;
     // #451: also every contract with a newer document version waiting and no claim held, so a
     // waiting version whose re-queue was lost (or whose run's process died) is never dropped.
     const orgIds = scope
@@ -350,14 +360,16 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       { orgs: orgIds.length, contracts: contracts.length },
       `bulwark extraction-redrive: ${contracts.length} contract(s) with a stale extraction claim or a waiting version`,
     );
-    return reply.send({ data: { contracts } });
+    return reply.send({ data: { contracts } satisfies BulwarkExtractionRedriveResult });
   });
 
   // Scheduled retention (spec §4.5 / STJ7): purge discharged deadlines + inbox past the coupled
   // floor. missed/waived/voided + all risks kept forever.
   fastify.post('/internal/retention', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
-    const scope = (request.body as { organization_id?: string } | undefined)?.organization_id;
+    const sweep = bulwarkSweepRequestSchema.safeParse(request.body ?? {});
+    if (!sweep.success) return sendValidationError(reply, request.id, 'Invalid sweep request', sweep.error);
+    const scope = sweep.data.organization_id;
     const summary = await sweepAllOrgs(fastify, 'retention', scope, retentionSweep);
     return reply.send({ data: summary });
   });
@@ -365,9 +377,16 @@ export default async function internalRoutes(fastify: FastifyInstance) {
   // proposal.decided delivery (spec 2.2 / 5.4). Idempotent: the send executors are CAS-guarded.
   fastify.post('/internal/proposal-decided', async (request, reply) => {
     if (!requireInternalSecret(request, reply)) return reply;
+    const envelope = (request.body ?? {}) as ProposalDecidedEnvelope;
+    const orgId = envelope.payload?.org?.id ?? envelope.org_id;
+    // #456: the envelope is bolt-api's and its handler tolerates missing fields, but an org id
+    // that is not a uuid must be a 400 here, not a 500 out of set_config.
+    if (orgId && !uuidSchema.safeParse(orgId).success) {
+      return reply.status(400).send({
+        error: { code: 'VALIDATION_ERROR', message: 'org id is not a uuid', details: [{ path: 'org_id', message: 'Invalid uuid' }], request_id: request.id },
+      });
+    }
     try {
-      const envelope = (request.body ?? {}) as ProposalDecidedEnvelope;
-      const orgId = envelope.payload?.org?.id ?? envelope.org_id;
       // No org means the handler ignores the event without a query; otherwise bind it (#432).
       const result = orgId
         ? await withOrgScope(orgId, () => handleProposalDecided(envelope))

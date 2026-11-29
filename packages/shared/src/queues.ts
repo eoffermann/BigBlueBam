@@ -3,6 +3,8 @@
  * and consumers (apps/worker), so the queue name + payload shape can't
  * drift between the two sides.
  */
+import type { z } from 'zod';
+import type { bulwarkStaleExtractionSchema } from './schemas/bulwark-internal.js';
 
 /**
  * GitHub webhook delivery spool (issue #186). GitHub never redelivers a failed delivery on
@@ -144,17 +146,11 @@ export const BULWARK_EXTRACT_JOB_OPTS = {
 export const BULWARK_EXTRACT_REDRIVE_QUEUE = 'bulwark-extract-redrive';
 
 /**
- * One contract the re-drive tick re-enqueues: its org, its id, and when its stale claim was taken
- * (reason 'stale_claim') or when a newer document version was refused while another version's run
- * held the claim and nothing has extracted it since (reason 'pending_version', #451; claimed_at is
- * then the refusal time). An absent reason is a stale claim.
+ * One contract the re-drive tick re-enqueues. The shape is the shared Zod contract of the
+ * extraction-redrive route (schemas/bulwark-internal.ts, #456), so the route and the tick cannot
+ * drift.
  */
-export interface BulwarkStaleExtraction {
-  org_id: string;
-  contract_id: string;
-  claimed_at: string;
-  reason?: 'stale_claim' | 'pending_version';
-}
+export type BulwarkStaleExtraction = z.infer<typeof bulwarkStaleExtractionSchema>;
 
 /**
  * The jobId for re-queuing a waiting document version (#451). Deterministic in the refusal time, so

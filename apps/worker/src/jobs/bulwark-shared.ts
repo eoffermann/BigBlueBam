@@ -28,6 +28,45 @@ export class BulwarkHttpError extends Error {
   }
 }
 
+/** Thrown when a bulwark-api answer does not match its shared contract (#456). */
+export class BulwarkContractError extends Error {
+  constructor(what: string, issues: string) {
+    super(`bulwark-api ${what} does not match the shared contract (@bigbluebam/shared schemas/bulwark-internal.ts): ${issues}`);
+    this.name = 'BulwarkContractError';
+  }
+}
+
+/**
+ * Parse the `data` of a bulwark-api answer against its shared Zod contract (#456, the bastion
+ * parseContract pattern). A mismatch (a field renamed or a status added on one side only) throws a
+ * BulwarkContractError naming the fields, so it fails loudly in the job log instead of quietly
+ * polling forever or treating a new status as "nothing to run".
+ */
+export function parseBulwarkData<T>(
+  schema: {
+    safeParse: (
+      v: unknown,
+    ) => { success: true; data: T } | { success: false; error: { issues: Array<{ path: Array<string | number>; message: string }> } };
+  },
+  res: BulwarkPostResult,
+  what: string,
+): T {
+  const parsed = schema.safeParse((res.data as { data?: unknown } | undefined)?.data);
+  if (parsed.success) return parsed.data;
+  const issues = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+  throw new BulwarkContractError(what, issues);
+}
+
+/** details[0] of a bulwark-api error envelope parsed with `schema`, or null when absent or not matching. */
+export function parseBulwarkErrorDetail<T>(
+  schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false } },
+  err: BulwarkHttpError,
+): T | null {
+  const details = (err.body as { error?: { details?: unknown } } | undefined)?.error?.details;
+  const parsed = schema.safeParse(Array.isArray(details) ? details[0] : undefined);
+  return parsed.success ? parsed.data : null;
+}
+
 export interface BulwarkPostResult {
   ok: boolean;
   status: number;

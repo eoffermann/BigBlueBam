@@ -16,9 +16,13 @@ import { processBulwarkExtractRedriveJob } from '../src/jobs/bulwark-extract-red
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as Logger;
 const job = { id: 'tick-1', data: {} } as unknown as Job<BulwarkSweepJobData>;
 
+const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const ORG_C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
 const stale = [
-  { org_id: 'org-a', contract_id: '11111111-1111-4111-8111-111111111111', claimed_at: '2026-11-29T10:00:00.000Z' },
-  { org_id: 'org-b', contract_id: '22222222-2222-4222-8222-222222222222', claimed_at: '2026-11-29T10:01:30.500Z' },
+  { org_id: ORG_A, contract_id: '11111111-1111-4111-8111-111111111111', claimed_at: '2026-11-29T10:00:00.000Z' },
+  { org_id: ORG_B, contract_id: '22222222-2222-4222-8222-222222222222', claimed_at: '2026-11-29T10:01:30.500Z' },
 ];
 
 describe('bulwark-extract-redrive tick (#432)', () => {
@@ -33,7 +37,7 @@ describe('bulwark-extract-redrive tick (#432)', () => {
     expect(add).toHaveBeenNthCalledWith(
       1,
       'extract',
-      { org_id: 'org-a', contract_id: stale[0]?.contract_id },
+      { org_id: ORG_A, contract_id: stale[0]?.contract_id },
       { jobId: `bulwark-extract-redrive-${stale[0]?.contract_id}-${Date.parse('2026-11-29T10:00:00.000Z')}`, ...BULWARK_EXTRACT_JOB_OPTS },
     );
     for (const call of add.mock.calls as unknown as Array<[string, unknown, { jobId: string }]>) {
@@ -58,13 +62,13 @@ describe('bulwark-extract-redrive tick (#432)', () => {
     const post = vi.fn(async () => ({
       ok: true,
       status: 200,
-      data: { data: { contracts: [{ org_id: 'org-c', contract_id: contract, claimed_at: pendingAt, reason: 'pending_version' }] } },
+      data: { data: { contracts: [{ org_id: ORG_C, contract_id: contract, claimed_at: pendingAt, reason: 'pending_version' }] } },
     }));
     const add = vi.fn(async () => undefined);
     expect(await processBulwarkExtractRedriveJob(job, logger, { post, queue: { add } as never })).toBe(1);
     expect(add).toHaveBeenCalledWith(
       'extract',
-      { org_id: 'org-c', contract_id: contract },
+      { org_id: ORG_C, contract_id: contract },
       { jobId: bulwarkExtractPendingJobId(contract, pendingAt), ...BULWARK_EXTRACT_JOB_OPTS },
     );
     expect(bulwarkExtractPendingJobId(contract, pendingAt)).toBe(`bulwark-extract-pending-${contract}-${Date.parse(pendingAt)}`);
@@ -73,9 +77,9 @@ describe('bulwark-extract-redrive tick (#432)', () => {
   it('enqueues nothing when no claim is stale, and passes a scoped org through', async () => {
     const post = vi.fn(async () => ({ ok: true, status: 200, data: { data: { contracts: [] } } }));
     const add = vi.fn(async () => undefined);
-    const scoped = { id: 'tick-2', data: { organization_id: 'org-a' } } as unknown as Job<BulwarkSweepJobData>;
+    const scoped = { id: 'tick-2', data: { organization_id: ORG_A } } as unknown as Job<BulwarkSweepJobData>;
     expect(await processBulwarkExtractRedriveJob(scoped, logger, { post, queue: { add } as never })).toBe(0);
-    expect(post).toHaveBeenCalledWith('/v1/internal/extraction-redrive', { organization_id: 'org-a' }, 60_000);
+    expect(post).toHaveBeenCalledWith('/v1/internal/extraction-redrive', { organization_id: ORG_A }, 60_000);
     expect(add).not.toHaveBeenCalled();
   });
 });

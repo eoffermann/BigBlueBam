@@ -21,10 +21,13 @@ vi.mock('../src/utils/storage.js', () => ({ getObjectBuffer: (k: string) => getO
 const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE, EXTRACT_MAX_CAPACITY_DEFERRALS } = await import(
   '../src/jobs/bulwark-extract.job.js'
 );
-const { BulwarkHttpError } = await import('../src/jobs/bulwark-shared.js');
+const { BulwarkHttpError, BulwarkContractError } = await import('../src/jobs/bulwark-shared.js');
 
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as Logger;
 const RUN = '33333333-3333-4333-8333-333333333333';
+const ORG = '11111111-1111-4111-8111-111111111111';
+const CONTRACT = '22222222-2222-4222-8222-222222222222';
+const COUNTS = { obligations_extracted: 0, low_confidence_count: 0 };
 const CREATED = Date.parse('2026-11-29T10:00:00.000Z');
 
 function makeJob(data: BulwarkExtractObligationsJobData) {
@@ -94,7 +97,7 @@ describe('bulwark-extract job', () => {
   it('starts the run, saves its id on the job, and polls until it ends (#434)', async () => {
     const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
     const { post, calls } = poster({
-      [START]: [{ status: 202, body: { data: { status: 'started', run_id: RUN } } }],
+      [START]: [{ status: 202, body: { data: { status: 'started', run_id: RUN, ...COUNTS } } }],
       [STATUS]: [status('running'), status('running'), status('succeeded')],
     });
     await expect(processBulwarkExtractJob(job, logger, { post, sleep: noSleep })).resolves.toBeUndefined();
@@ -120,7 +123,7 @@ describe('bulwark-extract job', () => {
   it('follows a run that is already going instead of starting another', async () => {
     const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
     const { post, calls } = poster({
-      [START]: [{ status: 200, body: { data: { status: 'in_progress', run_id: RUN } } }],
+      [START]: [{ status: 200, body: { data: { status: 'in_progress', run_id: RUN, ...COUNTS } } }],
       [STATUS]: [status('failed')],
     });
     await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
@@ -131,7 +134,7 @@ describe('bulwark-extract job', () => {
   it('ends without polling when the engine skipped or a run already answered this job', async () => {
     for (const s of ['skipped', 'already_ran']) {
       const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
-      const { post, calls } = poster({ [START]: [{ status: 200, body: { data: { status: s, run_id: RUN } } }] });
+      const { post, calls } = poster({ [START]: [{ status: 200, body: { data: { status: s, run_id: RUN, ...COUNTS } } }] });
       await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
       expect(calls.map((c) => c.path)).toEqual([START]);
       expect(job.updateData).not.toHaveBeenCalled();
@@ -149,7 +152,7 @@ describe('bulwark-extract job', () => {
   it('#436: a 409 (another version is being extracted) waits and then starts this version', async () => {
     const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
     const { post, calls } = poster({
-      [START]: [{ status: 409 }, { status: 409 }, { status: 202, body: { data: { status: 'started', run_id: RUN } } }],
+      [START]: [{ status: 409 }, { status: 409 }, { status: 202, body: { data: { status: 'started', run_id: RUN, ...COUNTS } } }],
       [STATUS]: [status('succeeded')],
     });
     await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
@@ -166,7 +169,7 @@ describe('bulwark-extract job', () => {
     expect(job.updateData).not.toHaveBeenCalled();
   });
 
-  const busy = (lastChunk: number, chunkCount = 120, runId = 'run-v1') => ({
+  const busy = (lastChunk: number, chunkCount = 120, runId = '55555555-5555-4555-8555-555555555555') => ({
     status: 409,
     body: {
       error: {
@@ -187,7 +190,7 @@ describe('bulwark-extract job', () => {
     expect(answers.length).toBeGreaterThan(ownBudget * 3);
     const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
     const { post, calls } = poster({
-      [START]: [...answers, { status: 202, body: { data: { status: 'started', run_id: RUN } } }],
+      [START]: [...answers, { status: 202, body: { data: { status: 'started', run_id: RUN, ...COUNTS } } }],
       [STATUS]: [status('succeeded')],
     });
     await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
@@ -247,7 +250,7 @@ describe('bulwark-extract job', () => {
     const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
     const slept: number[] = [];
     const { post, calls } = poster({
-      [START]: [capacity, { status: 202, body: { data: { status: 'started', run_id: RUN } } }],
+      [START]: [capacity, { status: 202, body: { data: { status: 'started', run_id: RUN, ...COUNTS } } }],
       [STATUS]: [status('succeeded')],
     });
     await processBulwarkExtractJob(job, logger, {
@@ -258,6 +261,34 @@ describe('bulwark-extract job', () => {
     });
     expect(calls.map((c) => c.path)).toEqual([START, START, STATUS]);
     expect(slept[0]).toBe(30_000);
+  });
+
+  it('#456: an answer that breaks the shared contract fails loudly, naming the field, instead of polling forever', async () => {
+    const badStart = poster({ [START]: [{ status: 200, body: { data: { status: 'finished', run_id: RUN, ...COUNTS } } }] });
+    const e1 = await processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, {
+      post: badStart.post,
+      sleep: noSleep,
+    }).catch((e) => e);
+    expect(e1).toBeInstanceOf(BulwarkContractError);
+    expect(String(e1.message)).toContain('status');
+
+    // A status answer that dropped `live` (the field the re-drive hand-off depends on).
+    const { live: _live, ...noLive } = status('running').body.data;
+    const badStatus = poster({ [STATUS]: [{ status: 200, body: { data: noLive } }] });
+    const e2 = await processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT, run_id: RUN }), logger, {
+      post: badStatus.post,
+      sleep: noSleep,
+    }).catch((e) => e);
+    expect(e2).toBeInstanceOf(BulwarkContractError);
+    expect(String(e2.message)).toContain('live');
+  });
+
+  it('#452: a parked answer ends the job without polling', async () => {
+    const { post, calls } = poster({ [START]: [{ status: 200, body: { data: { status: 'parked', run_id: null, ...COUNTS } } }] });
+    await processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep });
+    expect(calls.map((c) => c.path)).toEqual([START]);
+    const warns = vi.mocked(logger.warn).mock.calls.map((c) => String(c[1]));
+    expect(warns.some((m) => m.includes('paused'))).toBe(true);
   });
 
   it('a 4xx start is not retried (UnrecoverableError); a 5xx still is', async () => {

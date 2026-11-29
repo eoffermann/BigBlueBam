@@ -26,12 +26,17 @@ import { sql } from 'drizzle-orm';
 import {
   BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
   LLM_CALL_TIMEOUT_MAX_MS,
+  bulwarkExtractionBusyDetailSchema,
+  bulwarkExtractionCapacityDetailSchema,
   bulwarkExtractionChunkCount,
+  bulwarkExtractionRunProgressSchema,
+  bulwarkRunExtractionResultSchema,
   type BulwarkExtractObligationsJobData,
+  type BulwarkRunExtractionRequest,
 } from '@bigbluebam/shared';
 import { getDb } from '../utils/db.js';
 import { getObjectBuffer } from '../utils/storage.js';
-import { BulwarkHttpError, postBulwark } from './bulwark-shared.js';
+import { BulwarkHttpError, parseBulwarkData, parseBulwarkErrorDetail, postBulwark } from './bulwark-shared.js';
 
 function rows<T>(raw: unknown): T[] {
   return (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])) as T[];
@@ -88,18 +93,11 @@ type ExtractJob = Pick<Job<BulwarkExtractObligationsJobData>, 'id' | 'data' | 'a
  * did not say), and a key that changes whenever the holder or its progress changes.
  */
 function busyHolder(err: BulwarkHttpError): { runId: string | null; remaining: number | null; key: string } {
-  const d = errorDetail(err);
-  const runId = typeof d.run_id === 'string' ? d.run_id : null;
-  const remaining = typeof d.remaining_chunks === 'number' && Number.isFinite(d.remaining_chunks) ? d.remaining_chunks : null;
-  const last = typeof d.last_processed_chunk === 'number' ? d.last_processed_chunk : null;
-  return { runId, remaining, key: `${runId ?? '?'}:${last ?? '?'}` };
-}
-
-/** The `details[0]` of a bulwark-api error envelope carried by a BulwarkHttpError. */
-function errorDetail(err: BulwarkHttpError): Record<string, unknown> {
-  const details = (err.body as { error?: { details?: unknown } } | undefined)?.error?.details;
-  const first = Array.isArray(details) ? details[0] : undefined;
-  return first && typeof first === 'object' ? (first as Record<string, unknown>) : {};
+  // The shared detail contract (#456). An answer without it (an older bulwark-api) waits on this
+  // job's own size, as before #451.
+  const d = parseBulwarkErrorDetail(bulwarkExtractionBusyDetailSchema, err);
+  const runId = d?.run_id ?? null;
+  return { runId, remaining: d?.remaining_chunks ?? null, key: `${runId ?? '?'}:${d?.last_processed_chunk ?? '?'}` };
 }
 
 /**
@@ -178,7 +176,8 @@ async function startExtraction(
     'bulwark-extract: text extracted; invoking engine (POST /v1/internal/run-extraction)',
   );
 
-  const body = {
+  // Typed by the shared request contract the route validates against (#456).
+  const body: BulwarkRunExtractionRequest = {
     org_id,
     contract_id,
     source_text: sourceText,
@@ -214,8 +213,8 @@ async function startExtraction(
       if (err instanceof BulwarkHttpError && err.status === 429) {
         // #450: bulwark-api is running as many extractions as it allows. Not a failure: put the
         // job back in the delayed set (no attempt spent, no worker slot held) and start later.
-        const retryAfter = Number(errorDetail(err).retry_after_ms);
-        const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : EXTRACT_CAPACITY_FALLBACK_WAIT_MS;
+        const waitMs =
+          parseBulwarkErrorDetail(bulwarkExtractionCapacityDetailSchema, err)?.retry_after_ms ?? EXTRACT_CAPACITY_FALLBACK_WAIT_MS;
         const deferrals = job.data.capacity_deferrals ?? 0;
         if (token && typeof job.moveToDelayed === 'function') {
           if (deferrals >= EXTRACT_MAX_CAPACITY_DEFERRALS) {
@@ -272,15 +271,16 @@ async function startExtraction(
       }
       throw err;
     }
-    const data = (res.data as { data?: { status?: string; run_id?: string | null } } | undefined)?.data;
-    const status = data?.status;
-    const runId = data?.run_id ?? null;
-    if (status === 'started' && runId) {
+    // #456: the shared result contract; a status this worker does not know fails loudly.
+    const data = parseBulwarkData(bulwarkRunExtractionResultSchema, res, 'run-extraction answer');
+    const status = data.status;
+    const runId = data.run_id;
+    if (data.status === 'started') {
       logger.info(
-        { jobId: job.id, run_id: runId, chunks },
+        { jobId: job.id, run_id: data.run_id, chunks },
         `bulwark-extract: extraction started (${chunks} chunk(s), one AI call each, often 10-20 s per chunk); polling every ${EXTRACT_POLL_INTERVAL_MS / 1000} s`,
       );
-      return runId;
+      return data.run_id;
     }
     if (status === 'in_progress' && runId) {
       // A duplicate (or a retry that lost the start answer) of an extraction that is running:
@@ -299,26 +299,23 @@ async function startExtraction(
       await io.sleep(EXTRACT_POLL_INTERVAL_MS);
       continue;
     }
-    // skipped (unchanged since a successful run) or already_ran (a run of this document ended
-    // after this job was created): nothing to start or wait for.
-    logger.info({ jobId: job.id, org_id, contract_id, result: data }, `bulwark-extract: nothing to run (${status ?? 'no status'})`);
+    // skipped (unchanged since a successful run), already_ran (a run of this document ended
+    // after this job was created) or parked (runs kept stopping without finishing, #452): nothing
+    // to start or wait for.
+    if (status === 'parked') {
+      logger.warn(
+        { jobId: job.id, org_id, contract_id, result: data },
+        'bulwark-extract: this contract was paused after repeated runs stopped without finishing; a person must re-extract it',
+      );
+      return null;
+    }
+    logger.info({ jobId: job.id, org_id, contract_id, result: data }, `bulwark-extract: nothing to run (${status})`);
     return null;
   }
 }
 
 const EXTRACT_START_TIMEOUT_MS = 120_000;
 const EXTRACT_STATUS_TIMEOUT_MS = 30_000;
-
-interface RunStatus {
-  run_id: string;
-  status: string;
-  chunk_count: number | null;
-  last_processed_chunk: number;
-  obligations_extracted: number;
-  low_confidence_count: number;
-  error: string | null;
-  live: boolean;
-}
 
 // Poll the run row until the run ends, stops without finishing, or runs past its deadline.
 async function pollExtractionRun(
@@ -353,8 +350,8 @@ async function pollExtractionRun(
       continue;
     }
     transient = 0;
-    const s = (res.data as { data?: RunStatus } | undefined)?.data;
-    if (!s) throw new Error('bulwark-extract: status answer had no run');
+    // #456: the shared run-progress contract (it used to be re-declared here by hand).
+    const s = parseBulwarkData(bulwarkExtractionRunProgressSchema, res, 'extraction-status answer');
     const elapsedMs = Date.now() - started;
     if (deadlineMs === null) deadlineMs = extractionDeadlineMsForChunks(s.chunk_count ?? 1);
     const done = Math.max(0, s.last_processed_chunk + 1);

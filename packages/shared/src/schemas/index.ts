@@ -18,6 +18,8 @@ export * from './blast.js';
 export * from './basis.js';
 export * from './braid.js';
 export * from './bulwark.js';
+// The worker-to-bulwark-api internal extraction contract (#456).
+export * from './bulwark-internal.js';
 export * from './burn.js';
 export * from './bursar.js';
 export * from './bursar-realtime.js';

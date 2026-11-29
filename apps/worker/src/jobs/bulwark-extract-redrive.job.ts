@@ -22,8 +22,9 @@ import {
   type BulwarkSweepJobData,
   bulwarkExtractPendingJobId,
   bulwarkExtractRedriveJobId,
+  bulwarkExtractionRedriveResultSchema,
 } from '@bigbluebam/shared';
-import type { postBulwark } from './bulwark-shared.js';
+import { parseBulwarkData, type postBulwark } from './bulwark-shared.js';
 
 export interface ExtractRedriveDeps {
   post: typeof postBulwark;
@@ -39,7 +40,12 @@ export async function processBulwarkExtractRedriveJob(
   const scope = job.data?.organization_id;
   logger.info({ jobId: job.id, scope }, 'bulwark-extract-redrive: checking for extractions whose claim went stale');
   const res = await deps.post('/v1/internal/extraction-redrive', scope ? { organization_id: scope } : {}, 60_000);
-  const contracts = (res.data as { data?: { contracts?: BulwarkStaleExtraction[] } } | undefined)?.data?.contracts ?? [];
+  // #456: the shared re-drive contract; a mismatch fails the tick loudly rather than enqueuing nothing.
+  const contracts: BulwarkStaleExtraction[] = parseBulwarkData(
+    bulwarkExtractionRedriveResultSchema,
+    res,
+    'extraction-redrive answer',
+  ).contracts;
   for (const [i, c] of contracts.entries()) {
     // #451: a waiting document version uses the same jobId bulwark-api adds when the run it waited
     // on ends, so the two never queue it twice.

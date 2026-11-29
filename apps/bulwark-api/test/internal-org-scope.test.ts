@@ -110,16 +110,16 @@ describe('bulwark internal engine routes bind the org (#432)', () => {
   it('binds the org of a single-org engine call', async () => {
     const extraction = await post('/v1/internal/run-extraction', {
       org_id: ORG,
-      contract_id: 'c',
+      contract_id: '22222222-2222-4222-8222-222222222222',
       source_text: 'text',
-      source_doc_hash: 'h',
+      source_doc_hash: 'a'.repeat(64),
     });
     expect(extraction.json().data.scope).toBe(ORG);
 
-    const polled = await post('/v1/internal/extraction-status', { org_id: ORG, contract_id: 'c', run_id: 'r' });
+    const polled = await post('/v1/internal/extraction-status', { org_id: ORG, contract_id: '22222222-2222-4222-8222-222222222222', run_id: '33333333-3333-4333-8333-333333333333' });
     expect(polled.json().data.scope).toBe(ORG);
 
-    const drain = await post('/v1/internal/drain-event', { org_id: ORG, ingest_event_id: 'e' });
+    const drain = await post('/v1/internal/drain-event', { org_id: ORG, ingest_event_id: '44444444-4444-4444-8444-444444444444' });
     expect(drain.json().data.scope).toBe(ORG);
 
     const gate = await post('/v1/internal/gate-reconcile', { organization_id: ORG });
