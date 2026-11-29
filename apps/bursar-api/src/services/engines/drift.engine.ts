@@ -67,16 +67,13 @@ interface Logger {
   warn: (obj: unknown, msg?: string) => void;
 }
 
-/** Orgs holding un-evaluated spend, oldest-first, bounded by the org budget (the cursor). */
+/**
+ * Orgs holding un-evaluated spend, oldest-first, bounded by the org budget (the cursor). A cross-org
+ * read, so it goes through the migration 0369 definer function (org ids only): a plain SELECT runs
+ * with no org bound and found no org under a NOBYPASSRLS role (#432).
+ */
 async function orgsWithPendingSpend(orgBudget: number): Promise<string[]> {
-  const raw = await db.execute(sql`
-    SELECT organization_id, min(occurred_on) AS oldest
-      FROM bursar_spend_events
-     WHERE drift_evaluated_at IS NULL
-     GROUP BY organization_id
-     ORDER BY oldest ASC
-     LIMIT ${orgBudget}
-  `);
+  const raw = await db.execute(sql`SELECT bursar_pending_spend_org_ids(${orgBudget}) AS organization_id`);
   return pgRows<{ organization_id: string }>(raw).map((r) => r.organization_id);
 }
 

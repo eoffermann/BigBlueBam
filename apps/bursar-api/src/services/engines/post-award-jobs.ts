@@ -21,9 +21,16 @@ interface Logger {
 /*  mismatch-reconcile: close findings whose evidence no longer holds */
 /* ------------------------------------------------------------------ */
 
-async function allOrgsWithFindings(): Promise<string[]> {
-  const raw = await db.execute(sql`SELECT DISTINCT organization_id FROM bursar_mismatches WHERE status = 'open'`);
+// The org lists of these sweeps are cross-org reads, so each goes through a migration 0369
+// definer function (org ids only); a plain SELECT runs with no org bound and found no org under a
+// NOBYPASSRLS role, so every sweep did nothing (#432). The per-org work runs in runInOrgScope.
+async function orgIdsFrom(fn: 'bursar_open_mismatch_org_ids' | 'bursar_settings_org_ids' | 'bursar_pending_draft_org_ids'): Promise<string[]> {
+  const raw = await db.execute(sql`SELECT ${sql.raw(fn)}() AS organization_id`);
   return pgRows<{ organization_id: string }>(raw).map((r) => r.organization_id);
+}
+
+async function allOrgsWithFindings(): Promise<string[]> {
+  return orgIdsFrom('bursar_open_mismatch_org_ids');
 }
 
 export async function runMismatchReconcile(logger: Logger, orgId: string | undefined): Promise<{ orgs: number; closed: number }> {
@@ -106,9 +113,7 @@ async function reconcileOneOrg(logger: Logger, orgId: string): Promise<number> {
 /* ------------------------------------------------------------------ */
 
 export async function runRetention(logger: Logger, orgId: string | undefined): Promise<{ orgs: number; pruned: number }> {
-  const orgs = orgId ? [orgId] : pgRows<{ organization_id: string }>(
-    await db.execute(sql`SELECT organization_id FROM bursar_org_settings`),
-  ).map((r) => r.organization_id);
+  const orgs = orgId ? [orgId] : await orgIdsFrom('bursar_settings_org_ids');
   let pruned = 0;
   for (const org of orgs) {
     pruned += await retentionOneOrg(logger, org);
@@ -161,9 +166,7 @@ async function retentionOneOrg(logger: Logger, orgId: string): Promise<number> {
 /* ------------------------------------------------------------------ */
 
 export async function runWeeklyDigest(logger: Logger, orgId: string | undefined): Promise<{ orgs: number; notified: number }> {
-  const orgs = orgId ? [orgId] : pgRows<{ organization_id: string }>(
-    await db.execute(sql`SELECT organization_id FROM bursar_org_settings`),
-  ).map((r) => r.organization_id);
+  const orgs = orgId ? [orgId] : await orgIdsFrom('bursar_settings_org_ids');
   let notified = 0;
   for (const org of orgs) {
     notified += await digestOneOrg(logger, org);
@@ -217,9 +220,7 @@ async function digestOneOrg(logger: Logger, orgId: string): Promise<number> {
 /* ------------------------------------------------------------------ */
 
 export async function runDraftReconcile(logger: Logger, orgId: string | undefined): Promise<{ orgs: number; reflected: number }> {
-  const orgs = orgId ? [orgId] : pgRows<{ organization_id: string }>(
-    await db.execute(sql`SELECT DISTINCT organization_id FROM bursar_drafts WHERE status = 'pending'`),
-  ).map((r) => r.organization_id);
+  const orgs = orgId ? [orgId] : await orgIdsFrom('bursar_pending_draft_org_ids');
   let reflected = 0;
   for (const org of orgs) {
     reflected += await draftReconcileOneOrg(logger, org);

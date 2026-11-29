@@ -27,11 +27,10 @@ export interface RenewalRadarSummary {
   bands_fired: number;
 }
 
+// Cross-org, so through the migration 0369 definer function (org ids only); a plain SELECT found
+// no org under a NOBYPASSRLS role (#432).
 async function orgsWithBoundedActiveAwards(): Promise<string[]> {
-  const raw = await db.execute(sql`
-    SELECT DISTINCT organization_id FROM bursar_awards
-     WHERE status = 'active' AND term_end IS NOT NULL
-  `);
+  const raw = await db.execute(sql`SELECT bursar_renewal_org_ids() AS organization_id`);
   return pgRows<{ organization_id: string }>(raw).map((r) => r.organization_id);
 }
 

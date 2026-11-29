@@ -77,18 +77,11 @@ export function makeDbReaperStore(): ReaperStore {
  * Discover the orgs with stale derivation runs or parsing offers, so the M8 worker can sweep
  * per-org. This is the one intentional cross-org maintenance read (see plugins/rls.ts): an
  * org-iterating sweep discovers its orgs, then does the actual work once per org under the org
- * GUC. Under armed RLS this needs the maintenance role; under the current superuser posture it
- * reads every org.
+ * GUC. It goes through the migration 0369 definer function, which returns org ids only: a plain
+ * SELECT runs with no org bound and found no org under a NOBYPASSRLS role (#432).
  */
 export async function listOrgsWithStaleWork(leaseMs = DEFAULT_REAPER_LEASE_MS): Promise<string[]> {
-  const leaseSql = `${Math.round(leaseMs)} milliseconds`;
-  const raw = await db.execute(sql`
-    SELECT DISTINCT organization_id FROM bursar_extraction_runs
-     WHERE status = 'running' AND (heartbeat_at IS NULL OR heartbeat_at < now() - ${leaseSql}::interval)
-    UNION
-    SELECT DISTINCT organization_id FROM bursar_offers
-     WHERE normalization_status = 'parsing' AND updated_at < now() - ${leaseSql}::interval
-  `);
+  const raw = await db.execute(sql`SELECT bursar_stale_work_org_ids(${Math.round(leaseMs)}) AS organization_id`);
   return pgRows<{ organization_id: string }>(raw).map((r) => r.organization_id);
 }
 
