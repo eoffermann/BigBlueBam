@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { sql, type SQL } from 'drizzle-orm';
-import { releaseOrgConnection, reserveOrgConnection } from '@bigbluebam/rls-connection';
+import { type RequestRlsStore, withOrgBinding } from '@bigbluebam/rls-connection';
 import { getDb, getPool } from './db.js';
 
 /**
@@ -12,8 +12,8 @@ import { getDb, getPool } from './db.js';
  * "succeeds" having done nothing (the gap #432 closed inside bulwark-api, burn-api and bursar-api).
  *
  * A job that touches an RLS-protected table does that work inside withOrgScope(orgId, fn), which
- * reserves one connection from the pool with the org bound through @bigbluebam/rls-connection (the
- * one place a connection is reserved, #365), and reads the bound database with orgDb(). orgDb()
+ * binds the org through withOrgBinding from @bigbluebam/rls-connection (the one place a connection
+ * is reserved and bound, #365, #453), and reads the bound database with orgDb(). orgDb()
  * throws outside a scope, so a query that lost its binding fails loudly instead of reading empty.
  *
  * The binding is unconditional: under the advisory posture (a role that bypasses RLS) it changes
@@ -29,38 +29,44 @@ import { getDb, getPool } from './db.js';
 
 type Db = ReturnType<typeof getDb>;
 
-interface OrgScope {
-  orgId: string;
-  db: Db;
-}
-
-const scopeStorage = new AsyncLocalStorage<OrgScope>();
+// The binding store withOrgBinding fills (the same shape every service's request binding uses),
+// and, beside it, which org is bound so a nested scope for the same org reuses the connection.
+const bindingStorage = new AsyncLocalStorage<RequestRlsStore<Db>>();
+const orgIdStorage = new AsyncLocalStorage<string>();
 
 export async function withOrgScope<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
   if (!orgId) throw new Error('withOrgScope called with no organization id');
-  const current = scopeStorage.getStore();
   // Re-entering the org already bound reuses its connection instead of reserving a second one.
-  if (current && current.orgId === orgId) return fn();
-  const reserved = await reserveOrgConnection(getPool(), orgId);
-  try {
-    return await scopeStorage.run({ orgId, db: drizzle(reserved) as unknown as Db }, fn);
-  } finally {
-    await releaseOrgConnection(reserved);
-  }
+  if (orgIdStorage.getStore() === orgId && bindingStorage.getStore()?.db) return fn();
+  // withOrgBinding (#453) is the one non-request binding: it reserves an org-bound connection from
+  // the worker's pool, runs fn with it in the store, and releases it after.
+  return orgIdStorage.run(orgId, () =>
+    withOrgBinding(
+      {
+        service: 'worker',
+        enforce: true,
+        storage: bindingStorage,
+        writeClient: getPool(),
+        bindDb: (conn) => drizzle(conn) as unknown as Db,
+      },
+      orgId,
+      fn,
+    ),
+  );
 }
 
 /** The database bound to the current withOrgScope org. Throws outside a scope. */
 export function orgDb(): Db {
-  const scope = scopeStorage.getStore();
-  if (!scope) {
+  const db = bindingStorage.getStore()?.db;
+  if (!db) {
     throw new Error('orgDb() called outside withOrgScope: an RLS-protected table needs an org bound (#447)');
   }
-  return scope.db;
+  return db;
 }
 
 /** The org bound by the enclosing withOrgScope, or null outside one. */
 export function currentScopeOrgId(): string | null {
-  return scopeStorage.getStore()?.orgId ?? null;
+  return bindingStorage.getStore()?.db ? (orgIdStorage.getStore() ?? null) : null;
 }
 
 // The definer functions a job may list orgs with. A fixed map, so no caller text reaches SQL.
