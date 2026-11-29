@@ -3,7 +3,7 @@ import postgres from 'postgres';
 
 /**
  * #466: the SECURITY DEFINER org enumerators (migrations 0367 bulwark, 0368 burn, 0369 bursar,
- * 0371 worker jobs, 0372 bulwark; redefined by 0377) return only org ids that exist in
+ * 0371 worker jobs, 0372 and 0376 bulwark; redefined by 0378) return only org ids that exist in
  * organizations and are not soft-deleted. An orphan bulwark_ingest_events row once made the
  * Bulwark radar sweep fail on a missing org's FK every 15 minutes.
  *
@@ -32,6 +32,7 @@ const KNOWN_ENUMERATORS = [
   'bulwark_armed_org_ids',
   'bulwark_stale_extraction_org_ids',
   'bulwark_pending_extraction_org_ids',
+  'bulwark_stranded_extraction_org_ids',
   'burn_engine_org_ids',
   'burn_pending_ingest_org_ids',
   'bursar_pending_spend_org_ids',
