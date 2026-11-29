@@ -9,7 +9,9 @@
 // select that nests the whole table as `{ k: organizations }`), then flags any
 // `.send(...)` body that uses such a variable whole (spread, bare value) or
 // reads its `.settings` outside a publicOrgView(...) / redactOrgSettings(...)
-// call. Reading a scalar column (`org.name`, `org.id`) is fine.
+// call. Reading a scalar column (`org.name`, `org.id`) is fine. In a route
+// module the same check runs on every `return` expression (#460), because
+// Fastify serializes a handler's return value just as it does a send body.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -178,30 +180,83 @@ function unsafeUses(body, pattern) {
   return hits;
 }
 
-/** Findings for one source file: [{ line, text }]. */
-export function findUnredactedOrgSendsInSource(original) {
+/**
+ * The expression of the `return` statement whose expression starts at `start`:
+ * up to a `;` at bracket depth 0, a closing bracket that ends the enclosing
+ * block, or a line break at depth 0 that is not followed by a continuation
+ * (`.x`, `?.`, `?`, `:`, `&&`, `||`, `??`).
+ */
+function returnExpression(src, start) {
+  let depth = 0;
+  for (let i = start; i < src.length; i++) {
+    const c = src[i];
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') {
+      if (depth === 0) return src.slice(start, i);
+      depth--;
+    } else if (c === ';' && depth === 0) return src.slice(start, i);
+    else if (c === '\n' && depth === 0) {
+      if (!/^\s*(?:\??\.|\?|:|&&|\|\||\?\?)/.test(src.slice(i + 1, i + 40))) return src.slice(start, i);
+    }
+  }
+  return src.slice(start);
+}
+
+/**
+ * Findings for one source file: [{ line, text }].
+ *
+ * Two response shapes are checked: the argument of `.send(...)`, and (#460)
+ * the expression of a `return` statement, since Fastify serializes whatever
+ * an async handler returns (`return { data: org }`). Pass `{ returns: false }`
+ * for a file that is not a route module, where returning a row from a service
+ * function is the normal thing to do.
+ */
+export function findUnredactedOrgSendsInSource(original, { returns = true } = {}) {
   const src = blankLiteralsAndComments(original);
   const { bindings, paths } = orgRowBindings(src);
   if (!bindings.some((b) => b.full) && paths.length === 0) return [];
   const findings = [];
-  const send = /\.send\s*\(/g;
-  let m;
-  while ((m = send.exec(src))) {
-    const open = m.index + m[0].length - 1;
-    const body = stripRedactorCalls(balanced(src, open));
-    const names = fullRowNamesAt(bindings, m.index);
+  const seen = new Set();
+  const check = (at, rawBody) => {
+    const body = stripRedactorCalls(rawBody);
+    const names = fullRowNamesAt(bindings, at);
     const patterns = [
       // Not a property (`x.org`), but a spread (`...org`) counts.
       ...names.map((n) => `(?<![\\w$])(?<![^.]\\.)${n}\\b`),
       ...paths.map((k) => `\\b\\w+\\.${k}\\b`),
     ];
+    const line = src.slice(0, at).split('\n').length;
     for (const p of patterns) {
       for (const text of unsafeUses(body, p)) {
-        findings.push({ line: src.slice(0, m.index).split('\n').length, text });
+        const key = `${line}\u0000${text}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        findings.push({ line, text });
       }
+    }
+  };
+  const send = /\.send\s*\(/g;
+  let m;
+  while ((m = send.exec(src))) {
+    const open = m.index + m[0].length - 1;
+    check(m.index, balanced(src, open));
+  }
+  if (returns) {
+    const ret = /(?<![\w$.])return\s+/g;
+    while ((m = ret.exec(src))) {
+      const expr = returnExpression(src, m.index + m[0].length);
+      // `return reply.send(...)` is the send scan's job; checking it twice
+      // only duplicates its findings.
+      if (/^\s*(?:await\s+)?\w+(?:\s*\.\s*\w+\s*\([^()]*\))*\s*\.\s*send\s*\(/.test(expr)) continue;
+      check(m.index, expr);
     }
   }
   return findings;
+}
+
+/** A route module: a file under a routes/ directory or named *.routes.ts. */
+export function isRouteFile(relPath) {
+  return /(?:^|\/)routes\//.test(relPath) || /\.routes?\.ts$/.test(relPath);
 }
 
 /**
@@ -236,8 +291,9 @@ export function findUnredactedOrgSends(root) {
   for (const file of candidateFiles(root)) {
     const src = readFileSync(file, 'utf8');
     if (!/\borganizations\b|orgService\./.test(src)) continue;
-    for (const f of findUnredactedOrgSendsInSource(src)) {
-      out.push({ file: relative(root, file).split('\\').join('/'), ...f });
+    const rel = relative(root, file).split('\\').join('/');
+    for (const f of findUnredactedOrgSendsInSource(src, { returns: isRouteFile(rel) })) {
+      out.push({ file: rel, ...f });
     }
   }
   return out;

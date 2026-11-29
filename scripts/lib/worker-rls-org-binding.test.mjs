@@ -29,6 +29,15 @@ const MIGRATIONS = join(ROOT, 'infra', 'postgres', 'migrations');
 const WORKER_SRC = join(ROOT, 'apps', 'worker', 'src');
 const SCAN_DIRS = ['jobs', 'lib', 'services', 'utils'].map((d) => join(WORKER_SRC, d));
 const JOBS_DIR = join(WORKER_SRC, 'jobs');
+// #460: the files directly under apps/worker/src, above all worker.ts, which wires every processor
+// and runs inline SQL of its own. They are held to the job-file rule (import org-scope when they
+// touch an RLS table), so an inline processor added there cannot read on the unbound pool.
+const topLevelFiles = () =>
+  readdirSync(WORKER_SRC)
+    .filter((n) => /\.ts$/.test(n) && !/\.(test|spec)\.ts$|\.d\.ts$/.test(n))
+    .map((n) => join(WORKER_SRC, n))
+    .filter((p) => statSync(p).isFile());
+const isTopLevel = (f) => dirname(f) === WORKER_SRC;
 
 // Files allowed to query an RLS-protected table on the unbound pool, each with the reason. An
 // entry whose file no longer offends fails the guard, so the list cannot rot. Empty: every job
@@ -139,10 +148,10 @@ function fileOffenders(file, raw, rls, importedTokens = new Map(), isJob = true)
       );
     }
   }
-  if (isJob && touches && !/from\s+['"]\.\.\/utils\/org-scope\.js['"]/.test(src)) {
+  if (isJob && touches && !/from\s+['"]\.\.?\/utils\/org-scope\.js['"]/.test(src)) {
     const first = tables[0];
     out.push(
-      `${file}:${first ? lineOf(src, first.index) : 1}: queries ${first ? first.table : 'an RLS-protected table'} with no org binding (import withOrgScope / orgDb from ../utils/org-scope.js)`,
+      `${file}:${first ? lineOf(src, first.index) : 1}: queries ${first ? first.table : 'an RLS-protected table'} with no org binding (import withOrgScope / orgDb from utils/org-scope.js)`,
     );
   }
   if (/\bpostgres\s*\(/.test(src) || /\bdrizzle\s*\(/.test(src)) {
@@ -221,9 +230,9 @@ function scan(rls) {
     return cache.get(f);
   };
   const out = [];
-  const files = SCAN_DIRS.flatMap((d) => walk(d));
+  const files = [...topLevelFiles(), ...SCAN_DIRS.flatMap((d) => walk(d))];
   for (const f of files) {
-    const isJob = f.startsWith(JOBS_DIR);
+    const isJob = f.startsWith(JOBS_DIR) || isTopLevel(f);
     out.push(...fileOffenders(rel(f), read(f), rls, importedRlsTokens(f, read, rls), isJob));
   }
   return { files, offenders: out };
@@ -244,6 +253,7 @@ test('no worker job queries an RLS-protected table on the unbound pool', () => {
   const rls = loadRlsTables();
   const { files, offenders } = scan(rls);
   assert.ok(files.length > 100, `expected to scan the worker's job sources, found ${files.length}`);
+  assert.ok(files.some((f) => rel(f) === 'apps/worker/src/worker.ts'), 'apps/worker/src/worker.ts must be scanned (#460)');
   const allowed = new Set(Object.keys(ALLOWLIST));
   const unexpected = offenders.filter((o) => !allowed.has(o.split(':')[0]));
   assert.deepEqual(unexpected, [], `Bind the org for these reads (#447):\n${unexpected.join('\n')}`);
@@ -320,6 +330,19 @@ test('the detector flags unbound queries and passes bound ones', () => {
   );
   assert.equal(viaImport.length, 1);
   assert.match(viaImport[0], /braidProfiles \(braid_profiles\) on the unbound pool/);
+});
+
+test('a worker.ts-style inline processor is held to the job rule (#460)', () => {
+  const rls = new Set(['tasks']);
+  // Positive: an inline processor reading an RLS table on getDb(), the shape worker.ts could grow.
+  const unbound = "const w = new Worker('q', async (job) => {\n  await getDb().execute(drizzleSql`SELECT id FROM tasks`);\n});\n";
+  assert.equal(fileOffenders('apps/worker/src/worker.ts', unbound, rls).length, 2);
+  // Negative: bound through ./utils/org-scope.js (worker.ts imports it with one dot).
+  const bound = `import { orgDb, withOrgScope } from './utils/org-scope.js';\nconst w = new Worker('q', async (job) => {\n  await withOrgScope(job.data.org_id, () => orgDb().execute(drizzleSql\`SELECT id FROM tasks\`));\n});\n`;
+  assert.deepEqual(fileOffenders('apps/worker/src/worker.ts', bound, rls), []);
+  // Negative: the non-RLS table worker.ts updates today.
+  const platform = "async function mirror() {\n  await getDb().execute(drizzleSql`UPDATE platform_backups SET x = 1`);\n}\n";
+  assert.deepEqual(fileOffenders('apps/worker/src/worker.ts', platform, rls), []);
 });
 
 test('a shared module passes on only the exports that query an RLS table unbound', () => {
