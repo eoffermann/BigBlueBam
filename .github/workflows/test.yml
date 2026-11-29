@@ -154,14 +154,19 @@ jobs:
         # #467: apps/bastion-api/test/db/m9-minio.test.ts runs the off-site mirror against real
         # MinIO buckets, and under CI it fails (not skips) without BASTION_MINIO_TEST_ENDPOINT.
         # Started with docker run rather than as a service container because MinIO needs the
-        # `server /data` command, which a service container cannot pass. Same image tag as the
-        # minio service in docker-compose.yml. Only the shard that runs bastion-api starts it.
+        # `server /data` command, which a service container cannot pass. Only the shard that runs
+        # bastion-api starts it.
+        # Image: docker-compose.yml's minio/minio:latest can no longer be pulled (upstream MinIO
+        # removed its images from Docker Hub and Quay; checked 2026-11-29), so CI uses Chainguard's
+        # build of the same MinIO server, whose entrypoint is the minio binary.
         if: steps.shard.outputs.needs_minio == 'true'
+        env:
+          MINIO_IMAGE: cgr.dev/chainguard/minio:latest
         run: |
-          echo "starting minio/minio:latest (pull takes a few seconds)..."
+          echo "starting $MINIO_IMAGE (pull takes a few seconds)..."
           docker run -d --name minio -p 9000:9000 \
             -e MINIO_ROOT_USER=m9test -e MINIO_ROOT_PASSWORD=m9testsecret123 \
-            minio/minio:latest server /data
+            "$MINIO_IMAGE" server /data
           for i in $(seq 1 60); do
             if curl -sf http://localhost:9000/minio/health/ready > /dev/null; then
               echo "minio ready after ${i}s"

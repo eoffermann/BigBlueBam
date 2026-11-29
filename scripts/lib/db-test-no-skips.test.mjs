@@ -66,10 +66,8 @@ test('test.yml runs the skip check and gives the m9-minio suite a MinIO', () => 
   const wf = readFileSync(join(ROOT, '.github/workflows/test.yml'), 'utf8');
   assert.match(wf, /node scripts\/ci\/check-db-skips\.mjs/);
   assert.match(wf, /BASTION_MINIO_TEST_ENDPOINT=http:\/\/localhost:9000/);
-  const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8').replace(/\r\n/g, '\n');
-  const image = compose.match(/^ {2}minio:\n(?: {4}.*\n)*? {4}image: (\S+)/m)?.[1];
-  assert.ok(image, 'expected the minio service image in docker-compose.yml');
-  assert.ok(wf.includes(`${image} server /data`), `test.yml must start the compose minio image (${image})`);
+  assert.match(wf, /MINIO_IMAGE: \S*minio\S*/);
+  assert.match(wf, /"\$MINIO_IMAGE" server \/data/);
 });
 
 test('the m9-minio suite gates through dbSuiteEnvReady, not a bare skip', () => {
