@@ -8,7 +8,8 @@
  * via the dashboard's "Config Path" setting.
  *
  * Usage:
- *   node scripts/gen-railway-configs.mjs
+ *   node scripts/gen-railway-configs.mjs           # write every output
+ *   node scripts/gen-railway-configs.mjs --check   # write nothing; exit 1 if any output is stale
  *
  * Re-run whenever services.mjs changes. Output is checked in.
  *
@@ -140,14 +141,45 @@ function buildJobConfig(service) {
   };
 }
 
-// ─── Write ────────────────────────────────────────────────────────────
+// ─── Write (or, with --check, compare) ───────────────────────────────
+//
+// `--check` (#458) writes nothing: it renders every output in memory and exits 1 if any committed
+// file differs from what the generator produces, or if a stale railway/*.json would be removed.
+// scripts/lib/railway-configs-check.test.mjs runs it in `pnpm test:scripts`, so hand edits and
+// catalog changes committed without regenerating are caught. Every output is a pure function of
+// the catalog, the env hints, the Dockerfiles and the nginx source, in catalog order, so two runs
+// produce identical bytes.
+
+const CHECK = process.argv.includes('--check');
+const drift = [];
+const expectedJson = new Set();
+
+/** Write `content` to `path`, or in --check mode record a difference instead. */
+function emit(path, content) {
+  if (path.endsWith('.json') && dirname(path) === OUT_DIR) expectedJson.add(path);
+  if (!CHECK) {
+    writeFileSync(path, content);
+    return;
+  }
+  let current = null;
+  try {
+    current = readFileSync(path, 'utf8');
+  } catch {
+    current = null;
+  }
+  // Line endings are a checkout concern (core.autocrlf), not generator drift.
+  if (current === null || current.replace(/\r\n/g, '\n') !== content.replace(/\r\n/g, '\n')) {
+    drift.push(`${path.slice(ROOT.length + 1).split('\\').join('/')}: ${current === null ? 'missing' : 'differs from the generator output'}`);
+  }
+}
 
 mkdirSync(OUT_DIR, { recursive: true });
 
 // Wipe existing files in OUT_DIR (not subdirs) so renames/removals are
 // reflected. We do NOT recurse, so a `.gitkeep` or README stays put.
-for (const f of readdirSync(OUT_DIR)) {
-  if (f.endsWith('.json')) unlinkSync(join(OUT_DIR, f));
+const existingJson = readdirSync(OUT_DIR).filter((f) => f.endsWith('.json'));
+if (!CHECK) {
+  for (const f of existingJson) unlinkSync(join(OUT_DIR, f));
 }
 
 let written = 0;
@@ -155,7 +187,7 @@ const manifests = [];
 
 for (const svc of APP_SERVICES) {
   const path = join(OUT_DIR, `${svc.name}.json`);
-  writeFileSync(path, JSON.stringify(buildAppConfig(svc), null, 2) + '\n');
+  emit(path, JSON.stringify(buildAppConfig(svc), null, 2) + '\n');
   manifests.push({ name: svc.name, kind: 'app', file: `railway/${svc.name}.json` });
   written++;
 }
@@ -169,14 +201,14 @@ for (const svc of INFRA_SERVICES) {
     continue;
   }
   const path = join(OUT_DIR, `${svc.name}.json`);
-  writeFileSync(path, JSON.stringify(buildInfraConfig(svc), null, 2) + '\n');
+  emit(path, JSON.stringify(buildInfraConfig(svc), null, 2) + '\n');
   manifests.push({ name: svc.name, kind: 'infra', file: `railway/${svc.name}.json` });
   written++;
 }
 
 for (const svc of JOB_SERVICES) {
   const path = join(OUT_DIR, `${svc.name}.json`);
-  writeFileSync(path, JSON.stringify(buildJobConfig(svc), null, 2) + '\n');
+  emit(path, JSON.stringify(buildJobConfig(svc), null, 2) + '\n');
   manifests.push({ name: svc.name, kind: 'job', file: `railway/${svc.name}.json` });
   written++;
 }
@@ -218,7 +250,7 @@ for (const m of manifests) {
   readmeLines.push(`| \`${m.name}\` | ${m.kind} | ${m.file} |`);
 }
 readmeLines.push('');
-writeFileSync(join(OUT_DIR, 'README.md'), readmeLines.join('\n'));
+emit(join(OUT_DIR, 'README.md'), readmeLines.join('\n'));
 
 // ─── Railway-flavored nginx config ────────────────────────────────────
 //
@@ -293,7 +325,7 @@ function generateRailwayNginxConf() {
     '',
   ].join('\n');
 
-  writeFileSync(outPath, header + out);
+  emit(outPath, header + out);
   return { path: outPath, ...counts };
 }
 
@@ -428,11 +460,25 @@ function generateEnvVarsDoc() {
   push('');
 
   const outPath = join(OUT_DIR, 'env-vars.md');
-  writeFileSync(outPath, lines.join('\n'));
+  emit(outPath, lines.join('\n'));
   return outPath;
 }
 
 const envDocPath = generateEnvVarsDoc();
+
+if (CHECK) {
+  for (const f of existingJson) {
+    if (!expectedJson.has(join(OUT_DIR, f))) drift.push(`railway/${f}: no catalog service generates it (stale)`);
+  }
+  if (drift.length > 0) {
+    process.stderr.write(
+      `gen-railway-configs --check: ${drift.length} generated file(s) out of date; run node scripts/gen-railway-configs.mjs and commit the result:\n${drift.map((d) => `  - ${d}`).join('\n')}\n`,
+    );
+    process.exit(1);
+  }
+  process.stdout.write(`gen-railway-configs --check: all ${expectedJson.size} Railway configs, README.md, env-vars.md and nginx.railway.conf match the generator\n`);
+  process.exit(0);
+}
 
 // ─── Final report ─────────────────────────────────────────────────────
 

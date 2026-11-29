@@ -623,19 +623,19 @@ with **R**, optional with `o`.
 | o | `BLAST_API_URL` | computed | `http://blast-api.railway.internal:8080/v1` |  |
 | o | `BOOK_API_URL` | computed | `http://book-api.railway.internal:8080/v1` |  |
 | o | `BENCH_API_URL` | computed | `http://bench-api.railway.internal:8080/v1` |  |
-| o | `BILL_API_URL` | computed | `http://bill-api.railway.internal:8080/v1` |  |
-| o | `BLANK_API_URL` | computed | `http://blank-api.railway.internal:8080/v1` |  |
-| o | `BLUEPRINT_API_URL` | computed | `http://blueprint-api.railway.internal:8080/v1` |  |
-| o | `BUREAU_API_URL` | computed | `http://bureau-api.railway.internal:8080/v1` |  |
-| o | `BIN_API_URL` | computed | `http://bin-api.railway.internal:8080/v1` |  |
-| o | `BAY_API_URL` | computed | `http://bay-api.railway.internal:8080/v1` |  |
-| o | `BLIP_API_URL` | unknown | `<see app docs>` |  |
 | o | `BASIS_API_URL` | unknown | `<see app docs>` |  |
 | o | `BRAID_API_URL` | unknown | `<see app docs>` |  |
 | o | `BULWARK_API_URL` | unknown | `<see app docs>` |  |
 | o | `BURN_API_URL` | computed | `http://burn-api.railway.internal:8080/v1` |  |
 | o | `BURSAR_API_URL` | computed | `http://bursar-api.railway.internal:8080/v1` |  |
 | o | `BASTION_API_URL` | computed | `http://bastion-api.railway.internal:8080/v1` |  |
+| o | `BILL_API_URL` | computed | `http://bill-api.railway.internal:8080/v1` |  |
+| o | `BLANK_API_URL` | computed | `http://blank-api.railway.internal:8080/v1` |  |
+| o | `BLUEPRINT_API_URL` | computed | `http://blueprint-api.railway.internal:8080/v1` |  |
+| o | `BIN_API_URL` | computed | `http://bin-api.railway.internal:8080/v1` |  |
+| o | `BAY_API_URL` | computed | `http://bay-api.railway.internal:8080/v1` |  |
+| o | `BLIP_API_URL` | unknown | `<see app docs>` |  |
+| o | `BUREAU_API_URL` | computed | `http://bureau-api.railway.internal:8080/v1` |  |
 | o | `MCP_AUTH_REQUIRED` | literal | `true` | Recommended for production deployments |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |

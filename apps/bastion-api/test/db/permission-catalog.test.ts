@@ -14,7 +14,8 @@ import postgres from 'postgres';
  *      every action to exactly the roles the table says, per action, not only per count.
  */
 
-const ROOT = join(__dirname, '../../..');
+// test/db/, so four levels up to the repo root (moved from test/ with #458).
+const ROOT = join(__dirname, '../../../..');
 const SPEC = join(ROOT, 'docs/brainstorming/2026_11_25_20_03_APP_DESIGN_bastion.md');
 const MANIFEST = join(ROOT, 'docs/permissions-action-manifest.json');
 const MIGRATIONS = join(ROOT, 'infra/postgres/migrations');
