@@ -12,7 +12,7 @@ import {
   askerUserIdOf,
   type ViewerCapsDeps,
 } from '../src/lib/viewer-caps.js';
-
+import { stripComments } from '../../../scripts/lib/strip-comments.mjs';
 
 /**
  * Burn spec section 12.1, "Serializer identity (R3-S1, R3-S2)".
@@ -286,18 +286,29 @@ describe('fastify.canResolve is absent from every flooring path', () => {
     return readFileSync(join(SRC, rel), 'utf8');
   }
 
-  // Matches a real call/reference, not the identifier inside a prose comment explaining
-  // why it is banned.
-  const CALL_RE = /(?<!\/\/[^\n]*)\b(?:fastify|app|instance|server|this)\s*\.\s*canResolve\b/;
+  // A real call/reference. Comments (the prose explaining why it is banned) are removed first by
+  // the one string-aware stripper (#474, #479), which keeps line numbers, so a block-comment line
+  // that does not start with `*`, code after a trailing comment, and a `//` inside a string are
+  // all handled; a line-prefix filter got each of those wrong.
+  const CALL_RE = /\b(?:fastify|app|instance|server|this)\s*\.\s*canResolve\b/;
+
+  /** 1-based line numbers of canResolve calls in the code of `text`, comments ignored. */
+  function canResolveCalls(text: string): number[] {
+    return stripComments(text)
+      .split('\n')
+      .flatMap((line, i) => (CALL_RE.test(line) ? [i + 1] : []));
+  }
+
+  it('the scan ignores comments and sees code a line-prefix filter would hide', () => {
+    expect(canResolveCalls('// fastify.canResolve is banned\n/*\n app.canResolve(x)\n*/\nconst a = 1;')).toEqual([]);
+    expect(canResolveCalls('/* banned */ const ok = fastify.canResolve(req);')).toEqual([1]);
+    expect(canResolveCalls("const url = 'http://x'; const ok = app.canResolve(req);")).toEqual([1]);
+    expect(canResolveCalls('const a = 1;\n* this.canResolve(req)')).toEqual([2]);
+  });
 
   for (const rel of FLOORING_PATH_FILES) {
     it(`${rel} never calls canResolve`, () => {
-      const lines = sourceOf(rel).split('\n');
-      const offenders = lines
-        .map((line, i) => ({ line: line.trim(), n: i + 1 }))
-        .filter(({ line }) => !line.startsWith('//') && !line.startsWith('*'))
-        .filter(({ line }) => CALL_RE.test(line));
-      expect(offenders).toEqual([]);
+      expect(canResolveCalls(sourceOf(rel))).toEqual([]);
     });
   }
 
@@ -311,11 +322,7 @@ describe('fastify.canResolve is absent from every flooring path', () => {
           continue;
         }
         if (!entry.endsWith('.ts')) continue;
-        for (const [i, line] of readFileSync(full, 'utf8').split('\n').entries()) {
-          const t = line.trim();
-          if (t.startsWith('//') || t.startsWith('*')) continue;
-          if (CALL_RE.test(t)) offenders.push(`${full}:${i + 1}`);
-        }
+        for (const n of canResolveCalls(readFileSync(full, 'utf8'))) offenders.push(`${full}:${n}`);
       }
     };
     walk(SRC);

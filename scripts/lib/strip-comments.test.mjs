@@ -46,23 +46,63 @@ const STRIPPER_ALLOWLIST = new Map([
   ['scripts/lib/strip-comments.test.mjs', 'this guard, which spells the patterns it refuses'],
   ['scripts/lib/migration-lint-rules.mjs', 'stripSqlComments: SQL (-- and /* */), not TypeScript'],
   ['scripts/lib/sql-top-level.mjs', 'normalize(): SQL statement text (-- and /* */), not TypeScript'],
+  ['apps/api/test/migration-sql-parity.test.ts', 'the leading-comment run of a SQL migration statement (-- and /* */), not TypeScript'],
 ]);
 
 // Built from parts so this file's own source is not a match for them.
 const LOCAL_STRIPPER = new RegExp(['function\\s+strip\\w*Comments\\s*\\(', '(?:const|let|var)\\s+strip\\w*Comments\\s*='].join('|'));
 const BLOCK_COMMENT_REGEX = ['\\/', '\\*[\\s\\S]*?\\*', '\\/'].join('');
+// #479: skipping a line because it starts with `//`, `/*` or `*` misses a block-comment line that
+// starts with anything else and code after a trailing comment, and takes a `//` in a string for a
+// comment. In a source scanner that is the same silent false negative as a regex stripper.
+const LINE_PREFIX_FILTER = new RegExp(['startsWith\\(\\s*([\'"`])', '(?:\\/\\/|\\/\\*|\\*)', '\\1\\s*\\)'].join(''));
 
-function scriptFiles(dir = join(ROOT, 'scripts'), out = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+function walk(dir, keep, out) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name.startsWith('.')) continue;
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) scriptFiles(full, out);
-    else if (entry.name.endsWith('.mjs')) out.push(full);
+    if (entry.isDirectory()) walk(full, keep, out);
+    else if (keep(entry.name)) out.push(full);
   }
   return out;
 }
 
-function localStrippers(files = scriptFiles(), read = (f) => readFileSync(f, 'utf8')) {
+function scriptFiles() {
+  return walk(join(ROOT, 'scripts'), (n) => n.endsWith('.mjs'), []);
+}
+
+const isTs = (n) => /\.(?:ts|mts|tsx)$/.test(n) && !n.endsWith('.d.ts');
+const isTsTest = (n) => /\.test\.(?:ts|mts|tsx)$/.test(n);
+
+/**
+ * App and package tests (#479): every file under apps/<app>/test and packages/<pkg>/test, and
+ * every *.test.ts under their src. Source scanners live there too (the canResolve ban on Burn's
+ * money path is one), so the one-stripper rule covers them as well.
+ */
+function appTestFiles() {
+  const out = [];
+  for (const top of ['apps', 'packages']) {
+    let pkgs;
+    try {
+      pkgs = readdirSync(join(ROOT, top), { withFileTypes: true }).filter((d) => d.isDirectory());
+    } catch {
+      continue;
+    }
+    for (const pkg of pkgs) {
+      walk(join(ROOT, top, pkg.name, 'test'), isTs, out);
+      walk(join(ROOT, top, pkg.name, 'src'), isTsTest, out);
+    }
+  }
+  return out;
+}
+
+function localStrippers(files = [...scriptFiles(), ...appTestFiles()], read = (f) => readFileSync(f, 'utf8')) {
   const offenders = [];
   for (const f of files) {
     const rel = relative(ROOT, f).split(sep).join('/');
@@ -70,16 +110,38 @@ function localStrippers(files = scriptFiles(), read = (f) => readFileSync(f, 'ut
     const text = read(f);
     if (LOCAL_STRIPPER.test(text)) offenders.push(`${rel}: defines its own comment stripper`);
     if (text.includes(BLOCK_COMMENT_REGEX)) offenders.push(`${rel}: strips comments with a regex`);
+    if (LINE_PREFIX_FILTER.test(text)) offenders.push(`${rel}: skips comments by line prefix`);
   }
   return offenders;
 }
 
-test('no scripts/**/*.mjs defines its own comment stripper or strips comments with a regex', () => {
+test('no script or app/package test defines its own comment stripper or strips comments by regex or line prefix', () => {
   assert.deepEqual(
     localStrippers(),
     [],
-    "import { stripComments } from scripts/lib/strip-comments.mjs instead (SQL strippers are allowlisted in STRIPPER_ALLOWLIST)",
+    "import { stripComments } from scripts/lib/strip-comments.mjs instead (a TypeScript test imports it through strip-comments.d.mts; SQL strippers are allowlisted in STRIPPER_ALLOWLIST)",
   );
+});
+
+test('the app and package test scan reaches test/, nested dirs and src/**/*.test.ts, and catches the line-prefix idiom', () => {
+  const files = appTestFiles().map((f) => relative(ROOT, f).split(sep).join('/'));
+  assert.ok(files.includes('apps/burn-api/test/viewer-caps.test.ts'), 'apps/*/test is scanned');
+  assert.ok(files.includes('packages/storage/src/storage.test.ts'), 'packages/*/src/**/*.test.ts is scanned');
+  assert.ok(files.some((f) => /^apps\/[^/]+\/test\/.+\/.+\.ts$/.test(f)), 'nested test directories are scanned');
+  assert.ok(!files.some((f) => f.includes('/node_modules/')), 'node_modules is skipped');
+
+  const fakes = new Map([
+    [join(ROOT, 'apps', 'x-api', 'test', 'a.test.ts'), "lines.filter((l) => !l.trim().startsWith('//'))"],
+    [join(ROOT, 'apps', 'x-api', 'test', 'b.test.ts'), 'if (t.startsWith("*")) continue;'],
+    [join(ROOT, 'packages', 'y', 'src', 'c.test.ts'), `const code = src.replace(/${BLOCK_COMMENT_REGEX}/g, '');`],
+    [join(ROOT, 'apps', 'x-api', 'test', 'd.test.ts'), "import { stripComments } from '../../../scripts/lib/strip-comments.mjs';"],
+    [join(ROOT, 'apps', 'x-api', 'test', 'e.test.ts'), "expect(url.startsWith('https://')).toBe(true);"],
+  ]);
+  assert.deepEqual(localStrippers([...fakes.keys()], (f) => fakes.get(f)), [
+    'apps/x-api/test/a.test.ts: skips comments by line prefix',
+    'apps/x-api/test/b.test.ts: skips comments by line prefix',
+    'packages/y/src/c.test.ts: strips comments with a regex',
+  ]);
 });
 
 test('the scan reaches nested directories and catches both shapes', () => {
