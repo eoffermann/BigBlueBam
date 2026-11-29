@@ -232,6 +232,125 @@ export async function listPendingExtractions(exec: ClaimExecutor, orgId: string,
   }));
 }
 
+// ── Stranded never-extracted contracts (#464, migration 0376) ──
+//
+// A contract is registered `pending` with one enqueue. If that job is lost (it ran out of attempts
+// while bulwark-api stayed at its extraction cap, or the enqueue itself failed), no claim is taken
+// and no waiting version is recorded, so neither re-drive list sees it and it stays `pending`
+// forever. The re-drive now also lists never-extracted contracts with no claim and no waiting
+// version that have not changed for STRANDED_EXTRACTION_AFTER_MS; the worker's tick re-queues each
+// one only when the queue holds no live job for it. A contract whose job could not start leaves
+// `pending` (#465: it is set failed with the reason), so it is not listed again.
+
+/** How long a never-extracted contract sits untouched before the re-drive checks it for a live job. */
+export const STRANDED_EXTRACTION_AFTER_MS = 15 * 60_000;
+
+export interface StrandedExtraction {
+  contract_id: string;
+  since: string;
+}
+
+/** Orgs with a stranded never-extracted contract. Through the migration 0376 definer function. */
+export async function orgsWithStrandedExtractions(exec: ClaimExecutor, afterMs = STRANDED_EXTRACTION_AFTER_MS): Promise<string[]> {
+  const res = await exec.execute(sql`SELECT bulwark_stranded_extraction_org_ids(${seconds(afterMs)}) AS organization_id`);
+  return rows<{ organization_id: string }>(res).map((r) => r.organization_id);
+}
+
+/** One org's stranded never-extracted contracts, oldest first. Run inside the org's scope. */
+export async function listStrandedExtractions(
+  exec: ClaimExecutor,
+  orgId: string,
+  afterMs = STRANDED_EXTRACTION_AFTER_MS,
+  limit = 100,
+): Promise<StrandedExtraction[]> {
+  const res = await exec.execute(sql`
+    SELECT id, updated_at FROM bulwark_contracts
+     WHERE organization_id = ${orgId}
+       AND extraction_status = 'pending'
+       AND extraction_claim_token IS NULL
+       AND extraction_pending_doc_hash IS NULL
+       AND updated_at < now() - (${seconds(afterMs)} || ' seconds')::interval
+     ORDER BY updated_at
+     LIMIT ${limit}
+  `);
+  return rows<{ id: string; updated_at: string | Date }>(res).map((r) => ({
+    contract_id: r.id,
+    since: new Date(r.updated_at).toISOString(),
+  }));
+}
+
+// ── A job that ended before it could start (#465) ──
+//
+// The worker can end a job before it ever reaches run-extraction: the Bin asset has no stored
+// file, the file is gone from storage, its text is over the 32 MiB body cap, or the start answers a
+// 4xx no retry can change. Nothing claimed the contract, so nothing cleared a waiting version the
+// job was meant to cover, and the five-minute re-drive queued it again, re-downloading the document
+// each time, forever. The job now reports why it stopped; this records the reason on the contract
+// (shown on the contract page, like the #452 parked reason), sets a never-extracted contract failed,
+// and clears the waiting version it covered (recorded at or before the job was created), so the
+// re-drive has nothing left to queue. A person's re-extract clears the reason.
+
+export type ExtractionNotStartedReason = 'no_file' | 'unreadable' | 'too_large' | 'rejected';
+
+const NOT_STARTED_WHY: Record<ExtractionNotStartedReason, string> = {
+  no_file: 'the document has no stored file in Bin. Upload the document again in Bin',
+  unreadable: 'the document file could not be read from storage after several tries; it may have been deleted from Bin. Check that it is still there',
+  too_large: 'the document text is over the 32 MiB extraction limit. Split it into smaller documents',
+  rejected: 'the extraction service refused the request. If this keeps happening, contact your administrator',
+};
+
+/** The plain-words reason shown on the contract: never extracted (`first`) or a newer version not extracted. */
+export function extractionNotStartedText(reason: ExtractionNotStartedReason, first: boolean): string {
+  const why = NOT_STARTED_WHY[reason];
+  return first
+    ? `Extraction could not start: ${why}, then click Extract.`
+    : `The newest version of the document was not extracted: ${why}, then click Extract. The obligations shown come from the earlier version.`;
+}
+
+export interface ExtractionNotStartedOutcome {
+  recorded: boolean;
+  marked_failed: boolean;
+  cleared_pending_version: boolean;
+}
+
+/**
+ * Record why a job ended before starting. One statement, and only while no run holds the claim (a
+ * live run settles the contract itself and re-queues any waiting version when it ends).
+ */
+export async function recordExtractionNotStarted(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+  reason: ExtractionNotStartedReason,
+  requestedAt: Date,
+): Promise<ExtractionNotStartedOutcome> {
+  const requested = requestedAt.toISOString();
+  // `was` is the row as it stood, so the answer says what this statement changed.
+  const res = await exec.execute(sql`
+    UPDATE bulwark_contracts AS c
+       SET extraction_error = CASE WHEN was.extraction_status = 'pending'
+                                   THEN ${extractionNotStartedText(reason, true)}
+                                   ELSE ${extractionNotStartedText(reason, false)} END,
+           extraction_status = CASE WHEN was.extraction_status = 'pending' THEN 'failed' ELSE was.extraction_status END,
+           extraction_pending_doc_hash = CASE WHEN was.extraction_pending_at <= ${requested}::timestamptz
+                                              THEN NULL ELSE was.extraction_pending_doc_hash END,
+           extraction_pending_at = CASE WHEN was.extraction_pending_at <= ${requested}::timestamptz
+                                        THEN NULL ELSE was.extraction_pending_at END,
+           updated_at = now()
+      FROM (SELECT id, extraction_status, extraction_pending_doc_hash, extraction_pending_at FROM bulwark_contracts
+             WHERE id = ${contractId} AND organization_id = ${orgId}) AS was
+     WHERE c.id = was.id AND c.extraction_claim_token IS NULL
+    RETURNING was.extraction_status AS was_status, was.extraction_pending_at AS was_pending_at, c.extraction_pending_at
+  `);
+  const row = rows<{ was_status: string; was_pending_at: string | Date | null; extraction_pending_at: string | Date | null }>(res)[0];
+  if (!row) return { recorded: false, marked_failed: false, cleared_pending_version: false };
+  return {
+    recorded: true,
+    marked_failed: row.was_status === 'pending',
+    cleared_pending_version: row.was_pending_at !== null && row.extraction_pending_at === null,
+  };
+}
+
 // ── Abandoned runs (#452, migration 0373) ──
 //
 // A run whose process died leaves its claim to go stale; the re-drive tick re-queues the contract
@@ -249,20 +368,74 @@ export const BULWARK_EXTRACTION_MAX_ABANDONS = 3;
 /** What a parked contract shows (contract detail page, MCP, REST). */
 export const EXTRACTION_PARKED_REASON = `Extraction stopped partway through ${BULWARK_EXTRACTION_MAX_ABANDONS} times in a row, so it was paused. The document may be too large or damaged. Click Extract on the contract to try again.`;
 
-/** Add `n` closed dead runs to the contract's count; answers the new count (null: no such contract). */
-export async function recordAbandonedRuns(
+// #463: which deaths count. A graceful stop (a deploy, a restart, a scale-in) marks its runs
+// 'interrupted' within the stop grace and they are never closed here, so they never count. What is
+// left is a run whose process died. When a process dies with several runs in flight, nothing says
+// which document killed it, and counting it against all of them parked innocent co-tenants. So the
+// rule is: a death counts only when the run was running alone. The first death of a contract that
+// was not confined (extraction_run_alone false) counts nothing and sets extraction_run_alone; from
+// then on its runs start only with the process to themselves (the run-extraction route takes the
+// exclusive slot), so each further death is that document's own and counts. A run that reaches its
+// end clears the flag and the count. A poisonous document is therefore parked after
+// BULWARK_EXTRACTION_MAX_ABANDONS deaths while alone (one more death than before, the one that
+// confined it), and a co-tenant of one costs a single solo run, never a park.
+
+export interface DeadRunsOutcome {
+  /** The streak after this call. */
+  count: number;
+  /** Whether these deaths counted (the dead run was confined to its process, so it ran alone). */
+  attributed: boolean;
+}
+
+/**
+ * Record `n` closed dead runs. Counted only when the contract was already confined to running alone;
+ * otherwise the contract is confined from now on and nothing is counted. Null: no such contract.
+ */
+export async function recordDeadRuns(
   exec: ClaimExecutor,
   orgId: string,
   contractId: string,
   n: number,
-): Promise<number | null> {
+): Promise<DeadRunsOutcome | null> {
   const res = await exec.execute(sql`
-    UPDATE bulwark_contracts SET extraction_abandon_count = extraction_abandon_count + ${n}
-     WHERE id = ${contractId} AND organization_id = ${orgId}
-    RETURNING extraction_abandon_count
+    UPDATE bulwark_contracts AS c
+       SET extraction_abandon_count = c.extraction_abandon_count + CASE WHEN was.extraction_run_alone THEN ${n} ELSE 0 END,
+           extraction_run_alone = true
+      FROM (SELECT id, extraction_run_alone FROM bulwark_contracts
+             WHERE id = ${contractId} AND organization_id = ${orgId}) AS was
+     WHERE c.id = was.id
+    RETURNING c.extraction_abandon_count, was.extraction_run_alone AS attributed
   `);
-  const row = rows<{ extraction_abandon_count: number | string }>(res)[0];
-  return row ? Number(row.extraction_abandon_count) : null;
+  const row = rows<{ extraction_abandon_count: number | string; attributed: boolean }>(res)[0];
+  return row ? { count: Number(row.extraction_abandon_count), attributed: row.attributed === true } : null;
+}
+
+/** Whether the contract's runs must start alone in their process (#463). False when there is no such contract. */
+export async function extractionRunsAlone(exec: ClaimExecutor, orgId: string, contractId: string): Promise<boolean> {
+  const res = await exec.execute(sql`
+    SELECT extraction_run_alone FROM bulwark_contracts WHERE id = ${contractId} AND organization_id = ${orgId}
+  `);
+  return rows<{ extraction_run_alone: boolean }>(res)[0]?.extraction_run_alone === true;
+}
+
+/**
+ * A graceful stop gives the claim up (#463): backdated past the lease, so the next re-drive tick (and
+ * any start) can take it at once, instead of waiting out the lease. Only while `token` holds it.
+ */
+export async function expireExtractionClaim(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+  token: string,
+  leaseMs = EXTRACTION_CLAIM_LEASE_MS,
+): Promise<boolean> {
+  const res = await exec.execute(sql`
+    UPDATE bulwark_contracts
+       SET extraction_claimed_at = now() - (${seconds(leaseMs) + 1} || ' seconds')::interval
+     WHERE id = ${contractId} AND organization_id = ${orgId} AND extraction_claim_token = ${token}
+    RETURNING id
+  `);
+  return rows(res).length > 0;
 }
 
 /**

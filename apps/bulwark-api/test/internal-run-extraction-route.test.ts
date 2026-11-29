@@ -37,7 +37,12 @@ vi.mock('../src/lib/extraction-claim.js', () => ({
   orgsWithStaleExtractionClaims: vi.fn(async () => []),
   listPendingExtractions: vi.fn(async () => []),
   orgsWithPendingExtractions: vi.fn(async () => []),
+  orgsWithStrandedExtractions: vi.fn(async () => []),
+  listStrandedExtractions: vi.fn(async () => []),
+  recordExtractionNotStarted: vi.fn(),
+  extractionRunsAlone: (_db: unknown, _org: string, contractId: string) => Promise.resolve(aloneContracts.has(contractId)),
 }));
+const aloneContracts = new Set<string>();
 
 const { BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES } = await import('@bigbluebam/shared');
 
@@ -45,6 +50,7 @@ const ORG = '11111111-1111-4111-8111-111111111111';
 const CONTRACT = '22222222-2222-4222-8222-222222222222';
 const RUN = '33333333-3333-4333-8333-333333333333';
 const OTHER_RUN = '44444444-4444-4444-8444-444444444444';
+const OTHER_CONTRACT = '55555555-5555-4555-8555-555555555555';
 
 const done = (status: string, run_id: string | null = null) => ({
   started: false,
@@ -126,15 +132,15 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
       await finished; // the run is still going when the route answers
       return { status: 'succeeded', obligations_extracted: 4, low_confidence_count: 0, run_id: 'r-new' };
     });
-    beginExtraction.mockResolvedValueOnce({ started: true, runId: 'r-new', finish });
+    beginExtraction.mockResolvedValueOnce({ started: true, runId: 'r-new', finish, interrupt: vi.fn(async () => true) });
     scopes.length = 0;
     const res = await post(body(10, { requested_at: '2026-11-29T10:00:00.000Z' }));
     expect(res.statusCode).toBe(202);
     expect(res.json().data).toMatchObject({ status: 'started', run_id: 'r-new' });
     expect(beginExtraction.mock.calls.at(-1)?.[0]).toMatchObject({ requestedAt: new Date('2026-11-29T10:00:00.000Z') });
-    // One scope for the start. The background run binds the org per database step itself (#450),
-    // so the route opens no scope around it.
-    expect(scopes).toEqual([ORG]);
+    // One scope for the run-alone read (#463) and one for the start. The background run binds the
+    // org per database step itself (#450), so the route opens no scope around it.
+    expect(scopes).toEqual([ORG, ORG]);
     expect(finish).toHaveBeenCalledTimes(1);
     release();
   });
@@ -166,6 +172,8 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
       ['/v1/internal/gate-reconcile', { organization_id: 'nope' }, 'organization_id'],
       ['/v1/internal/retention', { organization_id: 'nope' }, 'organization_id'],
       ['/v1/internal/extraction-redrive', { organization_id: 'nope' }, 'organization_id'],
+      ['/v1/internal/extraction-not-started', { org_id: ORG, contract_id: CONTRACT, reason: 'bored', requested_at: '2026-11-29T10:00:00.000Z' }, 'reason'],
+      ['/v1/internal/extraction-not-started', { org_id: ORG, contract_id: CONTRACT, reason: 'no_file' }, 'requested_at'],
       ['/v1/internal/proposal-decided', { org_id: 'nope', payload: {} }, 'org_id'],
     ];
     for (const [url, payload, field] of cases) {
@@ -179,4 +187,61 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
     expect(beginExtraction).not.toHaveBeenCalled();
     expect(scopes).toEqual([]); // no malformed org id ever reached an org scope (set_config)
   });
+
+  it('#463: a contract confined to running alone waits (429) while another run is going, then starts alone', async () => {
+    const gate = deferred();
+    beginExtraction.mockResolvedValueOnce({
+      started: true,
+      runId: 'r-other',
+      finish: vi.fn(async () => {
+        await gate.promise;
+        return { status: 'succeeded', obligations_extracted: 0, low_confidence_count: 0, run_id: 'r-other' };
+      }),
+      interrupt: vi.fn(async () => true),
+    });
+    expect((await post(body(10, { contract_id: OTHER_CONTRACT }))).statusCode).toBe(202);
+
+    aloneContracts.add(CONTRACT);
+    beginExtraction.mockClear();
+    const refused = await post(body(10));
+    expect(refused.statusCode).toBe(429);
+    expect(refused.json().error.code).toBe('EXTRACTION_CAPACITY');
+    expect(beginExtraction).not.toHaveBeenCalled();
+
+    gate.resolve();
+    beginExtraction.mockImplementation(async () => done('skipped', 'r'));
+    await vi.waitFor(async () => {
+      expect((await post(body(10))).statusCode).toBe(200);
+    });
+    beginExtraction.mockReset();
+    aloneContracts.delete(CONTRACT);
+  });
+
+  it('#463: on SIGTERM every in-flight run is interrupted and new starts are refused', async () => {
+    const interrupt = vi.fn(async () => true);
+    beginExtraction.mockResolvedValueOnce({
+      started: true,
+      runId: 'r-mid',
+      finish: vi.fn(() => new Promise(() => {})), // mid-chunk when the signal lands
+      interrupt,
+    });
+    expect((await post(body(10))).statusCode).toBe(202);
+
+    const { stopBackgroundExtractions } = await import('../src/routes/internal.routes.js');
+    expect(await stopBackgroundExtractions(1_000)).toEqual({ interrupted: 1, pending: 0 });
+    expect(interrupt).toHaveBeenCalledTimes(1);
+
+    beginExtraction.mockClear();
+    const after = await post(body(10));
+    expect(after.statusCode).toBe(429); // retryable: the worker defers and another replica takes it
+    expect(beginExtraction).not.toHaveBeenCalled();
+  });
 });
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}

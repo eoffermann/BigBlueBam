@@ -22,6 +22,8 @@ export interface FakeClaim {
   /** Consecutive abandoned runs and the parked reason (#452). Kept across claims. */
   abandonCount?: number;
   parkedReason?: string;
+  /** Confined to running alone after a death that could not be pinned on it (#463). Kept across claims. */
+  runAlone?: boolean;
 }
 
 /** The claim with its holder cleared and any waiting version kept. */
@@ -33,6 +35,7 @@ export function releasedClaim(cur: FakeClaim | undefined): FakeClaim {
   }
   if (cur?.abandonCount !== undefined) out.abandonCount = cur.abandonCount;
   if (cur?.parkedReason !== undefined) out.parkedReason = cur.parkedReason;
+  if (cur?.runAlone !== undefined) out.runAlone = cur.runAlone;
   return out;
 }
 
@@ -141,14 +144,27 @@ export function fakeLeaseDb(): FakeLeaseDb {
           : [];
       }
 
-      // ── abandoned runs (#452) ──
-      if (text.includes('SET extraction_abandon_count = extraction_abandon_count + $1')) {
+      // ── dead runs (#452, #463: counted only when the contract was confined to running alone) ──
+      if (text.includes('SET extraction_abandon_count = c.extraction_abandon_count + CASE WHEN was.extraction_run_alone')) {
         const [n, contractId] = p as [number, string];
         const cur = self.claims.get(contractId);
         if (!cur) return [];
-        const count = (cur.abandonCount ?? 0) + Number(n);
-        self.claims.set(contractId, { ...cur, abandonCount: count });
-        return [{ extraction_abandon_count: count }];
+        const attributed = cur.runAlone === true;
+        const count = (cur.abandonCount ?? 0) + (attributed ? Number(n) : 0);
+        self.claims.set(contractId, { ...cur, abandonCount: count, runAlone: true });
+        return [{ extraction_abandon_count: count, attributed }];
+      }
+      if (text.includes('SELECT extraction_run_alone FROM bulwark_contracts')) {
+        const cur = self.claims.get(p[0] as string);
+        return cur ? [{ extraction_run_alone: cur.runAlone === true }] : [];
+      }
+      // A graceful stop expires the claim (#463): backdated past the lease, holder unchanged.
+      if (text.includes('SET extraction_claimed_at = now() - (')) {
+        const [secs, contractId, , token] = p as [number, string, string, string];
+        const cur = self.claims.get(contractId);
+        if (!cur || cur.token !== token) return [];
+        cur.claimedAt = clock - Number(secs) * 1000;
+        return [{ id: contractId }];
       }
       if (text.includes("SET extraction_status = 'failed', extraction_error = $1")) {
         const [reason, contractId, , token] = p as [string, string, string, string];

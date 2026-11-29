@@ -21,7 +21,7 @@ vi.mock('../src/utils/org-scope.js', async () =>
 vi.mock('../src/utils/db.js', () => ({ getDb: () => ({ execute }) }));
 vi.mock('../src/utils/storage.js', () => ({ getObjectBuffer: (k: string) => getObjectBuffer(k) }));
 
-const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE, EXTRACT_MAX_CAPACITY_DEFERRALS } = await import(
+const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE, EXTRACT_CAPACITY_DEFER_WINDOW_MS } = await import(
   '../src/jobs/bulwark-extract.job.js'
 );
 const { BulwarkHttpError, BulwarkContractError } = await import('../src/jobs/bulwark-shared.js');
@@ -79,6 +79,8 @@ const status = (s: string, extra: Record<string, unknown> = {}) => ({
 const noSleep = async () => {};
 const START = '/v1/internal/run-extraction';
 const STATUS = '/v1/internal/extraction-status';
+const NOT_STARTED = '/v1/internal/extraction-not-started';
+const notStartedOk = { status: 200, body: { data: { recorded: true, marked_failed: true, cleared_pending_version: true } } };
 
 beforeEach(() => {
   execute.mockResolvedValue([{ bin_asset_id: 'a-1', object_key: 'contracts/c-1.txt', content_type: 'text/plain' }]);
@@ -236,17 +238,106 @@ describe('bulwark-extract job', () => {
     expect(job.data.run_id).toBeUndefined();
   });
 
-  it('#450: deferrals are bounded; past the bound the job fails retryably', async () => {
-    const job = Object.assign(
-      makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: EXTRACT_MAX_CAPACITY_DEFERRALS }),
+  it('#464: deferral is bounded by elapsed time, not a count; past the window one attempt is spent and the next waits afresh', async () => {
+    // Hundreds of deferrals inside the window still defer (the old lifetime count stopped at 120).
+    const inside = Object.assign(
+      makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: 500, capacity_since: Date.now() - EXTRACT_CAPACITY_DEFER_WINDOW_MS / 2 }),
       { moveToDelayed: vi.fn(async () => {}) },
     );
-    const { post } = poster({ [START]: [capacity] });
-    const err = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }, 'lock-token').catch((e) => e);
+    const e1 = await processBulwarkExtractJob(inside, logger, { post: poster({ [START]: [capacity] }).post, sleep: noSleep }, 'lock-token').catch((e) => e);
+    expect(e1).toBeInstanceOf(DelayedError);
+
+    const past = Object.assign(
+      makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: 3, capacity_since: Date.now() - EXTRACT_CAPACITY_DEFER_WINDOW_MS - 1 }),
+      { moveToDelayed: vi.fn(async () => {}) },
+    );
+    const err = await processBulwarkExtractJob(past, logger, { post: poster({ [START]: [capacity] }).post, sleep: noSleep }, 'lock-token').catch((e) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(DelayedError);
     expect(err).not.toBeInstanceOf(UnrecoverableError);
-    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(past.moveToDelayed).not.toHaveBeenCalled();
+    // The stretch is cleared, so the next attempt's first 429 defers again instead of burning it.
+    expect(past.data.capacity_since).toBeUndefined();
+    expect(past.data.capacity_deferrals).toBeUndefined();
+    const again = await processBulwarkExtractJob(past, logger, { post: poster({ [START]: [capacity] }).post, sleep: noSleep }, 'lock-token').catch((e) => e);
+    expect(again).toBeInstanceOf(DelayedError);
+  });
+
+  it('#464: the capacity wait is reset when the run actually starts', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: 40, capacity_since: Date.now() - 60_000 });
+    const { post } = poster({
+      [START]: [{ status: 202, body: { data: { status: 'started', run_id: RUN, ...COUNTS } } }],
+      [STATUS]: [status('succeeded')],
+    });
+    await processBulwarkExtractJob(job, logger, { post, sleep: noSleep });
+    expect(job.data).toEqual({ org_id: 'org-1', contract_id: 'c-1', run_id: RUN });
+  });
+
+  it('#464: a bulk upload larger than cap x deferral window: every contract starts and no job runs out of attempts', async () => {
+    // A discrete-event run of the real job against a bulwark-api stand-in with a per-process cap:
+    // CONTRACTS jobs, CAP slots, each run holding its slot RUN_MS. CAP * (window / RUN_MS) = 36 runs
+    // fit in one deferral window, far fewer than CONTRACTS, so many jobs outlive their window.
+    const CONTRACTS = 60;
+    const CAP = 4;
+    const RUN_MS = 40 * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const t0 = Date.parse('2026-11-29T00:00:00Z');
+      vi.setSystemTime(t0);
+      const runEnds: number[] = [];
+      const started = new Set<string>();
+      const post = vi.fn(async (path: string, body: Record<string, unknown>) => {
+        const now = Date.now();
+        if (path === START) {
+          for (let i = runEnds.length - 1; i >= 0; i--) if ((runEnds[i] ?? 0) <= now) runEnds.splice(i, 1);
+          if (runEnds.length >= CAP) throw new BulwarkHttpError(path, 429, capacity.body);
+          runEnds.push(now + RUN_MS);
+          started.add(String(body.contract_id));
+          return { ok: true, status: 202, data: { data: { status: 'started', run_id: RUN, ...COUNTS } } };
+        }
+        return { ok: true, status: 200, data: status('succeeded').body };
+      });
+      type SimJob = ReturnType<typeof makeJob> & { readyAt: number; moveToDelayed: (at: number) => Promise<void>; opts: { attempts: number } };
+      const queue: SimJob[] = Array.from({ length: CONTRACTS }, (_, i) => {
+        const j = makeJob({ org_id: ORG, contract_id: `c-${i}` }) as SimJob;
+        j.readyAt = t0;
+        j.opts = { attempts: 5 };
+        j.moveToDelayed = async (at: number) => {
+          j.readyAt = at;
+        };
+        return j;
+      });
+      const failed: string[] = [];
+      let spent = 0;
+      let steps = 0;
+      while (queue.length > 0 && steps++ < 100_000) {
+        queue.sort((a, b) => a.readyAt - b.readyAt);
+        const job = queue.shift() as SimJob;
+        vi.setSystemTime(Math.max(Date.now(), job.readyAt));
+        const err = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }, 'lock').catch((e) => e);
+        if (err instanceof DelayedError) {
+          queue.push(job);
+        } else if (err instanceof Error) {
+          spent++;
+          job.attemptsMade += 1; // BullMQ spends an attempt and backs off
+          if (job.attemptsMade >= job.opts.attempts) failed.push(job.data.contract_id);
+          else {
+            job.readyAt = Date.now() + 30_000 * 2 ** (job.attemptsMade - 1);
+            queue.push(job);
+          }
+        }
+      }
+      expect(failed).toEqual([]);
+      expect(started.size).toBe(CONTRACTS);
+      // It really did outlast a window: the last start is long after the first window closed.
+      expect(Date.now() - t0).toBeGreaterThan(EXTRACT_CAPACITY_DEFER_WINDOW_MS);
+      // The tail jobs outlived a window and spent one attempt each, then waited afresh; under the
+      // old never-reset count every 429 after the first hour burned an attempt and they all failed.
+      expect(spent).toBeGreaterThan(0);
+      expect(spent).toBeLessThanOrEqual(CONTRACTS);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('#450: with no lock token, a 429 waits in place and then starts', async () => {
@@ -286,6 +377,15 @@ describe('bulwark-extract job', () => {
     expect(String(e2.message)).toContain('live');
   });
 
+  it('#463: a run interrupted by a bulwark-api shutdown ends the job without error, for the re-drive to restart', async () => {
+    const { post } = poster({ [STATUS]: [status('running'), status('interrupted')] });
+    await expect(
+      processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT, run_id: RUN }), logger, { post, sleep: noSleep }),
+    ).resolves.toBeUndefined();
+    const warns = vi.mocked(logger.warn).mock.calls.map((c) => String(c[1]));
+    expect(warns.some((m) => m.includes('interrupted because bulwark-api was stopping'))).toBe(true);
+  });
+
   it('#452: a parked answer ends the job without polling', async () => {
     const { post, calls } = poster({ [START]: [{ status: 200, body: { data: { status: 'parked', run_id: null, ...COUNTS } } }] });
     await processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep });
@@ -318,12 +418,82 @@ describe('bulwark-extract job', () => {
     expect(job.data.run_id).toBe(RUN);
   });
 
-  it('a body over the route limit fails once without calling bulwark-api', async () => {
+  it('a body over the route limit fails once without posting the start', async () => {
     getObjectBuffer.mockResolvedValue(Buffer.alloc(BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES + 10, 'a'));
-    const { post } = poster({});
+    const { post, calls } = poster({ [NOT_STARTED]: [notStartedOk] });
     await expect(
-      processBulwarkExtractJob(makeJob({ org_id: 'o', contract_id: 'c' }), logger, { post, sleep: noSleep }),
+      processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep }),
     ).rejects.toBeInstanceOf(UnrecoverableError);
-    expect(post).not.toHaveBeenCalled();
+    expect(calls.map((c) => c.path)).toEqual([NOT_STARTED]); // #465: only the report, never the start
+  });
+});
+
+// #465: a job that ended before it could start left the contract's waiting-version marker in place,
+// so the re-drive re-queued it (and the job re-downloaded the document) every five minutes forever.
+// Every pre-claim exit now reports why, with the job's creation time, so bulwark-api records the
+// reason on the contract and clears the version the job covered.
+
+describe('bulwark-extract job: exits before the start are reported (#465)', () => {
+  const expectReported = (calls: Array<{ path: string; body: Record<string, unknown> }>, reason: string) => {
+    const report = calls.find((c) => c.path === NOT_STARTED);
+    expect(report?.body).toEqual({ org_id: ORG, contract_id: CONTRACT, reason, requested_at: new Date(CREATED).toISOString() });
+  };
+
+  it('no stored file: reports no_file and ends the job', async () => {
+    execute.mockResolvedValue([{ bin_asset_id: 'a-1', object_key: null, content_type: null }]);
+    const { post, calls } = poster({ [NOT_STARTED]: [notStartedOk] });
+    await expect(processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep })).resolves.toBeUndefined();
+    expect(calls.map((c) => c.path)).toEqual([NOT_STARTED]);
+    expectReported(calls, 'no_file');
+    expect(getObjectBuffer).not.toHaveBeenCalled();
+  });
+
+  it('a file storage cannot return: retried quietly, reported unreadable on the last attempt only', async () => {
+    getObjectBuffer.mockResolvedValue(null);
+    const early = poster({});
+    const first = makeJob({ org_id: ORG, contract_id: CONTRACT });
+    const e1 = await processBulwarkExtractJob(first, logger, { post: early.post, sleep: noSleep }).catch((e) => e);
+    expect(e1).toBeInstanceOf(Error);
+    expect(e1).not.toBeInstanceOf(UnrecoverableError); // BullMQ retries: it may be a storage blip
+    expect(early.calls).toEqual([]);
+
+    const last = Object.assign(makeJob({ org_id: ORG, contract_id: CONTRACT }), { attemptsMade: 4, opts: { attempts: 5 } });
+    const { post, calls } = poster({ [NOT_STARTED]: [notStartedOk] });
+    const e2 = await processBulwarkExtractJob(last, logger, { post, sleep: noSleep }).catch((e) => e);
+    expect(e2).toBeInstanceOf(Error);
+    expect(calls.map((c) => c.path)).toEqual([NOT_STARTED]);
+    expectReported(calls, 'unreadable');
+  });
+
+  it('text over the body limit: reports too_large', async () => {
+    getObjectBuffer.mockResolvedValue(Buffer.alloc(BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES + 10, 'a'));
+    const { post, calls } = poster({ [NOT_STARTED]: [notStartedOk] });
+    await expect(processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep })).rejects.toBeInstanceOf(
+      UnrecoverableError,
+    );
+    expectReported(calls, 'too_large');
+  });
+
+  it('a 4xx start: reports rejected; a 404 (the contract is gone) reports nothing', async () => {
+    const rejected = poster({ [START]: [{ status: 400 }], [NOT_STARTED]: [notStartedOk] });
+    await expect(
+      processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post: rejected.post, sleep: noSleep }),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(rejected.calls.map((c) => c.path)).toEqual([START, NOT_STARTED]);
+    expectReported(rejected.calls, 'rejected');
+
+    const gone = poster({ [START]: [{ status: 404 }] });
+    await expect(
+      processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post: gone.post, sleep: noSleep }),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(gone.calls.map((c) => c.path)).toEqual([START]);
+  });
+
+  it('a report that fails does not change how the job ends; it is logged for a later job to repeat', async () => {
+    execute.mockResolvedValue([{ bin_asset_id: 'a-1', object_key: null, content_type: null }]);
+    const { post } = poster({ [NOT_STARTED]: [{ status: 503 }] });
+    await expect(processBulwarkExtractJob(makeJob({ org_id: ORG, contract_id: CONTRACT }), logger, { post, sleep: noSleep })).resolves.toBeUndefined();
+    const warns = vi.mocked(logger.warn).mock.calls.map((c) => String(c[1]));
+    expect(warns.some((m) => m.includes('could not record why'))).toBe(true);
   });
 });

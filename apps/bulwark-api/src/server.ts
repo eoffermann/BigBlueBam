@@ -18,7 +18,8 @@ import waiverRoutes from './routes/waivers.routes.js';
 import vendorTierRoutes from './routes/vendor-tiers.routes.js';
 import complianceRoutes from './routes/compliance.routes.js';
 import settingsRoutes from './routes/settings.routes.js';
-import internalRoutes from './routes/internal.routes.js';
+import internalRoutes, { stopBackgroundExtractions } from './routes/internal.routes.js';
+import { SHUTDOWN_EXIT_MARGIN_MS, platformStopGrace } from '@bigbluebam/shared';
 import websocketHandler from './ws/handler.js';
 import { sql } from 'drizzle-orm';
 
@@ -120,13 +121,36 @@ for (const routeGroup of [
   await fastify.register(routeGroup, { prefix: '/v1' });
 }
 
+// Graceful shutdown. #463: background extractions are given up first, inside the platform's stop
+// grace (shared stop-grace.ts: compose stop_grace_period as STOP_GRACE_SECONDS, Railway
+// RAILWAY_DEPLOYMENT_DRAINING_SECONDS), never waited out: a chunk's AI call can take minutes and
+// a run's candidates live only in memory, so finishing is not possible in the grace. Each run row
+// is marked 'interrupted' and its claim expired, so the next re-drive tick restarts it and the
+// abandoned-run streak never counts a deploy or restart. Without this every in-flight run was
+// left 'running' and its successor counted it as a crash.
+let shuttingDown = false;
 const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
 for (const signal of signals) {
   process.on(signal, async () => {
-    fastify.log.info(`Received ${signal}, shutting down gracefully...`);
-    await fastify.close();
-    await connection.end();
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const grace = platformStopGrace(process.env);
+    const budgetMs = Math.max(1_000, grace.ms - SHUTDOWN_EXIT_MARGIN_MS);
+    fastify.log.info(
+      { budgetMs, graceSource: grace.source },
+      `Received ${signal}: interrupting background extractions (at most ${Math.round(budgetMs / 1000)} s), then shutting down`,
+    );
+    try {
+      const { interrupted, pending } = await stopBackgroundExtractions(budgetMs);
+      fastify.log.info(
+        { interrupted, pending },
+        `bulwark: ${interrupted} background extraction(s) marked interrupted for the re-drive to restart${pending > 0 ? `; ${pending} could not be marked in time and are left for the stale-claim re-drive` : ''}`,
+      );
+      await fastify.close();
+      await connection.end();
+    } finally {
+      process.exit(0);
+    }
   });
 }
 

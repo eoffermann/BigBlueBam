@@ -24,14 +24,18 @@ import { DelayedError, type Job, UnrecoverableError } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import {
+  BULWARK_EXTRACT_JOB_OPTS,
   BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
   LLM_CALL_TIMEOUT_MAX_MS,
   bulwarkExtractionBusyDetailSchema,
   bulwarkExtractionCapacityDetailSchema,
   bulwarkExtractionChunkCount,
+  bulwarkExtractionNotStartedResultSchema,
   bulwarkExtractionRunProgressSchema,
   bulwarkRunExtractionResultSchema,
   type BulwarkExtractObligationsJobData,
+  type BulwarkExtractionNotStartedReason,
+  type BulwarkExtractionNotStartedRequest,
   type BulwarkRunExtractionRequest,
 } from '@bigbluebam/shared';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
@@ -69,11 +73,15 @@ export const EXTRACT_TRANSIENT_MAX_CONSECUTIVE = 6;
 /** How many times the start call may answer in_progress before the live run's row exists. */
 export const EXTRACT_START_MAX_TRIES = 8;
 /**
- * #450: how many times a job may be put back in the delayed set because bulwark-api was at its
- * per-process extraction cap (429 EXTRACTION_CAPACITY). A deferral does not spend a BullMQ attempt;
- * past this the job throws and BullMQ's own backoff takes over.
+ * #450 / #464: how long one stretch of waiting at bulwark-api's per-process extraction cap (429
+ * EXTRACTION_CAPACITY) may last. A deferral spends no BullMQ attempt. The bound is elapsed time,
+ * not a count: the old lifetime count (120, never reset) ran out after about an hour, and from then
+ * on every 429 burned an attempt at once, so the tail of a bulk upload failed for good. Past this
+ * the job throws once (one attempt, BullMQ backoff) and the next attempt starts a fresh window; the
+ * stretch is reset when the run starts. A job that still runs out of attempts leaves its contract
+ * `pending`, and the re-drive tick re-queues it (#464 stranded backstop).
  */
-export const EXTRACT_MAX_CAPACITY_DEFERRALS = 120;
+export const EXTRACT_CAPACITY_DEFER_WINDOW_MS = 6 * 60 * 60_000;
 /** Without a lock token to defer with, how many times the job waits in place on a 429 instead. */
 export const EXTRACT_CAPACITY_MAX_WAITS = 8;
 const EXTRACT_CAPACITY_FALLBACK_WAIT_MS = 30_000;
@@ -86,7 +94,7 @@ export interface ExtractJobDeps {
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 type ExtractJob = Pick<Job<BulwarkExtractObligationsJobData>, 'id' | 'data' | 'attemptsMade' | 'timestamp' | 'updateData'> &
-  Partial<Pick<Job<BulwarkExtractObligationsJobData>, 'moveToDelayed'>>;
+  Partial<Pick<Job<BulwarkExtractObligationsJobData>, 'moveToDelayed' | 'opts'>>;
 
 /**
  * The run a 409 EXTRACTION_BUSY waits on (#451): its id, its remaining chunks (null when bulwark-api
@@ -126,7 +134,9 @@ export async function processBulwarkExtractJob(
     const begun = await startExtraction(job, logger, io, token);
     if (begun === null) return;
     runId = begun;
-    await job.updateData({ ...job.data, run_id: runId });
+    // #464: the run started, so the capacity wait is over; nothing carries into a retry.
+    const { capacity_since: _s, capacity_deferrals: _d, ...rest } = job.data;
+    await job.updateData({ ...rest, run_id: runId });
   }
   await pollExtractionRun(job, logger, io, runId, started);
 }
@@ -162,13 +172,16 @@ async function startExtraction(
       { jobId: job.id, contract_id, bin_asset_id: contract.bin_asset_id },
       'bulwark-extract: bin asset has no object key; cannot read bytes (skipping)',
     );
+    await reportNotStarted(job, logger, io, 'no_file');
     return null;
   }
 
   logger.info({ jobId: job.id, object_key: contract.object_key }, 'bulwark-extract: reading bin bytes');
   const buf = await getObjectBuffer(contract.object_key);
   if (!buf) {
-    // Retryable: object may be mid-upload / storage blip. Throw so BullMQ backs off and retries.
+    // Retryable: object may be mid-upload / storage blip. Throw so BullMQ backs off and retries. On
+    // the last attempt the file is taken to be gone, and the contract says so (#465).
+    if (isLastAttempt(job)) await reportNotStarted(job, logger, io, 'unreadable');
     throw new Error(`bulwark-extract: object not readable: ${contract.object_key}`);
   }
   const sourceText = extractText(buf, contract.content_type);
@@ -191,6 +204,7 @@ async function startExtraction(
   // retrying a 413 five times (#426). Same constant as the route's bodyLimit.
   const bodyBytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
   if (bodyBytes > BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES) {
+    await reportNotStarted(job, logger, io, 'too_large');
     throw new UnrecoverableError(
       `bulwark-extract: contract text is ${bodyBytes} bytes, over the ${BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES}-byte extraction limit; not retrying`,
     );
@@ -219,14 +233,21 @@ async function startExtraction(
           parseBulwarkErrorDetail(bulwarkExtractionCapacityDetailSchema, err)?.retry_after_ms ?? EXTRACT_CAPACITY_FALLBACK_WAIT_MS;
         const deferrals = job.data.capacity_deferrals ?? 0;
         if (token && typeof job.moveToDelayed === 'function') {
-          if (deferrals >= EXTRACT_MAX_CAPACITY_DEFERRALS) {
-            throw new Error(`bulwark-extract: bulwark-api stayed at its extraction cap through ${deferrals} deferrals; retrying after backoff`);
+          const now = Date.now();
+          const since = job.data.capacity_since ?? now;
+          if (now - since >= EXTRACT_CAPACITY_DEFER_WINDOW_MS) {
+            // End this stretch (one attempt spent, BullMQ backoff); the next attempt waits afresh.
+            const { capacity_since: _s, capacity_deferrals: _d, ...rest } = job.data;
+            await job.updateData(rest);
+            throw new Error(
+              `bulwark-extract: bulwark-api stayed at its extraction cap for ${Math.round((now - since) / 60_000)} min (${deferrals} deferrals); retrying after backoff`,
+            );
           }
           logger.info(
-            { jobId: job.id, waitMs, deferral: deferrals + 1, of: EXTRACT_MAX_CAPACITY_DEFERRALS },
+            { jobId: job.id, waitMs, deferral: deferrals + 1, waitingMs: now - since, windowMs: EXTRACT_CAPACITY_DEFER_WINDOW_MS },
             'bulwark-extract: bulwark-api is at its extraction cap; putting this job back to start later',
           );
-          await job.updateData({ ...job.data, capacity_deferrals: deferrals + 1 });
+          await job.updateData({ ...job.data, capacity_deferrals: deferrals + 1, capacity_since: since });
           await job.moveToDelayed(Date.now() + waitMs, token);
           throw new DelayedError();
         }
@@ -267,8 +288,10 @@ async function startExtraction(
         await io.sleep(EXTRACT_POLL_INTERVAL_MS);
         continue;
       }
-      // A 4xx (unknown contract, rejected body) is the same on every attempt: do not retry it.
+      // A 4xx (unknown contract, rejected body) is the same on every attempt: do not retry it. A
+      // contract that still exists is told why (#465); a 404 means it is gone.
       if (err instanceof BulwarkHttpError && err.status >= 400 && err.status < 500) {
+        if (err.status !== 404) await reportNotStarted(job, logger, io, 'rejected');
         throw new UnrecoverableError(err.message);
       }
       throw err;
@@ -318,6 +341,47 @@ async function startExtraction(
 
 const EXTRACT_START_TIMEOUT_MS = 120_000;
 const EXTRACT_STATUS_TIMEOUT_MS = 30_000;
+const EXTRACT_REPORT_TIMEOUT_MS = 30_000;
+
+/** True when a failure now is this job's last BullMQ attempt. */
+function isLastAttempt(job: ExtractJob): boolean {
+  const attempts = job.opts?.attempts ?? BULWARK_EXTRACT_JOB_OPTS.attempts;
+  return job.attemptsMade + 1 >= attempts;
+}
+
+/**
+ * #465: the job is ending before it could start the extraction. Tell bulwark-api why, so the
+ * contract shows the reason and the waiting version this job covered is cleared (otherwise the
+ * re-drive re-queues it, and this job downloads the document again, every five minutes forever).
+ * Best effort: if the report is lost, the next re-queued job reports again.
+ */
+async function reportNotStarted(
+  job: ExtractJob,
+  logger: Logger,
+  io: Required<ExtractJobDeps>,
+  reason: BulwarkExtractionNotStartedReason,
+): Promise<void> {
+  const { org_id, contract_id } = job.data;
+  const body: BulwarkExtractionNotStartedRequest = {
+    org_id,
+    contract_id,
+    reason,
+    requested_at: new Date(job.timestamp).toISOString(),
+  };
+  try {
+    const res = await io.post('/v1/internal/extraction-not-started', body, EXTRACT_REPORT_TIMEOUT_MS);
+    const outcome = parseBulwarkData(bulwarkExtractionNotStartedResultSchema, res, 'extraction-not-started answer');
+    logger.warn(
+      { jobId: job.id, org_id, contract_id, reason, ...outcome },
+      `bulwark-extract: the extraction could not start (${reason}); recorded on the contract`,
+    );
+  } catch (err) {
+    logger.warn(
+      { jobId: job.id, org_id, contract_id, reason, err: (err as Error).message },
+      'bulwark-extract: could not record why the extraction did not start; a later job will',
+    );
+  }
+}
 
 // Poll the run row until the run ends, stops without finishing, or runs past its deadline.
 async function pollExtractionRun(
@@ -361,6 +425,15 @@ async function pollExtractionRun(
       { jobId: job.id, run_id: runId, poll, status: s.status, elapsedMs },
       `bulwark-extract: run ${runId} ${s.status}, chunk ${done}/${s.chunk_count ?? '?'}, ${s.obligations_extracted} obligation(s), elapsed ${Math.round(elapsedMs / 1000)} s`,
     );
+    if (s.status === 'interrupted') {
+      // #463: bulwark-api was stopping (a deploy or restart) and gave the run up; its claim was
+      // expired, so the stale-claim re-drive restarts it at its next tick. Not a failure.
+      logger.warn(
+        { jobId: job.id, org_id, contract_id, run_id: runId, elapsedMs },
+        'bulwark-extract: the run was interrupted because bulwark-api was stopping; the re-drive tick restarts it',
+      );
+      return;
+    }
     if (s.status !== 'running') {
       logger.info(
         { jobId: job.id, org_id, contract_id, run_id: runId, result: s, elapsedMs },

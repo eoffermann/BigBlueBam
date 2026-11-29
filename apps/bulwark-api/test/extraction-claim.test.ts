@@ -331,7 +331,9 @@ describe('bulwark extraction claim (#426)', () => {
     expect(h.requeued).toHaveLength(1);
   });
 
-  it('#452: after three runs in a row die mid-way the contract is parked with a reason, and nothing more runs', async () => {
+  it('#452 / #463: after three runs in a row die mid-way while running alone the contract is parked with a reason, and nothing more runs', async () => {
+    // #463: the contract is already confined to running alone, so each death is its own and counts.
+    h.x.fake.claims.set(CONTRACT, { token: null, claimedAt: null, runAlone: true });
     // Run 1 starts and its process dies (finish never runs; the claim goes stale).
     const first = await beginExtraction(args);
     expect(first.started).toBe(true);
@@ -359,14 +361,73 @@ describe('bulwark extraction claim (#426)', () => {
     expect(h.logs.some((l) => l.level === 'warn' && l.msg.includes('parking this contract'))).toBe(true);
   });
 
-  it('#452: a run that reaches its end resets the abandoned-run streak and clears the reason', async () => {
-    h.x.fake.claims.set(CONTRACT, { token: 'dead', claimedAt: h.x.fake.now(), abandonCount: 1 });
+  it('#452: a run that reaches its end resets the abandoned-run streak, the confinement and the reason', async () => {
+    h.x.fake.claims.set(CONTRACT, { token: 'dead', claimedAt: h.x.fake.now(), abandonCount: 1, runAlone: true });
     h.x.fake.advance(EXTRACTION_CLAIM_LEASE_MS + 1000);
     h.x.deadRunningRows = 1;
-    const r = await runExtraction(args);
-    expect(r.status).toBe('succeeded');
+    const begun = await beginExtraction(args);
     expect(h.x.fake.claims.get(CONTRACT)?.abandonCount).toBe(2); // counted once, as it was closed
-    expect(h.x.contractUpdates.at(-1)).toMatchObject({ extraction_abandon_count: 0, extraction_error: null });
+    if (!begun.started) throw new Error('expected a start');
+    expect((await begun.finish()).status).toBe('succeeded');
+    expect(h.x.contractUpdates.at(-1)).toMatchObject({ extraction_abandon_count: 0, extraction_error: null, extraction_run_alone: false });
+    expect(h.x.fake.claims.get(CONTRACT)).toMatchObject({ abandonCount: 0, runAlone: false });
+  });
+
+  it('#463: a graceful stop mid-run marks the run interrupted and never counts it, however often it happens', async () => {
+    for (let restart = 1; restart <= 5; restart++) {
+      const gate = deferred<{ content: string }>();
+      h.llm.mockImplementationOnce(() => gate.promise); // the run is mid-chunk when SIGTERM lands
+      const begun = await beginExtraction(args);
+      if (!begun.started) throw new Error(`restart ${restart}: expected a start, got ${begun.result.status}`);
+      const finished = begun.finish();
+      await vi.waitFor(() => expect(h.llm).toHaveBeenCalledTimes(restart));
+      expect(await begun.interrupt()).toBe(true);
+      const beatsBefore = h.x.fake.statements.filter((s) => s.includes('SET extraction_claimed_at = now()')).length;
+      expect(h.x.runUpdates.at(-1)).toMatchObject({ status: 'interrupted' });
+      // The claim is expired, not released: the stale-claim re-drive restarts the contract at its
+      // next tick, without waiting out the lease.
+      const claim = h.x.fake.claims.get(CONTRACT);
+      expect(claim?.token).not.toBeNull();
+      expect(h.x.fake.now() - (claim?.claimedAt ?? 0)).toBeGreaterThan(EXTRACTION_CLAIM_LEASE_MS);
+
+      gate.resolve({ content: '[]' }); // the AI answers after the interrupt
+      expect((await finished).status).toBe('interrupted');
+      // Nothing more was written: no checkpoint, no heartbeat renewing the expired claim, no release.
+      const beatsAfter = h.x.fake.statements.filter((s) => s.includes('SET extraction_claimed_at = now()')).length;
+      expect(beatsAfter).toBe(beatsBefore);
+      expect(h.x.fake.claims.get(CONTRACT)?.token).toBe(claim?.token);
+      // The successor finds no 'running' row (it is interrupted), so nothing is closed or counted.
+      h.x.deadRunningRows = 0;
+    }
+    expect(h.x.fake.claims.get(CONTRACT)?.abandonCount ?? 0).toBe(0);
+    expect(h.x.fake.claims.get(CONTRACT)?.runAlone ?? false).toBe(false);
+    expect(h.x.fake.claims.get(CONTRACT)?.parkedReason).toBeUndefined();
+  });
+
+  it('#463: a death that cannot be pinned on the contract counts nothing and confines it; three deaths alone then park it', async () => {
+    // Run 1 dies while the contract was not confined: the process may have been killed by another
+    // document it was sharing with.
+    expect((await beginExtraction(args)).started).toBe(true);
+    h.x.fake.advance(EXTRACTION_CLAIM_LEASE_MS + 1000);
+    h.x.deadRunningRows = 1;
+    expect((await beginExtraction(args)).started).toBe(true);
+    expect(h.x.fake.claims.get(CONTRACT)).toMatchObject({ abandonCount: 0, runAlone: true });
+    expect(h.logs.some((l) => l.level === 'warn' && l.msg.includes('not counted'))).toBe(true);
+
+    // Runs 2, 3 and 4 die while running alone: each counts, and the third parks it.
+    for (const expected of [1, 2]) {
+      h.x.fake.advance(EXTRACTION_CLAIM_LEASE_MS + 1000);
+      h.x.deadRunningRows = 1;
+      expect((await beginExtraction(args)).started).toBe(true);
+      expect(h.x.fake.claims.get(CONTRACT)?.abandonCount).toBe(expected);
+    }
+    h.x.fake.advance(EXTRACTION_CLAIM_LEASE_MS + 1000);
+    h.x.deadRunningRows = 1;
+    const parked = await beginExtraction(args);
+    expect(parked.started).toBe(false);
+    if (parked.started) throw new Error('expected parked');
+    expect(parked.result.status).toBe('parked');
+    expect(h.x.fake.claims.get(CONTRACT)).toMatchObject({ abandonCount: BULWARK_EXTRACTION_MAX_ABANDONS, parkedReason: EXTRACTION_PARKED_REASON });
   });
 
   it('the worker and the engine count the same chunks', () => {

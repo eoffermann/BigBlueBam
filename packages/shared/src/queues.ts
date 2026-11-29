@@ -121,9 +121,16 @@ export interface BulwarkExtractObligationsJobData {
   run_id?: string;
   /**
    * How many times this job was put back in the delayed set because bulwark-api was at its
-   * per-process extraction cap (#450). A deferral spends no BullMQ attempt, so this bounds them.
+   * per-process extraction cap (#450), in the current stretch of waiting. For the log only: the
+   * bound is capacity_since (#464). Reset when the run starts.
    */
   capacity_deferrals?: number;
+  /**
+   * When (epoch ms) the current stretch of capacity deferrals began (#464). Deferral is bounded by
+   * the time since then, not a lifetime count; cleared when the run starts and when the stretch
+   * ends in a retry, so a later attempt gets a fresh window.
+   */
+  capacity_since?: number;
 }
 
 /**
@@ -172,6 +179,17 @@ export function bulwarkExtractRedriveJobId(contractId: string, claimedAt: string
   const ms = Date.parse(claimedAt);
   if (!Number.isFinite(ms)) throw new Error(`bulwarkExtractRedriveJobId: claimed_at is not a timestamp: ${claimedAt}`);
   return `bulwark-extract-redrive-${contractId}-${ms}`;
+}
+
+/**
+ * The jobId for re-queuing a contract stranded in `pending` with no live job (#464). The re-drive
+ * tick adds one only after it has checked the queue holds no live job for the contract, so the id
+ * is built from the tick's minute: a tick that runs twice in the same minute adds one job, and a
+ * later tick (after that job ended without settling the contract) gets a fresh id.
+ */
+export function bulwarkExtractStrandedJobId(contractId: string, tickMs: number): string {
+  if (!Number.isFinite(tickMs)) throw new Error(`bulwarkExtractStrandedJobId: tick is not a time: ${tickMs}`);
+  return `bulwark-extract-stranded-${contractId}-${Math.floor(tickMs / 60_000) * 60_000}`;
 }
 
 /**

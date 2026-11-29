@@ -23,9 +23,10 @@ import {
   extractionClaimState,
   heartbeatExtractionClaim,
   BULWARK_EXTRACTION_MAX_ABANDONS,
+  expireExtractionClaim,
   parkExtraction,
   pendingExtraction,
-  recordAbandonedRuns,
+  recordDeadRuns,
   recordPendingExtraction,
   releaseExtractionClaim,
 } from '../lib/extraction-claim.js';
@@ -241,7 +242,9 @@ export interface RunExtractionResult {
     | 'started'
     | 'already_ran'
     | 'busy'
-    | 'parked';
+    | 'parked'
+    // interrupted: only from finish(), when the process was stopping (#463); never sent to the worker.
+    | 'interrupted';
   obligations_extracted: number;
   low_confidence_count: number;
   run_id: string | null;
@@ -252,7 +255,16 @@ export interface RunExtractionResult {
 /** What beginExtraction answers: a final answer, or a started run whose body `finish` executes. */
 export type BeginExtractionResult =
   | { started: false; result: RunExtractionResult }
-  | { started: true; runId: string; finish: () => Promise<RunExtractionResult> };
+  | {
+      started: true;
+      runId: string;
+      finish: () => Promise<RunExtractionResult>;
+      /**
+       * Give the run up because the process is stopping (#463): marks it interrupted, expires the
+       * claim, and stops the chunk loop at its next step. Answers whether the row was still running.
+       */
+      interrupt: () => Promise<boolean>;
+    };
 
 // Thrown inside a claimed run when its heartbeat finds the claim gone (it went stale and another
 // call took it over). The run stops without writing the contract's status, which the new holder owns.
@@ -353,18 +365,52 @@ export async function beginExtraction(args: RunExtractionArgs): Promise<BeginExt
     return { started: false, result: prepared.result };
   }
   const run = prepared;
+  const signal: InterruptSignal = { interrupted: false };
   return {
     started: true,
     runId: run.runId,
     finish: async () => {
       try {
-        return await executeClaimedRun(args, held, run);
+        return await executeClaimedRun(args, held, run, signal);
       } finally {
-        await release();
+        // An interrupted run keeps its (expired) claim, so the stale-claim re-drive restarts it.
+        if (!signal.interrupted) await release();
         await requeueWaitingVersion(orgId, contractId, sourceDocHash);
       }
     },
+    interrupt: async () => {
+      if (signal.interrupted) return false;
+      signal.interrupted = true;
+      // The run row says interrupted (never closed as abandoned, so never counted, #463), and the
+      // claim is expired so the next re-drive tick restarts the contract without waiting out the
+      // lease. Both only while this run still owns them.
+      return withOrgScope(orgId, async () => {
+        const marked = await db
+          .update(bulwarkExtractionRuns)
+          .set({ status: 'interrupted', error: EXTRACTION_INTERRUPTED_ERROR, finished_at: new Date() })
+          .where(and(eq(bulwarkExtractionRuns.id, run.runId), eq(bulwarkExtractionRuns.status, 'running')))
+          .returning({ id: bulwarkExtractionRuns.id });
+        await expireExtractionClaim(db, orgId, contractId, held);
+        return marked.length > 0;
+      });
+    },
   };
+}
+
+/** What an interrupted run row says (#463). */
+export const EXTRACTION_INTERRUPTED_ERROR = 'interrupted: bulwark-api was stopping (a deploy or restart); the re-drive starts it again';
+
+/** Set by interrupt(); the chunk loop stops at its next step and writes nothing more (#463). */
+interface InterruptSignal {
+  interrupted: boolean;
+}
+
+// Thrown inside a run once it was interrupted: it stops without touching the run row or the
+// contract, which interrupt() already settled.
+class ExtractionInterruptedError extends Error {
+  constructor() {
+    super('extraction interrupted by shutdown');
+  }
 }
 
 // #451: when a run ends, however it ends, re-queue a newer version that was refused while it held
@@ -567,9 +613,18 @@ async function prepareClaimedRun(args: RunExtractionArgs, claimToken: string): P
 
   // #452: count each dead run exactly once (here, as it is closed). At the limit, park the contract
   // instead of starting another run that would most likely die the same way.
+  // #463: a run given up by a graceful stop is 'interrupted', not 'running', so it is never closed
+  // or counted here. A death counts only when the dead run was confined to running alone; the
+  // first one that was not confines the contract and counts nothing (recordDeadRuns).
   if (abandoned.length > 0) {
-    const streak = await recordAbandonedRuns(db, orgId, contractId, abandoned.length);
-    if (streak !== null && streak >= BULWARK_EXTRACTION_MAX_ABANDONS) {
+    const dead = await recordDeadRuns(db, orgId, contractId, abandoned.length);
+    const streak = dead?.count ?? null;
+    if (dead && !dead.attributed) {
+      log.warn(
+        { orgId, contractId, deadRuns: abandoned.length },
+        'bulwark-extract: the previous run stopped without finishing, but it may have shared its process with other runs, so it is not counted; this contract now runs alone so a repeat can be pinned on it',
+      );
+    } else if (streak !== null && streak >= BULWARK_EXTRACTION_MAX_ABANDONS) {
       await parkExtraction(db, orgId, contractId, claimToken);
       log.warn(
         { orgId, contractId, abandonedRuns: streak, limit: BULWARK_EXTRACTION_MAX_ABANDONS },
@@ -579,11 +634,12 @@ async function prepareClaimedRun(args: RunExtractionArgs, claimToken: string): P
         started: false,
         result: { status: 'parked', obligations_extracted: 0, low_confidence_count: 0, run_id: abandoned[0]?.id ?? null },
       };
+    } else {
+      log.warn(
+        { orgId, contractId, abandonedRuns: streak, limit: BULWARK_EXTRACTION_MAX_ABANDONS },
+        `bulwark-extract: the previous run stopped without finishing while running alone (${streak} in a row of ${BULWARK_EXTRACTION_MAX_ABANDONS} allowed); starting again`,
+      );
     }
-    log.warn(
-      { orgId, contractId, abandonedRuns: streak, limit: BULWARK_EXTRACTION_MAX_ABANDONS },
-      `bulwark-extract: the previous run stopped without finishing (${streak} in a row of ${BULWARK_EXTRACTION_MAX_ABANDONS} allowed); starting again`,
-    );
   }
 
   const [run] = await db
@@ -600,9 +656,11 @@ async function prepareClaimedRun(args: RunExtractionArgs, claimToken: string): P
     .returning();
   const runId = (run as typeof bulwarkExtractionRuns.$inferSelect).id;
 
+  // A reason left by an earlier stop (#452 parked, #465 could not start) no longer applies once a
+  // run is going; a run that then fails must not show it.
   await db
     .update(bulwarkContracts)
-    .set({ extraction_status: 'running', updated_at: new Date() })
+    .set({ extraction_status: 'running', extraction_error: null, updated_at: new Date() })
     .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)));
 
   return { started: true, runId, providerId: providerId ?? null, chunks };
@@ -613,12 +671,18 @@ async function executeClaimedRun(
   args: RunExtractionArgs,
   claimToken: string,
   run: { runId: string; providerId: string | null; chunks: Chunk[] },
+  signal: InterruptSignal = { interrupted: false },
 ): Promise<RunExtractionResult> {
   const { orgId, contractId, sourceText, sourceDocHash } = args;
   const { runId, providerId, chunks } = run;
   try {
-    return await extractIntoRun({ orgId, contractId, sourceText, sourceDocHash, providerId, chunks, runId, claimToken });
+    return await extractIntoRun({ orgId, contractId, sourceText, sourceDocHash, providerId, chunks, runId, claimToken, signal });
   } catch (err) {
+    if (err instanceof ExtractionInterruptedError) {
+      // interrupt() already wrote the run row and expired the claim; write nothing more.
+      log.info({ orgId, contractId, runId }, 'bulwark-extract: run interrupted by shutdown; the re-drive starts it again');
+      return { status: 'interrupted', obligations_extracted: 0, low_confidence_count: 0, run_id: runId };
+    }
     const claimLost = err instanceof ExtractionClaimLostError;
     const message = err instanceof Error ? err.message : String(err);
     // Record why the run stopped; a run row is never left 'running' by a call that is gone.
@@ -652,8 +716,9 @@ async function extractIntoRun(ctx: {
   chunks: Chunk[];
   runId: string;
   claimToken: string;
+  signal: InterruptSignal;
 }): Promise<RunExtractionResult> {
-  const { orgId, contractId, sourceText, sourceDocHash, providerId, chunks, runId, claimToken } = ctx;
+  const { orgId, contractId, sourceText, sourceDocHash, providerId, chunks, runId, claimToken, signal } = ctx;
 
   // Collect verified candidates across all chunks, then assign ordinals by ascending
   // char_start within each (clause_ref, obligation_type) group for the stable dedup_key.
@@ -676,6 +741,7 @@ async function extractIntoRun(ctx: {
   const scoped = <T>(fn: () => Promise<T>) => withOrgScope(orgId, fn);
 
   for (const chunk of chunks) {
+    if (signal.interrupted) throw new ExtractionInterruptedError();
     const chunkStarted = Date.now();
     let stillHeld = true;
     try {
@@ -683,6 +749,9 @@ async function extractIntoRun(ctx: {
       const candidates = await extractChunk(providerId, chunk, (kind) => {
         failure.kind = kind;
       });
+      // #463: interrupted while the AI call ran. No checkpoint and no heartbeat (it would renew
+      // the claim interrupt() expired).
+      if (signal.interrupted) throw new ExtractionInterruptedError();
       const llmFailure = failure.kind;
       if (llmFailure) {
         llmFailedChunks++;
@@ -725,6 +794,7 @@ async function extractIntoRun(ctx: {
         `bulwark-extract: chunk ${chunk.index + 1}/${chunks.length} done`,
       );
     } catch (err) {
+      if (err instanceof ExtractionInterruptedError) throw err;
       log.warn(
         { orgId, contractId, runId, chunk: chunk.index + 1, of: chunks.length, err, elapsedMs: Date.now() - started },
         `bulwark-extract: chunk ${chunk.index + 1}/${chunks.length} failed; stopping this run`,
@@ -734,6 +804,8 @@ async function extractIntoRun(ctx: {
     }
     if (!stillHeld) throw new ExtractionClaimLostError();
   }
+  // Interrupted after the last chunk: the ledger writes and finalize are not started.
+  if (signal.interrupted) throw new ExtractionInterruptedError();
 
   // Ordinal assignment within group.
   const groups = new Map<string, Verified[]>();
@@ -872,6 +944,8 @@ async function extractIntoRun(ctx: {
         // #452: a run that reached its end breaks the abandoned-run streak.
         extraction_abandon_count: 0,
         extraction_error: null,
+        // #463: a run that reached its end is not the document that kills the process.
+        extraction_run_alone: false,
         updated_at: new Date(),
       })
       .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)))

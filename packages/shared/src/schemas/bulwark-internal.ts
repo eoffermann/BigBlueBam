@@ -66,6 +66,36 @@ export const bulwarkExtractionCapacityDetailSchema = z.object({
 });
 export type BulwarkExtractionCapacityDetail = z.infer<typeof bulwarkExtractionCapacityDetailSchema>;
 
+// ── POST /v1/internal/extraction-not-started ──
+
+/**
+ * Why a worker job ended before it could start an extraction (#465), so bulwark-api can record the
+ * reason on the contract and clear the waiting-version marker the job was meant to cover:
+ * - no_file: the contract's Bin asset has no stored object key;
+ * - unreadable: the object could not be read from storage on any attempt (deleted or purged);
+ * - too_large: the extracted text is over BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES;
+ * - rejected: run-extraction refused the start with a 4xx that no retry can change.
+ */
+export const BulwarkExtractionNotStartedReason = z.enum(['no_file', 'unreadable', 'too_large', 'rejected']);
+export type BulwarkExtractionNotStartedReason = z.infer<typeof BulwarkExtractionNotStartedReason>;
+
+export const bulwarkExtractionNotStartedRequestSchema = z.object({
+  org_id: uuid,
+  contract_id: uuid,
+  reason: BulwarkExtractionNotStartedReason,
+  /** The worker's BullMQ job creation time: a waiting version recorded at or before it is the one this job covered. */
+  requested_at: z.string().datetime({ offset: true }),
+});
+export type BulwarkExtractionNotStartedRequest = z.infer<typeof bulwarkExtractionNotStartedRequestSchema>;
+
+/** What extraction-not-started did: whether the contract was found, set failed, and its waiting version cleared. */
+export const bulwarkExtractionNotStartedResultSchema = z.object({
+  recorded: z.boolean(),
+  marked_failed: z.boolean(),
+  cleared_pending_version: z.boolean(),
+});
+export type BulwarkExtractionNotStartedResult = z.infer<typeof bulwarkExtractionNotStartedResultSchema>;
+
 // ── POST /v1/internal/extraction-status ──
 
 export const bulwarkExtractionStatusRequestSchema = z.object({
@@ -111,13 +141,15 @@ export type BulwarkSweepRequest = z.infer<typeof bulwarkSweepRequestSchema>;
  * One contract the re-drive tick re-enqueues: its org, its id, and when its stale claim was taken
  * (reason 'stale_claim') or when a newer document version was refused while another version's run
  * held the claim and nothing has extracted it since (reason 'pending_version', #451; claimed_at is
- * then the refusal time). An absent reason is a stale claim.
+ * then the refusal time), or when a never-extracted contract last changed while it sits in
+ * `pending` with no claim and no waiting version (reason 'stranded_pending', #464; the tick
+ * re-queues it only when the queue holds no live job for it). An absent reason is a stale claim.
  */
 export const bulwarkStaleExtractionSchema = z.object({
   org_id: uuid,
   contract_id: uuid,
   claimed_at: z.string().datetime({ offset: true }),
-  reason: z.enum(['stale_claim', 'pending_version']).optional(),
+  reason: z.enum(['stale_claim', 'pending_version', 'stranded_pending']).optional(),
 });
 
 export const bulwarkExtractionRedriveResultSchema = z.object({
