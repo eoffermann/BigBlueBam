@@ -28,7 +28,7 @@ const { citableKeys, draftOneAnswer } = await import('../src/services/questionna
 const skipper: Viewer = { id: 'u-skipper', org_id: 'org-1', role: 'owner', is_superuser: false, auth_method: 'api_key', impersonator_id: null };
 const forGilligan: Viewer = { ...skipper, asker_id: 'u-gilligan' };
 
-const never = () => new Promise<boolean>(() => {});
+const never = (_user: string, _type: string, _id: string) => new Promise<boolean>(() => {});
 const DEADLINE_MS = 150;
 const QUICK_MS = 2000;
 
