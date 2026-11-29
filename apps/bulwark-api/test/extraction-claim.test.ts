@@ -60,7 +60,9 @@ vi.mock('@bigbluebam/shared', async (orig) => ({
 }));
 
 const { runExtraction, beginExtraction, chunkText } = await import('../src/services/extraction.service.js');
-const { EXTRACTION_CLAIM_LEASE_MS } = await import('../src/lib/extraction-claim.js');
+const { EXTRACTION_CLAIM_LEASE_MS, BULWARK_EXTRACTION_MAX_ABANDONS, EXTRACTION_PARKED_REASON } = await import(
+  '../src/lib/extraction-claim.js'
+);
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const CONTRACT = '22222222-2222-4222-8222-222222222222';
@@ -327,6 +329,44 @@ describe('bulwark extraction claim (#426)', () => {
     expect(r.status).toBe('succeeded');
     expect(h.x.fake.claims.get(CONTRACT)?.pendingHash).toBe('c'.repeat(64));
     expect(h.requeued).toHaveLength(1);
+  });
+
+  it('#452: after three runs in a row die mid-way the contract is parked with a reason, and nothing more runs', async () => {
+    // Run 1 starts and its process dies (finish never runs; the claim goes stale).
+    const first = await beginExtraction(args);
+    expect(first.started).toBe(true);
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      h.x.fake.advance(EXTRACTION_CLAIM_LEASE_MS + 1000);
+      h.x.deadRunningRows = 1; // the dead run's row is still 'running'
+      const next = await beginExtraction(args); // the re-drive's job
+      expect(next.started).toBe(true);
+      expect(h.x.fake.claims.get(CONTRACT)?.abandonCount).toBe(cycle);
+    }
+    // The third run dies too; the fourth start parks the contract instead of running.
+    h.x.fake.advance(EXTRACTION_CLAIM_LEASE_MS + 1000);
+    h.x.deadRunningRows = 1;
+    const parked = await beginExtraction(args);
+    expect(parked.started).toBe(false);
+    if (parked.started) throw new Error('expected parked');
+    expect(parked.result.status).toBe('parked');
+    expect(h.x.runsInserted).toBe(3); // no fourth run row
+    expect(h.llm).not.toHaveBeenCalled(); // no AI spent on it
+    const claim = h.x.fake.claims.get(CONTRACT);
+    expect(claim?.abandonCount).toBe(BULWARK_EXTRACTION_MAX_ABANDONS);
+    expect(claim?.parkedReason).toBe(EXTRACTION_PARKED_REASON);
+    expect(claim?.token).toBeNull(); // released, so the re-drive tick no longer sees a stale claim
+    expect(EXTRACTION_PARKED_REASON).not.toMatch(/[–—]/);
+    expect(h.logs.some((l) => l.level === 'warn' && l.msg.includes('parking this contract'))).toBe(true);
+  });
+
+  it('#452: a run that reaches its end resets the abandoned-run streak and clears the reason', async () => {
+    h.x.fake.claims.set(CONTRACT, { token: 'dead', claimedAt: h.x.fake.now(), abandonCount: 1 });
+    h.x.fake.advance(EXTRACTION_CLAIM_LEASE_MS + 1000);
+    h.x.deadRunningRows = 1;
+    const r = await runExtraction(args);
+    expect(r.status).toBe('succeeded');
+    expect(h.x.fake.claims.get(CONTRACT)?.abandonCount).toBe(2); // counted once, as it was closed
+    expect(h.x.contractUpdates.at(-1)).toMatchObject({ extraction_abandon_count: 0, extraction_error: null });
   });
 
   it('the worker and the engine count the same chunks', () => {

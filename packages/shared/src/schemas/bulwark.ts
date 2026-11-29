@@ -255,6 +255,9 @@ export const bulwarkContractSchema = z.object({
   extraction_status: BulwarkExtractionStatus,
   extracted_at: z.string().nullable(),
   source_doc_hash: z.string().nullable(),
+  // Why the last extraction stopped, in plain words, when it was paused after repeated abandoned
+  // runs (#452). Null otherwise.
+  extraction_error: z.string().nullable().optional(),
   created_by: z.string().uuid(),
   created_at: z.string(),
   updated_at: z.string(),

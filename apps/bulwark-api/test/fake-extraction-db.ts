@@ -18,6 +18,8 @@ export interface FakeExtractionDb {
   selectRows: unknown[];
   /** Called on every statement, so a test can check where it ran (for example, inside a scope). */
   onStatement: (kind: string) => void;
+  /** How many 'running' run rows a dead holder left; the next run's prepare closes them (#452). */
+  deadRunningRows: number;
   db: {
     execute(q: unknown): Promise<unknown>;
     select(): unknown;
@@ -34,6 +36,7 @@ export function createFakeExtractionDb(): FakeExtractionDb {
     contractUpdates: [],
     selectRows: [],
     onStatement: () => {},
+    deadRunningRows: 0,
     db: {
       execute: (q: unknown) => {
         self.onStatement('execute');
@@ -60,6 +63,12 @@ export function createFakeExtractionDb(): FakeExtractionDb {
       if (kind === 'insert') return []; // obligations
       if (kind === 'update' && name === 'bulwark_extraction_runs') {
         self.runUpdates.push(st.set ?? {});
+        // Closing a dead holder's run (#452) answers the 'running' rows it closed.
+        if (typeof st.set?.error === 'string' && st.set.error.startsWith('abandoned:')) {
+          const closed = Array.from({ length: self.deadRunningRows }, (_, i) => ({ id: `dead-run-${i + 1}` }));
+          self.deadRunningRows = 0;
+          return closed;
+        }
         return [];
       }
       if (kind === 'update' && name === 'bulwark_contracts') {

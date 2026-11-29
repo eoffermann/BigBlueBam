@@ -232,6 +232,59 @@ export async function listPendingExtractions(exec: ClaimExecutor, orgId: string,
   }));
 }
 
+// ── Abandoned runs (#452, migration 0372) ──
+//
+// A run whose process died leaves its claim to go stale; the re-drive tick re-queues the contract
+// and the successor closes the dead run. Before this there was no per-contract limit, so a document
+// that always killed bulwark-api (out of memory, a native crash) was re-driven forever and took the
+// other extractions on its replica down each cycle. The successor now counts each dead run it
+// closes; at BULWARK_EXTRACTION_MAX_ABANDONS in a row it parks the contract (the Bastion autofill
+// failure-streak pattern): extraction_status 'failed', a plain-words extraction_error, no run
+// started, the claim released, so the re-drive never sees it again. A run that reaches its end
+// resets the count, and a person's re-extract resets it too, so a deliberate retry always runs.
+
+/** Consecutive abandoned runs before a contract is parked. */
+export const BULWARK_EXTRACTION_MAX_ABANDONS = 3;
+
+/** What a parked contract shows (contract detail page, MCP, REST). */
+export const EXTRACTION_PARKED_REASON = `Extraction stopped partway through ${BULWARK_EXTRACTION_MAX_ABANDONS} times in a row, so it was paused. The document may be too large or damaged. Click Extract on the contract to try again.`;
+
+/** Add `n` closed dead runs to the contract's count; answers the new count (null: no such contract). */
+export async function recordAbandonedRuns(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+  n: number,
+): Promise<number | null> {
+  const res = await exec.execute(sql`
+    UPDATE bulwark_contracts SET extraction_abandon_count = extraction_abandon_count + ${n}
+     WHERE id = ${contractId} AND organization_id = ${orgId}
+    RETURNING extraction_abandon_count
+  `);
+  const row = rows<{ extraction_abandon_count: number | string }>(res)[0];
+  return row ? Number(row.extraction_abandon_count) : null;
+}
+
+/**
+ * Park the contract: failed, with the reason. Only while `token` holds the claim, so it never
+ * overwrites a successor's status. The caller releases the claim.
+ */
+export async function parkExtraction(
+  exec: ClaimExecutor,
+  orgId: string,
+  contractId: string,
+  token: string,
+  reason = EXTRACTION_PARKED_REASON,
+): Promise<boolean> {
+  const res = await exec.execute(sql`
+    UPDATE bulwark_contracts
+       SET extraction_status = 'failed', extraction_error = ${reason}, updated_at = now()
+     WHERE id = ${contractId} AND organization_id = ${orgId} AND extraction_claim_token = ${token}
+    RETURNING id
+  `);
+  return rows(res).length > 0;
+}
+
 /** The contract's claim state, for the in-progress answer. Null when the contract does not exist. */
 export async function extractionClaimState(
   exec: ClaimExecutor,

@@ -251,8 +251,16 @@ export async function deleteContract(viewer: Viewer, id: string): Promise<void> 
 
 // Re-run extraction. Hash-skip is conditional and evaluated in the worker (ST6); here we
 // just re-enqueue after the Bin preflight (done in the route).
+//
+// #452: a person's re-extract is a deliberate retry, so it clears the abandoned-run streak and a
+// parked contract's reason; the run starts from a clean count.
 export async function reExtract(viewer: Viewer, id: string): Promise<PublicContract> {
   const contract = await loadScopedContract(viewer, id);
+  const [reset] = await db
+    .update(bulwarkContracts)
+    .set({ extraction_abandon_count: 0, extraction_error: null, updated_at: new Date() })
+    .where(and(eq(bulwarkContracts.organization_id, viewer.org_id), eq(bulwarkContracts.id, contract.id)))
+    .returning();
   await enqueueExtraction({ org_id: viewer.org_id, contract_id: contract.id });
-  return toPublicContract(contract);
+  return toPublicContract((reset as ContractRow | undefined) ?? contract);
 }

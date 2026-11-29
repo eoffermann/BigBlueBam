@@ -5,6 +5,8 @@ import {
   date,
   timestamp,
   index,
+  integer,
+  text,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { organizations, users, projects } from './bbb-refs.js';
@@ -48,6 +50,11 @@ export const bulwarkContracts = pgTable(
     // covers it.
     extraction_pending_doc_hash: varchar('extraction_pending_doc_hash', { length: 64 }),
     extraction_pending_at: timestamp('extraction_pending_at', { withTimezone: true }),
+    // Consecutive runs abandoned mid-way (#452, migration 0372): counted when a successor closes
+    // the dead run, reset when a run reaches its end or a person re-extracts. At the limit the
+    // contract is parked as failed with extraction_error saying why, and is not re-driven.
+    extraction_abandon_count: integer('extraction_abandon_count').notNull().default(0),
+    extraction_error: text('extraction_error'),
     created_by: uuid('created_by')
       .notNull()
       .references(() => users.id),

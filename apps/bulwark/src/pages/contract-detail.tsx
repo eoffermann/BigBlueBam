@@ -71,6 +71,12 @@ export function ContractDetailPage({ contractId, onNavigate }: Props) {
               <span className="text-xs text-zinc-400">extracted {formatRelativeTime(c.extracted_at)}</span>
             )}
           </div>
+          {c.extraction_status === 'failed' && c.extraction_error && (
+            // #452: why extraction was paused, in plain words, with the way out (the Extract button).
+            <p role="status" className="mt-2 text-sm text-amber-700 dark:text-amber-400">
+              {c.extraction_error}
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {canWrite && (

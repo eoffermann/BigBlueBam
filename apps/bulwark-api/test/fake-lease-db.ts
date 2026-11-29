@@ -19,6 +19,9 @@ export interface FakeClaim {
   docHash?: string | null;
   pendingHash?: string;
   pendingAt?: number;
+  /** Consecutive abandoned runs and the parked reason (#452). Kept across claims. */
+  abandonCount?: number;
+  parkedReason?: string;
 }
 
 /** The claim with its holder cleared and any waiting version kept. */
@@ -28,6 +31,8 @@ export function releasedClaim(cur: FakeClaim | undefined): FakeClaim {
     out.pendingHash = cur.pendingHash;
     out.pendingAt = cur.pendingAt;
   }
+  if (cur?.abandonCount !== undefined) out.abandonCount = cur.abandonCount;
+  if (cur?.parkedReason !== undefined) out.parkedReason = cur.parkedReason;
   return out;
 }
 
@@ -134,6 +139,23 @@ export function fakeLeaseDb(): FakeLeaseDb {
               },
             ]
           : [];
+      }
+
+      // ── abandoned runs (#452) ──
+      if (text.includes('SET extraction_abandon_count = extraction_abandon_count + $1')) {
+        const [n, contractId] = p as [number, string];
+        const cur = self.claims.get(contractId);
+        if (!cur) return [];
+        const count = (cur.abandonCount ?? 0) + Number(n);
+        self.claims.set(contractId, { ...cur, abandonCount: count });
+        return [{ extraction_abandon_count: count }];
+      }
+      if (text.includes("SET extraction_status = 'failed', extraction_error = $1")) {
+        const [reason, contractId, , token] = p as [string, string, string, string];
+        const cur = self.claims.get(contractId);
+        if (!cur || cur.token !== token) return [];
+        self.claims.set(contractId, { ...cur, parkedReason: reason });
+        return [{ id: contractId }];
       }
 
       // ── the waiting version (#451) ──

@@ -22,7 +22,10 @@ import {
   clearPendingExtraction,
   extractionClaimState,
   heartbeatExtractionClaim,
+  BULWARK_EXTRACTION_MAX_ABANDONS,
+  parkExtraction,
   pendingExtraction,
+  recordAbandonedRuns,
   recordPendingExtraction,
   releaseExtractionClaim,
 } from '../lib/extraction-claim.js';
@@ -225,6 +228,8 @@ export interface RunExtractionResult {
   //   made; run_id is that run (#437).
   // busy: the claim is held by a run of a DIFFERENT document (another version); this call started
   //   nothing and must be retried once that run releases the claim (#436).
+  // parked: BULWARK_EXTRACTION_MAX_ABANDONS runs in a row stopped without finishing, so the contract
+  //   was set failed with a reason and nothing was started (#452); a re-extract resets it.
   // not_found: no such contract in the org.
   status:
     | 'succeeded'
@@ -235,7 +240,8 @@ export interface RunExtractionResult {
     | 'not_found'
     | 'started'
     | 'already_ran'
-    | 'busy';
+    | 'busy'
+    | 'parked';
   obligations_extracted: number;
   low_confidence_count: number;
   run_id: string | null;
@@ -547,7 +553,7 @@ async function prepareClaimedRun(args: RunExtractionArgs, claimToken: string): P
 
   // A run row still 'running' here belongs to a holder whose claim went stale (this call holds
   // the claim now, so no live run exists). Close it so the audit trail does not show two runs.
-  await db
+  const abandoned = await db
     .update(bulwarkExtractionRuns)
     .set({ status: 'failed', error: 'abandoned: stopped without finishing (claim went stale)', finished_at: new Date() })
     .where(
@@ -556,7 +562,29 @@ async function prepareClaimedRun(args: RunExtractionArgs, claimToken: string): P
         eq(bulwarkExtractionRuns.contract_id, contractId),
         eq(bulwarkExtractionRuns.status, 'running'),
       ),
+    )
+    .returning({ id: bulwarkExtractionRuns.id });
+
+  // #452: count each dead run exactly once (here, as it is closed). At the limit, park the contract
+  // instead of starting another run that would most likely die the same way.
+  if (abandoned.length > 0) {
+    const streak = await recordAbandonedRuns(db, orgId, contractId, abandoned.length);
+    if (streak !== null && streak >= BULWARK_EXTRACTION_MAX_ABANDONS) {
+      await parkExtraction(db, orgId, contractId, claimToken);
+      log.warn(
+        { orgId, contractId, abandonedRuns: streak, limit: BULWARK_EXTRACTION_MAX_ABANDONS },
+        `bulwark-extract: ${streak} runs in a row stopped without finishing; parking this contract (failed, not re-driven) until someone re-extracts it`,
+      );
+      return {
+        started: false,
+        result: { status: 'parked', obligations_extracted: 0, low_confidence_count: 0, run_id: abandoned[0]?.id ?? null },
+      };
+    }
+    log.warn(
+      { orgId, contractId, abandonedRuns: streak, limit: BULWARK_EXTRACTION_MAX_ABANDONS },
+      `bulwark-extract: the previous run stopped without finishing (${streak} in a row of ${BULWARK_EXTRACTION_MAX_ABANDONS} allowed); starting again`,
     );
+  }
 
   const [run] = await db
     .insert(bulwarkExtractionRuns)
@@ -841,6 +869,9 @@ async function extractIntoRun(ctx: {
         extraction_claim_token: null,
         extraction_claimed_at: null,
         extraction_claim_doc_hash: null,
+        // #452: a run that reached its end breaks the abandoned-run streak.
+        extraction_abandon_count: 0,
+        extraction_error: null,
         updated_at: new Date(),
       })
       .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)))

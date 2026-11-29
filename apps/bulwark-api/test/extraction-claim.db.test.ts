@@ -3,8 +3,11 @@ import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { randomUUID } from 'node:crypto';
 import {
+  EXTRACTION_PARKED_REASON,
   claimExtraction,
   clearPendingExtraction,
+  parkExtraction,
+  recordAbandonedRuns,
   extractionClaimState,
   heartbeatExtractionClaim,
   listPendingExtractions,
@@ -121,6 +124,21 @@ if (IN_CI && !usable) {
     await recordPendingExtraction(connB, org, contract, v2);
     expect(await clearPendingExtraction(connA, org, contract, v2, null)).toBe(true);
     expect(await orgsWithPendingExtractions(connB)).not.toContain(org);
+  });
+
+  it('#452: abandoned runs are counted, and parking writes the reason only for the claim holder', async () => {
+    await a`UPDATE bulwark_contracts SET extraction_abandon_count = 0, extraction_error = NULL WHERE id = ${contract}`;
+    expect(await recordAbandonedRuns(connA, org, contract, 1)).toBe(1);
+    expect(await recordAbandonedRuns(connB, org, contract, 2)).toBe(3);
+    expect(await recordAbandonedRuns(connA, org, randomUUID(), 1)).toBeNull();
+
+    const t1 = must(await claimExtraction(connA, org, contract));
+    expect(await parkExtraction(connB, org, contract, randomUUID())).toBe(false); // not the holder
+    expect(await parkExtraction(connB, org, contract, t1)).toBe(true);
+    const [row] = await a`SELECT extraction_status, extraction_error, extraction_abandon_count FROM bulwark_contracts WHERE id = ${contract}`;
+    expect(row).toMatchObject({ extraction_status: 'failed', extraction_error: EXTRACTION_PARKED_REASON, extraction_abandon_count: 3 });
+    expect(await releaseExtractionClaim(connA, org, contract, t1)).toBe(true);
+    await a`UPDATE bulwark_contracts SET extraction_abandon_count = 0, extraction_error = NULL, extraction_status = 'pending' WHERE id = ${contract}`;
   });
 
   it('an unknown contract has no claim state', async () => {
