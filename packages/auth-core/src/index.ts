@@ -102,6 +102,18 @@ export {
 
 /** API key scopes, weakest first. Declared once in @bigbluebam/shared (client and server). */
 export { API_KEY_SCOPES };
+
+// The §15 agent kill switch, one decision declared in @bigbluebam/shared (#461). Re-exported for
+// @bigbluebam/permissions, whose resolver gates agents on it and depends on this package only.
+export {
+  agentPolicyDecision,
+  isAgentPolicyGated,
+  isToolAllowed,
+  matchesAllowlist,
+  type AgentPolicyDecision,
+  type AgentPolicyGateRow,
+  type AgentPolicySurface,
+} from '@bigbluebam/shared';
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 /** Position of a scope in API_KEY_SCOPES; -1 for anything unknown (which then satisfies nothing). */

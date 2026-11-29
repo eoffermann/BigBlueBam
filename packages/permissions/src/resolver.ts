@@ -2,6 +2,7 @@
 // See docs/permissions-overhaul-plan.md "Resolution algorithm" for the
 // full prose specification.
 
+import { agentPolicyDecision } from '@bigbluebam/auth-core';
 import { ALWAYS_PERMITTED, PERMISSIONS_BY_ID } from './generated/permissions.js';
 import type {
   AccountGroupMembership,
@@ -40,25 +41,6 @@ const FALLBACK_DESTRUCTIVE_VERBS: ReadonlySet<string> = new Set([
  * always-permitted core idiom but applied to a whole namespace.
  */
 const HELPDESK_NAMESPACE_PREFIX = 'helpdesk.';
-
-/**
- * Glob-prefix match used for agent_policies allowed_tools. Mirrors the
- * semantics in apps/api/src/services/agent-policy.service.ts so the
- * resolver decision stays consistent with the §15 outer gate.
- */
-function matchesGlob(toolName: string, pattern: string): boolean {
-  if (pattern === '*') return true;
-  if (pattern.endsWith('.*') || pattern.endsWith('_*')) {
-    const prefix = pattern.slice(0, -2);
-    return toolName === prefix
-        || toolName.startsWith(prefix + '.')
-        || toolName.startsWith(prefix + '_');
-  }
-  if (pattern.endsWith('*')) {
-    return toolName.startsWith(pattern.slice(0, -1));
-  }
-  return toolName === pattern;
-}
 
 function isReadVerb(permissionId: string): boolean {
   const meta = PERMISSIONS_BY_ID.get(permissionId);
@@ -209,16 +191,14 @@ export function resolve(
     }
   }
 
-  // 4. Agent policy gate (only for agent / service kinds).
-  if (ctx.subject.kind === 'agent' || ctx.subject.kind === 'service') {
-    const policy = ctx.agent_policy;
-    if (!policy || !policy.enabled) {
-      return { decision: 'deny', reason: 'agent_disabled' };
-    }
-    const allowed = policy.allowed_tools.some((p) => matchesGlob(permissionId, p));
-    if (!allowed) {
-      return { decision: 'deny', reason: 'agent_tool_not_allowed' };
-    }
+  // 4. Agent policy gate: the one §15 decision (agentPolicyDecision, #461). Humans are not
+  // gated; an agent or service subject with no policy row, or a disabled one, is denied.
+  const agentGate = agentPolicyDecision(ctx.subject.kind, ctx.agent_policy ?? null, { tool: permissionId });
+  if (!agentGate.allowed) {
+    return {
+      decision: 'deny',
+      reason: agentGate.reason === 'TOOL_NOT_ALLOWED' ? 'agent_tool_not_allowed' : 'agent_disabled',
+    };
   }
 
   // 5. Per-action resolution: project → org → global.

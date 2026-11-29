@@ -233,10 +233,13 @@ export default async function agentPoliciesRoutes(fastify: FastifyInstance) {
           },
         });
       }
-      const decision = await checkPolicy(
-        request.params.agent_user_id,
-        parsed.data.tool,
-      );
+      // requireAuth guarantees a user; with none, the viewer restriction would be skipped, so
+      // answer as for a stranger instead.
+      const asker = request.user;
+      const decision = await checkPolicy(request.params.agent_user_id, parsed.data.tool, {
+        id: asker?.id ?? '',
+        org_id: asker?.active_org_id ?? null,
+      });
       return reply.send({ data: decision });
     },
   );
