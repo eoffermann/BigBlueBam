@@ -32,7 +32,8 @@ import { sql } from 'drizzle-orm';
 import { getDb } from '../utils/db.js';
 import { StorageNotConfiguredError } from '@bigbluebam/storage';
 import { statObject, presignedGetUrl } from '../utils/storage.js';
-import { STORAGE_DEFER_CAP, recordSweepError, storageDeferral } from '../utils/storage-deferral.js';
+import { STORAGE_DEFER_CAP, SWEEP_ERROR_THROTTLE_MS, storageDeferral } from '../utils/storage-deferral.js';
+import { recordSystemError } from '../utils/record-error.js';
 
 /** Reading an attachment failed because storage is failing (#469); the submission is deferred. */
 class StorageUnavailableError extends Error {
@@ -314,11 +315,12 @@ export async function processBlankFileProcessJob(
           { jobId: job.id, candidates: rows.length },
           'blank-file-process: storage is not configured on the worker (S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY); no attachment can be checked',
         );
-        await recordSweepError(db, {
+        await recordSystemError(db, {
           route: 'blank-file-process',
           errorCode: 'STORAGE_NOT_CONFIGURED',
           message: `Blank form attachments cannot be processed: ${err.message}. ${rows.length} submission(s) are waiting.`,
           payload: { pending: rows.length },
+          throttleMs: SWEEP_ERROR_THROTTLE_MS,
         });
         return;
       }
@@ -348,12 +350,11 @@ export async function processBlankFileProcessJob(
                  file_processing_next_attempt_at = NULL
            WHERE id = ${row.id} AND file_processing_status = 'pending'
         `);
-        await recordSweepError(db, {
+        await recordSystemError(db, {
           route: 'blank-file-process',
           errorCode: 'BLANK_STORAGE_RETRIES_EXHAUSTED',
           message: reason,
           payload: { submission_id: row.id, attempts: next.attempts },
-          throttle: false,
         });
         logger.error(
           { submissionId: row.id, attempts: next.attempts, err: err.message },
@@ -374,11 +375,12 @@ export async function processBlankFileProcessJob(
 
   if (deferred > 0) {
     // A lasting outage shows on the System Console, not only in the worker's log (#482).
-    await recordSweepError(db, {
+    await recordSystemError(db, {
       route: 'blank-file-process',
       errorCode: 'BLANK_STORAGE_DEFERRED',
       message: `${deferred} Blank submission(s) could not have their files read from storage and wait for a later sweep: ${lastStorageError ?? 'storage error'}`,
       payload: { deferred, candidates: rows.length },
+      throttleMs: SWEEP_ERROR_THROTTLE_MS,
     });
   }
 

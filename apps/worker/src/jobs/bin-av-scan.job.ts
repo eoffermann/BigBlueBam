@@ -40,7 +40,8 @@ import type { Env } from '../env.js';
 import { getDb } from '../utils/db.js';
 import { StorageNotConfiguredError } from '@bigbluebam/storage';
 import { getObjectBuffer } from '../utils/storage.js';
-import { STORAGE_DEFER_CAP, recordSweepError, storageDeferral } from '../utils/storage-deferral.js';
+import { STORAGE_DEFER_CAP, SWEEP_ERROR_THROTTLE_MS, storageDeferral } from '../utils/storage-deferral.js';
+import { recordSystemError } from '../utils/record-error.js';
 import { resolveAvConfig, type ResolvedAvConfig } from '../utils/av-config.js';
 
 export interface BinAvScanJobData {
@@ -176,33 +177,6 @@ async function scanAsset(
   return { verdict: body.includes(EICAR_SIGNATURE) ? 'infected' : 'clean' };
 }
 
-/**
- * Record a per-asset scan failure in system_errors so the SuperUser Log
- * Analysis tab surfaces it (the whole-job 'failed' listener only fires on a
- * thrown job, not a per-asset verdict='error'). Best-effort; never throws.
- * Column shape mirrors apps/worker/src/utils/record-error.ts.
- */
-async function recordAvError(
-  db: ReturnType<typeof getDb>,
-  opts: { assetId: string; objectKey: string; mode: string; errorCode: string; message: string },
-): Promise<void> {
-  try {
-    const payload = { asset_id: opts.assetId, object_key: opts.objectKey, mode: opts.mode };
-    await db.execute(sql`
-      INSERT INTO system_errors (
-        service, request_id, method, route, status_code,
-        error_code, message, stack, payload
-      ) VALUES (
-        'worker', NULL, NULL, 'bin-av-scan', NULL,
-        ${opts.errorCode}, ${opts.message.slice(0, 4000)}, NULL,
-        ${JSON.stringify(payload)}::jsonb
-      )
-    `);
-  } catch {
-    /* swallow — a recorder that throws must not compound the scan failure */
-  }
-}
-
 export async function processBinAvScanJob(
   job: Job<BinAvScanJobData>,
   env: Env,
@@ -255,11 +229,12 @@ export async function processBinAvScanJob(
           { jobId: job.id, candidates: pending.length },
           'bin-av-scan: storage is not configured on the worker (S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY); no asset can be scanned',
         );
-        await recordSweepError(db, {
+        await recordSystemError(db, {
           route: 'bin-av-scan',
           errorCode: 'STORAGE_NOT_CONFIGURED',
           message: `Bin uploads cannot be virus-scanned: ${err.message}. ${pending.length} asset(s) are waiting.`,
           payload: { pending: pending.length, mode: cfg.mode },
+          throttleMs: SWEEP_ERROR_THROTTLE_MS,
         });
         return;
       }
@@ -309,23 +284,25 @@ export async function processBinAvScanJob(
     if (verdict === 'infected') infected += 1;
     else if (verdict === 'error') {
       errored += 1;
-      await recordAvError(db, {
-        assetId: asset.id,
-        objectKey: asset.object_key,
-        mode: cfg.mode,
+      // A per-asset verdict (the queue's 'failed' listener only fires on a thrown job) is
+      // always written, never throttled.
+      await recordSystemError(db, {
+        route: 'bin-av-scan',
         errorCode: result.errorCode ?? 'AV_SCAN_ERROR',
         message: result.message ?? 'AV scan failed',
+        payload: { asset_id: asset.id, object_key: asset.object_key, mode: cfg.mode },
       });
     } else clean += 1;
   }
 
   if (deferred > 0) {
     // A lasting outage shows on the System Console, not only in the worker's log (#482).
-    await recordSweepError(db, {
+    await recordSystemError(db, {
       route: 'bin-av-scan',
       errorCode: 'AV_STORAGE_DEFERRED',
       message: `${deferred} Bin upload(s) could not be read from storage for their virus scan and wait for a later sweep: ${lastStorageError ?? 'storage error'}`,
       payload: { deferred, candidates: pending.length, mode: cfg.mode },
+      throttleMs: SWEEP_ERROR_THROTTLE_MS,
     });
   }
 

@@ -23,6 +23,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { getDb } from '../utils/db.js';
+import { recordSystemError } from '../utils/record-error.js';
 import { detectWanIpViaStun, isValidIpv4 } from '../utils/stun.js';
 
 export interface LivekitIpDriftJobData {
@@ -100,22 +101,19 @@ export async function processLivekitIpDriftJob(
     `Fix: docker compose up -d --force-recreate livekit-config livekit ` +
     `(the livekit-config service re-detects the address and re-renders automatically).`;
 
-  await db.execute(sql`
-    INSERT INTO system_errors (service, error_code, message, payload)
-    VALUES (
-      'worker',
-      'LIVEKIT_WAN_IP_DRIFT',
-      ${message},
-      ${JSON.stringify({
-        advertised_wan: advertised.wan,
-        current_wan: current,
-        advertised_lan: advertised.lan ?? null,
-        advertised_rendered_at: advertised.rendered_at ?? null,
-        queue: 'livekit-ip-drift',
-        job_id: job.id ?? null,
-      })}::jsonb
-    )
-  `);
+  await recordSystemError(db, {
+    route: 'livekit-ip-drift',
+    errorCode: 'LIVEKIT_WAN_IP_DRIFT',
+    message,
+    payload: {
+      advertised_wan: advertised.wan,
+      current_wan: current,
+      advertised_lan: advertised.lan ?? null,
+      advertised_rendered_at: advertised.rendered_at ?? null,
+      queue: 'livekit-ip-drift',
+      job_id: job.id ?? null,
+    },
+  });
 
   logger.warn(
     { advertised: advertised.wan, current },

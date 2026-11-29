@@ -25,6 +25,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { getDb } from '../utils/db.js';
+import { recordSystemError } from '../utils/record-error.js';
 
 export interface TurnCertExpiryJobData {
   /** Test override for the "host:port" target. */
@@ -145,24 +146,21 @@ export async function processTurnCertExpiryJob(
       `If this persists, calls on this deployment cannot establish media. ` +
       `Check the Railway livekit service, its TCP proxy, and DNS for ${host} (see docs/livekit-networking-notes.md).`;
 
-  await db.execute(sql`
-    INSERT INTO system_errors (service, error_code, message, payload)
-    VALUES (
-      'worker',
-      ${code},
-      ${message},
-      ${JSON.stringify({
-        target,
-        days_left: result.daysLeft ?? null,
-        valid_to: result.validTo ?? null,
-        serial: result.serial ?? null,
-        probe_error: result.error ?? null,
-        dedupe_key: dedupeKey,
-        queue: 'turn-cert-expiry',
-        job_id: job.id ?? null,
-      })}::jsonb
-    )
-  `);
+  await recordSystemError(db, {
+    route: 'turn-cert-expiry',
+    errorCode: code,
+    message,
+    payload: {
+      target,
+      days_left: result.daysLeft ?? null,
+      valid_to: result.validTo ?? null,
+      serial: result.serial ?? null,
+      probe_error: result.error ?? null,
+      dedupe_key: dedupeKey,
+      queue: 'turn-cert-expiry',
+      job_id: job.id ?? null,
+    },
+  });
 
   logger.warn({ target, code, daysLeft: result.daysLeft }, 'turn-cert-expiry: reported to system_errors');
 }
