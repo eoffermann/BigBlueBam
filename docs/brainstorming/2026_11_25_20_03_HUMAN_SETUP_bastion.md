@@ -35,4 +35,11 @@ This file lists only actions a person has to take. Everything else in the Bastio
 - **How:** as a SuperUser, open `/b3/superuser` (AI providers), edit "Ollama DSv4Flash" and set the model to `glm-5.3-flash:cloud` (or any model the account can use), then "Test". Or in SQL: `UPDATE llm_providers SET model_id = 'glm-5.3-flash:cloud', updated_at = now() WHERE id = '73fd227c-363f-48b3-843e-a885f7583c9b';`
 - **Verify:** `docker compose logs --tail=50 api | grep "upstream OpenAI-compatible error"` shows no new 410 lines after a Bastion compile; the compile run's `drop_reasons.fallback_keys` list is short instead of every control.
 
+### 4. Rotate org SMTP relay passwords that were exposed (found at close-out, 2026-11-29, #449)
+
+- [ ] **What:** until fix/review-batch-59 (978f0ff4, merged at 1667ff91), `GET /org`, `PATCH /org` and the SuperUser org routes returned `organizations.settings.smtp.password` in plaintext to every signed-in member and to read-scope API keys (MCP `get_my_org` and `platform_*_org` tools too). Any org that stored a per-org SMTP override in an environment running the older code had its relay credential readable by all of its members.
+- **Why the cycle did not do it:** the passwords are third-party mail-relay credentials owned by each org; the cycle cannot issue new ones. Locally the only stored value is the GILLIGAN seed's deliberately non-deliverable placeholder, so there is nothing to rotate on this stack.
+- **How:** in each deployed environment (Railway), list the affected orgs: `SELECT id, name FROM organizations WHERE coalesce(settings->'smtp'->>'password', '') <> '';`. For each, issue a new password at the mail provider, revoke the old one, then as that org's admin open `/b3/settings` > **Integrations** > org SMTP and enter the new password. Do this after the fix is promoted, so the new password is never served in plaintext.
+- **Verify:** as a plain member of a rotated org, `curl -s -b "<member session cookie>" https://<host>/b3/api/org | jq '.data.settings.smtp | has("password")'` prints `false`, and the org's outbound mail (a Blank confirmation email or a test send from the SMTP card) still delivers.
+
 (Updated as later milestones reach any other code path that needs a third-party key, such as questionnaire autofill at M8.)
