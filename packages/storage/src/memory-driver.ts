@@ -3,6 +3,7 @@
 // same @bigbluebam/storage path the code uses, and can assert the objects it
 // wrote, instead of mocking the underlying MinIO client.
 
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { ObjectStat, PutResult, StorageCapabilities, StorageDriver } from './driver.js';
 
@@ -23,9 +24,14 @@ const CAPABILITIES: StorageCapabilities = {
   supportsMultipart: false,
   supportsServerSideCopy: true,
   supportsVersioning: false,
-  integrityToken: 'none',
+  integrityToken: 'md5',
   canServeHotMedia: false,
 };
+
+/** The MD5 hex of the bytes, which is what S3 reports as the ETag of a single-part object. */
+function etagOf(body: Buffer): string {
+  return createHash('md5').update(body).digest('hex');
+}
 
 async function toBuffer(body: NodeJS.ReadableStream | Buffer): Promise<Buffer> {
   if (Buffer.isBuffer(body)) return body;
@@ -46,7 +52,7 @@ export function createInMemoryStorageDriver(): InMemoryStorageDriver {
   const statOf = (key: string, o: InMemoryObject): ObjectStat => ({
     key,
     size: o.body.length,
-    integrity: '',
+    integrity: etagOf(o.body),
     modifiedAt: o.modifiedAt,
   });
   return {
@@ -59,7 +65,7 @@ export function createInMemoryStorageDriver(): InMemoryStorageDriver {
     async put(key, body, opts): Promise<PutResult> {
       const buf = await toBuffer(body);
       objects.set(key, { body: buf, contentType: opts?.contentType ?? 'application/octet-stream', modifiedAt: new Date() });
-      return { key, size: buf.length, integrity: '' };
+      return { key, size: buf.length, integrity: etagOf(buf) };
     },
     async getStream(key) {
       const o = objects.get(key);
@@ -88,9 +94,13 @@ export function createInMemoryStorageDriver(): InMemoryStorageDriver {
         objects: [...objects.entries()].filter(([k]) => k.startsWith(prefix)).map(([k, o]) => statOf(k, o)),
       };
     },
-    async copyTo(destKey, sourceKey) {
+    async copyTo(destKey, sourceKey, opts) {
       const o = objects.get(sourceKey);
       if (!o) throw notFound(sourceKey);
+      if (opts?.ifMatch && opts.ifMatch !== etagOf(o.body)) {
+        // Same shape isStoragePreconditionFailedError recognizes for S3.
+        throw Object.assign(new Error(`Precondition failed: ${sourceKey}`), { code: 'PreconditionFailed', statusCode: 412 });
+      }
       objects.set(destKey, { ...o, modifiedAt: new Date() });
     },
   };

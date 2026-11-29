@@ -22,33 +22,29 @@
  *     user reported a red label, please investigate", which is exactly
  *     the loop we want to close.
  *
- * Both routes clip fields to safe sizes before insertion so a noisy
- * error path can't blow up the table. The browser route additionally
- * force-prefixes `service` with `frontend/` so server-side `service`
- * names (api/worker/etc.) can't be spoofed from the browser.
+ * Both routes write through writeSystemError in
+ * services/system-errors.service.ts (#487), which clips every column to
+ * its width, and both choose the `log` policy so a failed insert leaves a
+ * warn line. The browser route additionally force-prefixes `service` with
+ * `frontend/` so server-side `service` names (api/worker/etc.) can't be
+ * spoofed from the browser.
  *
  * Mount prefix: /internal (routes register at the root because there's
  * no per-feature prefix here).
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { db } from '../db/index.js';
-import { systemErrors } from '../db/schema/system-errors.js';
 import { requireInternalSecret } from '../lib/internal-secret.js';
 import { requireAuth } from '../plugins/auth.js';
+import { SYSTEM_ERROR_LIMITS, writeSystemError } from '../services/system-errors.service.js';
 
 // Server-to-server auth is the shared guard in lib/internal-secret.ts (INTERNAL_SERVICE_SECRET,
 // fails CLOSED when unset, direct private-network peers only). The helpdesk requireServiceAuth
 // checks a different secret and is not the right gate for general satellite calls.
 
-const MAX_MESSAGE_LEN = 4000;
-const MAX_STACK_LEN = 16000;
-const MAX_ROUTE_LEN = 255;
-
-function clip(s: string | null | undefined, n: number): string | null {
-  if (!s) return null;
-  return s.length > n ? s.slice(0, n) : s;
-}
+const MAX_MESSAGE_LEN = SYSTEM_ERROR_LIMITS.message;
+const MAX_STACK_LEN = SYSTEM_ERROR_LIMITS.stack;
+const MAX_ROUTE_LEN = SYSTEM_ERROR_LIMITS.route;
 
 const recordSchema = z.object({
   service: z.string().min(1).max(40),
@@ -84,25 +80,12 @@ export default async function internalSystemErrorsRoutes(fastify: FastifyInstanc
         );
         return reply.status(204).send();
       }
-      const d = parsed.data;
-      try {
-        await db.insert(systemErrors).values({
-          service: clip(d.service, 40) ?? d.service,
-          request_id: clip(d.request_id ?? null, 80),
-          user_id: d.user_id ?? null,
-          org_id: d.org_id ?? null,
-          method: clip(d.method ?? null, 10),
-          route: clip(d.route ?? null, MAX_ROUTE_LEN),
-          status_code: d.status_code ?? null,
-          error_code: clip(d.error_code ?? null, 80),
-          message: clip(d.message, MAX_MESSAGE_LEN) ?? d.message,
-          stack: clip(d.stack ?? null, MAX_STACK_LEN),
-          payload: d.payload,
-        });
-      } catch (err) {
-        // Logging must never throw back to the caller — fall through.
-        request.log.warn({ err }, 'system-errors/record: insert failed');
-      }
+      // Logging must never throw back to the caller: a failed insert is a warn line, then 204.
+      await writeSystemError(parsed.data, {
+        policy: 'log',
+        log: request.log,
+        message: 'system-errors/record: insert failed',
+      });
       return reply.status(204).send();
     },
   );
@@ -142,25 +125,16 @@ export default async function internalSystemErrorsRoutes(fastify: FastifyInstanc
       // (e.g.) `api` and pollute the SuperUser console's service
       // filter. Sources like `b3`, `banter`, `bureau-client` become
       // `frontend/b3`, `frontend/banter`, etc.
-      const safeService = `frontend/${d.service}`.slice(0, 40);
-      try {
-        await db.insert(systemErrors).values({
-          service: safeService,
-          request_id: clip(d.request_id ?? null, 80),
+      await writeSystemError(
+        {
+          ...d,
+          service: `frontend/${d.service}`,
           // Trust the session, not the payload, for these two.
           user_id: user?.id ?? null,
           org_id: user?.active_org_id ?? null,
-          method: clip(d.method ?? null, 10),
-          route: clip(d.route ?? null, MAX_ROUTE_LEN),
-          status_code: d.status_code ?? null,
-          error_code: clip(d.error_code ?? null, 80),
-          message: clip(d.message, MAX_MESSAGE_LEN) ?? d.message,
-          stack: clip(d.stack ?? null, MAX_STACK_LEN),
-          payload: d.payload,
-        });
-      } catch (err) {
-        request.log.warn({ err }, 'system-errors/record-browser: insert failed');
-      }
+        },
+        { policy: 'log', log: request.log, message: 'system-errors/record-browser: insert failed' },
+      );
       return reply.status(204).send();
     },
   );

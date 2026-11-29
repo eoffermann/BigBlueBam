@@ -6,7 +6,7 @@
  * recordWorkerError), per-row verdicts and sweep summaries in the storage
  * sweeps, and the LiveKit drift and TURN certificate crons. The column list
  * and the column widths live here and nowhere else in apps/worker/src;
- * scripts/lib/worker-system-errors-single-source.test.mjs fails on another
+ * scripts/lib/system-errors-single-source.test.mjs fails on another
  * insert.
  *
  * All writes are best-effort: a recorder that itself throws must never

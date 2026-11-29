@@ -19,6 +19,12 @@ export function isStorageNotFoundError(err: unknown): boolean {
   return code === 'NoSuchKey' || code === 'NotFound' || code === 'NoSuchObject';
 }
 
+/** Whether a storage error means a conditional request's precondition (copyTo ifMatch) failed. */
+export function isStoragePreconditionFailedError(err: unknown): boolean {
+  const e = err as { code?: string; statusCode?: number } | null;
+  return e?.code === 'PreconditionFailed' || e?.statusCode === 412;
+}
+
 /** A storage call did not finish within its time budget. Maps to 504 STORAGE_TIMEOUT. */
 export class StorageTimeoutError extends Error {
   readonly statusCode = 504;
