@@ -37,7 +37,8 @@ function enumOptions(schema: z.ZodTypeAny): readonly string[] {
 
 describe('Launchpad MCP tools derive their app-id enum from LAUNCHPAD_APP_IDS (issue #144)', () => {
   it('imports LAUNCHPAD_APP_IDS from @bigbluebam/shared and has no inline app-id list', () => {
-    expect(TOOLS).toMatch(/import \{ LAUNCHPAD_APP_IDS \} from '@bigbluebam\/shared';/);
+    // Other shared imports may sit beside it (platformUpdateOrgSchema, #455).
+    expect(TOOLS).toMatch(/import \{[^}]*\bLAUNCHPAD_APP_IDS\b[^}]*\} from '@bigbluebam\/shared';/);
     const inline = [...TOOLS.matchAll(/z\.enum\(\s*\[([^\]]*)\]/g)].map((m) => m[1]!);
     expect(inline.filter((body) => /'b3'/.test(body) && /'banter'/.test(body))).toEqual([]);
   });

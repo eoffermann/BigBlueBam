@@ -123,7 +123,9 @@ describe('PATCH /org settings merge (#444)', () => {
       launchpad_apps: ['bam'],
       beacon: { public_articles: true },
     });
-    expect(res.json().data.settings.smtp).toEqual(SMTP);
+    // The response strips the SMTP password (#449); the stored row keeps it.
+    const { password: _password, ...smtpWithoutPassword } = SMTP;
+    expect(res.json().data.settings.smtp).toEqual(smtpWithoutPassword);
     expect(redisDel).toHaveBeenCalled();
   });
 
