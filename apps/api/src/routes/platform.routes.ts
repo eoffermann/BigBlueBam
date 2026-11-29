@@ -15,20 +15,13 @@ import { seedDefaultPriorities } from '../services/priorities.service.js';
 import { requireAuth } from '../plugins/auth.js';
 import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
 import * as orgService from '../services/org.service.js';
-import { staleWriteFields, staleWriteError, publicOrgView } from '@bigbluebam/shared';
+import { staleWriteError, publicOrgView, platformUpdateOrgSchema } from '@bigbluebam/shared';
 
 const IMPERSONATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
 const createOrgSchema = z.object({
   name: z.string().min(1).max(255),
   plan: z.string().max(50).default('free'),
-});
-
-const updateOrgSchema = z.object({
-  name: z.string().min(1).max(255).optional(),
-  plan: z.string().max(50).optional(),
-  settings: z.record(z.unknown()).optional(),
-  ...staleWriteFields,
 });
 
 function slugify(text: string): string {
@@ -167,7 +160,8 @@ export default async function platformRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const user = request.user!;
-      const body = updateOrgSchema.parse(request.body);
+      // The body shape lives once, in @bigbluebam/shared (#455).
+      const body = platformUpdateOrgSchema.parse(request.body);
 
       // `settings` is a JSON Merge Patch (RFC 7396, deep) applied under a row
       // lock by updateOrganization; it never replaces the whole object (#444).
@@ -176,6 +170,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         updated = await orgService.updateOrganization(id, {
           ...(body.name !== undefined ? { name: body.name, slug: slugify(body.name) } : {}),
           plan: body.plan,
+          logo_url: body.logo_url,
           settings: body.settings,
           expected_updated_at: body.expected_updated_at,
         });

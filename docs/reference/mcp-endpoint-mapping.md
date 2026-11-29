@@ -498,7 +498,7 @@ Covers `platform.routes.ts` (`/v1/platform/*`) and `superuser.routes.ts` (`/supe
 | `GET /v1/platform/orgs` | `platform_list_orgs` | List all orgs (member counts; settings redacted, #449) | `apps/frontend/src/lib/api/superuser.ts` |
 | `POST /v1/platform/orgs` | `platform_create_org` | Create a new org | `apps/frontend/src/lib/api/superuser.ts` |
 | `GET /v1/platform/orgs/:id` | `platform_get_org` | Get org by id (member count; settings redacted, #449) | `apps/frontend/src/lib/api/superuser.ts` |
-| `PATCH /v1/platform/orgs/:id` | `platform_update_org` | Update org (rename regenerates slug; `settings` is a deep JSON merge patch, null removes a key; optional `expected_updated_at` 409; response settings redacted, #449) | `apps/frontend/src/lib/api/superuser.ts` |
+| `PATCH /v1/platform/orgs/:id` | `platform_update_org` | Update org name/plan/logo_url (body is `platformUpdateOrgSchema` in `@bigbluebam/shared`, shared by route, tool and SPA, #455; rename regenerates slug; `settings` is a deep JSON merge patch, null removes a key; optional `expected_updated_at` 409; response settings redacted, #449) | `apps/frontend/src/lib/api/superuser.ts` |
 | `DELETE /v1/platform/orgs/:id` | `platform_delete_org` | Soft-delete an org | `apps/frontend/src/lib/api/superuser.ts` |
 | `GET /v1/platform/orgs/:id/members` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | List members of any org | `apps/frontend/src/lib/api/superuser.ts` |
 | `PATCH /v1/platform/users/:id/superuser` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | Toggle SuperUser flag | `apps/frontend/src/lib/api/superuser.ts` |

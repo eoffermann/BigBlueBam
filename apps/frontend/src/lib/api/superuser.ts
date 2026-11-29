@@ -2,6 +2,7 @@ import type {
   SuperuserOrgListResponse,
   SuperuserOrgDetailResponse,
   SuperuserOverviewResponse,
+  PlatformUpdateOrgInput,
 } from '@bigbluebam/shared';
 import { api } from '@/lib/api';
 
@@ -21,11 +22,6 @@ export interface PlatformOrg {
 
 export interface CreateOrgInput {
   name: string;
-  plan?: string;
-}
-
-export interface UpdateOrgInput {
-  name?: string;
   plan?: string;
 }
 
@@ -58,7 +54,9 @@ export const superuserApi = {
     return api.post<{ data: PlatformOrg }>('/v1/platform/orgs', body);
   },
 
-  updateOrganization(id: string, body: UpdateOrgInput): Promise<{ data: PlatformOrg }> {
+  // Body typed from the one shared schema (#455); `settings` is a deep JSON
+  // merge patch, so send only the keys to change.
+  updateOrganization(id: string, body: PlatformUpdateOrgInput): Promise<{ data: PlatformOrg }> {
     return api.patch<{ data: PlatformOrg }>(`/v1/platform/orgs/${id}`, body);
   },
 

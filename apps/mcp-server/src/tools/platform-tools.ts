@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { LAUNCHPAD_APP_IDS } from '@bigbluebam/shared';
+import { LAUNCHPAD_APP_IDS, platformUpdateOrgSchema } from '@bigbluebam/shared';
 import type { ApiClient } from '../middleware/api-client.js';
 import { registerTool } from '../lib/register-tool.js';
 
@@ -201,10 +201,9 @@ export function registerPlatformTools(server: McpServer, api: ApiClient): void {
     description: 'SuperUser only. Update an organization. Renaming regenerates the slug. settings is a PATCH, not a replacement: it is applied as a deep JSON merge patch (RFC 7396), so send only the keys you want to change. Keys you omit (smtp, permissions, other apps\' settings) are kept, nested objects merge key by key, arrays and scalars replace, and an explicit null removes that key.',
     input: {
       org_id: z.string().uuid().describe('Organization id.'),
-      name: z.string().trim().min(1).max(255).optional().describe('New display name. Slug is regenerated from this.'),
-      plan: z.string().trim().max(50).optional().describe('Billing plan identifier.'),
-      settings: z.record(z.unknown()).optional().describe('Deep JSON merge patch for organizations.settings: only the keys sent change; null removes a key.'),
-      expected_updated_at: z.string().optional().describe('Optional stale-write guard: the org updated_at you last read. If the org changed since, the update is rejected with 409 STALE_WRITE.'),
+      // The PATCH body is the route's own shared schema, so tool and route
+      // cannot diverge (#455).
+      ...platformUpdateOrgSchema.shape,
     },
     returns: z.object({ data: orgResponseShape }),
     handler: async ({ org_id, ...patch }) => {

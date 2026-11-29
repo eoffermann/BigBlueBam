@@ -31,7 +31,7 @@ import {
 import nodemailer from 'nodemailer';
 import { assertSafeSmtpTarget } from '@bigbluebam/egress-guard';
 import { API_KEY_SCOPES } from '@bigbluebam/auth-core';
-import { staleWriteFields, staleWriteError, publicOrgView, SECRET_MASK } from '@bigbluebam/shared';
+import { staleWriteError, publicOrgView, SECRET_MASK, updateOrgSchema } from '@bigbluebam/shared';
 import { systemSettings } from '../db/schema/system-settings.js';
 import { env } from '../env.js';
 import {
@@ -78,13 +78,8 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       // `settings` is a JSON Merge Patch (RFC 7396, deep), not a replacement:
       // unsent keys are kept, nested objects merge, `null` removes a key (#444).
-      const schema = z.object({
-        name: z.string().max(255).optional(),
-        logo_url: z.string().url().nullable().optional(),
-        settings: z.record(z.unknown()).optional(),
-        ...staleWriteFields,
-      });
-      const data = schema.parse(request.body);
+      // The body shape lives once, in @bigbluebam/shared (#455).
+      const data = updateOrgSchema.parse(request.body);
 
       let org: Awaited<ReturnType<typeof orgService.updateOrganization>>;
       try {
