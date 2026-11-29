@@ -138,7 +138,9 @@ function build() {
       continue;
     }
 
-    const rawMarkdown = fs.readFileSync(helpPath, 'utf8');
+    // Normalize line endings: a Windows checkout with core.autocrlf=true has CRLF sources,
+    // which would otherwise land in manual.generated.json and read as "stale" against CI's LF.
+    const rawMarkdown = fs.readFileSync(helpPath, 'utf8').replace(/\r\n/g, '\n');
     const markdown = rewriteImagePaths(rawMarkdown, app);
 
     let title = null;
