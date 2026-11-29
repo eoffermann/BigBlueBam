@@ -803,7 +803,7 @@ The shared workspace libraries, all published under the `@bigbluebam/*` scope (v
 - `shared` - Zod schemas, types, constants, the canonical `publishBoltEvent` helper.
 - `ui` - shared React component library.
 - `logging` - pino structured-logger factory.
-- `service-health` - Fastify `/healthz` + `/readyz` plugin (single `src/index.ts`).
+- `service-health` - Fastify `/health` + `/health/ready` + `/metrics` plugin (single `src/index.ts`).
 - `db-stubs` - Drizzle stubs/helpers for tests and isolated DB bootstraps.
 - `livekit-tokens` - LiveKit access-token minting shared by board-api and voice callers.
 - `permissions` - permission resolver with a generated catalog; ships subpath exports (`.`, `./resolver`, `./generated`) and is fed by `pnpm permissions:codegen`.
@@ -917,7 +917,7 @@ Orderable rows use float positions so reordering never renumbers siblings: `task
 
 ### Health and readiness
 
-`@bigbluebam/service-health` (`packages/service-health/src/index.ts`) is a `fastify-plugin` registered by every Node service. It exposes `GET /health` (always 200 - liveness, returns `{ status:'ok', service, version, timestamp }`), `GET /health/ready` (readiness - runs each configured dependency check with a 5 s timeout and returns 503/`degraded` if any fails), and `GET /metrics` (uptime/memory/pid). Note the route names are `/health` and `/health/ready`, **not** `/healthz` + `/readyz`; the CLAUDE.md summary's "/healthz + /readyz" label is stale.
+`@bigbluebam/service-health` (`packages/service-health/src/index.ts`) is a `fastify-plugin` registered by every Node service. It exposes `GET /health` (always 200 - liveness, returns `{ status:'ok', service, version, timestamp }`), `GET /health/ready` (readiness - runs each configured dependency check with a 5 s timeout and returns 503/`degraded` if any fails), and `GET /metrics` (uptime/memory/pid). Note the route names are `/health` and `/health/ready`, **not** `/healthz` + `/readyz`; there is no `/healthz` or `/readyz` anywhere in the platform (CLAUDE.md states this too).
 
 ### How a route is structured
 
