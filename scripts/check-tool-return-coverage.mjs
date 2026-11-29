@@ -12,6 +12,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripComments } from './lib/strip-comments.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOOLS_DIR = join(ROOT, 'apps/mcp-server/src/tools');
@@ -29,7 +30,9 @@ const missingReturnsOffenders = [];
 
 for (const file of files) {
   const filePath = join(TOOLS_DIR, file);
-  const source = readFileSync(filePath, 'utf8');
+  // Scan the comment-stripped text (#459): an apostrophe in a comment ("route's") used to
+  // read as an opening quote and hide the block's `returns:` key. Line numbers are kept.
+  const source = stripComments(readFileSync(filePath, 'utf8'));
   const lines = source.split('\n');
 
   // --- Check 1: count server.tool( calls ---

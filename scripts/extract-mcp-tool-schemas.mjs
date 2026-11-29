@@ -24,6 +24,7 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadBoltSources } from './lib/bolt-sources.mjs';
+import { stripComments } from './lib/strip-comments.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOOLS_DIR = join(ROOT, 'apps/mcp-server/src/tools');
@@ -85,37 +86,6 @@ function extractToolBlocks(rawSource) {
     });
   }
   return blocks;
-}
-
-/**
- * Remove // and /* *\/ comments while respecting string and template literals,
- * so an apostrophe in a comment cannot desynchronize the brace scanner.
- */
-function stripComments(source) {
-  let out = '';
-  let inString = null;
-  for (let i = 0; i < source.length; i++) {
-    const c = source[i];
-    if (inString) {
-      out += c;
-      if (c === '\\') { out += source[i + 1] ?? ''; i++; continue; }
-      if (c === inString) inString = null;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === '`') { inString = c; out += c; continue; }
-    if (c === '/' && source[i + 1] === '/') {
-      while (i < source.length && source[i] !== '\n') i++;
-      out += '\n';
-      continue;
-    }
-    if (c === '/' && source[i + 1] === '*') {
-      const end = source.indexOf('*/', i + 2);
-      i = end < 0 ? source.length : end + 1;
-      continue;
-    }
-    out += c;
-  }
-  return out;
 }
 
 /**
