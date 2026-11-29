@@ -18,6 +18,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
+    "lint": "biome check ./src",
     "typecheck": "tsc --noEmit",
     "shots": "tsx src/cli.ts"
   },
