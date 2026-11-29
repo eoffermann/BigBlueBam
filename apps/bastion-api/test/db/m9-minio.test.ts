@@ -80,6 +80,7 @@ describe.skipIf(!run)('M9 off-site mirror on real MinIO buckets', () => {
     const chunks: Buffer[] = [];
     for await (const c of back.stream as AsyncIterable<Buffer>) chunks.push(Buffer.from(c));
     expect(Buffer.concat(chunks).toString()).toBe(body.toString());
-    expect(lines.at(-1)).toMatch(/^objects \d+\/\d+/);
+    // The restore progress line format changed in 046dbb37; this suite never ran in CI until #467.
+    expect(lines.at(-1)).toMatch(/^objects \d+ \(copied \d+, already there \d+, redacted \d+, failed 0\) [\d.]+s; listing complete$/);
   });
 });
