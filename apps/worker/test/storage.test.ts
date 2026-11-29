@@ -35,16 +35,16 @@ describe('worker storage helpers on @bigbluebam/storage', () => {
     const src = join(dir, 'x.dump');
     await writeFile(src, Buffer.from('PGDMP-skipper'));
     await storage.putObjectFromFile('backups/platform/x.dump', src, 'application/octet-stream');
-    const o = driver.objects.get('backups/platform/x.dump')!;
-    expect(o.body.toString()).toBe('PGDMP-skipper');
-    expect(o.contentType).toBe('application/octet-stream');
+    const o = driver.objects.get('backups/platform/x.dump');
+    expect(o?.body.toString()).toBe('PGDMP-skipper');
+    expect(o?.contentType).toBe('application/octet-stream');
   });
 
   it('round-trips buffers, stats with content type, downloads to a file, lists and removes', async () => {
     await storage.putObjectBuffer('blip/caps/1.jpg', Buffer.from('jpeg'), 'image/jpeg');
     await storage.putObjectBuffer('blip/caps/2.jpg', Buffer.from('jpeg2'), 'image/jpeg');
     expect(await storage.statObject('blip/caps/1.jpg')).toEqual({ size: 4, contentType: 'image/jpeg' });
-    expect((await storage.getObjectBuffer('blip/caps/2.jpg'))!.toString()).toBe('jpeg2');
+    expect((await storage.getObjectBuffer('blip/caps/2.jpg'))?.toString()).toBe('jpeg2');
     const dest = join(dir, 'out.jpg');
     expect(await storage.downloadObjectToFile('blip/caps/1.jpg', dest)).toBe(true);
     expect((await readFile(dest)).toString()).toBe('jpeg');
@@ -152,7 +152,10 @@ describe('worker storage helpers on @bigbluebam/storage', () => {
       let answer: (v: { stream: NodeJS.ReadableStream; contentType: string; size: number }) => void = () => undefined;
       storage.__setWorkerStorageDriverForTests({
         ...driver,
-        getStream: () => new Promise((resolve) => (answer = resolve)),
+        getStream: () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
       });
       await expect(storage.getObjectBuffer('k')).rejects.toBeInstanceOf(StorageTimeoutError);
       expect(late.destroyed).toBe(false);
