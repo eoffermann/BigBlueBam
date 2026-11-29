@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from 'pino';
-import { UnrecoverableError } from 'bullmq';
+import { DelayedError, UnrecoverableError } from 'bullmq';
 import {
   BULWARK_RUN_EXTRACTION_BODY_LIMIT_BYTES,
   LLM_CALL_TIMEOUT_MAX_MS,
@@ -18,7 +18,7 @@ const getObjectBuffer = vi.fn();
 vi.mock('../src/utils/db.js', () => ({ getDb: () => ({ execute }) }));
 vi.mock('../src/utils/storage.js', () => ({ getObjectBuffer: (k: string) => getObjectBuffer(k) }));
 
-const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE } = await import(
+const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE, EXTRACT_MAX_CAPACITY_DEFERRALS } = await import(
   '../src/jobs/bulwark-extract.job.js'
 );
 const { BulwarkHttpError } = await import('../src/jobs/bulwark-shared.js');
@@ -49,7 +49,7 @@ function poster(script: Record<string, Answer[]>) {
     const next = script[path]?.shift();
     if (!next) throw new Error(`unexpected call to ${path}`);
     if (next instanceof Error) throw next;
-    if (next.status >= 300) throw new BulwarkHttpError(path, next.status);
+    if (next.status >= 300) throw new BulwarkHttpError(path, next.status, next.body);
     return { ok: true, status: next.status, data: next.body };
   });
   return { post, calls };
@@ -164,6 +164,51 @@ describe('bulwark-extract job', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(UnrecoverableError);
     expect(job.updateData).not.toHaveBeenCalled();
+  });
+
+  const capacity = { status: 429, body: { error: { code: 'EXTRACTION_CAPACITY', details: [{ active: 4, limit: 4, retry_after_ms: 30_000 }] } } };
+
+  it('#450: a 429 at the extraction cap defers the job (no attempt spent) and is never unrecoverable', async () => {
+    const job = Object.assign(makeJob({ org_id: 'org-1', contract_id: 'c-1' }), { moveToDelayed: vi.fn(async () => {}) });
+    const { post } = poster({ [START]: [capacity] });
+    const before = Date.now();
+    const err = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }, 'lock-token').catch((e) => e);
+    expect(err).toBeInstanceOf(DelayedError);
+    const [at, token] = job.moveToDelayed.mock.calls[0] as unknown as [number, string];
+    expect(token).toBe('lock-token');
+    expect(at).toBeGreaterThanOrEqual(before + 30_000); // sized from the 429's retry_after_ms
+    expect(job.data.capacity_deferrals).toBe(1);
+    expect(job.data.run_id).toBeUndefined();
+  });
+
+  it('#450: deferrals are bounded; past the bound the job fails retryably', async () => {
+    const job = Object.assign(
+      makeJob({ org_id: 'org-1', contract_id: 'c-1', capacity_deferrals: EXTRACT_MAX_CAPACITY_DEFERRALS }),
+      { moveToDelayed: vi.fn(async () => {}) },
+    );
+    const { post } = poster({ [START]: [capacity] });
+    const err = await processBulwarkExtractJob(job, logger, { post, sleep: noSleep }, 'lock-token').catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(DelayedError);
+    expect(err).not.toBeInstanceOf(UnrecoverableError);
+    expect(job.moveToDelayed).not.toHaveBeenCalled();
+  });
+
+  it('#450: with no lock token, a 429 waits in place and then starts', async () => {
+    const job = makeJob({ org_id: 'org-1', contract_id: 'c-1' });
+    const slept: number[] = [];
+    const { post, calls } = poster({
+      [START]: [capacity, { status: 202, body: { data: { status: 'started', run_id: RUN } } }],
+      [STATUS]: [status('succeeded')],
+    });
+    await processBulwarkExtractJob(job, logger, {
+      post,
+      sleep: async (ms) => {
+        slept.push(ms);
+      },
+    });
+    expect(calls.map((c) => c.path)).toEqual([START, START, STATUS]);
+    expect(slept[0]).toBe(30_000);
   });
 
   it('a 4xx start is not retried (UnrecoverableError); a 5xx still is', async () => {

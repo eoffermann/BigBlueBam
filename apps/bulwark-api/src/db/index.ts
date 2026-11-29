@@ -3,9 +3,12 @@ import postgres from 'postgres';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { env } from '../env.js';
 import * as schema from './schema/index.js';
+import { DB_POOL_MAX } from './pool-size.js';
 
+// DB_POOL_MAX also sizes the per-process cap on background extractions (lib/extraction-slots.ts,
+// #450), so the cap can never be raised to a value that lets extractions take the whole pool.
 const queryClient = postgres(env.DATABASE_URL, {
-  max: 20,
+  max: DB_POOL_MAX,
   idle_timeout: 20,
   connect_timeout: 10,
 });
@@ -13,7 +16,7 @@ const queryClient = postgres(env.DATABASE_URL, {
 const readUrl = env.DATABASE_READ_URL ?? env.DATABASE_URL;
 const readClient =
   readUrl !== env.DATABASE_URL
-    ? postgres(readUrl, { max: 20, idle_timeout: 20, connect_timeout: 10 })
+    ? postgres(readUrl, { max: DB_POOL_MAX, idle_timeout: 20, connect_timeout: 10 })
     : queryClient;
 
 /** True when read and write share one client (no separate read replica configured). */
@@ -38,6 +41,8 @@ const poolReadDb = drizzle(readClient, { schema });
  * no connection pinning, no behavior change.
  */
 export interface RlsStore {
+  /** The org the reserved connection is bound to (set by withOrgScope, so a nested scope reuses it). */
+  orgId?: string;
   db: PostgresJsDatabase<typeof schema> | null;
   readDb: PostgresJsDatabase<typeof schema> | null;
   reserved: postgres.ReservedSql | null;

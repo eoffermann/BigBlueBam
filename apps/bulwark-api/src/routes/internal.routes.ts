@@ -16,6 +16,11 @@ import { rebuildGate, rebuildAllGates } from '../services/gate.service.js';
 import { db } from '../db/index.js';
 import { withOrgScope } from '../db/org-scope.js';
 import { listStaleExtractionClaims, orgsWithStaleExtractionClaims } from '../lib/extraction-claim.js';
+import { DB_POOL_MAX } from '../db/pool-size.js';
+import { createExtractionSlots, extractionSlotLimit } from '../lib/extraction-slots.js';
+
+/** How long the worker is told to wait before retrying a start refused at the extraction cap (#450). */
+const EXTRACTION_CAPACITY_RETRY_AFTER_MS = 30_000;
 
 // The suite-wide internal-route guard (#252, @bigbluebam/service-health): constant-time compare,
 // fails CLOSED with no secret configured, direct private-network peers only.
@@ -65,6 +70,13 @@ async function sweepAllOrgs<T>(
 // hook (M6) POSTs to /v1/internal/events with the /v1 prefix present (Braid shipped a live 404
 // by targeting /internal/events without it - do NOT drop the /v1).
 export default async function internalRoutes(fastify: FastifyInstance) {
+  // #450: the per-process cap on background extractions, sized from the DB pool.
+  const extractionSlots = createExtractionSlots(extractionSlotLimit(env.BULWARK_MAX_CONCURRENT_EXTRACTIONS, DB_POOL_MAX));
+  fastify.log.info(
+    { limit: extractionSlots.limit, poolMax: DB_POOL_MAX },
+    `bulwark: at most ${extractionSlots.limit} background extraction(s) per process`,
+  );
+
   // Ingest-trigger from bolt-api. Fails CLOSED when INTERNAL_SERVICE_SECRET is empty (S4/SN2),
   // then durably persists to bulwark_ingest_events and enqueues the firing drain.
   fastify.post('/internal/events', async (request, reply) => {
@@ -135,16 +147,45 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     const sourceText = body.source_text;
     const sourceDocHash = body.source_doc_hash;
     const requestedMs = body.requested_at ? Date.parse(body.requested_at) : Number.NaN;
-    const begun = await withOrgScope(orgId, () =>
-      beginExtraction({
-        orgId,
-        contractId,
-        sourceText,
-        sourceDocHash,
-        providerIdOverride: body.provider_id ?? undefined,
-        requestedAt: Number.isFinite(requestedMs) ? new Date(requestedMs) : null,
-      }),
-    );
+    // #450: take a slot BEFORE claiming the contract. With none free the start answers a
+    // retryable 429 and the worker backs off, so excess work waits in BullMQ, not in the pool.
+    const releaseSlot = extractionSlots.tryAcquire();
+    if (!releaseSlot) {
+      request.log.warn(
+        { orgId, contractId, active: extractionSlots.active(), limit: extractionSlots.limit },
+        'bulwark run-extraction: at the per-process extraction cap; asking the worker to retry later',
+      );
+      return reply
+        .status(429)
+        .header('retry-after', String(Math.ceil(EXTRACTION_CAPACITY_RETRY_AFTER_MS / 1000)))
+        .send({
+          error: {
+            code: 'EXTRACTION_CAPACITY',
+            message: 'This service is already running as many extractions as it allows; retry shortly',
+            details: [
+              { active: extractionSlots.active(), limit: extractionSlots.limit, retry_after_ms: EXTRACTION_CAPACITY_RETRY_AFTER_MS },
+            ],
+            request_id: request.id,
+          },
+        });
+    }
+    let begun: Awaited<ReturnType<typeof beginExtraction>>;
+    try {
+      begun = await withOrgScope(orgId, () =>
+        beginExtraction({
+          orgId,
+          contractId,
+          sourceText,
+          sourceDocHash,
+          providerIdOverride: body.provider_id ?? undefined,
+          requestedAt: Number.isFinite(requestedMs) ? new Date(requestedMs) : null,
+        }),
+      );
+    } catch (err) {
+      releaseSlot();
+      throw err;
+    }
+    if (!begun.started) releaseSlot();
     if (!begun.started) {
       if (begun.result.status === 'not_found') {
         return reply.status(404).send({
@@ -165,12 +206,16 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       }
       return reply.send({ data: begun.result });
     }
-    // The request's org scope is released when this answers, so the background run binds its own.
+    // The background run binds the org per database step itself (#450): it holds no connection
+    // while it waits on the AI. Its slot is released when it ends, however it ends.
     const runId = begun.runId;
-    void withOrgScope(orgId, begun.finish).then(
-      (r) => fastify.log.info({ orgId, contractId, runId, status: r.status }, 'bulwark run-extraction: background run finished'),
-      (err) => fastify.log.error({ err, orgId, contractId, runId }, 'bulwark run-extraction: background run failed'),
-    );
+    void begun
+      .finish()
+      .then(
+        (r) => fastify.log.info({ orgId, contractId, runId, status: r.status }, 'bulwark run-extraction: background run finished'),
+        (err) => fastify.log.error({ err, orgId, contractId, runId }, 'bulwark run-extraction: background run failed'),
+      )
+      .finally(releaseSlot);
     return reply.status(202).send({
       data: { status: 'started', run_id: runId, obligations_extracted: 0, low_confidence_count: 0 },
     });

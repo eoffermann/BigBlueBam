@@ -117,6 +117,11 @@ export interface BulwarkExtractObligationsJobData {
    * BullMQ retry polls that run instead of posting the start again.
    */
   run_id?: string;
+  /**
+   * How many times this job was put back in the delayed set because bulwark-api was at its
+   * per-process extraction cap (#450). A deferral spends no BullMQ attempt, so this bounds them.
+   */
+  capacity_deferrals?: number;
 }
 
 /**

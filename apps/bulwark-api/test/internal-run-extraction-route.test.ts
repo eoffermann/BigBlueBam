@@ -112,8 +112,9 @@ describe('POST /v1/internal/run-extraction (#426, #434)', () => {
     expect(res.statusCode).toBe(202);
     expect(res.json().data).toMatchObject({ status: 'started', run_id: 'r-new' });
     expect(beginExtraction.mock.calls.at(-1)?.[0]).toMatchObject({ requestedAt: new Date('2026-11-29T10:00:00.000Z') });
-    // One scope for the start, a second one for the background run.
-    expect(scopes).toEqual(['o', 'o']);
+    // One scope for the start. The background run binds the org per database step itself (#450),
+    // so the route opens no scope around it.
+    expect(scopes).toEqual(['o']);
     expect(finish).toHaveBeenCalledTimes(1);
     release();
   });

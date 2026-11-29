@@ -9,6 +9,7 @@ import {
 } from '@bigbluebam/shared';
 import { createLogger } from '@bigbluebam/logging';
 import { db } from '../db/index.js';
+import { withOrgScope } from '../db/org-scope.js';
 import {
   bulwarkContracts,
   bulwarkExtractionRuns,
@@ -266,6 +267,11 @@ class ExtractionClaimLostError extends Error {
 // runs in the background while the worker polls the run row. Holding one HTTP request open for the
 // whole run hit Node fetch's 300 s headers timeout on any contract of a few chunks. runExtraction is
 // the same thing awaited in one call.
+//
+// Connections (#450): beginExtraction runs inside the caller's org scope. `finish` runs in NONE and
+// binds the org around each database step itself (a chunk's checkpoint and heartbeat, the ledger
+// writes, the finalize, the release), so a run holds no pooled connection while it waits on the AI.
+// It used to hold one for the whole run, and about 20 concurrent contracts exhausted the pool.
 export async function beginExtraction(args: RunExtractionArgs): Promise<BeginExtractionResult> {
   const { orgId, contractId, sourceDocHash } = args;
   const empty = { obligations_extracted: 0, low_confidence_count: 0, run_id: null };
@@ -300,8 +306,8 @@ export async function beginExtraction(args: RunExtractionArgs): Promise<BeginExt
   const held = token;
   const release = () =>
     // Same-token release; a no-op when the finalize step already cleared it, or when a successor
-    // took a stale claim over.
-    releaseExtractionClaim(db, orgId, contractId, held).catch((err) =>
+    // took a stale claim over. Its own short org scope (#450): `finish` runs outside any scope.
+    withOrgScope(orgId, () => releaseExtractionClaim(db, orgId, contractId, held)).catch((err) =>
       log.warn({ orgId, contractId, err }, 'bulwark-extract: claim release failed; it frees itself when it goes stale'),
     );
 
@@ -535,21 +541,23 @@ async function executeClaimedRun(
     const claimLost = err instanceof ExtractionClaimLostError;
     const message = err instanceof Error ? err.message : String(err);
     // Record why the run stopped; a run row is never left 'running' by a call that is gone.
-    await db
-      .update(bulwarkExtractionRuns)
-      .set({ status: 'failed', error: message.slice(0, 2000), finished_at: new Date() })
-      .where(eq(bulwarkExtractionRuns.id, runId))
-      .catch(() => {});
+    await withOrgScope(orgId, () =>
+      db
+        .update(bulwarkExtractionRuns)
+        .set({ status: 'failed', error: message.slice(0, 2000), finished_at: new Date() })
+        .where(eq(bulwarkExtractionRuns.id, runId)),
+    ).catch(() => {});
     if (claimLost) {
       // The successor owns the contract's status now; leave it alone.
       log.warn({ orgId, contractId, runId }, 'bulwark-extract: claim lost mid-run (it went stale and another call took it); stopping');
       return { status: 'failed', obligations_extracted: 0, low_confidence_count: 0, run_id: runId };
     }
-    await db
-      .update(bulwarkContracts)
-      .set({ extraction_status: 'failed', updated_at: new Date() })
-      .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)))
-      .catch(() => {});
+    await withOrgScope(orgId, () =>
+      db
+        .update(bulwarkContracts)
+        .set({ extraction_status: 'failed', updated_at: new Date() })
+        .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken))),
+    ).catch(() => {});
     throw err;
   }
 }
@@ -583,8 +591,12 @@ async function extractIntoRun(ctx: {
   let llmFailedChunks = 0;
   const started = Date.now();
 
+  // One short org scope per database step (#450). The AI call below runs with no connection held.
+  const scoped = <T>(fn: () => Promise<T>) => withOrgScope(orgId, fn);
+
   for (const chunk of chunks) {
     const chunkStarted = Date.now();
+    let stillHeld = true;
     try {
       const failure: { kind: InternalLlmFailure | null } = { kind: null };
       const candidates = await extractChunk(providerId, chunk, (kind) => {
@@ -609,10 +621,15 @@ async function extractIntoRun(ctx: {
           chunk_index: chunk.index,
         });
       }
-      await db
-        .update(bulwarkExtractionRuns)
-        .set({ last_processed_chunk: chunk.index })
-        .where(eq(bulwarkExtractionRuns.id, runId));
+      // The chunk's checkpoint and the claim heartbeat, in one short scope after the AI call. The
+      // heartbeat keeps a retry treating this run as live (#426).
+      stillHeld = await scoped(async () => {
+        await db
+          .update(bulwarkExtractionRuns)
+          .set({ last_processed_chunk: chunk.index })
+          .where(eq(bulwarkExtractionRuns.id, runId));
+        return heartbeatExtractionClaim(db, orgId, contractId, claimToken);
+      });
       log.info(
         {
           orgId,
@@ -634,10 +651,7 @@ async function extractIntoRun(ctx: {
       failed = true;
       break;
     }
-    // Heartbeat the claim after every chunk, so a retry treats this run as live (#426).
-    if (!(await heartbeatExtractionClaim(db, orgId, contractId, claimToken))) {
-      throw new ExtractionClaimLostError();
-    }
+    if (!stillHeld) throw new ExtractionClaimLostError();
   }
 
   // Ordinal assignment within group.
@@ -650,125 +664,139 @@ async function extractIntoRun(ctx: {
   }
   let extracted = 0;
   let lowConfidence = 0;
-  for (const arr of groups.values()) {
-    arr.sort((a, b) => a.char_start - b.char_start);
-    let ordinal = 0;
-    for (const v of arr) {
-      const dedupKey = computeDedupKey({
-        normalizedClauseRef: v.normalizedClauseRef,
-        obligationType: v.obligation_type,
-        ordinal,
-        verifiedQuote: v.quote ?? '',
-        sourceDocHash,
-      });
-      ordinal++;
-      const confidence = typeof v.confidence === 'number' ? v.confidence : null;
-      if (confidence !== null && confidence < 0.7) lowConfidence++;
-      const citedSpan = bulwarkCitedSpanSchema.parse({
-        page: v.page ?? null,
-        section: v.clause_ref ?? null,
-        quote: v.quote ?? '',
-        char_start: v.char_start,
-        char_end: v.char_end ?? null,
-        chunk_index: v.chunk_index,
-        verified: v.verified,
-      });
-      // D5 confidence-vs-arm split: claim-waiving types stay pending_review; eligible types
-      // auto-arm only on the deterministic signal. Unverified spans keep pending_review (D7).
-      const binding = buildBinding(v.trigger_description);
-      const armDecision = v.verified
-        ? decideAutoArm(v.obligation_type, v.verified, binding)
-        : { review_status: 'pending_review' as const, is_armed: false };
-      const [insertedRow] = await db
-        .insert(bulwarkObligations)
-        .values({
-          organization_id: orgId,
-          contract_id: contractId,
-          clause_ref: v.clause_ref ?? null,
-          dedup_key: dedupKey,
-          obligation_type: v.obligation_type,
-          title: v.title.slice(0, 512),
-          trigger_description: v.trigger_description ?? null,
-          event_binding: binding,
-          cited_span: citedSpan,
-          confidence: confidence !== null ? String(confidence) : null,
-          review_status: armDecision.review_status,
-          is_armed: armDecision.is_armed,
-          extraction_run_id: runId,
-        })
-        .onConflictDoNothing({
-          target: [
-            bulwarkObligations.organization_id,
-            bulwarkObligations.contract_id,
-            bulwarkObligations.dedup_key,
-          ],
-        })
-        .returning({ id: bulwarkObligations.id });
-      extracted++;
-      // Emit obligation.extracted only for a genuinely NEW row (refs + type + confidence, §7).
-      if (insertedRow) {
-        // #65: if this NEW obligation auto-armed as event-bound, register its binding in the
-        // per-org dispatch gate immediately (same reason as the confirm path) so bolt-api admits
-        // its events before the next gate-reconcile rebuild. SADD is idempotent; the periodic
-        // rebuildGate stays the backstop. (deterministic auto-arm is dormant in v1 but this keeps
-        // the gate correct the instant extraction begins emitting the signal.)
-        if (
-          armDecision.is_armed &&
-          typeof binding.source === 'string' &&
-          typeof binding.event_type === 'string'
-        ) {
-          await addBinding(orgId, binding.source, binding.event_type).catch(() => {});
-        }
-        await publishBoltEvent(
-          'obligation.extracted',
-          'bulwark',
-          {
-            obligation: { id: insertedRow.id },
-            contract: { id: contractId },
+  // The gate registration and Bolt event for each NEW row go out after the ledger writes, outside
+  // the org scope, so no connection waits on Redis or bolt-api (#450).
+  const afterWrites: Array<() => Promise<unknown>> = [];
+  await scoped(async () => {
+    for (const arr of groups.values()) {
+      arr.sort((a, b) => a.char_start - b.char_start);
+      let ordinal = 0;
+      for (const v of arr) {
+        const dedupKey = computeDedupKey({
+          normalizedClauseRef: v.normalizedClauseRef,
+          obligationType: v.obligation_type,
+          ordinal,
+          verifiedQuote: v.quote ?? '',
+          sourceDocHash,
+        });
+        ordinal++;
+        const confidence = typeof v.confidence === 'number' ? v.confidence : null;
+        if (confidence !== null && confidence < 0.7) lowConfidence++;
+        const citedSpan = bulwarkCitedSpanSchema.parse({
+          page: v.page ?? null,
+          section: v.clause_ref ?? null,
+          quote: v.quote ?? '',
+          char_start: v.char_start,
+          char_end: v.char_end ?? null,
+          chunk_index: v.chunk_index,
+          verified: v.verified,
+        });
+        // D5 confidence-vs-arm split: claim-waiving types stay pending_review; eligible types
+        // auto-arm only on the deterministic signal. Unverified spans keep pending_review (D7).
+        const binding = buildBinding(v.trigger_description);
+        const armDecision = v.verified
+          ? decideAutoArm(v.obligation_type, v.verified, binding)
+          : { review_status: 'pending_review' as const, is_armed: false };
+        const [insertedRow] = await db
+          .insert(bulwarkObligations)
+          .values({
+            organization_id: orgId,
+            contract_id: contractId,
+            clause_ref: v.clause_ref ?? null,
+            dedup_key: dedupKey,
             obligation_type: v.obligation_type,
-            confidence,
+            title: v.title.slice(0, 512),
+            trigger_description: v.trigger_description ?? null,
+            event_binding: binding,
+            cited_span: citedSpan,
+            confidence: confidence !== null ? String(confidence) : null,
             review_status: armDecision.review_status,
-            org: { id: orgId },
-          },
-          orgId,
-          undefined,
-          'system',
-        ).catch(() => {});
+            is_armed: armDecision.is_armed,
+            extraction_run_id: runId,
+          })
+          .onConflictDoNothing({
+            target: [
+              bulwarkObligations.organization_id,
+              bulwarkObligations.contract_id,
+              bulwarkObligations.dedup_key,
+            ],
+          })
+          .returning({ id: bulwarkObligations.id });
+        extracted++;
+        // Emit obligation.extracted only for a genuinely NEW row (refs + type + confidence, §7).
+        if (insertedRow) {
+          // #65: if this NEW obligation auto-armed as event-bound, register its binding in the
+          // per-org dispatch gate immediately (same reason as the confirm path) so bolt-api admits
+          // its events before the next gate-reconcile rebuild. SADD is idempotent; the periodic
+          // rebuildGate stays the backstop. (deterministic auto-arm is dormant in v1 but this keeps
+          // the gate correct the instant extraction begins emitting the signal.)
+          const source = binding.source;
+          const eventType = binding.event_type;
+          if (armDecision.is_armed && typeof source === 'string' && typeof eventType === 'string') {
+            afterWrites.push(() => addBinding(orgId, source, eventType).catch(() => {}));
+          }
+          const obligationId = insertedRow.id;
+          const obligationType = v.obligation_type;
+          const reviewStatus = armDecision.review_status;
+          afterWrites.push(() =>
+            publishBoltEvent(
+              'obligation.extracted',
+              'bulwark',
+              {
+                obligation: { id: obligationId },
+                contract: { id: contractId },
+                obligation_type: obligationType,
+                confidence,
+                review_status: reviewStatus,
+                org: { id: orgId },
+              },
+              orgId,
+              undefined,
+              'system',
+            ).catch(() => {}),
+          );
+        }
       }
     }
-  }
+  });
 
   let finalStatus: 'succeeded' | 'partial' | 'failed';
   if (failed) finalStatus = verified.length > 0 ? 'partial' : 'failed';
   else if (llmFailedChunks > 0) finalStatus = llmFailedChunks === chunks.length ? 'failed' : 'partial';
   else finalStatus = 'succeeded';
 
-  await db
-    .update(bulwarkExtractionRuns)
-    .set({
-      status: finalStatus,
-      obligations_extracted: extracted,
-      low_confidence_count: lowConfidence,
-      finished_at: new Date(),
-    })
-    .where(eq(bulwarkExtractionRuns.id, runId));
+  const finalized = await scoped(async () => {
+    await db
+      .update(bulwarkExtractionRuns)
+      .set({
+        status: finalStatus,
+        obligations_extracted: extracted,
+        low_confidence_count: lowConfidence,
+        finished_at: new Date(),
+      })
+      .where(eq(bulwarkExtractionRuns.id, runId));
 
-  // Written only while this run still holds the claim, and clears it in the same statement, so
-  // a late run can never overwrite the status of the run that superseded it (#426).
-  const [finalized] = await db
-    .update(bulwarkContracts)
-    .set({
-      extraction_status: finalStatus === 'succeeded' ? 'extracted' : finalStatus,
-      extracted_at: new Date(),
-      source_doc_hash: sourceDocHash,
-      status: 'active',
-      extraction_claim_token: null,
-      extraction_claimed_at: null,
-      extraction_claim_doc_hash: null,
-      updated_at: new Date(),
-    })
-    .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)))
-    .returning({ id: bulwarkContracts.id });
+    // Written only while this run still holds the claim, and clears it in the same statement, so
+    // a late run can never overwrite the status of the run that superseded it (#426).
+    const [row] = await db
+      .update(bulwarkContracts)
+      .set({
+        extraction_status: finalStatus === 'succeeded' ? 'extracted' : finalStatus,
+        extracted_at: new Date(),
+        source_doc_hash: sourceDocHash,
+        status: 'active',
+        extraction_claim_token: null,
+        extraction_claimed_at: null,
+        extraction_claim_doc_hash: null,
+        updated_at: new Date(),
+      })
+      .where(and(eq(bulwarkContracts.id, contractId), eq(bulwarkContracts.extraction_claim_token, claimToken)))
+      .returning({ id: bulwarkContracts.id });
+    return row;
+  });
+  // The ledger rows are written whether or not this run still holds the claim, so their events go
+  // out either way, as they did when they were sent inline.
+  for (const send of afterWrites) await send();
   if (!finalized) throw new ExtractionClaimLostError();
 
   // Emit obligation.extracted per new row is done implicitly at the ledger level; emit the

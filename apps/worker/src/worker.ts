@@ -2407,8 +2407,9 @@ braidCandidateRetentionQueue
 // Extraction: Bin bytes -> engine (checkpointed LLM extraction). Event-driven; DLQ logs.
 const bulwarkExtractWorker = new Worker<BulwarkExtractObligationsJobData>(
   BULWARK_EXTRACT_OBLIGATIONS_QUEUE,
-  async (job: Job<BulwarkExtractObligationsJobData>) => {
-    await processBulwarkExtractJob(job, logger);
+  async (job: Job<BulwarkExtractObligationsJobData>, token?: string) => {
+    // The lock token lets the job defer itself (DelayedError) while bulwark-api is at its cap (#450).
+    await processBulwarkExtractJob(job, logger, {}, token);
   },
   { ...connection, concurrency: env.WORKER_CONCURRENCY },
 );

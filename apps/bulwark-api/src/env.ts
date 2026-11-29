@@ -49,6 +49,10 @@ const envSchema = z.object({
   LLM_TIMEOUT_MS: llmTimeoutEnvSchema(),
   UPSTREAM_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
 
+  // How many background extractions one process runs at once (#450). Clamped to a quarter of the
+  // DB pool (lib/extraction-slots.ts); a start past the cap answers a retryable 429.
+  BULWARK_MAX_CONCURRENT_EXTRACTIONS: z.coerce.number().int().positive().default(4),
+
   // Per-action permission enforcement (mirrors basis/braid-api). 'warn' records
   // divergence; 'on' blocks on resolver-deny.
   BBB_PERMISSIONS_ENFORCE: z.enum(['off', 'warn', 'on']).default('warn'),

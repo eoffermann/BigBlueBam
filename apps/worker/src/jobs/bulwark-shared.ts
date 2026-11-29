@@ -17,11 +17,14 @@ export function bulwarkInternalUrl(): string {
 export class BulwarkHttpError extends Error {
   readonly path: string;
   readonly status: number;
-  constructor(path: string, status: number) {
+  /** The parsed response body (the standard error envelope), when there was one. */
+  readonly body: unknown;
+  constructor(path: string, status: number, body?: unknown) {
     super(`bulwark ${path} returned ${status}`);
     this.name = 'BulwarkHttpError';
     this.path = path;
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -50,7 +53,7 @@ export async function postBulwark(
       body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => undefined);
-    if (!res.ok) throw new BulwarkHttpError(path, res.status);
+    if (!res.ok) throw new BulwarkHttpError(path, res.status, data);
     return { ok: true, status: res.status, data };
   } finally {
     clearTimeout(timer);

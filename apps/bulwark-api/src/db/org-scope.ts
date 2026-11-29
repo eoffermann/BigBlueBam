@@ -19,13 +19,18 @@ import { queryClient, readClient, readSharesWriteClient, rlsStorage, schema, typ
  * Advisory mode (enforce off) changes nothing: no connection is pinned and app-level
  * organization_id filters scope the rows, as before.
  *
- * The connection is held for the whole of `fn`, including any AI calls inside it, so an
- * extraction holds one pooled connection while it runs. That is the price of one bound
- * connection per org slice; size the pool for the number of concurrent engine slices.
+ * The connection is held for the whole of `fn`, so never put a slow outside call (an AI call, an
+ * HTTP round-trip) inside one. The extraction engine scopes each database step on its own and
+ * holds no connection while it waits on the AI (#450); keep new engine code to the same shape.
+ *
+ * Re-entrant: a call inside a scope already bound to the same org runs on that connection rather
+ * than reserving a second one, so a nested helper can never wait on the pool while holding it.
  */
 export async function withOrgScope<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
   if (!orgId) throw new Error('withOrgScope called with no organization id');
   if (env.BBB_RLS_ENFORCE !== true) return fn();
+  const outer = rlsStorage.getStore();
+  if (outer?.reserved && outer.orgId === orgId) return fn();
 
   const reserved = await reserveOrgConnection(queryClient, orgId);
   let readReserved: postgres.ReservedSql | null = null;
@@ -37,6 +42,7 @@ export async function withOrgScope<T>(orgId: string, fn: () => Promise<T>): Prom
     }
     const bound = drizzle(reserved, { schema });
     const store: RlsStore = {
+      orgId,
       db: bound,
       reserved,
       readDb: readReserved ? drizzle(readReserved, { schema }) : bound,
