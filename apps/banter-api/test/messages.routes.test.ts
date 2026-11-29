@@ -67,6 +67,22 @@ vi.mock('../src/lib/upload-grants.js', () => ({
   claimAttachmentKeys: (...a: unknown[]) => claimAttachmentKeys(...a),
 }));
 
+// #493: the claimed keys' staged presigned bytes are moved to their final key inside the post.
+const { materializeStagedUploads, StagedUploadChangedError, fakeStore } = vi.hoisted(() => ({
+  materializeStagedUploads: vi.fn(async () => undefined),
+  StagedUploadChangedError: class StagedUploadChangedError extends Error {
+    constructor(readonly key: string) {
+      super('changed');
+    }
+  },
+  fakeStore: { name: 'fake-store' },
+}));
+vi.mock('../src/lib/staged-uploads.js', () => ({
+  materializeStagedUploads: (...a: unknown[]) => materializeStagedUploads(...(a as [])),
+  StagedUploadChangedError,
+}));
+vi.mock('../src/lib/storage-driver.js', () => ({ getBanterStorageDriver: () => fakeStore }));
+
 import messageRoutes from '../src/routes/message.routes.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
@@ -330,7 +346,7 @@ describe('POST message is one transaction: grant claim + message + attachments (
   });
 
   it('an attachment insert failure after the message insert rolls everything back and broadcasts nothing', async () => {
-    claimAttachmentKeys.mockResolvedValueOnce({ ok: true });
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
     const tx = makeTx({ failAttachmentInsert: true });
     selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
     const app = await buildApp();
@@ -349,7 +365,7 @@ describe('POST message is one transaction: grant claim + message + attachments (
   });
 
   it('a denormalization failure also rolls back the message and its attachments', async () => {
-    claimAttachmentKeys.mockResolvedValueOnce({ ok: true });
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
     const tx = makeTx({ failChannelUpdate: true });
     selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
     const app = await buildApp();
@@ -361,7 +377,7 @@ describe('POST message is one transaction: grant claim + message + attachments (
   });
 
   it('the success path commits once, stamps attachment_count inside it, then broadcasts', async () => {
-    claimAttachmentKeys.mockResolvedValueOnce({ ok: true });
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
     const tx = makeTx();
     selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
     const app = await buildApp();
@@ -375,8 +391,36 @@ describe('POST message is one transaction: grant claim + message + attachments (
     await app.close();
   });
 
+  it('#493: the keys the post claimed are materialized from staging inside the transaction', async () => {
+    materializeStagedUploads.mockClear();
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
+    const tx = makeTx();
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(201);
+    expect(materializeStagedUploads).toHaveBeenCalledWith(fakeStore, [key]);
+    expect(tx.outcome).toBe('committed');
+    await app.close();
+  });
+
+  it('#493: an upload overwritten mid-post is a 409 and rolls the post (and the claim) back', async () => {
+    materializeStagedUploads.mockRejectedValueOnce(new StagedUploadChangedError(key) as never);
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
+    const tx = makeTx();
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.details[0]).toMatchObject({ issue: 'upload_changed', key });
+    expect(tx.outcome).toBe('rolled_back');
+    const rt = await import('../src/services/realtime.js');
+    expect(rt.broadcastToChannel).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it('does not store a client-supplied thumbnail_key (issue #162)', async () => {
-    claimAttachmentKeys.mockResolvedValueOnce({ ok: true });
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
     const tx = makeTx();
     selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
     const app = await buildApp();

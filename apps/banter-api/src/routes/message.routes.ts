@@ -44,6 +44,8 @@ import {
 import { enqueueFeedFanin } from '../services/feed-queue.js';
 import { BANTER_UPLOAD_PREFIX, attachmentDownloadUrl } from '../lib/attachment-download.js';
 import { claimAttachmentKeys } from '../lib/upload-grants.js';
+import { StagedUploadChangedError, materializeStagedUploads } from '../lib/staged-uploads.js';
+import { getBanterStorageDriver } from '../lib/storage-driver.js';
 
 /** Thrown inside the post transaction to roll the grant claim back (issue #168). */
 class AttachmentNotAllowed extends Error {
@@ -603,6 +605,11 @@ export default async function messageRoutes(fastify: FastifyInstance) {
               tx,
             );
             if (!result.ok) throw new AttachmentNotAllowed(result.rejected);
+            // #493: a presigned upload's bytes sit at a staging key its URL can still overwrite.
+            // Move them to the write-once final key now, for the keys this post just claimed (the
+            // claim serializes concurrent posts of one key). A failure rolls the claim back.
+            const storage = result.claimed.length > 0 ? getBanterStorageDriver() : null;
+            if (storage) await materializeStagedUploads(storage, result.claimed);
           }
 
           [message] = await tx
@@ -688,6 +695,18 @@ export default async function messageRoutes(fastify: FastifyInstance) {
               message:
                 'One or more attachments were not uploaded by you for this message. Upload the file again and attach the new upload.',
               details: err.rejected.map((key) => ({ field: 'attachments', issue: 'not_your_upload', key })),
+              request_id: request.id,
+            },
+          });
+        }
+        if (err instanceof StagedUploadChangedError) {
+          // #493: the presigned upload was overwritten while it was being attached. Nothing was
+          // posted and the grant is intact, so posting again attaches the bytes as they are now.
+          return reply.status(409).send({
+            error: {
+              code: 'CONFLICT',
+              message: 'An attached file changed while the message was being posted. Post the message again.',
+              details: [{ field: 'attachments', issue: 'upload_changed', key: err.key }],
               request_id: request.id,
             },
           });

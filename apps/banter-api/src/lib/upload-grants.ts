@@ -73,7 +73,11 @@ export async function originalChannelForKey(key: string): Promise<string | null>
   return (await originalChannels([key])).get(key) ?? null;
 }
 
-export type ClaimResult = { ok: true } | { ok: false; rejected: string[] };
+/**
+ * `claimed` lists the keys whose grant this call consumed: the poster's own fresh uploads, the only
+ * keys whose staged presigned bytes may be moved to their final key (#493).
+ */
+export type ClaimResult = { ok: true; claimed: string[] } | { ok: false; rejected: string[] };
 
 /**
  * Claim `keys` for a message `userId` is posting in `channelId` (org `orgId`).
@@ -95,7 +99,7 @@ export async function claimAttachmentKeys(
   tx: SqlExecutor,
 ): Promise<ClaimResult> {
   const keys = [...new Set(params.keys)];
-  if (keys.length === 0) return { ok: true };
+  if (keys.length === 0) return { ok: true, claimed: [] };
 
   const claimedRes = await tx.execute(sql`
     DELETE FROM banter_upload_grants
@@ -113,5 +117,5 @@ export async function claimAttachmentKeys(
     const rejected = unclaimed.filter((k) => origins.get(k) !== params.channelId);
     if (rejected.length > 0) return { ok: false, rejected };
   }
-  return { ok: true };
+  return { ok: true, claimed: [...claimedKeys] };
 }

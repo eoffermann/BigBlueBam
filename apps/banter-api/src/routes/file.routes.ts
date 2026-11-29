@@ -11,6 +11,7 @@ import { db } from '../db/index.js';
 import { banterMessageAttachments, banterMessages } from '../db/schema/index.js';
 import { dispositionFor, isServableAttachmentKey } from '../lib/attachment-download.js';
 import { originalChannelForKey, recordUploadGrant } from '../lib/upload-grants.js';
+import { BANTER_PRESIGN_PUT_TTL_SECONDS, banterStagingKey } from '../lib/staged-uploads.js';
 
 const DEFAULT_MAX_FILE_SIZE_MB = 25;
 // Absolute cap: the multipart plugin needs a static ceiling. Org-specific
@@ -261,10 +262,17 @@ export default async function fileRoutes(fastify: FastifyInstance) {
       const key = `banter/uploads/${uuid}-${safeFilename}`;
 
       const storage = getBanterStorageDriver();
-      if (!storage?.presignPut) return storageNotConfigured(reply, request.id);
+      // Posting the message moves the staged bytes with a server-side copy, so a provider without
+      // one cannot finish a presigned upload (#493).
+      if (!storage?.presignPut || !storage.copyTo) return storageNotConfigured(reply, request.id);
 
-      const expiresIn = 3600; // 1 hour
-      const uploadUrl = await storage.presignPut(key, expiresIn);
+      // #493: the URL writes a staging key nothing serves, for 120 s. The final key (returned as
+      // `key`, attached to the message as before) is written once, by the server, when the message
+      // is posted (lib/staged-uploads.ts), so a reused URL cannot change a posted attachment.
+      const stagingKey = banterStagingKey(key);
+      if (!stagingKey) return storageNotConfigured(reply, request.id);
+      const expiresIn = BANTER_PRESIGN_PUT_TTL_SECONDS;
+      const uploadUrl = await storage.presignPut(stagingKey, expiresIn);
 
       // Issue #156: only this user, in this org, may attach this key to a message.
       // (requireAuth guarantees a user; without one no grant exists and the key is unattachable.)
