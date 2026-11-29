@@ -40,6 +40,10 @@ export const bulwarkOrgSettings = pgTable(
     inbox_retention_days: integer('inbox_retention_days').notNull().default(400),
     llm_provider_id: uuid('llm_provider_id'),
     last_radar_sweep_at: timestamp('last_radar_sweep_at', { withTimezone: true }),
+    // The radar sweep's per-org lease (#425, migration 0365): a random token plus an expiry,
+    // claimed and released in single statements by lib/sweep-lease.ts. NULL = nobody holds it.
+    radar_lease_token: uuid('radar_lease_token'),
+    radar_lease_expires_at: timestamp('radar_lease_expires_at', { withTimezone: true }),
     updated_by: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
     updated_at: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
