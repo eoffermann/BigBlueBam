@@ -45,7 +45,7 @@ import {
 } from '@bigbluebam/shared';
 import type { StorageDriver } from '@bigbluebam/storage';
 import { type EngineDeps, orgTx, type Tx } from '../engine/context.js';
-import { readersMayMany } from '../lib/asker.js';
+import { assertNotDegraded, NO_CITATIONS, readersMayMany } from '../lib/asker.js';
 import { auditRaw, viewerKind } from '../lib/audit-raw.js';
 import { type BinAccessDeps, resolveBinAssetForEvidence } from '../lib/bin-asset-access.js';
 import { ConflictError, NotFoundError, UnavailableError, ValidationFailure } from '../lib/errors.js';
@@ -541,22 +541,52 @@ export async function reviewItem(
 
 /* ------------------------------ approve ------------------------------ */
 
+/** The citations an approved row carries into the answer library (only typed, dotted refs). */
+function approvalCitations(it: Record<string, unknown>): Array<{ entity_type: string; entity_id: string }> {
+  return ((it.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []).filter((r) => r.entity_type.includes('.'));
+}
+
+const citationKey = (r: { entity_type: string; entity_id: string }) => `${r.entity_type}:${r.entity_id}`;
+
+/** The approval preconditions: drafted, in review, nothing left to review. Returns the blockers. */
+async function assertApprovable(tx: Tx, orgId: string, row: Record<string, unknown>, id: string): Promise<BastionQuestionnaireApproval> {
+  const status = String(row.status);
+  if (status === 'answering') throw new ConflictError('Bastion is still drafting answers. Approve when it has finished.', 'AUTOFILL_RUNNING');
+  if (['approved', 'exported'].includes(status)) throw new ConflictError('This questionnaire is already approved.', 'QUESTIONNAIRE_APPROVED');
+  if (status !== 'in_review') throw new ConflictError('Draft the answers before approving.', 'NOT_DRAFTED');
+  const b = await approvalBlockers(tx, orgId, id);
+  if (!b.can_approve) throw new ConflictError(`Not yet: ${b.blocked_because.join('; ')}.`, 'REVIEW_NOT_DONE');
+  return b;
+}
+
 /**
  * Row 79: the release gate (spec 2.7 step 7). Session, not impersonated, a human (the route and
  * assertHumanDecider). Every "Needs an expert" row must be reviewed and nothing may be waiting on
  * someone; the approver's approval accepts the remaining drafts as they stand (recorded on each
  * row). Approved answers enter the answer library with their citations re-checked for the approver.
+ *
+ * Three phases (#438, #441; the #293 rule): read the state and every citation without a lock,
+ * check the citations with no transaction open, then lock, re-check and write. A citation pass
+ * that was degraded (a deadline or error left a citation unanswered) is refused with a 503 and
+ * nothing is written, so a slow api can never strip evidence from the library for good.
  */
 export async function approveQuestionnaire(d: QuestionnaireDeps, viewer: Viewer, id: string): Promise<Served<BastionQuestionnaireResponse>> {
+  const cited = await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
+    await assertHumanDecider(tx, viewer);
+    await assertApprovable(tx, viewer.org_id, await loadQ(tx, viewer.org_id, id), id);
+    const rows = await tx`SELECT cited_refs FROM bastion_questionnaire_items WHERE organization_id = ${viewer.org_id} AND questionnaire_id = ${id}`;
+    return rows.flatMap(approvalCitations);
+  });
+  // Every citation the approved rows could carry, re-checked for the approver in one batched pass
+  // under one deadline (#427), with no transaction open (#441).
+  const approverMay = cited.length > 0 ? await readersMayMany(d.canAccess, { id: viewer.id }, cited, { log: d.engine.log }) : NO_CITATIONS;
+  assertNotDegraded(approverMay, "Bastion could not confirm who may see these answers' evidence right now, so nothing was approved. Try again in a minute.");
+  const checked = new Set(cited.map(citationKey));
   await orgTx(d.engine.sql, viewer.org_id, async (tx) => {
     await assertHumanDecider(tx, viewer);
     const row = await loadQ(tx, viewer.org_id, id, true);
-    const status = String(row.status);
-    if (status === 'answering') throw new ConflictError('Bastion is still drafting answers. Approve when it has finished.', 'AUTOFILL_RUNNING');
-    if (['approved', 'exported'].includes(status)) throw new ConflictError('This questionnaire is already approved.', 'QUESTIONNAIRE_APPROVED');
-    if (status !== 'in_review') throw new ConflictError('Draft the answers before approving.', 'NOT_DRAFTED');
-    const b = await approvalBlockers(tx, viewer.org_id, id);
-    if (!b.can_approve) throw new ConflictError(`Not yet: ${b.blocked_because.join('; ')}.`, 'REVIEW_NOT_DONE');
+    // Status and blockers again: they can change between the check and the lock.
+    const b = await assertApprovable(tx, viewer.org_id, row, id);
     const now = d.engine.now();
     await tx`
       UPDATE bastion_questionnaire_items
@@ -566,14 +596,13 @@ export async function approveQuestionnaire(d: QuestionnaireDeps, viewer: Viewer,
       SELECT id, question_text, final_answer, final_yes_no, cited_refs FROM bastion_questionnaire_items
        WHERE organization_id = ${viewer.org_id} AND questionnaire_id = ${id} AND (final_answer IS NOT NULL OR final_yes_no IS NOT NULL)`;
     let learned = 0;
-    const citedOf = (it: Record<string, unknown>) =>
-      ((it.cited_refs as Array<{ entity_type: string; entity_id: string }> | null) ?? []).filter((r) => r.entity_type.includes('.'));
-    // Every citation across the approved rows, re-checked for the approver in one batched pass
-    // under one deadline (#427). Not confirmed in time: not carried into the library.
-    const allCited = items.flatMap(citedOf);
-    const approverMay = allCited.length > 0 ? await readersMayMany(d.canAccess, { id: viewer.id }, allCited, { log: d.engine.log }) : () => false;
+    // A citation the pre-check never saw (the rows changed in between) has no verdict: refuse
+    // rather than drop it.
+    if (items.flatMap(approvalCitations).some((r) => !checked.has(citationKey(r)))) {
+      throw new ConflictError('The answers changed while Bastion was checking them. Approve again.', 'QUESTIONNAIRE_CHANGED');
+    }
     for (const it of items) {
-      const kept = citedOf(it)
+      const kept = approvalCitations(it)
         .filter(approverMay)
         .map((r) => ({ entity_type: r.entity_type, entity_id: r.entity_id }));
       const text = String(it.final_answer ?? (it.final_yes_no === true ? 'Yes' : it.final_yes_no === false ? 'No' : '')).trim();

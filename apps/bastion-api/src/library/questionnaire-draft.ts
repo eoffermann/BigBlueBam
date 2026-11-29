@@ -75,9 +75,19 @@ export interface BandReason {
     | 'ai_cut_off'
     | 'ai_bad_answer'
     | 'ai_unavailable'
-    | 'budget_exhausted';
+    | 'budget_exhausted'
+    | 'citations_unconfirmed';
   words: string;
 }
+
+/**
+ * Why a row went to review undrafted after can_access kept failing to answer for its evidence
+ * (#438): parked with this reason, never banded as if the evidence did not exist.
+ */
+export const CITATIONS_UNCONFIRMED_REASON: BandReason = {
+  code: 'citations_unconfirmed',
+  words: 'Bastion could not confirm who may see the evidence for this one while drafting it. Ask for new drafts, or answer it yourself.',
+};
 
 /**
  * Why the AI's part of a row is missing, recorded on the row (#260, #261) so "Needs an expert"

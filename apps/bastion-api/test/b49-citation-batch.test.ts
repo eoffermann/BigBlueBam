@@ -110,8 +110,9 @@ describe('one batched pass per page, narrowed for the asker (#423)', () => {
     const canAccess = canAccessFor();
     const out = await listExceptions(engineWith(rows), forGilligan, { limit: 10 } as never, canAccess);
     expect(canAccess).toHaveBeenCalledTimes(2);
-    expect(canAccess).toHaveBeenCalledWith('u-skipper', 'bam.api_key', 'howell-key');
-    expect(canAccess).toHaveBeenCalledWith('u-gilligan', 'bam.api_key', 'howell-key');
+    // The fourth argument is the degraded-answer hook readersMayMany passes (#438).
+    expect(canAccess).toHaveBeenCalledWith('u-skipper', 'bam.api_key', 'howell-key', expect.any(Function));
+    expect(canAccess).toHaveBeenCalledWith('u-gilligan', 'bam.api_key', 'howell-key', expect.any(Function));
     expect(out.data.every((e) => e.cited_entity_id === null && e.hidden_citation_count === 1)).toBe(true);
   });
 

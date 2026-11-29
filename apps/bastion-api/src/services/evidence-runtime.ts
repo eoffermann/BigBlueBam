@@ -25,12 +25,17 @@ import type { RoomCounters, RoomDeps } from './room.service.js';
 
 let binStorage: ReturnType<typeof createBinStorage> | undefined;
 
-/** can_access through the api's internal preflight (fail closed). */
-export const canAccess = (asker: string, entityType: string, entityId: string) =>
+/**
+ * can_access through the api's internal preflight (fail closed). onDegraded hears when the false
+ * is not a real answer (timeout, transport error, no secret), so a batched pass knows it was
+ * degraded and a write path can refuse to persist it (#438).
+ */
+export const canAccess = (asker: string, entityType: string, entityId: string, onDegraded?: () => void) =>
   preflightAccess(asker, entityType, entityId, {
     apiInternalUrl: env.BBB_API_INTERNAL_URL,
     internalServiceSecret: env.INTERNAL_SERVICE_SECRET,
     timeoutMs: 5000,
+    onDegraded: onDegraded ? () => onDegraded() : undefined,
   });
 
 export function evidenceDeps(log: FastifyBaseLogger, redis: Redis): EvidenceDeps {
