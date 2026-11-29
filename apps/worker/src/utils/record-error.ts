@@ -45,6 +45,12 @@ export interface SystemErrorInput {
    * repeats every sweep shows on the console without a row every minute.
    */
   throttleMs?: number;
+  /**
+   * Narrows the throttle to rows whose payload has the same value at this key, e.g. 'asset_id',
+   * so a per-row condition is throttled per row and not across every row of the sweep (#490).
+   * The value is read from `payload`; ignored without `throttleMs`.
+   */
+  throttleByPayloadKey?: string;
 }
 
 type Db = Pick<ReturnType<typeof getDb>, 'execute'>;
@@ -61,13 +67,19 @@ export async function recordSystemError(db: Db, input: SystemErrorInput): Promis
     const message = clip(input.message, SYSTEM_ERROR_LIMITS.message) ?? '(no message)';
     const stack = clip(input.stack ?? null, SYSTEM_ERROR_LIMITS.stack);
     const payload = JSON.stringify(input.payload ?? {});
+    const byKey = input.throttleByPayloadKey;
+    const byValue = byKey ? input.payload?.[byKey] : undefined;
+    const sameRow =
+      byKey && byValue !== undefined && byValue !== null
+        ? sql` AND payload->>${byKey} = ${String(byValue)}`
+        : sql``;
     const throttle =
       input.throttleMs && input.throttleMs > 0
         ? sql`WHERE NOT EXISTS (
             SELECT 1 FROM system_errors
              WHERE service = 'worker' AND route IS NOT DISTINCT FROM ${route}
                AND error_code IS NOT DISTINCT FROM ${errorCode}
-               AND created_at > ${new Date(Date.now() - input.throttleMs).toISOString()}::timestamptz
+               AND created_at > ${new Date(Date.now() - input.throttleMs).toISOString()}::timestamptz${sameRow}
           )`
         : sql``;
     await db.execute(sql`

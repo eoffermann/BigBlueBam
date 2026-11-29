@@ -77,10 +77,48 @@ describe('worker storage helpers on @bigbluebam/storage', () => {
     await expect(storage.getObjectBuffer('k')).rejects.toBe(denied);
   });
 
+  // #490: the cap recovery used a stat, which passes for objects whose GET keeps failing.
+  it('readFirstByte does a ranged read: true when a byte reads, false when missing, throws on trouble', async () => {
+    await storage.putObjectBuffer('k', Buffer.from('coconut'), 'text/plain');
+    await storage.putObjectBuffer('empty', Buffer.alloc(0), 'text/plain');
+    const ranges: Array<[string, number, number]> = [];
+    const getRange = driver.getRange?.bind(driver);
+    if (!getRange) throw new Error('the in-memory driver has getRange');
+    storage.__setWorkerStorageDriverForTests({
+      ...driver,
+      getRange: (key: string, start: number, end: number) => {
+        ranges.push([key, start, end]);
+        return getRange(key, start, end);
+      },
+    });
+    expect(await storage.readFirstByte('k')).toBe(true);
+    expect(ranges).toEqual([['k', 0, 0]]);
+    expect(await storage.readFirstByte('empty')).toBe(true);
+    expect(await storage.readFirstByte('nope')).toBe(false);
+
+    // HEAD answers, GET does not: the case a stat-based check let through.
+    const archived = Object.assign(new Error('The operation is not valid for the object storage class'), {
+      code: 'InvalidObjectState',
+    });
+    storage.__setWorkerStorageDriverForTests({ ...driver, getRange: () => Promise.reject(archived) });
+    expect(await storage.statObject('k')).not.toBeNull();
+    await expect(storage.readFirstByte('k')).rejects.toBe(archived);
+
+    // S3 answers a range on an empty object with 416 InvalidRange: the object was served.
+    const invalidRange = Object.assign(new Error('The requested range is not satisfiable'), { code: 'InvalidRange' });
+    storage.__setWorkerStorageDriverForTests({ ...driver, getRange: () => Promise.reject(invalidRange) });
+    expect(await storage.readFirstByte('empty')).toBe(true);
+
+    // A driver without getRange falls back to a GET stopped at the first chunk.
+    storage.__setWorkerStorageDriverForTests({ ...driver, getRange: undefined });
+    expect(await storage.readFirstByte('k')).toBe(true);
+  });
+
   it('without storage configured: object reads and writes throw STORAGE_NOT_CONFIGURED, sweeps degrade', async () => {
     storage.__setWorkerStorageDriverForTests(null);
     await expect(storage.getObjectBuffer('k')).rejects.toBeInstanceOf(StorageNotConfiguredError);
     await expect(storage.statObject('k')).rejects.toBeInstanceOf(StorageNotConfiguredError);
+    await expect(storage.readFirstByte('k')).rejects.toBeInstanceOf(StorageNotConfiguredError);
     await expect(storage.downloadObjectToFile('k', join(dir, 'k'))).rejects.toBeInstanceOf(StorageNotConfiguredError);
     expect(await storage.listObjectKeys('p/')).toEqual([]);
     expect(await storage.presignedGetUrl('k')).toBeNull();

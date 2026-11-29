@@ -5,7 +5,7 @@
 // is bound to the bucket and creates it on first write (the database-backup job
 // may be the first writer on a fresh stack).
 //
-// The object reads (statObject, getObjectBuffer, downloadObjectToFile) answer
+// The object reads (statObject, getObjectBuffer, readFirstByte, downloadObjectToFile) answer
 // null / false ONLY when the object is positively gone (the driver's not-found).
 // Storage trouble (an outage, a network or credential error) and storage not being
 // configured at all are thrown, so a job retries or fails loudly and never takes an
@@ -82,6 +82,42 @@ export async function getObjectBuffer(key: string): Promise<Buffer | null> {
     if (isStorageNotFoundError(err)) return null;
     throw err;
   }
+}
+
+/**
+ * Whether an object's bytes can be read: a ranged GET of the first byte, through the driver's
+ * getRange when it has one (a plain GET stopped after the first chunk otherwise). A stat (HEAD) is
+ * not enough to tell whether a read will work (#490): a MinIO erasure set that lost data shards,
+ * or an S3 object in an archive tier, answers HEAD and fails GET. Returns true when a byte came
+ * back (or the object is empty), false only when the object does not exist; storage trouble and
+ * missing configuration are thrown (#469).
+ */
+export async function readFirstByte(key: string): Promise<boolean> {
+  const driver = requireDriver();
+  try {
+    const { stream } = driver.getRange ? await driver.getRange(key, 0, 0) : await driver.getStream(key);
+    await firstChunk(stream);
+    return true;
+  } catch (err) {
+    if (isStorageNotFoundError(err)) return false;
+    // S3 refuses a range on an empty object with 416 InvalidRange: the object exists and was
+    // served, and there is no byte to read.
+    if ((err as { code?: string } | null)?.code === 'InvalidRange') return true;
+    throw err;
+  }
+}
+
+/** Resolve on the stream's first chunk or its end, reject on its error, and release it. */
+function firstChunk(stream: NodeJS.ReadableStream): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const release = () => (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.();
+    stream.once('data', () => {
+      release();
+      resolve();
+    });
+    stream.once('end', resolve);
+    stream.once('error', reject);
+  });
 }
 
 /**

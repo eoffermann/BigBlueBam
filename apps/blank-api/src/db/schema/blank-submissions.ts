@@ -38,6 +38,8 @@ export const blankSubmissions = pgTable(
     // worker marks the submission 'failed'.
     file_processing_attempts: integer('file_processing_attempts').notNull().default(0),
     file_processing_next_attempt_at: timestamp('file_processing_next_attempt_at', { withTimezone: true }),
+    // Times the worker put this submission back to pending after the storage cap (0381, #490).
+    file_processing_recoveries: integer('file_processing_recoveries').notNull().default(0),
     // 0090_blank_submission_event_emission.sql: Bolt event emission idempotency.
     bolt_events_emitted: boolean('bolt_events_emitted').default(false),
     bolt_event_emit_error: text('bolt_event_emit_error'),

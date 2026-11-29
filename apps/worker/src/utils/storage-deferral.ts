@@ -15,6 +15,9 @@
  * it did not, the row waits STORAGE_OUTAGE_RETRY_MS uncharged and the sweep records a throttled
  * outage row. Rows that did reach the cap are checked again every STORAGE_RECOVERY_CHECK_MS and go
  * back to pending once their objects answer, so a cap reached during an outage heals by itself.
+ * The check does the same kind of read the sweep needs (#490), and a row goes back at most
+ * STORAGE_RECOVERY_CAP times, so an object that answers the check but never the real read cannot
+ * cycle between the cap and pending forever.
  */
 
 /** Failed reads before a row gets its terminal verdict: 11 deferrals waiting 1, 2, 4, 8, 16, 32
@@ -48,6 +51,15 @@ export const STORAGE_OUTAGE_RETRY_MS = 5 * 60_000;
 export const STORAGE_RECOVERY_CHECK_MS = 60 * 60_000;
 /** Capped rows checked for recovery per sweep, so a backlog cannot make one sweep slow. */
 export const STORAGE_RECOVERY_BATCH = 10;
+/** Times one row may go from the cap back to pending (#490). The recovery check can pass for an
+ *  object whose real read keeps failing (a degraded erasure set, an archived S3 object), and each
+ *  round costs STORAGE_DEFER_CAP more reads and about 7 hours; after this many rounds the row keeps
+ *  its terminal verdict until new bytes are uploaded. */
+export const STORAGE_RECOVERY_CAP = 3;
+/** The per-row cap verdict (AV_STORAGE_RETRIES_EXHAUSTED, BLANK_STORAGE_RETRIES_EXHAUSTED) is
+ *  recorded at most once per row in this window (#490), keyed on the row's id in the payload, so a
+ *  row that is recovered and capped again does not add a console row every cycle. */
+export const STORAGE_CAP_ERROR_THROTTLE_MS = 24 * 60 * 60_000;
 /** A key no upload uses. A stat of it answers "not found" when storage is up, and throws when
  *  storage is unreachable, refuses the credentials, or times out. */
 export const STORAGE_PROBE_KEY = '__bbb_storage_probe__/health';

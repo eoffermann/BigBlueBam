@@ -52,6 +52,9 @@ export const binAssets = pgTable(
     // Reset with every return to 'pending'; at the cap the worker marks the asset 'error'.
     scan_attempts: integer('scan_attempts').notNull().default(0),
     scan_next_attempt_at: timestamp('scan_next_attempt_at', { withTimezone: true }),
+    // Times the worker put this asset back to pending after the storage cap (0381, #490); at
+    // STORAGE_RECOVERY_CAP it keeps its 'error'. Reset with the other scan columns on new bytes.
+    scan_recoveries: integer('scan_recoveries').notNull().default(0),
     // Media transcode bookkeeping (0216). The worker generates a web-friendly
     // proxy + poster for clean media versions; serving prefers them. Reset to
     // 'pending' (and keys nulled) on every new version.

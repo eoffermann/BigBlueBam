@@ -17,6 +17,7 @@ vi.mock('../src/utils/db.js', () => ({ getDb: vi.fn() }));
 vi.mock('../src/utils/storage.js', () => ({
   getObjectBuffer: vi.fn(),
   statObject: vi.fn(),
+  readFirstByte: vi.fn(),
   presignedGetUrl: vi.fn(async () => null),
 }));
 vi.mock('../src/utils/av-config.js', () => ({
@@ -27,7 +28,9 @@ const { getDb } = await import('../src/utils/db.js');
 const storage = await import('../src/utils/storage.js');
 const { processBinAvScanJob } = await import('../src/jobs/bin-av-scan.job.js');
 const { processBlankFileProcessJob } = await import('../src/jobs/blank-file-process.job.js');
-const { STORAGE_DEFER_CAP, STORAGE_PROBE_KEY, storageDeferral } = await import('../src/utils/storage-deferral.js');
+const { STORAGE_DEFER_CAP, STORAGE_PROBE_KEY, STORAGE_RECOVERY_CAP, storageDeferral } = await import(
+  '../src/utils/storage-deferral.js'
+);
 
 const dialect = new PgDialect();
 interface Executed {
@@ -90,6 +93,7 @@ beforeEach(() => {
   // clearAllMocks keeps implementations; storage behaviour is set per test.
   vi.mocked(storage.getObjectBuffer).mockReset();
   vi.mocked(storage.statObject).mockReset();
+  vi.mocked(storage.readFirstByte).mockReset();
 });
 
 describe('storageDeferral backoff and cap (#482)', () => {
@@ -306,8 +310,9 @@ describe('blank-file-process sweep (#482)', () => {
     const recorded = systemErrors(ex);
     expect(recorded).toHaveLength(1);
     expect(first(recorded).params).toContain('BLANK_STORAGE_RETRIES_EXHAUSTED');
-    // A per-row verdict is always written, never throttled away.
-    expect(first(recorded).text).not.toMatch(/NOT EXISTS/);
+    // A cap the recovery pass will look at again is throttled for this submission only (#490).
+    expect(first(recorded).text).toMatch(/NOT EXISTS .* payload->>\$\d+ = \$\d+/);
+    expect(first(recorded).params).toEqual(expect.arrayContaining(['submission_id', 's1']));
   });
 
   it('no storage settings records STORAGE_NOT_CONFIGURED and counts no attempt', async () => {
@@ -390,7 +395,10 @@ describe('a storage-wide outage charges no attempts, and capped rows come back (
         { id: 'c2', object_key: 'still-bad', current_version_id: 'v2', scan_attempts: STORAGE_DEFER_CAP - 1 },
       ],
     );
-    vi.mocked(storage.statObject).mockImplementation(failingOnly('still-bad') as never);
+    vi.mocked(storage.readFirstByte).mockImplementation((async (key: string) => {
+      if (key === 'still-bad') throw outage();
+      return true;
+    }) as never);
     await processBinAvScanJob(job({}), env, logger);
     const capSelect = first(ex.filter((e) => /^SELECT/.test(e.text) && /scan_status = 'error'/.test(e.text)));
     // A literal, so the planner can use the 0380 partial index.
@@ -454,5 +462,112 @@ describe('a storage-wide outage charges no attempts, and capped rows come back (
     );
     expect(migration).toContain(`WHERE scan_status = 'error' AND scan_attempts >= ${STORAGE_DEFER_CAP - 1};`);
     expect(migration).toContain(`WHERE file_processing_status = 'failed' AND file_processing_attempts >= ${STORAGE_DEFER_CAP};`);
+  });
+});
+
+describe('the cap recovery reads like the scan and is bounded (#490)', () => {
+  const codes = (ex: Executed[]) =>
+    systemErrors(ex).map((e) => [...new Set(e.params.filter((p) => typeof p === 'string' && /^[A-Z_]+$/.test(p)))].join());
+  const cappedAsset = (recoveries = 0) => ({
+    id: 'c1',
+    object_key: 'archived',
+    current_version_id: 'v1',
+    scan_attempts: STORAGE_DEFER_CAP,
+    scan_recoveries: recoveries,
+  });
+
+  it('bin: an object whose HEAD answers but whose GET fails stays capped', async () => {
+    const ex = fakeDb(() => [], () => [{ id: 'row' }], () => [cappedAsset()]);
+    // HEAD answers (the pre-#490 check passed here); the ranged GET fails like the scan's read.
+    vi.mocked(storage.statObject).mockResolvedValue({ size: 10, contentType: 'application/pdf' });
+    vi.mocked(storage.readFirstByte).mockRejectedValue(Object.assign(new Error('InvalidObjectState'), { code: 'InvalidObjectState' }));
+    await processBinAvScanJob(job({}), env, logger);
+    expect(storage.readFirstByte).toHaveBeenCalledWith('archived');
+    const written = updates(ex, 'bin_assets');
+    expect(written).toHaveLength(1);
+    expect(first(written).text).toMatch(/^UPDATE bin_assets SET scan_next_attempt_at = \$1::timestamptz WHERE/);
+    expect(first(written).text).not.toMatch(/'pending'/);
+  });
+
+  it('bin: only assets with recoveries left are checked, and going back counts a recovery', async () => {
+    const ex = fakeDb(() => [], () => [{ id: 'row' }], () => [cappedAsset(1)]);
+    vi.mocked(storage.readFirstByte).mockResolvedValue(true);
+    await processBinAvScanJob(job({}), env, logger);
+    const capSelect = first(ex.filter((e) => /^SELECT/.test(e.text) && /scan_status = 'error'/.test(e.text)));
+    expect(capSelect.text).toMatch(/AND scan_recoveries < \$\d+/);
+    expect(capSelect.params).toContain(STORAGE_RECOVERY_CAP);
+    const back = first(updates(ex, 'bin_assets'));
+    expect(back.text).toMatch(/scan_recoveries = scan_recoveries \+ 1/);
+    expect(back.text).toMatch(/AND scan_recoveries < \$\d+/);
+  });
+
+  it('bin: a cap the recovery will revisit is throttled per asset; the last cap is always written', async () => {
+    const pendingAt = (recoveries: number) => [
+      { id: 'a1', object_key: 'k1', current_version_id: 'v1', scan_attempts: STORAGE_DEFER_CAP - 1, scan_recoveries: recoveries },
+    ];
+    const answersOnlyProbe = (async (key: string) => {
+      if (key === STORAGE_PROBE_KEY) return null;
+      throw outage();
+    }) as never;
+
+    const ex = fakeDb(() => pendingAt(0));
+    vi.mocked(storage.getObjectBuffer).mockRejectedValue(outage());
+    vi.mocked(storage.statObject).mockImplementation(answersOnlyProbe);
+    await processBinAvScanJob(job({}), env, logger);
+    const revisit = first(systemErrors(ex));
+    expect(codes(ex)).toEqual(['AV_STORAGE_RETRIES_EXHAUSTED']);
+    expect(revisit.text).toMatch(/NOT EXISTS .* payload->>\$\d+ = \$\d+/);
+    expect(revisit.params).toEqual(expect.arrayContaining(['asset_id', 'a1']));
+    expect(revisit.params.join(' ')).toMatch(/checked again hourly/);
+
+    const last = fakeDb(() => pendingAt(STORAGE_RECOVERY_CAP));
+    await processBinAvScanJob(job({}), env, logger);
+    const final = first(systemErrors(last));
+    expect(final.text).not.toMatch(/NOT EXISTS/);
+    expect(final.params.join(' ')).toMatch(/no longer checked automatically/);
+  });
+
+  it('blank: only submissions with recoveries left are checked, and the last cap says so', async () => {
+    const ex = fakeDb(() => [], () => [{ id: 's1' }], () => [
+      {
+        id: 's1',
+        attachments: [{ filename: 'rsvp.pdf', storage_key: 'org/blank/rsvp.pdf' }],
+        file_processing_attempts: STORAGE_DEFER_CAP,
+        file_processing_recoveries: 2,
+      },
+    ]);
+    vi.mocked(storage.statObject).mockResolvedValue({ size: 3, contentType: 'application/pdf' });
+    await processBlankFileProcessJob(job({}), logger);
+    const capSelect = first(ex.filter((e) => /^SELECT/.test(e.text) && /file_processing_status = 'failed'/.test(e.text)));
+    expect(capSelect.text).toMatch(/AND file_processing_recoveries < \$\d+/);
+    const back = first(updates(ex, 'blank_submissions'));
+    expect(back.text).toMatch(/file_processing_recoveries = file_processing_recoveries \+ 1/);
+
+    const last = fakeDb(() => [
+      {
+        id: 's1',
+        attachments: [{ filename: 'rsvp.pdf', content_type: 'application/pdf', storage_key: 'org/blank/rsvp.pdf' }],
+        file_processing_attempts: STORAGE_DEFER_CAP - 1,
+        file_processing_recoveries: STORAGE_RECOVERY_CAP,
+      },
+    ]);
+    vi.mocked(storage.statObject).mockReset();
+    vi.mocked(storage.statObject).mockImplementation(failingOnly('org/blank/rsvp.pdf') as never);
+    await processBlankFileProcessJob(job({}), logger);
+    const verdict = first(updates(last, 'blank_submissions'));
+    expect(String(verdict.params[0])).toMatch(/will not be checked again automatically/);
+    const final = first(systemErrors(last));
+    expect(final.text).not.toMatch(/NOT EXISTS/);
+  });
+
+  it('migration 0381 adds the recovery counters the worker reads', () => {
+    const migration = readFileSync(
+      fileURLToPath(new URL('../../../infra/postgres/migrations/0381_storage_cap_recovery_count.sql', import.meta.url)),
+      'utf8',
+    );
+    expect(migration).toContain('ALTER TABLE bin_assets ADD COLUMN IF NOT EXISTS scan_recoveries integer NOT NULL DEFAULT 0;');
+    expect(migration).toContain(
+      'ALTER TABLE blank_submissions ADD COLUMN IF NOT EXISTS file_processing_recoveries integer NOT NULL DEFAULT 0;',
+    );
   });
 });

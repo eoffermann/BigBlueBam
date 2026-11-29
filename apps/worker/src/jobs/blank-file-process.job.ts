@@ -27,7 +27,7 @@
  * storage answered in that sweep (#485); when it answered for no submission,
  * every failed submission waits uncharged and the sweep records
  * STORAGE_UNAVAILABLE. Submissions the cap failed are checked hourly and go back
- * to pending once their objects answer.
+ * to pending once their objects answer, at most STORAGE_RECOVERY_CAP times (#490).
  */
 
 import type { Job } from 'bullmq';
@@ -37,10 +37,12 @@ import { getDb } from '../utils/db.js';
 import { StorageNotConfiguredError } from '@bigbluebam/storage';
 import { statObject, presignedGetUrl } from '../utils/storage.js';
 import {
+  STORAGE_CAP_ERROR_THROTTLE_MS,
   STORAGE_DEFER_CAP,
   STORAGE_OUTAGE_RETRY_MS,
   STORAGE_PROBE_KEY,
   STORAGE_RECOVERY_BATCH,
+  STORAGE_RECOVERY_CAP,
   STORAGE_RECOVERY_CHECK_MS,
   SWEEP_ERROR_THROTTLE_MS,
   storageAnswers,
@@ -72,6 +74,8 @@ interface PendingSubmissionRow {
   id: string;
   attachments: unknown;
   file_processing_attempts?: number | null;
+  /** Times the storage cap's recovery already put this submission back to pending (#490). */
+  file_processing_recoveries?: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -292,12 +296,16 @@ const CAPPED_BY_STORAGE = sql`file_processing_status = 'failed' AND file_process
  * Give submissions the storage cap failed a way back (#485). The submitter is gone, so re-uploading
  * is not an option: every STORAGE_RECOVERY_CHECK_MS a capped submission's objects are stat'ed, and
  * once they all answer it goes back to pending with a fresh set of attempts. One whose objects
- * still do not answer waits for the next check. Returns how many went back.
+ * still do not answer waits for the next check. The check is a stat because processing an
+ * attachment is a stat, so the check cannot pass where processing fails (the Bin mismatch of
+ * #490); a submission still goes back at most STORAGE_RECOVERY_CAP times. Returns how many went
+ * back.
  */
 async function recoverStorageCappedSubmissions(db: ReturnType<typeof getDb>, logger: Logger): Promise<number> {
   const raw = await db.execute(sql`
     SELECT id, attachments FROM blank_submissions
     WHERE ${CAPPED_BY_STORAGE}
+      AND file_processing_recoveries < ${STORAGE_RECOVERY_CAP}
       AND (file_processing_next_attempt_at IS NULL OR file_processing_next_attempt_at <= now())
     ORDER BY file_processing_next_attempt_at ASC NULLS FIRST
     LIMIT ${STORAGE_RECOVERY_BATCH}
@@ -322,8 +330,9 @@ async function recoverStorageCappedSubmissions(db: ReturnType<typeof getDb>, log
     const back = await db.execute(sql`
       UPDATE blank_submissions
          SET file_processing_status = 'pending', file_processing_error = NULL,
-             file_processing_attempts = 0, file_processing_next_attempt_at = NULL
-       WHERE id = ${row.id} AND ${CAPPED_BY_STORAGE}
+             file_processing_attempts = 0, file_processing_next_attempt_at = NULL,
+             file_processing_recoveries = file_processing_recoveries + 1
+       WHERE id = ${row.id} AND ${CAPPED_BY_STORAGE} AND file_processing_recoveries < ${STORAGE_RECOVERY_CAP}
        RETURNING id
     `);
     recovered += (Array.isArray(back) ? back : ((back as { rows?: unknown[] }).rows ?? [])).length;
@@ -347,7 +356,7 @@ export async function processBlankFileProcessJob(
   let rows: PendingSubmissionRow[];
   if (submission_id) {
     const rowsRaw = await db.execute(sql`
-      SELECT id, attachments, file_processing_attempts FROM blank_submissions
+      SELECT id, attachments, file_processing_attempts, file_processing_recoveries FROM blank_submissions
       WHERE id = ${submission_id} AND file_processing_status = 'pending'
       LIMIT 1
     `);
@@ -358,7 +367,7 @@ export async function processBlankFileProcessJob(
     // Rows whose backoff has passed, fewest deferrals first, so submissions that keep failing
     // never sit ahead of new ones (#482).
     const rowsRaw = await db.execute(sql`
-      SELECT id, attachments, file_processing_attempts FROM blank_submissions
+      SELECT id, attachments, file_processing_attempts, file_processing_recoveries FROM blank_submissions
       WHERE file_processing_status = 'pending'
         AND (file_processing_next_attempt_at IS NULL OR file_processing_next_attempt_at <= now())
       ORDER BY file_processing_attempts ASC, submitted_at ASC
@@ -452,9 +461,13 @@ export async function processBlankFileProcessJob(
       continue;
     }
     failed += 1;
+    // The recovery pass puts a capped submission back at most STORAGE_RECOVERY_CAP times (#490).
+    const willRecheck = Number(row.file_processing_recoveries ?? 0) < STORAGE_RECOVERY_CAP;
     // The submission's owners read file_processing_error, so it says what happened in plain words;
     // the storage error text goes to the log and the System Console only.
-    const reason = `The uploaded files could not be read from storage after ${STORAGE_DEFER_CAP} attempts over several hours. They will be checked again automatically.`;
+    const reason = willRecheck
+      ? `The uploaded files could not be read from storage after ${STORAGE_DEFER_CAP} attempts over several hours. They will be checked again automatically.`
+      : `The uploaded files could not be read from storage after ${STORAGE_DEFER_CAP} attempts over several hours, and repeated checks did not help. They will not be checked again automatically.`;
     await db.execute(sql`
       UPDATE blank_submissions
          SET file_processing_status = 'failed',
@@ -463,11 +476,21 @@ export async function processBlankFileProcessJob(
              file_processing_next_attempt_at = ${new Date(Date.now() + STORAGE_RECOVERY_CHECK_MS).toISOString()}::timestamptz
        WHERE id = ${row.id} AND file_processing_status = 'pending'
     `);
+    // Throttled per submission while the recovery pass will look at it again (#490), so a
+    // submission that is put back and capped again adds no new row each cycle; the last cap,
+    // after which nothing checks it, is always written.
     await recordSystemError(db, {
       route: 'blank-file-process',
       errorCode: 'BLANK_STORAGE_RETRIES_EXHAUSTED',
-      message: `Storage could not be read for this submission's files after ${STORAGE_DEFER_CAP} attempts over several hours: ${message}`,
-      payload: { submission_id: row.id, attempts: next.attempts },
+      message: willRecheck
+        ? `Storage could not be read for this submission's files after ${STORAGE_DEFER_CAP} attempts over several hours; they are checked again hourly: ${message}`
+        : `Storage could not be read for this submission's files after ${STORAGE_DEFER_CAP} attempts over several hours, and it was already put back for another try ${STORAGE_RECOVERY_CAP} times, so it is no longer checked automatically: ${message}`,
+      payload: {
+        submission_id: row.id,
+        attempts: next.attempts,
+        recoveries: Number(row.file_processing_recoveries ?? 0),
+      },
+      ...(willRecheck ? { throttleMs: STORAGE_CAP_ERROR_THROTTLE_MS, throttleByPayloadKey: 'submission_id' } : {}),
     });
     logger.error(
       { submissionId: row.id, attempts: next.attempts, err: message },

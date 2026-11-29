@@ -81,6 +81,37 @@ describe('recordSystemError (#483)', () => {
     expect(age).toBeLessThanOrEqual(60 * 60_000 + 1000);
   });
 
+  // #490: a per-row verdict is throttled per row, so two different assets capped in the same
+  // window both get their row, and only a repeat for the same asset is skipped.
+  it('throttleByPayloadKey narrows the throttle to rows with the same payload value', async () => {
+    const { db, executed } = fakeDb();
+    await recordSystemError(db as never, {
+      route: 'bin-av-scan',
+      errorCode: 'AV_STORAGE_RETRIES_EXHAUSTED',
+      message: 'x',
+      payload: { asset_id: 'a1', object_key: 'k1' },
+      throttleMs: 60_000,
+      throttleByPayloadKey: 'asset_id',
+    });
+    const [row] = executed;
+    expect(row?.text).toMatch(/AND created_at > \$\d+::timestamptz AND payload->>\$\d+ = \$\d+ \)/);
+    expect(row?.params).toEqual(expect.arrayContaining(['asset_id', 'a1']));
+  });
+
+  it('throttleByPayloadKey without a value in the payload throttles on route and code only', async () => {
+    const { db, executed } = fakeDb();
+    await recordSystemError(db as never, {
+      route: 'bin-av-scan',
+      errorCode: 'X',
+      message: 'x',
+      payload: {},
+      throttleMs: 60_000,
+      throttleByPayloadKey: 'asset_id',
+    });
+    expect(executed[0]?.text).toMatch(/NOT EXISTS/);
+    expect(executed[0]?.text).not.toMatch(/payload->>/);
+  });
+
   it('never throws, even when the insert fails', async () => {
     const { db } = fakeDb(true);
     await expect(

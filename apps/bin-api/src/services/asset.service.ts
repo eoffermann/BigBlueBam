@@ -361,9 +361,10 @@ export async function completeVersion(versionId: string, orgId: string) {
       integrity: stat.integrity,
       content_type: version.content_type,
       scan_status: 'pending',
-      // New bytes get a fresh set of scan attempts (#482).
+      // New bytes get a fresh set of scan attempts and storage-cap recoveries (#482, #490).
       scan_attempts: 0,
       scan_next_attempt_at: null,
+      scan_recoveries: 0,
       // New bytes invalidate any prior proxy/poster — the worker re-derives them.
       transcode_status: 'pending',
       proxy_object_key: null,
@@ -441,9 +442,10 @@ export async function uploadVersionBytes(
       integrity: stat.integrity,
       content_type: contentType,
       scan_status: 'pending',
-      // New bytes get a fresh set of scan attempts (#482).
+      // New bytes get a fresh set of scan attempts and storage-cap recoveries (#482, #490).
       scan_attempts: 0,
       scan_next_attempt_at: null,
+      scan_recoveries: 0,
       // New bytes invalidate any prior proxy/poster — the worker re-derives them.
       transcode_status: 'pending',
       proxy_object_key: null,
