@@ -10,10 +10,30 @@ import {
   burnPrecheckLabelSchema,
   burnEngagementCreateRefined,
   BURN_READ_ALL_FLOORED_KEYS,
+  BurnExtractionStatus,
+  BurnLastExtractionRun,
 } from './burn.js';
 import { burnPrecheckKey, burnPrecheckNamespaceOf } from '../burn-precheck-key.js';
 
 // Burn spec section 12.1 assertions covering the shared contract (section 1.2.2, 2.4).
+
+describe('BurnExtractionStatus (#503)', () => {
+  it('accepts the virus-scan states the worker writes (#500)', () => {
+    expect(BurnExtractionStatus.parse('awaiting_scan')).toBe('awaiting_scan');
+    expect(BurnExtractionStatus.parse('not_clean')).toBe('not_clean');
+    expect(BurnExtractionStatus.safeParse('awaiting-scan').success).toBe(false);
+  });
+
+  it('every value fits the varchar(16) column', () => {
+    for (const v of BurnExtractionStatus.options) expect(v.length).toBeLessThanOrEqual(16);
+  });
+
+  it('parses the last_extraction shape GET /v1/engagements/:id returns', () => {
+    const run = { status: 'failed', error: 'The contract file was flagged by the virus scan', started_at: '2026-11-29T10:00:00.000Z', finished_at: null };
+    expect(BurnLastExtractionRun.parse(run)).toEqual(run);
+    expect(BurnLastExtractionRun.safeParse({ ...run, status: 'done' }).success).toBe(false);
+  });
+});
 
 describe('BurnMoneyBlock discriminated union', () => {
   const asOf = '2026-07-19T08:00:00.000Z';

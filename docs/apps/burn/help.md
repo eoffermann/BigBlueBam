@@ -86,6 +86,8 @@ To register an engagement:
 
 You can also register from an agent or the API: the MCP tool `burn_extract_deliverables` (supply the new-engagement fields including a title) or `POST /burn/api/v1/engagements` directly.
 
+Burn reads the document only after Bin's virus scan has passed it. While the scan is still running, the engagement detail page says **Waiting for the virus scan of the contract file** (extraction status `awaiting_scan`), and extraction starts by itself once the scan finishes. If the file fails the scan, nothing is read: the page shows **Deliverables were not extracted** with the reason (extraction status `not_clean`). Upload a clean copy to Bin or rescan the file, then click **Re-extract**.
+
 ### Unscoped Queue
 
 The Unscoped Queue is where you triage work that nobody sold. It has three bucket tabs, each with its own figure that is never added to the others: **Sold by nobody**, **Unclassified**, and **Outside any tracked contract**. Each row shows the work item's title, its attribution-state badge, its valuation-basis badge, the source type, and (with financial read-all) its billable amount and hours logged. You can act on one row at a time or select several and act in bulk.

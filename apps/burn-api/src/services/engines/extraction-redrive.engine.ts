@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { BurnExtractionStatus } from '@bigbluebam/shared';
 
 /**
  * Stranded-extraction re-drive (#500), the Burn analogue of Bulwark's #464 backstop. Runs on the
@@ -23,6 +24,8 @@ import { sql } from 'drizzle-orm';
  */
 
 const STRANDED_AFTER_MINUTES = 10;
+// burn_engagements.extraction_status values, from the shared enum (#503).
+const STATUS = BurnExtractionStatus.enum;
 const MAX_PER_ORG = 100;
 
 function rows<T>(raw: unknown): T[] {
@@ -31,7 +34,7 @@ function rows<T>(raw: unknown): T[] {
 
 export interface RedriveCandidate {
   engagement_id: string;
-  extraction_status: string;
+  extraction_status: BurnExtractionStatus;
   version_scan_status: string | null;
 }
 
@@ -64,9 +67,9 @@ async function defaultDeps(): Promise<ExtractionRedriveDeps> {
              WHERE e.organization_id = ${orgId}
                AND v.object_key IS NOT NULL
                AND (
-                 (e.extraction_status = 'awaiting_scan' AND v.scan_status IS DISTINCT FROM 'pending')
-                 OR (e.extraction_status = 'not_clean' AND v.scan_status = 'clean')
-                 OR (e.extraction_status = 'pending'
+                 (e.extraction_status = ${STATUS.awaiting_scan} AND v.scan_status IS DISTINCT FROM 'pending')
+                 OR (e.extraction_status = ${STATUS.not_clean} AND v.scan_status = 'clean')
+                 OR (e.extraction_status = ${STATUS.pending}
                      AND e.updated_at < now() - make_interval(mins => ${STRANDED_AFTER_MINUTES}::int)
                      AND NOT EXISTS (
                        SELECT 1 FROM burn_extraction_runs r

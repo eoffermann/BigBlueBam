@@ -460,7 +460,7 @@ Concurrent triage returns **409 with current state**, never a raw 23505. `POST /
 | `start_date` / `end_date` | date | |
 | `timezone` | varchar(64) NOT NULL DEFAULT `'UTC'` | IANA; retainer period boundaries |
 | `status` | varchar(16) NOT NULL DEFAULT `'active'` | `draft` \| `extracting` \| `active` \| `superseded` \| `closed` |
-| `extraction_status` | varchar(16) NOT NULL DEFAULT `'pending'` | `pending` \| `running` \| `extracted` \| `partial` \| `failed` \| `rejected_limits` \| `not_applicable` |
+| `extraction_status` | varchar(16) NOT NULL DEFAULT `'pending'` | `pending` \| `running` \| `extracted` \| `partial` \| `failed` \| `rejected_limits` \| `not_applicable`. Addendum (#500, #503): plus `awaiting_scan` \| `not_clean`, see section 8.7 |
 | `source_doc_hash` | varchar(64) | |
 | `extracted_at` | timestamptz | |
 | `created_by` | uuid NOT NULL | FK `users(id)` |
@@ -1405,6 +1405,27 @@ Related: the worker is a separate pnpm package with no `@bigbluebam/bill-api`
 dependency, so it cannot import the bill-api precheck client. `apps/worker/src/lib/burn-precheck.ts`
 duplicates the Redis key names deliberately, with a header stating that the two must
 stay in sync. Consolidating them into a shared package is the obvious follow-up.
+
+## 8.7 Addendum: extraction statuses for the virus-scan gate (#500, #503)
+
+Added after the build. The table in section 3.1 is left as written apart from a pointer here.
+
+Since #493 the worker reads a SOW's bytes only after its current Bin version passed the virus
+scan, and #500 made the wait visible. `burn_engagements.extraction_status` gained two values:
+
+| Value | Meaning |
+| --- | --- |
+| `awaiting_scan` | The SOW's current Bin version is still waiting for its virus scan. The extraction job defers itself without spending an attempt; if it still gives up, the claim-reap tick re-queues the engagement once the scan resolves. |
+| `not_clean` | The current version failed the scan (infected, or the scan errored), so it was not read. A `failed` row in `burn_extraction_runs` carries the plain-language reason. The re-drive re-queues the engagement when a clean version appears. |
+
+The column is still `varchar(16)` with no CHECK. The one list of values is `BurnExtractionStatus` in
+`packages/shared/src/schemas/burn.ts`; the worker, the burn-api re-drive, and the SPA all use it
+rather than writing the strings by hand.
+
+`GET /v1/engagements/:id` also returns `last_extraction` (`status`, `error`, `started_at`,
+`finished_at`), the engagement's latest `burn_extraction_runs` row, so the page can show why the
+ledger is empty. Its shape is `BurnLastExtractionRun`, with `status` from `BurnExtractionRunStatus`
+(`running` \| `succeeded` \| `partial` \| `failed` \| `rejected_limits`).
 
 ## 9. Infrastructure
 

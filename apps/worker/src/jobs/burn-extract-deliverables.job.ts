@@ -27,10 +27,14 @@ import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import {
   BIN_SERVE_READ_POLICY,
+  BurnExtractionStatus,
   binVersionReadAction,
   type BinVersionScanRow,
   type BurnExtractDeliverablesJobData,
 } from '@bigbluebam/shared';
+
+// burn_engagements.extraction_status values this job writes and reads, from the shared enum (#503).
+const STATUS = BurnExtractionStatus.enum;
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { postBurn } from './burn-shared.js';
@@ -90,7 +94,12 @@ type ExtractJob = Pick<Job<BurnExtractDeliverablesJobData>, 'id' | 'data' | 'att
  * says exactly that (a re-extract of the same unreadable file adds no new row). Runs inside the
  * caller's org scope.
  */
-async function recordNotStarted(organizationId: string, engagementId: string, status: string, reason: string): Promise<void> {
+async function recordNotStarted(
+  organizationId: string,
+  engagementId: string,
+  status: BurnExtractionStatus,
+  reason: string,
+): Promise<void> {
   await orgDb().execute(sql`
     INSERT INTO burn_extraction_runs (organization_id, engagement_id, status, error, finished_at)
     SELECT ${organizationId}, ${engagementId}, 'failed', ${reason}, now()
@@ -117,9 +126,9 @@ async function waitForScan(job: ExtractJob, logger: Logger, token: string | unde
   const { organization_id, engagement_id } = job.data;
   await withOrgScope(organization_id, () =>
     orgDb().execute(sql`
-      UPDATE burn_engagements SET extraction_status = 'awaiting_scan', updated_at = now()
+      UPDATE burn_engagements SET extraction_status = ${STATUS.awaiting_scan}, updated_at = now()
        WHERE id = ${engagement_id} AND organization_id = ${organization_id}
-         AND extraction_status NOT IN ('awaiting_scan', 'not_applicable')
+         AND extraction_status NOT IN (${STATUS.awaiting_scan}, ${STATUS.not_applicable})
     `),
   );
   const now = Date.now();
@@ -194,7 +203,7 @@ export async function processBurnExtractDeliverablesJob(
   }
   if (action === 'refuse') {
     const reason = notCleanReason(eng.version_scan_status);
-    await withOrgScope(organization_id, () => recordNotStarted(organization_id, engagement_id, 'not_clean', reason));
+    await withOrgScope(organization_id, () => recordNotStarted(organization_id, engagement_id, STATUS.not_clean, reason));
     logger.warn(
       { jobId: job.id, engagement_id, version_scan_status: eng.version_scan_status },
       'burn-extract-deliverables: the SOW did not pass the virus scan; not reading it (reason recorded on the engagement)',
@@ -207,10 +216,10 @@ export async function processBurnExtractDeliverablesJob(
   await withOrgScope(organization_id, () =>
     orgDb().execute(sql`
       UPDATE burn_engagements
-         SET extraction_status = CASE WHEN extracted_at IS NOT NULL THEN 'extracted' ELSE 'pending' END,
+         SET extraction_status = CASE WHEN extracted_at IS NOT NULL THEN ${STATUS.extracted} ELSE ${STATUS.pending} END,
              updated_at = now()
        WHERE id = ${engagement_id} AND organization_id = ${organization_id}
-         AND extraction_status IN ('awaiting_scan', 'not_clean')
+         AND extraction_status IN (${STATUS.awaiting_scan}, ${STATUS.not_clean})
     `),
   );
 
@@ -267,7 +276,7 @@ export async function burnExtractDeliverablesDlq(
         `),
       );
       if (flipped.length > 0) return 'marked_run_failed' as const;
-      const eng = rows<{ extraction_status: string }>(
+      const eng = rows<{ extraction_status: BurnExtractionStatus }>(
         await orgDb().execute(sql`
           SELECT extraction_status FROM burn_engagements
            WHERE id = ${data.engagement_id} AND organization_id = ${data.organization_id}
@@ -275,11 +284,11 @@ export async function burnExtractDeliverablesDlq(
         `),
       )[0];
       if (!eng) return 'engagement_gone' as const;
-      if (eng.extraction_status === 'awaiting_scan') return 'left_awaiting_scan' as const;
+      if (eng.extraction_status === STATUS.awaiting_scan) return 'left_awaiting_scan' as const;
       await recordNotStarted(
         data.organization_id,
         data.engagement_id,
-        eng.extraction_status === 'pending' ? 'failed' : eng.extraction_status,
+        eng.extraction_status === STATUS.pending ? STATUS.failed : eng.extraction_status,
         `Extraction could not start after several tries (${message}). Press Re-extract to try again.`,
       );
       return 'recorded_not_started' as const;

@@ -52,12 +52,15 @@ const execute = vi.fn(async (q: { queryChunks?: Chunk[] }) => {
       },
     ];
   }
-  if (text.includes("SET extraction_status = 'awaiting_scan'")) {
-    if (!['awaiting_scan', 'not_applicable'].includes(db.status)) db.status = 'awaiting_scan';
+  if (text.includes('SET extraction_status = $, updated_at = now()') && text.includes('extraction_status NOT IN ($, $)')) {
+    // The statuses are bound from the shared BurnExtractionStatus enum (#503).
+    const [toStatus, , , ...notIn] = params as string[];
+    if (!notIn.includes(db.status)) db.status = toStatus as string;
     return [];
   }
   if (text.includes('CASE WHEN extracted_at IS NOT NULL')) {
-    if (['awaiting_scan', 'not_clean'].includes(db.status)) db.status = db.extractedAt ? 'extracted' : 'pending';
+    const [extracted, pending, , , ...from] = params as string[];
+    if (from.includes(db.status)) db.status = (db.extractedAt ? extracted : pending) as string;
     return [];
   }
   if (text.includes('INSERT INTO burn_extraction_runs')) {

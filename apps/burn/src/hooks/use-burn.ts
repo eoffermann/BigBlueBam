@@ -20,6 +20,8 @@ import type {
   BurnChangeOrderDraft,
   BurnCostRateCreate,
   BurnSettingsUpdate,
+  BurnExtractionStatus,
+  BurnLastExtractionRun,
 } from '@bigbluebam/shared';
 
 // ---------------------------------------------------------------------------
@@ -64,7 +66,7 @@ export interface EngagementRow {
   end_date: string | null;
   timezone: string;
   status: string;
-  extraction_status: string;
+  extraction_status: BurnExtractionStatus;
   source_doc_hash: string | null;
   extracted_at: string | null;
   created_by: string;
@@ -101,18 +103,11 @@ export interface RollupRow {
   computed_at: string;
 }
 
-/** The engagement's latest extraction run (#500): a failed one carries a plain-language reason. */
-export interface LastExtractionRun {
-  status: string;
-  error: string | null;
-  started_at: string;
-  finished_at: string | null;
-}
-
 export interface EngagementDetail extends EngagementRow {
   project_ids: string[];
   rollup: RollupRow | null;
-  last_extraction?: LastExtractionRun | null;
+  /** The latest extraction run (#500): a failed one carries a plain-language reason. Shared shape (#503). */
+  last_extraction?: BurnLastExtractionRun | null;
   hidden_by_permissions: number;
 }
 

@@ -152,7 +152,7 @@
     {
       "anchor": "registering-an-engagement",
       "title": "Registering an engagement",
-      "text": "Burn watches work against a contract only after that contract is registered. Registration reads a Bin asset, records the contract value, currency, and envelope basis, and kicks off an asynchronous extraction pass that reads the deliverables from the document. Extraction is queued (the create call returns immediately and the chain sits in extracting until it finishes), then each extracted deliverable lands as Pending review with no envelope, waiting for a human to confirm and price it. To register an engagement: 1. On the Portfolio Board, click Register engagement (top-right of the header, and also below the empty state when you have no engagements yet). The button appears only if you hold burn.engagement.write (owner or admin). 2. In the Register engagement form, enter a Title, choose a Kind (SOW, proposal, engagement letter, MSA, retainer, amendment, change order, or other), and paste the Signed document (Bin asset ID) of the contract (this is the document extraction reads). Choose an Envelope basis (Fixed fee, T&M, Retainer, or Not to exceed) and Currency (defaults to USD). Optionally set contract value, budget hours, start/end dates, and the client account. If you pick Retainer, a required Period length (days) field appears. 3. Click Register engagement. The chain appears on the Portfolio Board in the extracting state and you land on its engagement detail page while extraction runs in the background. You can also register from an agent or the API: the MCP tool burn_extract_deliverables (supply the new-engagement fields including a title) or POST /burn/api/v1/engagements directly."
+      "text": "Burn watches work against a contract only after that contract is registered. Registration reads a Bin asset, records the contract value, currency, and envelope basis, and kicks off an asynchronous extraction pass that reads the deliverables from the document. Extraction is queued (the create call returns immediately and the chain sits in extracting until it finishes), then each extracted deliverable lands as Pending review with no envelope, waiting for a human to confirm and price it. To register an engagement: 1. On the Portfolio Board, click Register engagement (top-right of the header, and also below the empty state when you have no engagements yet). The button appears only if you hold burn.engagement.write (owner or admin). 2. In the Register engagement form, enter a Title, choose a Kind (SOW, proposal, engagement letter, MSA, retainer, amendment, change order, or other), and paste the Signed document (Bin asset ID) of the contract (this is the document extraction reads). Choose an Envelope basis (Fixed fee, T&M, Retainer, or Not to exceed) and Currency (defaults to USD). Optionally set contract value, budget hours, start/end dates, and the client account. If you pick Retainer, a required Period length (days) field appears. 3. Click Register engagement. The chain appears on the Portfolio Board in the extracting state and you land on its engagement detail page while extraction runs in the background. You can also register from an agent or the API: the MCP tool burn_extract_deliverables (supply the new-engagement fields including a title) or POST /burn/api/v1/engagements directly. Burn reads the document only after Bin's virus scan has passed it. While the scan is still running, the engagement detail page says Waiting for the virus scan of the contract file (extraction status awaiting_scan), and extraction starts by itself once the scan finishes. If the file fails the scan, nothing is read: the page shows Deliverables were not extracted with the reason (extraction status not_clean). Upload a clean copy to Bin or rescan the file, then click Re-extract."
     },
     {
       "anchor": "unscoped-queue",
@@ -282,6 +282,7 @@
     "Deliverable": "key-concepts",
     "Deliverable ID": "attribution-rules",
     "Deliverable ledger": "engagement-detail",
+    "Deliverables were not extracted": "registering-an-engagement",
     "Deny": "key-concepts",
     "Dismiss": "variances-and-change-orders",
     "Draft change order": "variances-and-change-orders",
@@ -344,6 +345,7 @@
     "Project ID": "story-turn-consumption-into-margin-with-cost-rates",
     "Project ID (optional)": "cost-rates",
     "Raise change order": "story-clear-a-blocked-expense-in-bill",
+    "Re-extract": "registering-an-engagement",
     "Reason": "gate-console",
     "Reconcile window (days)": "settings",
     "Record absorbed cost": "story-clear-a-blocked-expense-in-bill",
@@ -375,6 +377,7 @@
     "Variances": "where-to-find-it",
     "Variances & Change Orders": "variances-and-change-orders",
     "Verdict": "gate-console",
+    "Waiting for the virus scan of the contract file": "registering-an-engagement",
     "When": "gate-console",
     "Work item": "key-concepts",
     "Work-item ledger": "engagement-detail",
