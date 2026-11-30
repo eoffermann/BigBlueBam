@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { pgTable, uuid, varchar, text, bigint, integer, boolean, timestamp, jsonb, index } from 'drizzle-orm/pg-core';
 import { users } from './bbb-refs.js';
 
@@ -39,5 +40,9 @@ export const banterMessageAttachments = pgTable(
     index('banter_message_attachments_message_idx').on(table.message_id),
     // Migration 0269 (issue #156): upload-grant legacy lookup + original-channel check.
     index('banter_message_attachments_storage_key_idx').on(table.storage_key),
+    // Migration 0385: the worker banter-upload-sweep's thumbnail_key lookup (partial, non-null only).
+    index('banter_message_attachments_thumbnail_key_idx')
+      .on(table.thumbnail_key)
+      .where(sql`thumbnail_key IS NOT NULL`),
   ],
 );
