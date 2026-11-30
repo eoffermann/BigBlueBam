@@ -9,7 +9,7 @@
 // ticket, lib/review-token.ts).
 //
 // Only clean/skipped versions, or a version an admin overrode, are ever served
-// (mirrors Bin's §9.3 gate).
+// (BIN_SERVE_READ_POLICY, the same shared rule Bin's own §9.3 gate uses, #497).
 
 import { BIN_SERVE_READ_POLICY, type BinVersionScanRow, isBinVersionReadable } from '@bigbluebam/shared';
 import { requireEnvBootstrapDriver, type StorageDriver } from '@bigbluebam/storage';

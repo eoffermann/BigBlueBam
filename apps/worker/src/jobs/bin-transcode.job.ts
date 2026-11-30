@@ -31,6 +31,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { StorageTimeoutError } from '@bigbluebam/storage';
+import { binServeReadableScanFilter } from '../utils/bin-serve-gate.js';
 import { getDb } from '../utils/db.js';
 import { recordSystemError } from '../utils/record-error.js';
 import { downloadObjectToFile, putObjectFromFile } from '../utils/storage.js';
@@ -244,7 +245,7 @@ export async function processBinTranscodeJob(
     await db.execute(sql`
       UPDATE bin_assets SET transcode_status = 'skipped'
       WHERE transcode_status = 'pending'
-        AND scan_status IN ('clean', 'skipped')
+        AND ${binServeReadableScanFilter()}
         AND object_key <> ''
         AND content_type NOT LIKE 'image/%'
         AND content_type NOT LIKE 'video/%'
@@ -264,14 +265,14 @@ export async function processBinTranscodeJob(
         SELECT id, object_key, content_type FROM bin_assets
         WHERE id = ${asset_id}
           AND transcode_status = 'pending'
-          AND scan_status IN ('clean', 'skipped')
+          AND ${binServeReadableScanFilter()}
           AND object_key <> ''
         LIMIT 1
       `)
     : await db.execute(sql`
         SELECT id, object_key, content_type FROM bin_assets
         WHERE transcode_status = 'pending'
-          AND scan_status IN ('clean', 'skipped')
+          AND ${binServeReadableScanFilter()}
           AND object_key <> ''
           AND (content_type LIKE 'image/%' OR content_type LIKE 'video/%' OR content_type LIKE 'audio/%')
         ORDER BY created_at ASC

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { BIN_SERVE_READ_POLICY, binVerdictReadable } from '@bigbluebam/shared';
 import { AlertTriangle, ArrowLeft, Download, FileWarning, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useAsset, useData, usePatchRows, usePatchTree, useArrayOp, type InferredField } from '@/hooks/use-bin';
 import { useBinRealtime } from '@/hooks/use-bin-realtime';
@@ -320,7 +321,7 @@ export function AssetDataPage({ assetId, onNavigate }: AssetDataPageProps) {
               )}
             </div>
           )}
-          {asset && (asset.scan_status === 'clean' || asset.scan_status === 'skipped') && (
+          {asset && binVerdictReadable(asset.scan_status, BIN_SERVE_READ_POLICY) && (
             <a
               href={api.rawUrl(`/v1/assets/${asset.id}/raw`)}
               download={asset.name}

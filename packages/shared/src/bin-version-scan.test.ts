@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BIN_SCAN_STATUSES,
+  BIN_SERVE_READABLE_STATUSES,
   BIN_SERVE_READ_POLICY,
   BURSAR_BIN_READ_POLICY,
+  binReadableScanStatuses,
   binVerdictReadable,
   binVersionReadAction,
   binVersionVerdict,
@@ -46,7 +49,7 @@ describe('binVersionVerdict (#493)', () => {
     expect(isBinVersionReadable(row({ version_id: V1, version_scan_status: 'infected' }), want(V1), STRICT)).toBe(false);
   });
 
-  it('a version with no recorded verdict (superseded before 0381) is unknown and never readable', () => {
+  it('a version with no recorded verdict (superseded before 0382) is unknown and never readable', () => {
     expect(binVersionVerdict(row({ version_scan_status: null }), want())).toBe('unknown');
     expect(binVersionVerdict(row({ version_scan_status: 'something-new' }), want())).toBe('unknown');
     expect(isBinVersionReadable(row({ version_scan_status: null }), want(), LENIENT)).toBe(false);
@@ -122,5 +125,19 @@ describe('scan override covers exactly one version (#495)', () => {
   it('a caller that does not select the override gets none', () => {
     expect(isBinVersionReadable(row({ version_scan_status: 'infected' }), want(), SERVE)).toBe(false);
     expect(isBinVersionReadable(row({ version_scan_status: 'infected', version_scan_override_at: '' }), want(), SERVE)).toBe(false);
+  });
+});
+
+describe('binReadableScanStatuses (#497)', () => {
+  it('Bin serve reads clean and skipped; Bursar reads clean only', () => {
+    expect(BIN_SERVE_READABLE_STATUSES).toEqual(['clean', 'skipped']);
+    expect(binReadableScanStatuses(BURSAR_BIN_READ_POLICY)).toEqual(['clean']);
+  });
+
+  it('agrees with binVerdictReadable for every status under every policy', () => {
+    for (const policy of [STRICT, LENIENT, SERVE, BIN_SERVE_READ_POLICY, BURSAR_BIN_READ_POLICY]) {
+      const list = binReadableScanStatuses(policy);
+      for (const s of BIN_SCAN_STATUSES) expect(list.includes(s)).toBe(binVerdictReadable(s, policy));
+    }
   });
 });

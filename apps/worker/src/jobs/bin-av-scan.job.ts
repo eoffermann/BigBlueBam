@@ -44,6 +44,7 @@ import net from 'node:net';
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
+import type { BinScanStatus } from '@bigbluebam/shared';
 import type { Env } from '../env.js';
 import { getDb } from '../utils/db.js';
 import { StorageNotConfiguredError } from '@bigbluebam/storage';
@@ -72,7 +73,8 @@ export interface BinAvScanJobData {
   limit?: number;
 }
 
-type ScanVerdict = 'clean' | 'infected' | 'skipped' | 'error';
+/** A scan's outcome: any Bin scan status except `pending` (#497, from the one shared list). */
+type ScanVerdict = Exclude<BinScanStatus, 'pending'>;
 
 /** A scan result plus, when the verdict is 'error', a machine code + human
  *  message so the sweep can record a SuperUser-visible system_errors row. */

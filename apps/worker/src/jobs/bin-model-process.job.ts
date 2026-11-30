@@ -48,6 +48,7 @@ import { dedup, meshopt, prune, weld } from '@gltf-transform/functions';
 import { MeshoptEncoder } from 'meshoptimizer';
 import assimpjs from 'assimpjs';
 import { StorageTimeoutError } from '@bigbluebam/storage';
+import { binServeReadableScanFilter } from '../utils/bin-serve-gate.js';
 import { getDb } from '../utils/db.js';
 import { recordSystemError } from '../utils/record-error.js';
 import { downloadObjectToFile, putObjectFromFile } from '../utils/storage.js';
@@ -376,14 +377,14 @@ export async function processBinModelProcessJob(
         SELECT id, object_key, content_type, name FROM bin_assets
         WHERE id = ${asset_id}
           AND transcode_status = 'pending'
-          AND scan_status IN ('clean', 'skipped')
+          AND ${binServeReadableScanFilter()}
           AND object_key <> ''
         LIMIT 1
       `)
     : await db.execute(sql`
         SELECT id, object_key, content_type, name FROM bin_assets
         WHERE transcode_status = 'pending'
-          AND scan_status IN ('clean', 'skipped')
+          AND ${binServeReadableScanFilter()}
           AND object_key <> ''
           AND (
             lower(name) ~ ${MODEL_EXT_REGEX}

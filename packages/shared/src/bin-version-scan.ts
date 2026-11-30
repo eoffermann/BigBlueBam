@@ -10,11 +10,11 @@
  * newer bytes' verdict for the older bytes: an unscanned or infected old version read as clean,
  * or a clean one refused because the new upload was still pending.
  *
- * Migration 0381 gives every version its own bin_asset_versions.scan_status. A trigger on
+ * Migration 0382 gives every version its own bin_asset_versions.scan_status. A trigger on
  * bin_assets copies the asset's verdict onto its current version whenever the verdict or the
  * current version changes, so the verdict the scanner writes (in the same statement) lands on
  * exactly the version it scanned and stays with that version after the asset moves on. NULL on
- * a version means no verdict was ever recorded for it (it was superseded before 0381); that is
+ * a version means no verdict was ever recorded for it (it was superseded before 0382); that is
  * never readable.
  *
  * Callers select the version's own row (never only the asset's) and pass it here:
@@ -29,7 +29,7 @@
  * Pure (no node imports), so it is safe in the browser-facing barrel.
  */
 
-/** bin_assets.scan_status / bin_asset_versions.scan_status values (the 0205 / 0381 CHECKs). */
+/** bin_assets.scan_status / bin_asset_versions.scan_status values (the 0205 / 0382 CHECKs). */
 export const BIN_SCAN_STATUSES = ['pending', 'clean', 'infected', 'error', 'skipped'] as const;
 export type BinScanStatus = (typeof BIN_SCAN_STATUSES)[number];
 
@@ -107,6 +107,18 @@ export function binVerdictReadable(verdict: string | null | undefined, policy: B
   if (verdict === 'clean') return true;
   return verdict === 'skipped' && policy.acceptSkipped;
 }
+
+/**
+ * The scan statuses a policy reads without an override, in BIN_SCAN_STATUSES order. Derived from
+ * binVerdictReadable so a SQL filter (the Bin worker's `scan_status IN (...)` sweeps) can never
+ * disagree with the per-row check (#497).
+ */
+export function binReadableScanStatuses(policy: BinReadPolicy): readonly BinScanStatus[] {
+  return Object.freeze(BIN_SCAN_STATUSES.filter((s) => binVerdictReadable(s, policy)));
+}
+
+/** The statuses Bin's own serving rule reads without an override (today `clean` and `skipped`). */
+export const BIN_SERVE_READABLE_STATUSES: readonly BinScanStatus[] = binReadableScanStatuses(BIN_SERVE_READ_POLICY);
 
 /**
  * Whether the wanted version carries its own admin scan override that the policy honours. The

@@ -9,6 +9,7 @@
 // bin_data_sessions.yjs_state before committing through this same commit path.
 
 import { and, eq, desc } from 'drizzle-orm';
+import { BIN_SERVE_READ_POLICY, binVerdictReadable } from '@bigbluebam/shared';
 import {
   parseAsset,
   encode,
@@ -63,7 +64,7 @@ async function loadParsed(asset: AssetRow) {
   if (!asset.current_version_id || !asset.object_key) {
     throw new NotFoundError('Asset has no uploaded content yet');
   }
-  if (asset.scan_status !== 'clean' && asset.scan_status !== 'skipped') {
+  if (!binVerdictReadable(asset.scan_status, BIN_SERVE_READ_POLICY)) {
     throw new ConflictError(`Asset is not readable (scan status: ${asset.scan_status})`);
   }
   const format = detectFormat(asset);

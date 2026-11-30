@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { BinScanStatus } from '@bigbluebam/shared';
 import { api } from '@/lib/api';
 
 // ---------------------------------------------------------------------------
 // Asset types (mirror apps/bin-api/src/services/asset.service.ts)
 // ---------------------------------------------------------------------------
 
-export type ScanStatus = 'pending' | 'clean' | 'infected' | 'error' | 'skipped';
+/** The Bin scan statuses, from the one shared list (#497). */
+export type ScanStatus = BinScanStatus;
 
 export interface BinAsset {
   id: string;

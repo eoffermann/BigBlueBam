@@ -33,6 +33,7 @@ import {
   type ScanOverview,
   type ScanStatus,
 } from '@/hooks/use-bin';
+import { BIN_SERVE_READ_POLICY, binVerdictReadable } from '@bigbluebam/shared';
 import { api } from '@/lib/api';
 import { cn, formatBytes, formatRelativeTime } from '@/lib/utils';
 
@@ -165,7 +166,7 @@ function ServeControls({
   overridePending: boolean;
 }) {
   const status = asset.scan_status;
-  const servable = status === 'clean' || status === 'skipped' || !!asset.scan_override_at;
+  const servable = binVerdictReadable(status, BIN_SERVE_READ_POLICY) || !!asset.scan_override_at;
   // Who may transiently open an unservable file by acknowledging the risk:
   // pending/error → org policy OR admin; infected → admin only.
   const canAck =

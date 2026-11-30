@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, desc, isNull, sql } from 'drizzle-orm';
+import { BIN_SERVE_READ_POLICY, binVerdictReadable } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { binAssets, binAssetVersions } from '../db/schema/index.js';
 import {
@@ -592,7 +593,8 @@ async function currentVersionOverridden(asset: AssetRow): Promise<boolean> {
 
 /**
  * Scan gate (§9.3). Servable when:
- *   - scan_status is clean/skipped; OR
+ *   - scan_status is readable under BIN_SERVE_READ_POLICY (clean/skipped,
+ *     the shared rule in @bigbluebam/shared, #497); OR
  *   - the served version has its own scan override (false-positive clear,
  *     bin_asset_versions.scan_override_at, #495) — anyone; OR
  *   - pending/error AND the caller acknowledged the risk AND (the org allows
@@ -605,7 +607,7 @@ async function currentVersionOverridden(asset: AssetRow): Promise<boolean> {
  */
 async function assertServable(asset: AssetRow, opts: ServeOpts = {}): Promise<void> {
   const status = asset.scan_status;
-  if (status === 'clean' || status === 'skipped') return;
+  if (binVerdictReadable(status, BIN_SERVE_READ_POLICY)) return;
   if (await currentVersionOverridden(asset)) return;
 
   const ack = opts.acknowledgeRisk === true;
