@@ -8,9 +8,31 @@ import {
   binVerdictReadable,
   binVersionReadAction,
   binVersionVerdict,
+  emptyBinScanCounts,
+  isBinScanStatus,
   isBinVersionReadable,
   type BinVersionScanRow,
 } from './bin-version-scan.js';
+
+describe('emptyBinScanCounts / isBinScanStatus (#512)', () => {
+  it('has a zero for every status in BIN_SCAN_STATUSES and nothing else', () => {
+    const counts = emptyBinScanCounts();
+    expect(Object.keys(counts).sort()).toEqual([...BIN_SCAN_STATUSES].sort());
+    expect(Object.values(counts).every((n) => n === 0)).toBe(true);
+  });
+
+  it('returns a fresh object each call', () => {
+    const a = emptyBinScanCounts();
+    a.clean = 3;
+    expect(emptyBinScanCounts().clean).toBe(0);
+  });
+
+  it('recognises exactly the shared statuses', () => {
+    for (const s of BIN_SCAN_STATUSES) expect(isBinScanStatus(s)).toBe(true);
+    expect(isBinScanStatus('unknown')).toBe(false);
+    expect(isBinScanStatus('')).toBe(false);
+  });
+});
 
 const ORG = 'org-a';
 const ASSET = 'asset-1';

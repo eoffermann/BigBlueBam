@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { type BinScanOverview, emptyBinScanCounts, isBinScanStatus } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { env } from '../env.js';
 import { NotFoundError } from './folder.service.js';
@@ -91,21 +92,12 @@ export async function setOrgScanPolicy(orgId: string, value: boolean | null): Pr
   );
 }
 
-export interface ScanOverview {
-  counts: { pending: number; clean: number; infected: number; error: number; skipped: number };
-  scan_mode: string;
-  allow_unscanned_access: boolean;
-  oldest_pending_age_sec: number | null;
-  recent_errors: { id: string; name: string; updated_at: string | null }[];
-  can_override: boolean;
-}
-
 /** Org-scoped scan progress: counts by status, oldest pending age, recent
  *  errored files, and the effective policy + caller override capability. */
 export async function getScanOverview(
   orgId: string,
   canOverride: boolean,
-): Promise<ScanOverview> {
+): Promise<BinScanOverview> {
   const policy = await resolveScanPolicy(orgId);
 
   const countsRaw = await db.execute(sql`
@@ -114,9 +106,10 @@ export async function getScanOverview(
     WHERE org_id = ${orgId} AND archived_at IS NULL
     GROUP BY scan_status
   `);
-  const counts = { pending: 0, clean: 0, infected: 0, error: 0, skipped: 0 };
+  // Keys come from BIN_SCAN_STATUSES (#512), so a status added there is counted here too.
+  const counts = emptyBinScanCounts();
   for (const r of rowsOf<{ scan_status: string; n: number }>(countsRaw)) {
-    if (r.scan_status in counts) counts[r.scan_status as keyof typeof counts] = Number(r.n);
+    if (isBinScanStatus(r.scan_status)) counts[r.scan_status] = Number(r.n);
   }
 
   const oldestRaw = await db.execute(sql`

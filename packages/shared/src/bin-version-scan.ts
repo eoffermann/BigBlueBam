@@ -65,8 +65,29 @@ export interface BinVersionWanted {
  */
 export type BinVersionVerdict = BinScanStatus | 'not_found' | 'unknown';
 
-function isScanStatus(s: string): s is BinScanStatus {
+export function isBinScanStatus(s: string): s is BinScanStatus {
   return (BIN_SCAN_STATUSES as readonly string[]).includes(s);
+}
+
+/** A count per Bin scan status; every status in BIN_SCAN_STATUSES is a key (#512). */
+export type BinScanCounts = Record<BinScanStatus, number>;
+
+/** Zeroed counts built from BIN_SCAN_STATUSES, so a new status is counted, not dropped. */
+export function emptyBinScanCounts(): BinScanCounts {
+  return Object.fromEntries(BIN_SCAN_STATUSES.map((s) => [s, 0])) as BinScanCounts;
+}
+
+/**
+ * bin-api's GET /v1/scan/overview (and PUT /v1/scan/policy) response body, `data`. The one
+ * definition bin-api returns and the Bin SPA reads (#512).
+ */
+export interface BinScanOverview {
+  counts: BinScanCounts;
+  scan_mode: string;
+  allow_unscanned_access: boolean;
+  oldest_pending_age_sec: number | null;
+  recent_errors: { id: string; name: string; updated_at: string | null }[];
+  can_override: boolean;
 }
 
 export function binVersionVerdict(row: BinVersionScanRow | null | undefined, want: BinVersionWanted): BinVersionVerdict {
@@ -75,7 +96,7 @@ export function binVersionVerdict(row: BinVersionScanRow | null | undefined, wan
   if (row.version_id !== want.versionId || row.version_asset_id !== want.assetId) return 'not_found';
   const s = row.version_scan_status;
   if (s === null || s === undefined || s === '') return 'unknown';
-  return isScanStatus(s) ? s : 'unknown';
+  return isBinScanStatus(s) ? s : 'unknown';
 }
 
 export interface BinReadPolicy {

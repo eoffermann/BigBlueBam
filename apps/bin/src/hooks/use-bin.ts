@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { BinScanStatus } from '@bigbluebam/shared';
+import type { BinScanOverview, BinScanStatus } from '@bigbluebam/shared';
 import { api } from '@/lib/api';
 
 // ---------------------------------------------------------------------------
@@ -143,14 +143,8 @@ export function useDeleteAssets() {
 // Scan progress + policy + per-file override
 // ---------------------------------------------------------------------------
 
-export interface ScanOverview {
-  counts: { pending: number; clean: number; infected: number; error: number; skipped: number };
-  scan_mode: string;
-  allow_unscanned_access: boolean;
-  oldest_pending_age_sec: number | null;
-  recent_errors: { id: string; name: string; updated_at: string | null }[];
-  can_override: boolean;
-}
+// The response shape is bin-api's own, from @bigbluebam/shared (#512), not a client re-type.
+export type ScanOverview = BinScanOverview;
 
 // Poll scan progress so the badge/strip stay live while a sweep runs. 8s is
 // well under the ~1-min sweep cadence without hammering the API.
