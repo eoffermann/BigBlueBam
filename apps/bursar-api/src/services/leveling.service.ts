@@ -241,7 +241,7 @@ export async function getMatrix(viewer: Viewer, requestId: string) {
     );
     const offers = pgRows<Record<string, unknown>>(
       await tx.execute(sql`
-        SELECT id, label, vendor_id, currency, normalization_status, blanket_suspected, injection_suspected
+        SELECT id, label, vendor_id, currency, normalization_status, normalization_error, blanket_suspected, injection_suspected
           FROM bursar_offers WHERE organization_id = ${viewer.org_id} AND request_id = ${requestId}
          ORDER BY created_at ASC, id ASC
       `),

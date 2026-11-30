@@ -251,6 +251,23 @@ export type BursarPromoteRival = z.infer<typeof bursarPromoteRivalSchema>;
 /*  Internal engine transport (M3)                                    */
 /* ------------------------------------------------------------------ */
 
+/**
+ * #507: the worker refused the pinned Bin document before reading it, because the file is over its
+ * size cap (WORKER_DOCUMENT_MAX_BYTES, or the offer ceiling). The engine records the refusal as the
+ * run's or offer's failure reason instead of processing text. `max_bytes` is the cap that applied.
+ */
+export const bursarDocumentTooLargeSchema = z.object({
+  max_bytes: z.number().int().positive(),
+});
+export type BursarDocumentTooLarge = z.infer<typeof bursarDocumentTooLargeSchema>;
+
+/** The reason a person sees for a document refused as too large (#507). */
+export function bursarDocumentTooLargeMessage(maxBytes: number): string {
+  const mib = maxBytes / (1024 * 1024);
+  const shown = mib >= 10 ? Math.round(mib) : Math.round(mib * 10) / 10;
+  return `This file is larger than the ${shown} MiB limit for reading documents, so it was not read. Upload a smaller copy (or split it) and try again.`;
+}
+
 // The org comes from the VALIDATED payload on these session-less internal routes.
 export const bursarRunDerivationSchema = z.object({
   organization_id: z.string().uuid(),
@@ -259,6 +276,8 @@ export const bursarRunDerivationSchema = z.object({
   source_text: z.string().max(4_000_000),
   source_doc_hash: z.string().max(64).nullable().optional(),
   claimant: z.string().min(1).max(64),
+  /** #507: set (with an empty source_text) when the document was refused by size; the run fails with the reason. */
+  document_too_large: bursarDocumentTooLargeSchema.optional(),
 });
 export type BursarRunDerivation = z.infer<typeof bursarRunDerivationSchema>;
 
@@ -374,10 +393,13 @@ export const bursarParseOfferSchema = z
     content_type: z.string().max(128).nullable().optional(),
     declared_format: BursarSourceFormat.nullable().optional(),
     byte_len: z.coerce.number().int().nonnegative().optional(),
+    /** #507: the pinned document was refused by size before it was read; the offer is blocked with the reason. */
+    document_too_large: bursarDocumentTooLargeSchema.optional(),
   })
-  .refine((v) => v.source_text !== undefined || v.source_bytes_b64 !== undefined, {
-    message: 'one of source_text or source_bytes_b64 is required',
-  });
+  .refine(
+    (v) => v.source_text !== undefined || v.source_bytes_b64 !== undefined || v.document_too_large !== undefined,
+    { message: 'one of source_text, source_bytes_b64 or document_too_large is required' },
+  );
 export type BursarParseOffer = z.infer<typeof bursarParseOfferSchema>;
 
 // BullMQ queue for the event-triggered deterministic offer parse. bursar-api is the producer;

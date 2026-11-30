@@ -15,6 +15,19 @@ const s3EnvShape = {
 export const s3EnvSchema = z.object(s3EnvShape);
 export type S3Env = z.infer<typeof s3EnvSchema>;
 
+/** WORKER_DOCUMENT_MAX_BYTES when it is not set: 50 MiB (#507). */
+export const DEFAULT_WORKER_DOCUMENT_MAX_BYTES = 50 * 1024 * 1024;
+
+// The largest Bin document the extraction jobs (Bulwark, Burn, Bursar) read into memory (#507).
+// They feed a document's text to an LLM, so they hold it whole; a larger file is refused before it
+// is read and the job ends with a reason the person sees. Kept well below the Bin upload limit (5
+// GiB), which bounds what can be stored, not what one worker can hold. Exported on its own so
+// utils/document-read.ts parses the same rule without needing the whole worker env.
+const documentReadEnvShape = {
+  WORKER_DOCUMENT_MAX_BYTES: z.coerce.number().int().positive().default(DEFAULT_WORKER_DOCUMENT_MAX_BYTES),
+};
+export const documentReadEnvSchema = z.object(documentReadEnvShape);
+
 const envSchema = z.object({
   DATABASE_URL: z.string().url(),
   REDIS_URL: z.string().url().default('redis://localhost:6379'),
@@ -71,6 +84,7 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(5 * 1024 * 1024 * 1024),
+  ...documentReadEnvShape,
 
   ...s3EnvShape,
   // Bastion's own bucket (Bastion spec 7, 9.1). Only bastion-export-packet touches it, with the

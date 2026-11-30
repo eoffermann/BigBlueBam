@@ -22,9 +22,10 @@ import {
   isBinVersionReadable,
   type BinVersionScanRow,
   type BursarDeriveScopeJobData,
+  type BursarDocumentTooLarge,
 } from '@bigbluebam/shared';
+import { readBinDocument } from '../utils/document-read.js';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
-import { getObjectBuffer } from '../utils/storage.js';
 import { postBursar } from './bursar-shared.js';
 
 function rows<T>(raw: unknown): T[] {
@@ -61,6 +62,7 @@ export async function processBursarDeriveScopeJob(
 
   let sourceText = job.data.source_text ?? null;
   let sourceDocHash: string | null = null;
+  let documentTooLarge: BursarDocumentTooLarge | null = null;
 
   if (!sourceText) {
     // Resolve the PINNED Bin version and re-assert readability at read time (spec 5.8).
@@ -105,10 +107,21 @@ export async function processBursarDeriveScopeJob(
       return;
     }
     logger.info({ jobId: job.id, object_key: row.object_key }, 'bursar-derive-scope: reading pinned Bin bytes');
-    const buf = await getObjectBuffer(row.object_key);
-    if (!buf) throw new Error(`bursar-derive-scope: object not readable: ${row.object_key}`);
-    sourceText = extractText(buf, row.content_type);
-    sourceDocHash = createHash('sha256').update(buf).digest('hex');
+    // #507: a file over WORKER_DOCUMENT_MAX_BYTES is never read. The engine fails the run with the
+    // reason on the first call (terminal: no retry, no reaper re-drive).
+    const doc = await readBinDocument(row.object_key);
+    if (doc.outcome === 'missing') throw new Error(`bursar-derive-scope: object not readable: ${row.object_key}`);
+    if (doc.outcome === 'too_large') {
+      logger.warn(
+        { jobId: job.id, request_id, size: doc.size, max_bytes: doc.maxBytes },
+        'bursar-derive-scope: the request document is over the size limit; not reading it, failing the run with the reason',
+      );
+      documentTooLarge = { max_bytes: doc.maxBytes };
+      sourceText = '';
+    } else {
+      sourceText = extractText(doc.buffer, row.content_type);
+      sourceDocHash = createHash('sha256').update(doc.buffer).digest('hex');
+    }
   } else {
     sourceDocHash = createHash('sha256').update(sourceText).digest('hex');
   }
@@ -122,6 +135,7 @@ export async function processBursarDeriveScopeJob(
       source_text: sourceText,
       source_doc_hash: sourceDocHash,
       claimant,
+      ...(documentTooLarge ? { document_too_large: documentTooLarge } : {}),
     });
     if (res.status === 409) {
       logger.info({ jobId: job.id, run_id }, 'bursar-derive-scope: run claimed by another worker; ending this attempt');

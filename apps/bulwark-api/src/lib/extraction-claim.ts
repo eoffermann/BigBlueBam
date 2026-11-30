@@ -282,7 +282,8 @@ export async function listStrandedExtractions(
 // ── A job that ended before it could start (#465) ──
 //
 // The worker can end a job before it ever reaches run-extraction: the Bin asset has no stored
-// file, the file is gone from storage, its text is over the 32 MiB body cap, or the start answers a
+// file, the file is gone from storage, the file is over the worker's document size cap (#507), its
+// text is over the 32 MiB body cap, or the start answers a
 // 4xx no retry can change. Nothing claimed the contract, so nothing cleared a waiting version the
 // job was meant to cover, and the five-minute re-drive queued it again, re-downloading the document
 // each time, forever. The job now reports why it stopped; this records the reason on the contract
@@ -302,6 +303,10 @@ const NOT_STARTED_WHY: Record<ExtractionNotStartedReason, string> = {
   // retried by the worker and never reported, so this wording can name the real cause.
   unreadable: 'the document file is no longer in storage; it may have been deleted from Bin. Upload the document again in Bin',
   too_large: 'the document text is over the 32 MiB extraction limit. Split it into smaller documents',
+  // #507: the file itself is over the size the extraction reads (WORKER_DOCUMENT_MAX_BYTES, 50 MiB
+  // unless an administrator changed it), so it was never read.
+  file_too_large:
+    'the document file is too large to read for extraction (the limit is 50 MiB unless your administrator changed it). Upload a smaller copy of the document in Bin, or split it into several documents',
   rejected: 'the extraction service refused the request. If this keeps happening, contact your administrator',
 };
 

@@ -234,6 +234,15 @@ function OfferHeader({
           <Pill tone="amber">blanket</Pill>
         </div>
       )}
+      {/* An offer whose document could not be read says why (#507: e.g. the file is too large). */}
+      {(offer.normalization_status === 'blocked' ||
+        offer.normalization_status === 'unparseable' ||
+        offer.normalization_status === 'failed') &&
+        offer.normalization_error && (
+          <div className="mt-1 max-w-[16rem] normal-case text-xs font-normal text-red-700 dark:text-red-300">
+            Not read: {offer.normalization_error}
+          </div>
+        )}
     </th>
   );
 }

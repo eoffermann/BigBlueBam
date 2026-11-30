@@ -29,7 +29,9 @@ vi.mock('../src/utils/org-scope.js', async () => {
   };
 });
 vi.mock('../src/utils/db.js', () => ({ getDb: () => ({ execute }) }));
-vi.mock('../src/utils/storage.js', () => ({ getObjectBuffer: (k: string) => getObjectBuffer(k) }));
+vi.mock('../src/utils/document-read.js', async () => ({
+  readBinDocument: (await import('./fixtures/document-read-over-buffer.js')).readBinDocumentOver((k) => getObjectBuffer(k)),
+}));
 
 const { processBulwarkExtractJob, extractionCallTimeoutMs, EXTRACT_TRANSIENT_MAX_CONSECUTIVE, EXTRACT_CAPACITY_DEFER_WINDOW_MS } = await import(
   '../src/jobs/bulwark-extract.job.js'

@@ -80,7 +80,7 @@ const EMPTY_COUNTERS: PerOfferCounters = {
   evidence_concentration: null,
 };
 
-function blockedOutcome(error: string): ParseOutcome {
+export function blockedOutcome(error: string): ParseOutcome {
   return {
     status: 'blocked',
     error,

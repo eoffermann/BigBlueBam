@@ -89,7 +89,10 @@ const postBurn = vi.fn();
 vi.mock('../src/utils/org-scope.js', async () =>
   (await import('./fixtures/org-scope-passthrough.js')).orgScopePassthrough());
 vi.mock('../src/utils/db.js', () => ({ getDb: () => ({ execute }) }));
-vi.mock('../src/utils/storage.js', () => ({ getObjectBuffer: (k: string) => getObjectBuffer(k) }));
+vi.mock('../src/utils/document-read.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/utils/document-read.js')>()),
+  readBinDocument: (await import('./fixtures/document-read-over-buffer.js')).readBinDocumentOver((k) => getObjectBuffer(k)),
+}));
 vi.mock('../src/jobs/burn-shared.js', () => ({ postBurn: (...a: unknown[]) => postBurn(...a) }));
 
 const { processBurnExtractDeliverablesJob, burnExtractDeliverablesDlq, BURN_SCAN_WAIT_WINDOW_MS, scanRecheckDelayMs } =

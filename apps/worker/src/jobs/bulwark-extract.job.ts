@@ -44,7 +44,7 @@ import {
 } from '@bigbluebam/shared';
 import { deferJob } from '../utils/job-deferral.js';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
-import { getObjectBuffer } from '../utils/storage.js';
+import { readBinDocument } from '../utils/document-read.js';
 import { BulwarkHttpError, parseBulwarkData, parseBulwarkErrorDetail, postBulwark } from './bulwark-shared.js';
 
 function rows<T>(raw: unknown): T[] {
@@ -207,10 +207,22 @@ async function startExtraction(
 
   logger.info({ jobId: job.id, object_key: contract.object_key }, 'bulwark-extract: reading bin bytes');
   // #469: storage trouble (an outage, a network or credential error, storage not configured) is
-  // THROWN by getObjectBuffer and reaches BullMQ as an ordinary retry with nothing reported, on
+  // THROWN by the read and reaches BullMQ as an ordinary retry with nothing reported, on
   // every attempt including the last. The contract stays `pending` (or keeps its waiting version),
   // so the #464 stranded and #451 pending-version re-drives start it again once storage is back.
-  const buf = await getObjectBuffer(contract.object_key);
+  const doc = await readBinDocument(contract.object_key);
+  if (doc.outcome === 'too_large') {
+    // #507: the file is over WORKER_DOCUMENT_MAX_BYTES, so it is never read. Permanent for this
+    // version: recording the reason sets a never-extracted contract failed and clears the waiting
+    // version this job covered, so no re-drive picks it up again; the job ends without a retry.
+    logger.warn(
+      { jobId: job.id, contract_id, size: doc.size, max_bytes: doc.maxBytes },
+      'bulwark-extract: the document file is over the size limit; not reading it',
+    );
+    await reportNotStarted(job, logger, io, 'file_too_large');
+    return null;
+  }
+  const buf = doc.outcome === 'read' ? doc.buffer : null;
   if (!buf) {
     // Storage answered that the object does not exist. Still retried (it may be mid-upload); on the
     // last attempt the file is taken to be gone, and the contract says so (#465).

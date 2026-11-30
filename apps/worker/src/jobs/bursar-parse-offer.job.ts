@@ -22,10 +22,11 @@ import {
   BURSAR_BIN_READ_POLICY,
   isBinVersionReadable,
   type BinVersionScanRow,
+  type BursarDocumentTooLarge,
   type BursarParseOfferJobData,
 } from '@bigbluebam/shared';
+import { readBinDocument } from '../utils/document-read.js';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
-import { getObjectBuffer } from '../utils/storage.js';
 import { postBursar } from './bursar-shared.js';
 
 function rows<T>(raw: unknown): T[] {
@@ -51,6 +52,7 @@ export async function processBursarParseOfferJob(
   let contentType: string | null = null;
   let declaredFormat: string | null = null;
   let byteLen = 0;
+  let documentTooLarge: BursarDocumentTooLarge | null = null;
 
   // Always read the offer's declared source_format for content-type pinning, plus its pinned Bin
   // pointer when there is no inline text. bursar_offers is RLS-protected: read it with the job's
@@ -106,14 +108,23 @@ export async function processBursarParseOfferJob(
       return;
     }
     logger.info({ jobId: job.id, offer_id, object_key: offer.object_key }, 'bursar-parse-offer: reading pinned Bin bytes');
-    const buf = await getObjectBuffer(offer.object_key);
-    if (!buf) throw new Error(`bursar-parse-offer: object not readable: ${offer.object_key}`);
-    byteLen = buf.length;
-    if (byteLen > MAX_DOC_BYTES) {
-      logger.warn({ jobId: job.id, offer_id, bytes: byteLen }, 'bursar-parse-offer: bytes exceed MAX_DOC_BYTES; forwarding as blocked');
-    }
+    // #507: read with a hard cap, the smaller of WORKER_DOCUMENT_MAX_BYTES and the offer ceiling
+    // (MAX_DOC_BYTES, which the engine enforces too). A larger file is never read; the engine
+    // blocks the offer with the reason, and the job ends without a retry.
+    const doc = await readBinDocument(offer.object_key, { maxBytes: MAX_DOC_BYTES });
+    if (doc.outcome === 'missing') throw new Error(`bursar-parse-offer: object not readable: ${offer.object_key}`);
     contentType = offer.content_type;
-    sourceBytesB64 = buf.toString('base64');
+    if (doc.outcome === 'too_large') {
+      logger.warn(
+        { jobId: job.id, offer_id, size: doc.size, max_bytes: doc.maxBytes },
+        'bursar-parse-offer: the offer file is over the size limit; not reading it, recording the offer as blocked',
+      );
+      documentTooLarge = { max_bytes: doc.maxBytes };
+      byteLen = doc.size;
+    } else {
+      byteLen = doc.buffer.length;
+      sourceBytesB64 = doc.buffer.toString('base64');
+    }
   } else {
     byteLen = Buffer.byteLength(sourceText, 'utf8');
   }
@@ -126,7 +137,11 @@ export async function processBursarParseOfferJob(
     organization_id,
     offer_id,
     claimant,
-    ...(sourceBytesB64 ? { source_bytes_b64: sourceBytesB64 } : { source_text: sourceText }),
+    ...(documentTooLarge
+      ? { document_too_large: documentTooLarge }
+      : sourceBytesB64
+        ? { source_bytes_b64: sourceBytesB64 }
+        : { source_text: sourceText }),
     content_type: contentType,
     declared_format: declaredFormat,
     byte_len: byteLen,

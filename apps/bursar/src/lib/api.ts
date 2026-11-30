@@ -199,6 +199,8 @@ export interface MatrixOffer {
   vendor_id: string | null;
   currency: string | null;
   normalization_status: string | null;
+  /** Why the offer could not be read, when its parse was blocked, unparseable or failed (#507). */
+  normalization_error?: string | null;
   blanket_suspected: boolean;
   injection_suspected: boolean;
 }

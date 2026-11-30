@@ -151,6 +151,11 @@ export interface DerivationSliceInput {
   sourceDocHash: string | null;
   /** null when the org has no LLM provider configured -> the run fails loudly at 'blocked'. */
   providerId: string | null;
+  /**
+   * #507: the worker refused the request document by size before reading it. When set, the run
+   * fails at once with this reason (no chunk is classified); a new upload and re-derive start over.
+   */
+  documentTooLargeMessage?: string | null;
 }
 
 export interface DerivationSliceResult {
@@ -216,6 +221,26 @@ export async function runDerivationSlice(
 
   const claimed = await store.claim(input.orgId, input.runId, input.claimant, leaseMs, chunks.length);
   if (!claimed) throw new LeaseHeldError(run.claimed_by);
+
+  // #507: the document was never read (over the size cap). Fail the run with the reason, never an
+  // empty tree; terminal, so neither a retry nor the reaper drives it again.
+  if (input.documentTooLargeMessage) {
+    await store.finalize(input.orgId, input.runId, input.requestId, input.claimant, {
+      runStatus: 'failed',
+      scopeStatus: 'pending',
+      message: input.documentTooLargeMessage,
+    });
+    log.warn?.({ org_id: input.orgId, request_id: input.requestId }, 'bursar derivation: document too large; run failed');
+    return {
+      runId: run.id,
+      status: 'failed',
+      done: true,
+      processedChunk: null,
+      chunkCount: chunks.length,
+      chunksFailed: claimed.chunks_failed,
+      nodesExtracted: claimed.nodes_extracted,
+    };
+  }
 
   // No provider configured: fail loudly (spec 3.4), never silently produce an empty tree.
   if (!input.providerId) {

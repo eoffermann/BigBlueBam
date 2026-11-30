@@ -37,7 +37,7 @@ import {
 const STATUS = BurnExtractionStatus.enum;
 import { deferJob } from '../utils/job-deferral.js';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
-import { getObjectBuffer } from '../utils/storage.js';
+import { formatMiB, readBinDocument } from '../utils/document-read.js';
 import { postBurn } from './burn-shared.js';
 
 function rows<T>(raw: unknown): T[] {
@@ -85,6 +85,11 @@ export function notCleanReason(scanStatus: string | null | undefined): string {
     return 'The virus scan of the contract file failed, so it was not read. Rescan or re-upload the file in Bin, then press Re-extract.';
   }
   return 'The contract file could not be confirmed safe by the virus scan, so it was not read. Rescan or re-upload the file in Bin, then press Re-extract.';
+}
+
+/** The reason an engagement shows when its SOW file is over WORKER_DOCUMENT_MAX_BYTES (#507). */
+export function tooLargeReason(maxBytes: number): string {
+  return `The contract file is larger than the ${formatMiB(maxBytes)} limit for reading contracts, so it was not read. Upload a smaller copy to Bin, or split it, then press Re-extract.`;
 }
 
 type ExtractJob = Pick<Job<BurnExtractDeliverablesJobData>, 'id' | 'data' | 'attemptsMade' | 'updateData'> &
@@ -222,8 +227,21 @@ export async function processBurnExtractDeliverablesJob(
   );
 
   logger.info({ jobId: job.id, object_key: eng.object_key }, 'burn-extract-deliverables: reading bin bytes');
-  const buf = await getObjectBuffer(eng.object_key);
-  if (!buf) throw new Error(`burn-extract-deliverables: object not readable: ${eng.object_key}`);
+  const doc = await readBinDocument(eng.object_key);
+  if (doc.outcome === 'too_large') {
+    // #507: over WORKER_DOCUMENT_MAX_BYTES, so never read. Permanent for this version: a `failed`
+    // run with the reason, and `rejected_limits`, which the claim-reap re-drive never selects. The
+    // job ends without a retry; a new upload and Re-extract start over.
+    const reason = tooLargeReason(doc.maxBytes);
+    await withOrgScope(organization_id, () => recordNotStarted(organization_id, engagement_id, STATUS.rejected_limits, reason));
+    logger.warn(
+      { jobId: job.id, engagement_id, size: doc.size, max_bytes: doc.maxBytes },
+      'burn-extract-deliverables: the SOW file is over the size limit; not reading it (reason recorded on the engagement)',
+    );
+    return;
+  }
+  if (doc.outcome === 'missing') throw new Error(`burn-extract-deliverables: object not readable: ${eng.object_key}`);
+  const buf = doc.buffer;
 
   const sourceText = extractText(buf, eng.content_type);
   const sourceDocHash = createHash('sha256').update(buf).digest('hex');

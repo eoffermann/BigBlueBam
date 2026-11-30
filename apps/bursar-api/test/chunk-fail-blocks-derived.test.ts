@@ -11,6 +11,7 @@ import {
   type DerivationFinalize,
 } from '../src/services/engines/derivation.engine.js';
 import { LlmError, LlmThrottledError } from '../src/lib/llm-errors.js';
+import { bursarDocumentTooLargeMessage, bursarParseOfferSchema } from '@bigbluebam/shared';
 
 // The M3 engine invariants, exercised with an IN-MEMORY store + a mocked classifier (no live DB
 // or LLM). Fix (b): a dropped chunk is COUNTED as failed, the run lands `partial`, and
@@ -157,6 +158,43 @@ describe('derivation engine - fix (b): a dropped chunk cannot report success', (
     expect(store.finalized?.message).toMatch(/could not read 1 section/i);
     // The failed chunk contributes NO nodes; only 3 + 4 + 3 = 10 landed.
     expect(store.nodes.size).toBe(10);
+  });
+
+  it('#507: a document refused by size fails the run with the reason, classifies nothing, and stays failed', async () => {
+    const store = new MemStore();
+    let classified = 0;
+    const c: ScopeClassifier = {
+      async classifyChunk() {
+        classified += 1;
+        return [];
+      },
+    };
+    const message = bursarDocumentTooLargeMessage(50 * 1024 * 1024);
+    const input = {
+      orgId: ORG,
+      requestId: REQ,
+      runId: RUN,
+      claimant: 'w1',
+      sourceText: '',
+      sourceDocHash: null,
+      providerId: 'prov-1',
+      documentTooLargeMessage: message,
+    };
+    const res = await runDerivationSlice(input, store, c, log);
+    expect(res).toMatchObject({ status: 'failed', done: true });
+    expect(classified).toBe(0);
+    expect(store.finalized).toEqual({ runStatus: 'failed', scopeStatus: 'pending', message });
+    expect(message).toMatch(/larger than the 50 MiB limit/);
+    // Terminal: a retry of the same job answers done without touching the run again.
+    const again = await runDerivationSlice(input, store, c, log);
+    expect(again).toMatchObject({ status: 'failed', done: true });
+    expect(classified).toBe(0);
+  });
+
+  it('#507: the parse-offer contract accepts a size refusal with no document bytes', () => {
+    const base = { organization_id: '11111111-1111-4111-8111-111111111111', offer_id: '22222222-2222-4222-8222-222222222222', claimant: 'w' };
+    expect(bursarParseOfferSchema.safeParse({ ...base, document_too_large: { max_bytes: 20 * 1024 * 1024 } }).success).toBe(true);
+    expect(bursarParseOfferSchema.safeParse(base).success).toBe(false);
   });
 
   it('derives a clean 14-node tree and marks scope_status derived', async () => {

@@ -123,6 +123,13 @@ export function RequestScopePage({ requestId, onNavigate }: Props) {
         </div>
       )}
 
+      {/* A run that ended without a tree says why (#507: e.g. the document was too large to read). */}
+      {latest_run && (latest_run.status === 'failed' || latest_run.status === 'blocked') && latest_run.error && (
+        <div className="rounded border border-red-300 bg-red-50 dark:bg-red-900/30 text-red-800 dark:text-red-200 px-3 py-2 text-sm">
+          <strong>The scope was not derived.</strong> {latest_run.error}
+        </div>
+      )}
+
       {latest_run && latest_run.status === 'partial' && (
         <div className="rounded border border-orange-400 bg-orange-50 dark:bg-orange-900/30 text-orange-900 dark:text-orange-100 px-3 py-2 text-sm">
           {latest_run.error ?? `Derivation was partial (${latest_run.chunks_failed} section(s) unread).`}

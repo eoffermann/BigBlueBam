@@ -430,6 +430,14 @@ describe('bulwark extraction claim (#426)', () => {
     expect(h.x.fake.claims.get(CONTRACT)).toMatchObject({ abandonCount: BULWARK_EXTRACTION_MAX_ABANDONS, parkedReason: EXTRACTION_PARKED_REASON });
   });
 
+  it('#507: a document file over the worker size cap has plain words for a first and a newer version', async () => {
+    const { extractionNotStartedText } = await import('../src/lib/extraction-claim.js');
+    const { BulwarkExtractionNotStartedReason } = await import('@bigbluebam/shared');
+    expect(BulwarkExtractionNotStartedReason.options).toContain('file_too_large');
+    expect(extractionNotStartedText('file_too_large', true)).toMatch(/^Extraction could not start: the document file is too large to read .*50 MiB.*then click Extract\.$/);
+    expect(extractionNotStartedText('file_too_large', false)).toMatch(/^The newest version of the document was not extracted: the document file is too large/);
+  });
+
   it('the worker and the engine count the same chunks', () => {
     for (const n of [0, 1, 5999, 6000, 6001, 11_200, 11_201, 100_000, 1_234_567]) {
       expect(bulwarkExtractionChunkCount(n)).toBe(chunkText('x'.repeat(n)).length);

@@ -78,8 +78,17 @@ export type BulwarkExtractionCapacityDetail = z.infer<typeof bulwarkExtractionCa
  * - rejected: run-extraction refused the start with a 4xx that no retry can change;
  * - not_clean: the document's current Bin version did not pass the virus scan (infected, or the
  *   scan failed), so its bytes are never read (#493). A scan still to come is retried, not reported.
+ * - file_too_large: the document FILE is over the worker's WORKER_DOCUMENT_MAX_BYTES, so it is
+ *   never read (#507). Permanent for that version; uploading a smaller one is the way forward.
  */
-export const BulwarkExtractionNotStartedReason = z.enum(['no_file', 'unreadable', 'too_large', 'rejected', 'not_clean']);
+export const BulwarkExtractionNotStartedReason = z.enum([
+  'no_file',
+  'unreadable',
+  'too_large',
+  'rejected',
+  'not_clean',
+  'file_too_large',
+]);
 export type BulwarkExtractionNotStartedReason = z.infer<typeof BulwarkExtractionNotStartedReason>;
 
 export const bulwarkExtractionNotStartedRequestSchema = z.object({

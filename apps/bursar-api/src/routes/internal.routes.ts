@@ -7,6 +7,7 @@ import {
   bursarRunLevelingSchema,
   bursarInternalEventSchema,
   bursarRunEngineSchema,
+  bursarDocumentTooLargeMessage,
   publishBoltEvent,
   type BursarSourceFormat,
 } from '@bigbluebam/shared';
@@ -30,7 +31,7 @@ import { LlmThrottledError } from '../lib/llm-errors.js';
 import { reapOrg, DEFAULT_REAPER_LEASE_MS } from '../services/engines/reaper.engine.js';
 import { reapAllStale, makeDbReaperStore } from '../services/engines/reaper.store.js';
 import { runInjectionPrescan } from '../services/scope.service.js';
-import { parseOfferDocument, withParseBudget, type ParseOutcome } from '../services/engines/parse.engine.js';
+import { blockedOutcome, parseOfferDocument, withParseBudget, type ParseOutcome } from '../services/engines/parse.engine.js';
 import {
   claimOfferForParse,
   loadOfferForParse,
@@ -95,7 +96,8 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     if (!requireInternalSecret(request, reply)) return reply;
     const parsed = bursarRunDerivationSchema.safeParse(request.body);
     if (!parsed.success) return validationError(request, reply, parsed.error);
-    const { organization_id: orgId, request_id, run_id, source_text, source_doc_hash, claimant } = parsed.data;
+    const { organization_id: orgId, request_id, run_id, source_text, source_doc_hash, claimant, document_too_large } =
+      parsed.data;
 
     // Resolve the org's configured provider; null -> the engine fails the run loudly at 'blocked'.
     const providerId = await runInOrgScope(orgId, async (tx) => {
@@ -114,7 +116,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     // Stage 0 pre-scan runs once, on the first slice (before any chunk is processed), on the exact
     // text the engine sees. Both the inline path and the Bin-byte path reach this point.
     const existing = await store.loadRun(orgId, run_id);
-    if (existing && existing.last_processed_chunk < 0) {
+    if (existing && existing.last_processed_chunk < 0 && !document_too_large) {
       await runInjectionPrescan(orgId, request_id, source_text).catch((err) => {
         request.log.warn({ err, request_id }, 'bursar derivation: injection pre-scan failed (non-fatal)');
       });
@@ -130,6 +132,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
           sourceText: source_text,
           sourceDocHash: source_doc_hash ?? null,
           providerId,
+          documentTooLargeMessage: document_too_large ? bursarDocumentTooLargeMessage(document_too_large.max_bytes) : null,
         },
         store,
         classifier,
@@ -211,6 +214,22 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       return reply.status(404).send({
         error: { code: 'NOT_FOUND', message: 'Offer not found', details: [], request_id: request.id },
       });
+    }
+
+    // #507: the worker refused the pinned document by size before reading it. Nothing to parse:
+    // the offer is blocked with the reason (permanent until a new version is uploaded and reparsed).
+    if (data.document_too_large) {
+      const message = bursarDocumentTooLargeMessage(data.document_too_large.max_bytes);
+      await claimOfferForParse(data.organization_id, data.offer_id);
+      const blocked = blockedOutcome(message);
+      const format: BursarSourceFormat =
+        data.declared_format ?? (offer.source_format as BursarSourceFormat | null) ?? formatFromContentType(data.content_type) ?? 'text';
+      await persistParseOutcome(data.organization_id, offer, blocked, format, 0);
+      request.log.warn(
+        { org_id: data.organization_id, offer_id: data.offer_id, bytes: data.byte_len, max_bytes: data.document_too_large.max_bytes },
+        'bursar parse-offer: document refused by size; offer blocked',
+      );
+      return { data: { offer_id: data.offer_id, status: blocked.status, error: message } };
     }
 
     // Resolve the document bytes: base64 (canonical, PDFs + structured) or inline text.
