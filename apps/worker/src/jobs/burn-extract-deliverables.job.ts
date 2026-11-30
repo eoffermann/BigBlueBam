@@ -22,7 +22,7 @@
  * reason the engagement page shows.
  */
 import { createHash } from 'node:crypto';
-import { DelayedError, type Job } from 'bullmq';
+import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import {
@@ -35,6 +35,7 @@ import {
 
 // burn_engagements.extraction_status values this job writes and reads, from the shared enum (#503).
 const STATUS = BurnExtractionStatus.enum;
+import { deferJob } from '../utils/job-deferral.js';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { postBurn } from './burn-shared.js';
@@ -131,30 +132,27 @@ async function waitForScan(job: ExtractJob, logger: Logger, token: string | unde
          AND extraction_status NOT IN (${STATUS.awaiting_scan}, ${STATUS.not_applicable})
     `),
   );
-  const now = Date.now();
-  const since = job.data.scan_wait_since ?? now;
-  const deferrals = job.data.scan_deferrals ?? 0;
-  if (token && typeof job.moveToDelayed === 'function' && now - since < BURN_SCAN_WAIT_WINDOW_MS) {
-    const delayMs = scanRecheckDelayMs(deferrals);
-    logger.info(
-      { jobId: job.id, engagement_id, deferral: deferrals + 1, waitingMs: now - since, delayMs },
-      'burn-extract-deliverables: the SOW has not been virus-scanned yet; checking again later',
-    );
-    await job.updateData({ ...job.data, scan_wait_since: since, scan_deferrals: deferrals + 1 });
-    await job.moveToDelayed(now + delayMs, token);
-    throw new DelayedError();
-  }
-  // End this stretch: one attempt spent, BullMQ backoff, and the next attempt waits afresh.
-  if (job.data.scan_wait_since !== undefined) {
-    const { scan_wait_since: _s, scan_deferrals: _d, ...rest } = job.data;
-    await job.updateData(rest);
-  }
+  // The shared attempt-free deferral (#504). Throws DelayedError while the window lasts; past it
+  // (or with no lock token) the stretch is cleared and this throws once: one attempt spent, BullMQ
+  // backoff, and the next attempt waits afresh.
+  const { deferrals, waitingMs } = await deferJob(job, token, {
+    countKey: 'scan_deferrals',
+    sinceKey: 'scan_wait_since',
+    windowMs: BURN_SCAN_WAIT_WINDOW_MS,
+    delayMs: scanRecheckDelayMs,
+    endStretchWhenCannotDefer: true,
+    onDefer: ({ deferral, waitingMs: waited, delayMs }) =>
+      logger.info(
+        { jobId: job.id, engagement_id, deferral, waitingMs: waited, delayMs },
+        'burn-extract-deliverables: the SOW has not been virus-scanned yet; checking again later',
+      ),
+  });
   logger.info(
-    { jobId: job.id, engagement_id, deferrals, waitingMs: now - since },
+    { jobId: job.id, engagement_id, deferrals, waitingMs },
     'burn-extract-deliverables: the SOW is still waiting for its virus scan; retrying after backoff',
   );
   throw new Error(
-    `burn-extract-deliverables: the Bin file is still waiting for its virus scan after ${Math.round((now - since) / 60_000)} min`,
+    `burn-extract-deliverables: the Bin file is still waiting for its virus scan after ${Math.round(waitingMs / 60_000)} min`,
   );
 }
 
