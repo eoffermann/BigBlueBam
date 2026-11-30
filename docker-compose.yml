@@ -156,6 +156,10 @@ services:
       # parallel e2e runs. Leave unset on real production deployments.
       BBB_E2E_PERMISSIVE_RATE_LIMIT: ${BBB_E2E_PERMISSIVE_RATE_LIMIT:-}
       RATE_LIMIT_E2E_MULTIPLIER: ${RATE_LIMIT_E2E_MULTIPLIER:-}
+      # Internal LLM concurrency cap and per-service rate for POST /internal/llm/chat (Burn spec
+      # 9.7.1); the same defaults as apps/api/src/env.ts (#511).
+      LLM_INTERNAL_MAX_CONCURRENT_PER_SERVICE: ${LLM_INTERNAL_MAX_CONCURRENT_PER_SERVICE:-4}
+      LLM_INTERNAL_RATE_PER_MINUTE: ${LLM_INTERNAL_RATE_PER_MINUTE:-120}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
       interval: 15s
@@ -235,6 +239,7 @@ services:
       # The resolver lives on the api side; checkPermissionViaResolver hits
       # this URL via POST /internal/permissions/dual-read.
       BBB_API_INTERNAL_URL: http://api:4000
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3001/health"]
       interval: 15s
@@ -268,6 +273,9 @@ services:
       S3_BUCKET: ${S3_BUCKET:-bigbluebam-uploads}
       S3_REGION: ${S3_REGION:-us-east-1}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+      # SIGTERM drain for active jobs (#315); keep it below this container's stop grace period
+      # (compose default 10 s).
+      WORKER_SHUTDOWN_DEADLINE_MS: ${WORKER_SHUTDOWN_DEADLINE_MS:-8000}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -312,6 +320,16 @@ services:
       # BASTION_BACKUP_S3_* credentials: each secret lives in exactly one service.
       BASTION_API_INTERNAL_URL: http://bastion-api:4024
       BASTION_S3_BUCKET: ${BASTION_S3_BUCKET:-bigbluebam-bastion}
+      # Bin AV scan (#511). The defaults match apps/worker/src/env.ts; never default a numeric
+      # knob to '' (z.coerce.number() turns it into 0, which fails .positive()). Switch to a
+      # real scanner with BIN_AV_SCAN_MODE=clamav plus CLAMAV_HOST. Keep BIN_AV_SCAN_MAX_BYTES
+      # at least bin-api's BIN_PRESIGNED_MAX_FILE_SIZE_BYTES (both 5 GiB by default).
+      BIN_AV_SCAN_MODE: ${BIN_AV_SCAN_MODE:-eicar}
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      BIN_AV_SCAN_MAX_BYTES: ${BIN_AV_SCAN_MAX_BYTES:-5368709120}
+      # The largest document the worker's extraction jobs read into memory (50 MiB default).
+      WORKER_DOCUMENT_MAX_BYTES: ${WORKER_DOCUMENT_MAX_BYTES:-52428800}
     volumes:
       # Read-only view of what livekit-config rendered/advertised, for
       # the hourly livekit-ip-drift job: it re-detects the public IP via
@@ -671,6 +689,9 @@ services:
       # Burn live-ingest transport (Burn spec §8.3): bolt-api forwards the 16 subscribed
       # events to burn-api's durable inbox at /v1/internal/events.
       - BURN_API_INTERNAL_URL=http://burn-api:4022
+      # Bursar live-ingest transport: bolt-api forwards the subscribed source events to
+      # bursar-api's internal event inbox (bursar-dispatch-hook.ts).
+      - BURSAR_API_INTERNAL_URL=http://bursar-api:4023
       # Bastion dispatch hook (spec 8, M4): bolt-api hands Bastion's outbox events back to
       # bastion-api's internal routes. Configured at M1 so the value exists everywhere first.
       - BASTION_API_INTERNAL_URL=http://bastion-api:4024
@@ -1392,6 +1413,7 @@ services:
       - S3_ACCESS_KEY=${S3_ACCESS_KEY:-${MINIO_ROOT_USER:-}}
       - S3_SECRET_KEY=${S3_SECRET_KEY:-${MINIO_ROOT_PASSWORD:-}}
       - S3_BUCKET=${S3_BUCKET:-bigbluebam-uploads}
+      - S3_REGION=${S3_REGION:-us-east-1}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -1509,6 +1531,12 @@ services:
       # fallback so a configured stack still gets a strong value.
       - BIN_SECRETS_KEY=${BIN_SECRETS_KEY:-${SESSION_SECRET}}
       - BIN_SECRETS_KEY_ID=${BIN_SECRETS_KEY_ID:-local-1}
+      # The largest object a presigned upload may declare (#505, #511), default 5 GiB as in
+      # apps/bin-api/src/env.ts. Keep the worker's BIN_AV_SCAN_MAX_BYTES at least this.
+      - BIN_PRESIGNED_MAX_FILE_SIZE_BYTES=${BIN_PRESIGNED_MAX_FILE_SIZE_BYTES:-5368709120}
+      # Platform default for "may a user work with a file before its AV scan completes?"
+      # (lowest precedence: system_settings and per-org overrides win). Off by default.
+      - BIN_ALLOW_UNSCANNED_ACCESS=${BIN_ALLOW_UNSCANNED_ACCESS:-false}
       # Wave D Phase 3: per-action permission enforcement at this satellite.
       - BBB_PERMISSIONS_ENFORCE=${BBB_PERMISSIONS_ENFORCE:-warn}
       - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-}
@@ -1667,6 +1695,8 @@ services:
       # Calls the resolver via HTTP at $BBB_API_INTERNAL_URL.
       - BBB_PERMISSIONS_ENFORCE=${BBB_PERMISSIONS_ENFORCE:-warn}
       - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-}
+      # Graphs above this many nodes are laid out by the worker instead of in-process (#511).
+      - LAYOUT_INPROCESS_NODE_LIMIT=${LAYOUT_INPROCESS_NODE_LIMIT:-200}
     depends_on:
       migrate:
         condition: service_completed_successfully

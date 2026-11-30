@@ -91,6 +91,10 @@ export const APP_SERVICES = [
         'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM',
         // The stop grace that sizes the internal LLM proxy's shutdown drain (#294).
         'RAILWAY_DEPLOYMENT_DRAINING_SECONDS',
+        // The internal LLM proxy's per-service concurrency cap and rate (Burn spec 9.7.1, #511).
+        'LLM_INTERNAL_MAX_CONCURRENT_PER_SERVICE', 'LLM_INTERNAL_RATE_PER_MINUTE',
+        // Railway always serves over TLS, so session cookies are Secure (#511).
+        'COOKIE_SECURE',
       ],
     },
   },
@@ -111,6 +115,9 @@ export const APP_SERVICES = [
         'CORS_ORIGIN', 'LOG_LEVEL', 'HELPDESK_URL',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM',
+        // helpdesk-api issues its own session and CSRF cookies and its env.ts defaults this to
+        // false, so without it the portal's cookies were not Secure on Railway (#511).
+        'COOKIE_SECURE',
       ],
     },
   },
@@ -523,7 +530,8 @@ export const APP_SERVICES = [
     healthcheck: '/health',
     start_command: 'node dist/server.js',
     required: true,
-    needs: ['postgres', 'redis', 'api'],
+    // Form file uploads go to the shared object store (lib/storage.ts, #176), so minio too.
+    needs: ['postgres', 'redis', 'minio', 'api'],
     public_paths: ['/blank/api/', '/forms/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
@@ -532,6 +540,9 @@ export const APP_SERVICES = [
         // Form routing actions (routing.service.ts, #305): bond-api's internal contact upsert and
         // helpdesk-api's internal ticket create, over the private network.
         'BOND_API_INTERNAL_URL', 'HELPDESK_API_URL',
+        // Submission file uploads (lib/storage.ts): without credentials every upload answers
+        // 503 STORAGE_NOT_CONFIGURED, which is what Railway did before #511.
+        'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
       ],
     },
   },
@@ -577,7 +588,7 @@ export const APP_SERVICES = [
     public_paths: ['/blueprint/api/', '/blueprint/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'BOLT_API_INTERNAL_URL', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'BOLT_API_INTERNAL_URL', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL', 'LAYOUT_INPROCESS_NODE_LIMIT'],
     },
   },
   {
@@ -640,6 +651,8 @@ export const APP_SERVICES = [
         'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'PUBLIC_URL',
         'UPLOAD_MAX_FILE_SIZE', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS',
         'BOLT_API_INTERNAL_URL', 'BIN_SECRETS_KEY', 'BIN_SECRETS_KEY_ID',
+        // Operator knobs documented in .env.example (#511).
+        'BIN_PRESIGNED_MAX_FILE_SIZE_BYTES', 'BIN_ALLOW_UNSCANNED_ACCESS',
       ],
     },
   },
@@ -778,7 +791,12 @@ export const APP_SERVICES = [
         'LIVEKIT_TURN_CHECK_TARGET',
         // SIGTERM waits WORKER_SHUTDOWN_DEADLINE_MS for active jobs (#315); Railway's own default
         // drain is 0 s, which cut every active job off mid-run on each deploy (#468).
-        'RAILWAY_DEPLOYMENT_DRAINING_SECONDS',
+        'RAILWAY_DEPLOYMENT_DRAINING_SECONDS', 'WORKER_SHUTDOWN_DEADLINE_MS',
+        // Bin AV scan (#511): the scanner mode, the clamd address, and the largest object the
+        // scan reads (keep it at least bin-api's BIN_PRESIGNED_MAX_FILE_SIZE_BYTES).
+        'BIN_AV_SCAN_MODE', 'CLAMAV_HOST', 'CLAMAV_PORT', 'BIN_AV_SCAN_MAX_BYTES',
+        // The largest document the extraction jobs read into memory.
+        'WORKER_DOCUMENT_MAX_BYTES',
       ],
     },
   },

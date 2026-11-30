@@ -84,6 +84,9 @@ with **R**, optional with `o`.
 | o | `SMTP_PASS` | user | `<smtp-password>` |  |
 | o | `EMAIL_FROM` | user | `noreply@yourdomain.com` |  |
 | o | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | literal | `75` | Seconds between stop signal and kill (Railway's default is 0). bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. bulwark-api uses it to mark in-flight extractions interrupted, and the worker to finish active jobs. |
+| o | `LLM_INTERNAL_MAX_CONCURRENT_PER_SERVICE` | literal | `4` |  |
+| o | `LLM_INTERNAL_RATE_PER_MINUTE` | literal | `120` |  |
+| o | `COOKIE_SECURE` | literal | `true` |  |
 
 ### helpdesk-api
 
@@ -110,6 +113,7 @@ with **R**, optional with `o`.
 | o | `SMTP_USER` | user | `<smtp-user>` |  |
 | o | `SMTP_PASS` | user | `<smtp-password>` |  |
 | o | `EMAIL_FROM` | user | `noreply@yourdomain.com` |  |
+| o | `COOKIE_SECURE` | literal | `true` |  |
 
 ### banter-api
 
@@ -461,6 +465,11 @@ with **R**, optional with `o`.
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
 | o | `BOND_API_INTERNAL_URL` | computed | `http://bond-api.railway.internal:8080` |  |
 | o | `HELPDESK_API_URL` | computed | `http://helpdesk-api.railway.internal:8080` |  |
+| o | `S3_ENDPOINT` | computed | `http://minio.railway.internal:9000` |  |
+| o | `S3_ACCESS_KEY` | reference | `${{minio.MINIO_ROOT_USER}}` |  |
+| o | `S3_SECRET_KEY` | reference | `${{minio.MINIO_ROOT_PASSWORD}}` |  |
+| o | `S3_BUCKET` | literal | `bigbluebam-uploads` |  |
+| o | `S3_REGION` | literal | `us-east-1` |  |
 
 ### bill-api
 
@@ -503,6 +512,7 @@ with **R**, optional with `o`.
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
+| o | `LAYOUT_INPROCESS_NODE_LIMIT` | literal | `200` |  |
 
 ### bureau-api
 
@@ -554,6 +564,8 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `BIN_SECRETS_KEY` | unknown | `<see app docs>` |  |
 | o | `BIN_SECRETS_KEY_ID` | unknown | `<see app docs>` |  |
+| o | `BIN_PRESIGNED_MAX_FILE_SIZE_BYTES` | literal | `5368709120` |  |
+| o | `BIN_ALLOW_UNSCANNED_ACCESS` | literal | `false` | Platform default only; system_settings and per-org overrides win. Leave false so files are not served before their scan clears. |
 
 ### bay-api
 
@@ -680,6 +692,12 @@ with **R**, optional with `o`.
 | o | `BASTION_S3_BUCKET` | literal | `bigbluebam-bastion` |  |
 | o | `LIVEKIT_TURN_CHECK_TARGET` | user | `<turn.your-domain:port>` | Set on the worker so the daily turn-cert-expiry watchdog can warn before the TURN cert lapses. Format: turn.example.com:<tls-port>. |
 | o | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | literal | `75` | Seconds between stop signal and kill (Railway's default is 0). bastion-api needs BASTION_LLM_TIMEOUT_MS/1000 + 10 (75 covers the default 60000) and refuses to start otherwise. On api, 190 lets the longest (180 s) proxied AI call finish; at 75, a call still running at a deploy is stopped and its caller retries it. bulwark-api uses it to mark in-flight extractions interrupted, and the worker to finish active jobs. |
+| o | `WORKER_SHUTDOWN_DEADLINE_MS` | literal | `8000` |  |
+| o | `BIN_AV_SCAN_MODE` | literal | `eicar` | 'eicar' is the dependency-free signature check; 'clamav' streams to clamd at CLAMAV_HOST:CLAMAV_PORT; 'off' marks every object skipped. |
+| o | `CLAMAV_HOST` | user | `` | Only needed with BIN_AV_SCAN_MODE=clamav: the host of a clamd you run. Lower BIN_AV_SCAN_MAX_BYTES to clamd's StreamMaxLength. |
+| o | `CLAMAV_PORT` | literal | `3310` |  |
+| o | `BIN_AV_SCAN_MAX_BYTES` | literal | `5368709120` |  |
+| o | `WORKER_DOCUMENT_MAX_BYTES` | literal | `52428800` |  |
 
 ### voice-agent
 

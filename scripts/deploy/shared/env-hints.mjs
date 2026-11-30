@@ -470,6 +470,37 @@ export const ENV_HINTS = {
   // `rejected_limits` and extracts nothing partial.
   MAX_DOC_BYTES: { kind: 'literal', value: '26214400' },
   MAX_DOC_PAGES: { kind: 'literal', value: '300' },
+  // The largest document the worker's extraction jobs read into memory (50 MiB).
+  WORKER_DOCUMENT_MAX_BYTES: { kind: 'literal', value: '52428800' },
+  // Worker SIGTERM drain for active jobs (#315). Keep it below RAILWAY_DEPLOYMENT_DRAINING_SECONDS.
+  WORKER_SHUTDOWN_DEADLINE_MS: { kind: 'literal', value: '8000' },
+  // Blueprint: graphs above this many nodes are laid out by the worker, not in-process.
+  LAYOUT_INPROCESS_NODE_LIMIT: { kind: 'literal', value: '200' },
+
+  // ── Bin upload ceiling and AV scan (#505, #511) ───────────────────
+  // Both 5 GiB by default; keep the scan ceiling at least the presigned limit, or an object
+  // that uploads fine ends `error` (unservable) at scan time.
+  BIN_PRESIGNED_MAX_FILE_SIZE_BYTES: { kind: 'literal', value: '5368709120' },
+  BIN_AV_SCAN_MAX_BYTES: { kind: 'literal', value: '5368709120' },
+  BIN_AV_SCAN_MODE: {
+    kind: 'literal',
+    value: 'eicar',
+    note: "'eicar' is the dependency-free signature check; 'clamav' streams to clamd at CLAMAV_HOST:CLAMAV_PORT; 'off' marks every object skipped.",
+  },
+  CLAMAV_HOST: {
+    kind: 'user',
+    value: '',
+    note: "Only needed with BIN_AV_SCAN_MODE=clamav: the host of a clamd you run. Lower BIN_AV_SCAN_MAX_BYTES to clamd's StreamMaxLength.",
+  },
+  CLAMAV_PORT: { kind: 'literal', value: '3310' },
+  BIN_ALLOW_UNSCANNED_ACCESS: {
+    kind: 'literal',
+    value: 'false',
+    note: 'Platform default only; system_settings and per-org overrides win. Leave false so files are not served before their scan clears.',
+  },
+  // Railway terminates TLS for every public domain, so the cookies api and helpdesk-api issue
+  // must carry Secure (the same value the deploy script writes for a TLS compose deploy).
+  COOKIE_SECURE: { kind: 'literal', value: 'true' },
 
   // ── OAuth (you provide) ───────────────────────────────────────────
   OAUTH_GITHUB_CLIENT_ID: {
