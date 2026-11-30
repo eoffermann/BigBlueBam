@@ -14,12 +14,23 @@ import { fileURLToPath } from 'node:url';
 // with no storage settings records STORAGE_NOT_CONFIGURED instead of deferring silently.
 
 vi.mock('../src/utils/db.js', () => ({ getDb: vi.fn() }));
-vi.mock('../src/utils/storage.js', () => ({
-  getObjectBuffer: vi.fn(),
-  statObject: vi.fn(),
-  readFirstByte: vi.fn(),
-  presignedGetUrl: vi.fn(async () => null),
-}));
+vi.mock('../src/utils/storage.js', () => {
+  const getObjectBuffer = vi.fn();
+  return {
+    getObjectBuffer,
+    // bin-av-scan streams the object (#505); here the stream is the one buffer the read mock
+    // gives, so each test drives both sweeps through getObjectBuffer.
+    streamObject: vi.fn(async (key: string, onChunk: (chunk: Buffer) => unknown) => {
+      const body = (await getObjectBuffer(key)) as Buffer | null;
+      if (!body) return null;
+      await onChunk(body);
+      return { outcome: 'read', bytes: body.length, stopped: false };
+    }),
+    statObject: vi.fn(),
+    readFirstByte: vi.fn(),
+    presignedGetUrl: vi.fn(async () => null),
+  };
+});
 vi.mock('../src/utils/av-config.js', () => ({
   resolveAvConfig: vi.fn(async () => ({ mode: 'eicar', clamavHost: null, clamavPort: 3310 })),
 }));

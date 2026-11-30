@@ -16,7 +16,13 @@
  *                the pipeline autonomous on a bare stack and makes both gates
  *                testable with synthetic data.
  *   - `clamav` — streams the object to a clamd INSTREAM endpoint
- *                (CLAMAV_HOST:CLAMAV_PORT). FOUND -> infected, OK -> clean.
+ *                (CLAMAV_HOST:CLAMAV_PORT). FOUND -> infected, OK -> clean; a file
+ *                over clamd's StreamMaxLength -> error AV_CLAMAV_SIZE_LIMIT.
+ *
+ * The object is streamed from storage to the scanner chunk by chunk and never held
+ * whole in memory (#505), and one larger than BIN_AV_SCAN_MAX_BYTES (by its reported
+ * size, before any byte is read) gets `error` AV_OBJECT_TOO_LARGE with a plain reason.
+ * Either way it ends unservable instead of crashing the shared worker.
  *   - `off`    — marks every object `skipped` (no inspection).
  *
  * Any fetch/scan failure marks the asset `error` so an operator notices; the
@@ -48,7 +54,7 @@ import type { BinScanStatus } from '@bigbluebam/shared';
 import type { Env } from '../env.js';
 import { getDb } from '../utils/db.js';
 import { StorageNotConfiguredError } from '@bigbluebam/storage';
-import { getObjectBuffer, readFirstByte, statObject } from '../utils/storage.js';
+import { readFirstByte, statObject, streamObject } from '../utils/storage.js';
 import {
   STORAGE_CAP_ERROR_THROTTLE_MS,
   STORAGE_DEFER_CAP,
@@ -82,6 +88,8 @@ interface ScanResult {
   verdict: ScanVerdict;
   errorCode?: string;
   message?: string;
+  /** False when the result was reached without reading storage (scanning off, clamd down). */
+  readStorage?: boolean;
 }
 
 interface PendingAssetRow {
@@ -115,46 +123,157 @@ function rows<T>(raw: unknown): T[] {
   return (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])) as T[];
 }
 
-/** Stream a buffer to clamd via the INSTREAM protocol. Resolves to a verdict. */
-function clamavScan(host: string, port: number, body: Buffer): Promise<ScanVerdict> {
-  return new Promise((resolve) => {
+/**
+ * The largest object the scanner reads when BIN_AV_SCAN_MAX_BYTES is not set (#505). The read is
+ * streamed, so this bounds scan time, not memory. Matches bin-api's default presigned upload limit
+ * (BIN_PRESIGNED_MAX_FILE_SIZE_BYTES), so every upload Bin accepts by default can be scanned.
+ */
+export const DEFAULT_BIN_AV_SCAN_MAX_BYTES = 5 * 1024 * 1024 * 1024;
+
+/** Log a progress line every this many bytes of one object, so a long scan is visibly alive. */
+const SCAN_PROGRESS_EVERY_BYTES = 256 * 1024 * 1024;
+
+/** INSTREAM chunk size: [4-byte BE length][bytes] frames of at most this many bytes. */
+const CLAMD_FRAME_BYTES = 64 * 1024;
+
+/**
+ * One streaming scan (#505). The object's bytes arrive chunk by chunk from streamObject and are
+ * never collected whole: `write` returns false once the scanner needs no more bytes (a signature
+ * was found, or clamd already answered), and `finish` gives the verdict.
+ */
+interface StreamScanner {
+  write(chunk: Buffer): Promise<boolean>;
+  finish(): Promise<ScanResult>;
+  abort(): void;
+}
+
+/** The dependency-free EICAR scan over a stream: a signature split across two chunks is still found. */
+function eicarScanner(): StreamScanner {
+  const keep = EICAR_SIGNATURE.length - 1;
+  let tail = Buffer.alloc(0);
+  let found = false;
+  return {
+    async write(chunk) {
+      if (found) return false;
+      const window = Buffer.concat([tail, chunk]);
+      if (window.includes(EICAR_SIGNATURE)) {
+        found = true;
+        return false;
+      }
+      tail = Buffer.from(window.subarray(Math.max(0, window.length - keep)));
+      return true;
+    },
+    async finish() {
+      return { verdict: found ? 'infected' : 'clean' };
+    },
+    abort() {
+      /* nothing held */
+    },
+  };
+}
+
+/**
+ * clamd's verdict from its INSTREAM reply. `endedEarly`: clamd closed the connection before the
+ * stream was finished. It does that after replying "INSTREAM size limit exceeded", and the reply
+ * itself can be lost when our next write meets the closed socket (the reset discards it), so an
+ * early close with no reply is read the same way.
+ */
+function clamdResult(response: string, host: string, port: number, bytes: number, endedEarly: boolean): ScanResult {
+  if (/FOUND/.test(response)) return { verdict: 'infected' };
+  if (/size limit exceeded/i.test(response) || (endedEarly && !response.trim())) {
+    return {
+      verdict: 'error',
+      errorCode: 'AV_CLAMAV_SIZE_LIMIT',
+      message: [
+        `clamd at ${host}:${port} stopped the scan after ${bytes} bytes: the file is larger than clamd's StreamMaxLength.`,
+        'The file stays unservable; raise StreamMaxLength in clamd.conf to scan files this large,',
+        'or an admin can override this version.',
+      ].join(' '),
+    };
+  }
+  if (/\bOK\b/.test(response)) return { verdict: 'clean' };
+  return {
+    verdict: 'error',
+    errorCode: 'AV_CLAMAV_UNREACHABLE',
+    message: `clamd at ${host}:${port} did not return a usable verdict (connection/timeout)`,
+  };
+}
+
+/**
+ * Open a clamd INSTREAM session (#505). Bytes are framed as they arrive and written with
+ * backpressure (a full socket buffer is waited out), so memory stays at one chunk whatever the
+ * object's size. clamd answers early and closes when the stream passes its StreamMaxLength; from
+ * then on `write` returns false and the read stops. Resolves to null when clamd cannot be reached.
+ */
+function connectClamd(host: string, port: number): Promise<StreamScanner | null> {
+  return new Promise((resolveConnect) => {
     const socket = net.createConnection({ host, port });
     let response = '';
-    let settled = false;
-    const done = (v: ScanVerdict) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(v);
-    };
+    let closed = false;
+    let connected = false;
+    let bytes = 0;
+    const closedWaiters: Array<() => void> = [];
     socket.setTimeout(30_000);
-    socket.on('connect', () => {
-      socket.write('zINSTREAM\0');
-      // Chunk the payload as [4-byte BE length][bytes], then a zero-length
-      // terminator. 64KB chunks stay well under clamd's StreamMaxLength tuning.
-      const CHUNK = 64 * 1024;
-      for (let off = 0; off < body.length; off += CHUNK) {
-        const slice = body.subarray(off, Math.min(off + CHUNK, body.length));
-        const header = Buffer.alloc(4);
-        header.writeUInt32BE(slice.length, 0);
-        socket.write(header);
-        socket.write(slice);
-      }
-      const terminator = Buffer.alloc(4);
-      terminator.writeUInt32BE(0, 0);
-      socket.write(terminator);
-    });
     socket.on('data', (d) => {
       response += d.toString('utf8');
     });
-    socket.on('end', () => {
-      // "stream: OK" => clean; "... FOUND" => infected; anything else => error.
-      if (/\bOK\b/.test(response) && !/FOUND/.test(response)) return done('clean');
-      if (/FOUND/.test(response)) return done('infected');
-      done('error');
+    socket.on('timeout', () => socket.destroy());
+    // A write after clamd closed its end (the size limit) raises EPIPE here; the reply already
+    // read still decides the verdict.
+    socket.on('error', () => undefined);
+    socket.on('close', () => {
+      closed = true;
+      if (!connected) resolveConnect(null);
+      for (const w of closedWaiters.splice(0)) w();
     });
-    socket.on('timeout', () => done('error'));
-    socket.on('error', () => done('error'));
+    const whenClosed = () =>
+      new Promise<void>((r) => {
+        if (closed) r();
+        else closedWaiters.push(r);
+      });
+    const send = async (buf: Buffer): Promise<void> => {
+      if (closed) return;
+      if (socket.write(buf)) return;
+      await new Promise<void>((r) => {
+        const onDrain = () => {
+          socket.removeListener('close', onDrain);
+          socket.removeListener('drain', onDrain);
+          r();
+        };
+        socket.once('drain', onDrain);
+        socket.once('close', onDrain);
+      });
+    };
+    socket.once('connect', () => {
+      connected = true;
+      socket.write('zINSTREAM\0');
+      resolveConnect({
+        async write(chunk) {
+          for (let off = 0; off < chunk.length; off += CLAMD_FRAME_BYTES) {
+            if (closed || response) return false;
+            const slice = chunk.subarray(off, Math.min(off + CLAMD_FRAME_BYTES, chunk.length));
+            const header = Buffer.alloc(4);
+            header.writeUInt32BE(slice.length, 0);
+            await send(header);
+            await send(slice);
+            bytes += slice.length;
+          }
+          return !(closed || response);
+        },
+        async finish() {
+          const endedEarly = closed || !!response;
+          if (!endedEarly) {
+            // A zero-length frame ends the stream; clamd replies and closes.
+            await send(Buffer.alloc(4));
+          }
+          await whenClosed();
+          return clamdResult(response, host, port, bytes, endedEarly && bytes > 0);
+        },
+        abort() {
+          socket.destroy();
+        },
+      });
+    });
   });
 }
 
@@ -170,27 +289,11 @@ async function scanAsset(
   asset: PendingAssetRow,
   cfg: ResolvedAvConfig,
   logger: Logger,
+  maxBytes: number,
 ): Promise<ScanResult> {
-  if (cfg.mode === 'off') return { verdict: 'skipped' };
+  if (cfg.mode === 'off') return { verdict: 'skipped', readStorage: false };
 
-  let body: Buffer | null;
-  try {
-    body = await getObjectBuffer(asset.object_key);
-  } catch (err) {
-    // No storage settings on the worker is a configuration error for the whole sweep (#482).
-    if (err instanceof StorageNotConfiguredError) throw err;
-    // #469: storage is failing, not the object missing. No verdict yet; a later sweep retries it.
-    throw new StorageUnavailableError(err instanceof Error ? err.message : String(err));
-  }
-  if (!body) {
-    logger.warn({ assetId: asset.id, key: asset.object_key }, 'bin-av-scan: object not readable');
-    return {
-      verdict: 'error',
-      errorCode: 'AV_OBJECT_UNREADABLE',
-      message: `Object not readable from storage: ${asset.object_key}`,
-    };
-  }
-
+  let scanner: StreamScanner;
   if (cfg.mode === 'clamav') {
     const host = cfg.clamavHost;
     if (!host) {
@@ -199,21 +302,74 @@ async function scanAsset(
         verdict: 'error',
         errorCode: 'AV_CONFIG_MISSING',
         message: 'clamav scan mode is selected but no clamav host is configured',
+        readStorage: false,
       };
     }
-    const verdict = await clamavScan(host, cfg.clamavPort, body);
-    if (verdict === 'error') {
+    const clamd = await connectClamd(host, cfg.clamavPort);
+    if (!clamd) {
       return {
         verdict: 'error',
         errorCode: 'AV_CLAMAV_UNREACHABLE',
         message: `clamd at ${host}:${cfg.clamavPort} did not return a usable verdict (connection/timeout)`,
+        readStorage: false,
       };
     }
-    return { verdict };
+    scanner = clamd;
+  } else {
+    // eicar (default): dependency-free signature scan.
+    scanner = eicarScanner();
   }
 
-  // eicar (default): dependency-free signature scan.
-  return { verdict: body.includes(EICAR_SIGNATURE) ? 'infected' : 'clean' };
+  // Streamed, never collected whole (#505): a multi-GB upload costs one chunk of memory, and one
+  // over the scan limit is refused by its reported size before a byte of it is read.
+  let nextProgressAt = SCAN_PROGRESS_EVERY_BYTES;
+  let seen = 0;
+  let outcome: Awaited<ReturnType<typeof streamObject>>;
+  try {
+    outcome = await streamObject(
+      asset.object_key,
+      (chunk) => {
+        seen += chunk.length;
+        if (seen >= nextProgressAt) {
+          nextProgressAt += SCAN_PROGRESS_EVERY_BYTES;
+          logger.info({ assetId: asset.id, bytes_scanned: seen }, 'bin-av-scan: still scanning a large file');
+        }
+        return scanner.write(chunk);
+      },
+      { maxBytes },
+    );
+  } catch (err) {
+    scanner.abort();
+    // No storage settings on the worker is a configuration error for the whole sweep (#482).
+    if (err instanceof StorageNotConfiguredError) throw err;
+    // #469: storage is failing, not the object missing. No verdict yet; a later sweep retries it.
+    throw new StorageUnavailableError(err instanceof Error ? err.message : String(err));
+  }
+  if (!outcome) {
+    scanner.abort();
+    logger.warn({ assetId: asset.id, key: asset.object_key }, 'bin-av-scan: object not readable');
+    return {
+      verdict: 'error',
+      errorCode: 'AV_OBJECT_UNREADABLE',
+      message: `Object not readable from storage: ${asset.object_key}`,
+    };
+  }
+  if (outcome.outcome === 'too_large') {
+    scanner.abort();
+    logger.warn(
+      { assetId: asset.id, key: asset.object_key, size: outcome.size, max_bytes: outcome.maxBytes },
+      'bin-av-scan: file is over the scan limit; not scanned, left unservable',
+    );
+    return {
+      verdict: 'error',
+      errorCode: 'AV_OBJECT_TOO_LARGE',
+      message: [
+        `The file is ${outcome.size} bytes, over the virus scanner's limit of ${outcome.maxBytes} bytes (BIN_AV_SCAN_MAX_BYTES).`,
+        'It was not scanned and stays unservable; raise the limit, or an admin can override this version.',
+      ].join(' '),
+    };
+  }
+  return scanner.finish();
 }
 
 /** Whether the recovery pass will still put this asset back after a storage cap (#490). */
@@ -356,6 +512,7 @@ export async function processBinAvScanJob(
   }
 
   const cfg = await resolveAvConfig(env);
+  const maxScanBytes = env?.BIN_AV_SCAN_MAX_BYTES ?? DEFAULT_BIN_AV_SCAN_MAX_BYTES;
 
   logger.info(
     { jobId: job.id, candidates: pending.length, mode: cfg.mode, elapsed_ms: budget.elapsed() },
@@ -444,8 +601,8 @@ export async function processBinAvScanJob(
     }
     let result: ScanResult;
     try {
-      result = await scanAsset(asset, cfg, logger);
-      if (cfg.mode !== 'off') {
+      result = await scanAsset(asset, cfg, logger, maxScanBytes);
+      if (result.readStorage !== false) {
         storageAnswered = true;
         breaker.succeeded();
       }

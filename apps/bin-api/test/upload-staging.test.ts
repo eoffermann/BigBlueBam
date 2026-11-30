@@ -147,6 +147,33 @@ describe('presigned upload staging (#488)', () => {
     expect(bytesAt(p.object_key)?.equals(B)).toBe(true);
   });
 
+  it('an over-limit presigned upload is refused at complete: 413, nothing copied, staging removed (#505)', async () => {
+    const p = await assets.presignVersionUpload(assetId, ORG, USER);
+    const big = Buffer.alloc(4097, 0x61);
+    const stagingKey = mem().putToUrl(p.upload_url, big);
+    const err = await assets.completeVersion(p.version_id, ORG).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(assets.FileTooLargeError);
+    expect(err).toMatchObject({ size: 4097, maxBytes: 4096 });
+    expect(bytesAt(p.object_key)).toBeUndefined();
+    expect(bytesAt(stagingKey)).toBeUndefined();
+    // The asset never moved to the oversized bytes, and the version was never claimed.
+    expect(fake().row(binAssets, assetId)).toMatchObject({ object_key: '', scan_status: 'pending' });
+    expect(fake().row(binAssets, assetId).current_version_id ?? null).toBeNull();
+
+    // A file at the limit completes on the same version.
+    mem().putToUrl(p.upload_url, Buffer.alloc(4096, 0x62));
+    const done = await assets.completeVersion(p.version_id, ORG);
+    expect(done.asset.size).toBe(4096);
+  });
+
+  it('a declared size over the limit is refused at presign, before a version is reserved (#505)', async () => {
+    await expect(assets.presignVersionUpload(assetId, ORG, USER, { size: 4097 })).rejects.toBeInstanceOf(
+      assets.FileTooLargeError,
+    );
+    const p = await assets.presignVersionUpload(assetId, ORG, USER, { size: 4096 });
+    expect(p.upload_url).toBeTruthy();
+  });
+
   it('complete before the PUT is a conflict and leaves the version completable', async () => {
     const p = await assets.presignVersionUpload(assetId, ORG, USER);
     await expect(assets.completeVersion(p.version_id, ORG)).rejects.toBeInstanceOf(assets.ConflictError);

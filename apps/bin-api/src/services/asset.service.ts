@@ -7,6 +7,7 @@ import {
   StagedCopyUnsupportedError,
   StagedObjectChangedError,
   StagedObjectNotLandedError,
+  StagedObjectTooLargeError,
   materializeStagedObject,
   type ObjectStat,
 } from '@bigbluebam/storage';
@@ -27,6 +28,17 @@ export class StorageError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'StorageError';
+  }
+}
+
+/** A presigned upload over BIN_PRESIGNED_MAX_FILE_SIZE_BYTES (#505). Maps to 413 FILE_TOO_LARGE. */
+export class FileTooLargeError extends Error {
+  constructor(
+    readonly size: number,
+    readonly maxBytes: number,
+  ) {
+    super(`The file is ${size} bytes, over the maximum of ${maxBytes} bytes for a direct upload`);
+    this.name = 'FileTooLargeError';
   }
 }
 
@@ -312,8 +324,12 @@ export async function presignVersionUpload(
   assetId: string,
   orgId: string,
   userId: string,
-  opts: { filename?: string; content_type?: string } = {},
+  opts: { filename?: string; content_type?: string; size?: number } = {},
 ): Promise<PresignedVersionUpload> {
+  // A declared size over the limit is refused before a version is reserved (#505). The declaration
+  // is only a courtesy check: completeVersion enforces the limit on the bytes that actually landed.
+  const maxBytes = env.BIN_PRESIGNED_MAX_FILE_SIZE_BYTES;
+  if (opts.size !== undefined && opts.size > maxBytes) throw new FileTooLargeError(opts.size, maxBytes);
   const asset = await getAsset(assetId, orgId);
   const driver = getMediaDriver();
   // completeVersion moves the staged bytes with a server-side copy, so a provider without one
@@ -369,7 +385,8 @@ async function nextVersionNumber(assetId: string): Promise<number> {
  * until it expires (#488), so they are moved to the version's final key, which
  * no client can write, before anything trusts them:
  *
- *   1. HEAD the staging object (size + ETag).
+ *   1. HEAD the staging object (size + ETag). One over BIN_PRESIGNED_MAX_FILE_SIZE_BYTES is
+ *      deleted and refused (FileTooLargeError, 413) before anything is claimed or copied (#505).
  *   2. Claim the version: a compare-and-set on `integrity IS NULL`, so a version
  *      completes exactly once and the final key is written exactly once. A second
  *      complete (a replay after the PUT URL was reused) is a 409.
@@ -403,6 +420,9 @@ export async function completeVersion(versionId: string, orgId: string) {
     const result = await materializeStagedObject(driver, {
       stagingKey,
       finalKey: version.object_key,
+      // Over the presigned limit (#505): the helper deletes the staged object and throws before
+      // the claim or the copy, so nothing reaches the final key and the version is not claimed.
+      maxBytes: env.BIN_PRESIGNED_MAX_FILE_SIZE_BYTES,
       beforeCopy: async (staged) => {
         // 2. Claim. Only one completion may write the final key.
         const rows = await db
@@ -428,6 +448,9 @@ export async function completeVersion(versionId: string, orgId: string) {
     }
     if (err instanceof StagedObjectChangedError) {
       throw new ConflictError('The upload changed while it was being completed. Complete it again.');
+    }
+    if (err instanceof StagedObjectTooLargeError) {
+      throw new FileTooLargeError(err.size, err.maxBytes);
     }
     if (err instanceof StagedObjectNotLandedError || err instanceof StagedCopyUnsupportedError) {
       throw new StorageError(err.message);

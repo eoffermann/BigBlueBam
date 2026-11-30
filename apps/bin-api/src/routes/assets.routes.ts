@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { env } from '../env.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as assetService from '../services/asset.service.js';
-import { NotFoundError, ConflictError, StorageError } from '../services/asset.service.js';
+import { NotFoundError, ConflictError, FileTooLargeError, StorageError } from '../services/asset.service.js';
 import { resolveScanPolicy, setScanOverride } from '../services/scan.service.js';
 
 // A caller is allowed to persistently override / transiently inspect an
@@ -53,6 +53,9 @@ const updateAssetSchema = z.object({
 const presignVersionSchema = z.object({
   filename: z.string().min(1).max(512).optional(),
   content_type: z.string().min(1).max(255).optional(),
+  // The file's size in bytes, when the client knows it: an over-limit upload is refused here,
+  // before a version is reserved (#505). The limit is enforced on the stored bytes at complete.
+  size: z.number().int().nonnegative().optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -68,6 +71,16 @@ function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
   if (err instanceof ConflictError) {
     return reply.status(409).send({
       error: { code: 'CONFLICT', message: err.message, details: [], request_id: request.id },
+    });
+  }
+  if (err instanceof FileTooLargeError) {
+    return reply.status(413).send({
+      error: {
+        code: 'FILE_TOO_LARGE',
+        message: err.message,
+        details: [{ field: 'size', issue: `max ${err.maxBytes} bytes` }],
+        request_id: request.id,
+      },
     });
   }
   if (err instanceof StorageError) {

@@ -63,6 +63,14 @@ const envSchema = z.object({
   BIN_AV_SCAN_MODE: z.enum(['eicar', 'clamav', 'off']).default('eicar'),
   CLAMAV_HOST: z.string().optional(),
   CLAMAV_PORT: z.coerce.number().int().positive().default(3310),
+  // The largest Bin object the AV scan reads (#505). The scan streams, so this bounds scan time,
+  // not memory; a larger object is not read and ends `error` (unservable) with a plain reason.
+  // Keep it at least bin-api's BIN_PRESIGNED_MAX_FILE_SIZE_BYTES (both default 5 GiB).
+  BIN_AV_SCAN_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(5 * 1024 * 1024 * 1024),
 
   ...s3EnvShape,
   // Bastion's own bucket (Bastion spec 7, 9.1). Only bastion-export-packet touches it, with the

@@ -44,6 +44,17 @@ const envSchema = z.object({
   // per binding for media-heavy orgs in a later slice). Bin master §9.3.
   UPLOAD_MAX_FILE_SIZE: z.coerce.number().int().positive().default(25 * 1024 * 1024),
 
+  // Max object size for a presigned (direct-to-storage) upload (#505). Bytes skip the API on this
+  // path, so the limit is checked against the size the client declares at presign time and,
+  // authoritatively, against the stored object at complete time (an over-limit object is deleted
+  // and nothing is copied). Default 5 GiB, the largest single S3 PUT, generous for DAM media.
+  // The worker's AV scan streams objects, and its own BIN_AV_SCAN_MAX_BYTES should be at least this.
+  BIN_PRESIGNED_MAX_FILE_SIZE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(5 * 1024 * 1024 * 1024),
+
   // Envelope-encryption master key for provider secrets (Bin master §15).
   // Required in prod; defaulted in dev so the DAM-core slice boots on a bare
   // stack. Provider-secret encryption lands with the multi-provider slice.

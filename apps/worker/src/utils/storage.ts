@@ -226,6 +226,116 @@ export async function getObjectBuffer(key: string, opts: StorageReadOptions = {}
   }
 }
 
+/** What streamObject found: the object's bytes were handed over, or it was over the size limit. */
+export type StreamObjectResult =
+  /** Every chunk was handed to `onChunk` (`stopped`: the callback asked to stop early). */
+  | { outcome: 'read'; bytes: number; stopped: boolean }
+  /** Larger than `maxBytes`: refused, by its reported size before any byte was read or while reading. */
+  | { outcome: 'too_large'; size: number; maxBytes: number };
+
+export interface StreamObjectOptions extends StorageReadOptions {
+  /** Refuse an object larger than this, without reading it when the GET reports its size. */
+  maxBytes?: number;
+}
+
+/**
+ * Read an object chunk by chunk without holding it in memory (#505): getObjectBuffer collects the
+ * whole object into one Buffer, so a multi-GB upload would exhaust the shared worker. Each chunk is
+ * passed to `onChunk` in order; the stream is paused until the callback settles (so a slow
+ * consumer, such as a clamd socket, applies backpressure instead of piling chunks up), and a
+ * callback that returns `false` stops the read and releases the request. A throwing callback
+ * rejects with its error. Returns null only when the object does not exist; storage trouble and
+ * missing configuration are thrown (#469). The GET's answer and every wait for a chunk (not
+ * counting time spent inside `onChunk`) are bounded by WORKER_STORAGE_TIMEOUT_MS (#491).
+ */
+export async function streamObject(
+  key: string,
+  /** Return (or resolve to) `false` to stop reading; any other value continues. */
+  onChunk: (chunk: Buffer) => unknown,
+  opts: StreamObjectOptions = {},
+): Promise<StreamObjectResult | null> {
+  const driver = requireDriver();
+  const timeoutMs = opts.timeoutMs ?? storageTimeoutMs;
+  const maxBytes = opts.maxBytes;
+  let opened: { stream: NodeJS.ReadableStream; size: number };
+  try {
+    opened = await openStream('get', driver.getStream(key), timeoutMs);
+  } catch (err) {
+    if (isStorageNotFoundError(err)) return null;
+    throw err;
+  }
+  const { stream } = opened;
+  if (maxBytes !== undefined && Number.isFinite(opened.size) && opened.size > maxBytes) {
+    releaseStream(stream);
+    return { outcome: 'too_large', size: opened.size, maxBytes };
+  }
+  return new Promise((resolve, reject) => {
+    let bytes = 0;
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clear = () => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+    };
+    const finish = (fn: () => void) => {
+      if (done) return;
+      done = true;
+      clear();
+      fn();
+    };
+    const arm = () => {
+      clear();
+      timer = setTimeout(
+        () =>
+          finish(() => {
+            releaseStream(stream);
+            reject(new StorageTimeoutError('get', timeoutMs));
+          }),
+        timeoutMs,
+      );
+    };
+    stream.on('data', (raw: Buffer | string) => {
+      if (done) return;
+      clear();
+      stream.pause();
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      bytes += chunk.length;
+      // The reported size can be missing or wrong; the limit holds on what actually arrives.
+      if (maxBytes !== undefined && bytes > maxBytes) {
+        finish(() => {
+          releaseStream(stream);
+          resolve({ outcome: 'too_large', size: bytes, maxBytes });
+        });
+        return;
+      }
+      Promise.resolve()
+        .then(() => onChunk(chunk))
+        .then(
+          (answer) => {
+            if (done) return;
+            if (answer === false) {
+              finish(() => {
+                releaseStream(stream);
+                resolve({ outcome: 'read', bytes, stopped: true });
+              });
+              return;
+            }
+            arm();
+            stream.resume();
+          },
+          (err: unknown) =>
+            finish(() => {
+              releaseStream(stream);
+              reject(err);
+            }),
+        );
+    });
+    stream.once('end', () => finish(() => resolve({ outcome: 'read', bytes, stopped: false })));
+    stream.once('error', (err) => finish(() => reject(err)));
+    arm();
+  });
+}
+
 /**
  * Whether an object's bytes can be read: a ranged GET of the first byte, through the driver's
  * getRange when it has one (a plain GET stopped after the first chunk otherwise). A stat (HEAD) is

@@ -117,6 +117,12 @@ A scan progress strip runs above the table. It shows either **scanning: N pendin
 
 Scanning is asynchronous: uploads land `pending` and clear when the background scan finishes. The active scanner depends on how the environment is configured.
 
+### File size limits
+
+- An upload through the **Upload file** button can be at most 25 MB by default (the operator setting `UPLOAD_MAX_FILE_SIZE`).
+- A direct upload (an integration that asks Bin for an upload link and sends the file straight to storage) can be at most 5 GB by default (`BIN_PRESIGNED_MAX_FILE_SIZE_BYTES`). A larger file is refused with **FILE_TOO_LARGE** and nothing is kept.
+- The virus scan reads files up to 5 GB by default (`BIN_AV_SCAN_MAX_BYTES`). A larger file, or one bigger than the ClamAV scanner itself accepts, ends with scan status `error` and a reason in the SuperUser error log; it stays blocked until an admin clears it as described below.
+
 Admins, owners, and SuperUsers see an extra right-aligned checkbox on the strip, **Allow work before scan completes**. Toggling it sets the org-wide policy for whether people may open files that have not finished scanning.
 
 ### Clearing a false-positive block (admins)

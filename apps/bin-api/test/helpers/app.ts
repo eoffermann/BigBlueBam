@@ -42,6 +42,7 @@ export function testEnv() {
     SESSION_SECRET: 's'.repeat(40),
     PUBLIC_URL: 'https://bigbluebam.test',
     UPLOAD_MAX_FILE_SIZE: 1024 * 1024,
+    BIN_PRESIGNED_MAX_FILE_SIZE_BYTES: 4096,
     PRESIGN_PUT_TTL_SECONDS: 120,
     PRESIGN_GET_TTL_SECONDS: 900,
     BIN_ALLOW_UNSCANNED_ACCESS: false,

@@ -383,6 +383,29 @@ describe.skipIf(!DATABASE_URL)('bin-api routes (#178, real DB)', () => {
       expect((await scanClean(id)).scanned.equals(B)).toBe(true);
     });
 
+    it('an over-limit presigned upload is a 413 FILE_TOO_LARGE at complete with nothing at the final key (#505)', async () => {
+      const id = await newAsset(w.sessions.skipper, 'Castaway raft blueprint scan');
+      const p = await presign(w.sessions.skipper, id);
+      const stagingKey = memStore().putToUrl(p.upload_url, Buffer.alloc(4097, 0x61), 'application/octet-stream');
+      const res = await complete(w.sessions.skipper, p.version_id);
+      expect(res.statusCode, res.body).toBe(413);
+      expect(res.json().error.code).toBe('FILE_TOO_LARGE');
+      expect(memStore().objects.has(p.object_key)).toBe(false);
+      expect(memStore().objects.has(stagingKey)).toBe(false);
+      const [row] = await sql`SELECT current_version_id FROM bin_assets WHERE id = ${id}`;
+      expect(row?.current_version_id).toBeNull();
+
+      // A declared size over the limit is refused at presign.
+      const refused = await app.inject({
+        method: 'POST',
+        url: `/v1/assets/${id}/versions`,
+        headers: as(w.sessions.skipper),
+        payload: { filename: 'raft.bin', size: 4097 },
+      });
+      expect(refused.statusCode, refused.body).toBe(413);
+      expect(refused.json().error.code).toBe('FILE_TOO_LARGE');
+    });
+
     it('complete before any PUT is a 409, and delete sweeps a leftover staging object', async () => {
       const id = await newAsset(w.sessions.skipper, 'Radio parts list');
       const p = await presign(w.sessions.skipper, id);
