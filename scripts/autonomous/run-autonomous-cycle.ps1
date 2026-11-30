@@ -48,6 +48,11 @@ $TranscriptDir = Join-Path $env:USERPROFILE ('.claude\projects\' + ($RepoRoot -r
 $PollSeconds    = 60
 $ReportMinutes  = 10
 $StallMinutes   = 60     # see .NOTES: about 3x the longest normal quiet step
+# The cycle skill caps review rounds at 3 (autonomous-cycle step 4b) and records the current
+# round as review_round in its lock. The wrapper only reports it: past the cap it writes
+# OVER_REVIEW_CAP_<stamp>.txt once so a cycle ignoring its cap is visible. It never kills for this;
+# the stall rule above stays the only kill rule.
+$ReviewRoundCap = 3
 
 # Rehearsal overrides (scripts/autonomous/test-watch.ps1 uses them; unset in the scheduled task):
 # another repo root, another command in place of Claude, and short limits.
@@ -61,6 +66,7 @@ if ($env:AUTOCYCLE_EXE)            { $ClaudeExe = $env:AUTOCYCLE_EXE }
 if ($env:AUTOCYCLE_POLL_SECONDS)   { $PollSeconds = [int]$env:AUTOCYCLE_POLL_SECONDS }
 if ($env:AUTOCYCLE_REPORT_MINUTES) { $ReportMinutes = [double]$env:AUTOCYCLE_REPORT_MINUTES }
 if ($env:AUTOCYCLE_STALL_MINUTES)  { $StallMinutes = [double]$env:AUTOCYCLE_STALL_MINUTES }
+if ($env:AUTOCYCLE_REVIEW_CAP)     { $ReviewRoundCap = [int]$env:AUTOCYCLE_REVIEW_CAP }
 $CpuMoveSeconds = 5      # tree CPU growth below this between polls does not count as progress
 $LockStaleMinutes = 10   # the wrapper refreshes cycle.lock every poll; older than this means no live wrapper
 
@@ -99,6 +105,14 @@ function Get-LastWrite([datetime]$since) {
     Where-Object { $_.FullName -ne $LockFile -and $_.FullName -ne $script:RunLog }
   $newest = $files | Where-Object { $_.LastWriteTime -ge $since } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   $newest
+}
+
+# The review round the cycle skill recorded in its lock (autonomous-cycle step 4b), or $null.
+function Get-ReviewRound {
+  $skillLock = Join-Path $LogDir 'autonomous-cycle.lock.json'
+  try { $r = (Get-Content -Raw -Path $skillLock -ErrorAction Stop | ConvertFrom-Json).review_round } catch { return $null }
+  if ($null -eq $r) { return $null }
+  [int]$r
 }
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
@@ -161,6 +175,8 @@ try {
   $lastSource   = 'launch'
   $lastCpu      = 0.0
   $lastReport   = $started
+  $lastRound    = $null
+  $overCapNoted = $false
   while (-not $proc.HasExited) {
     Start-Sleep -Seconds $PollSeconds
     if ($proc.HasExited) { break }
@@ -179,8 +195,22 @@ try {
     $lastCpu = $cpu
     $idleMin = ((Get-Date) - $lastProgress).TotalMinutes
 
+    $round = Get-ReviewRound
+    if ($null -ne $round -and $round -ne $lastRound) {
+      Log "review round $round of $ReviewRoundCap started (from the cycle skill's lock)"
+      $lastRound = $round
+    }
+    if ($null -ne $round -and $round -gt $ReviewRoundCap -and -not $overCapNoted) {
+      $capReport = Join-Path $LogDir ("OVER_REVIEW_CAP_$stamp.txt")
+      $capLine = "OVER REVIEW CAP: the cycle started review round $round, past the cap of $ReviewRoundCap (autonomous-cycle step 4b), at $((Get-Date).ToString('s')). Not killed; the stall rule still applies."
+      Set-Content -Path $capReport -Value $capLine -Encoding utf8
+      Log $capLine
+      $overCapNoted = $true
+    }
+
     if (((Get-Date) - $lastReport).TotalMinutes -ge $ReportMinutes) {
-      Log ("progress: last at {0:HH:mm:ss} ({1:N0} min ago) from {2}; tree {3} processes, {4:N0} CPU s total" -f $lastProgress, $idleMin, $lastSource, $tree.Count, $cpu)
+      $roundText = if ($null -ne $round) { "; review round $round/$ReviewRoundCap" } else { '' }
+      Log ("progress: last at {0:HH:mm:ss} ({1:N0} min ago) from {2}; tree {3} processes, {4:N0} CPU s total{5}" -f $lastProgress, $idleMin, $lastSource, $tree.Count, $cpu, $roundText)
       $lastReport = Get-Date
     }
 

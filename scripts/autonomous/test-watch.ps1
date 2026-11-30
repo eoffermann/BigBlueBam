@@ -6,8 +6,10 @@
        within about 70 s.
     2. PROGRESSING: a child that writes a build log every 20 s for 150 s, then exits 0. Expect no HUNG and exit 0,
        even though the run outlives the stall limit.
+    3. ROUNDS: a child that records review rounds 1 to 4 in the cycle skill's lock. Expect each round logged and
+       one OVER_REVIEW_CAP_*.txt for round 4 (the cap is 3), with no kill.
   Usage (any PowerShell, no admin): powershell -NoProfile -ExecutionPolicy Bypass -File scripts\autonomous\test-watch.ps1
-  Exit 0 = both behaved, 1 = a check failed.
+  Exit 0 = all three behaved, 1 = a check failed.
 #>
 $ErrorActionPreference = 'Stop'
 $wrapper = Join-Path $PSScriptRoot 'run-autonomous-cycle.ps1'
@@ -62,6 +64,26 @@ exit 0
 $r = Run-Case 'progressing' $progress 0
 Check ($r.hung.Count -eq 0) 'case progressing wrote no HUNG report'
 Check ($r.secs -gt 140) 'case progressing ran past the stall limit without being killed'
+
+# 3. Review rounds: the child records review_round 1..4 in the skill lock, 20 s apart, then exits 0.
+#    Expect each round logged, one OVER_REVIEW_CAP_*.txt for round 4 (cap 3), and no kill: exit 0, no HUNG.
+$rounds = @'
+param($root)
+$lock = Join-Path $root '.autonomous-logs\autonomous-cycle.lock.json'
+for ($i = 1; $i -le 4; $i++) {
+  Set-Content -Path $lock -Value ('{ "status": "running", "phase": "review", "review_round": ' + $i + ' }')
+  Start-Sleep -Seconds 20
+}
+exit 0
+'@
+$r = Run-Case 'rounds' $rounds 0
+$runLog = Get-ChildItem (Join-Path $r.root '.autonomous-logs') -Filter 'cycle_*.log' | Select-Object -First 1
+$logText = if ($runLog) { Get-Content $runLog.FullName -Raw } else { '' }
+Check (($logText -match 'review round 1 of 3 started') -and ($logText -match 'review round 3 of 3 started')) 'case rounds logged each review round'
+$over = @(Get-ChildItem (Join-Path $r.root '.autonomous-logs') -Filter 'OVER_REVIEW_CAP_*.txt' -ErrorAction SilentlyContinue)
+Check ($over.Count -eq 1) 'case rounds wrote one OVER_REVIEW_CAP_*.txt past the cap'
+if ($over.Count -eq 1) { Check ((Get-Content $over[0].FullName -Raw) -match 'review round 4, past the cap of 3') 'OVER_REVIEW_CAP report names the round and the cap' }
+Check ($r.hung.Count -eq 0) 'case rounds was not treated as hung or killed'
 
 if ($fail -eq 0) { Say 'ALL PASSED' } else { Say "$fail check(s) FAILED" }
 exit ([int]($fail -gt 0))

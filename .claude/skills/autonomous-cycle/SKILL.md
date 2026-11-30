@@ -94,6 +94,29 @@ With the lock held:
    the gate is green; or (c) if the review says pull it, remove its `LAUNCHPAD_CATALOG` entry
    (and its scaffold/nginx/compose wiring) so nothing incomplete remains consumer-facing.
    Do not weaken the gate, and do not release the lock with any Launchpad app red.
+4b. **Review rounds are capped so the cycle converges.** Every push triggers
+   `post-commit-review`, and every fix batch is itself a push, so "fix until no review issue
+   is open" never ends on its own (the 2026-11-28 cycle ran about 22 h and 80+ fix batches,
+   with findings turning speculative, until it was stopped by hand). Within one cycle:
+   - **A round** is one `post-commit-review` run plus the one fix batch that answers it.
+     Round 1 reviews the build's first substantive push. Record the current round number as
+     `review_round` in the lock file each time a round starts; the Task Scheduler wrapper
+     logs it.
+   - **At most 3 rounds.** Do not start a 4th.
+   - **Severity bar from round 2 on.** In round 1 fix every finding (as before). From round 2,
+     fix only *blocking* findings: a security hole, data loss or corruption, a crash or wrong
+     result on a real user path, or a red CI check. Everything else (style, naming, perf
+     hunches, "could"/"might" hypotheticals, hardening of paths nothing reaches) is deferred:
+     add the `deferred-by-round-cap` label and a one-line reason, and list it in
+     `docs/brainstorming/<stamp>_REVIEW_BACKLOG_<app>.md`.
+   - **Stop early** when a round has 0 blocking findings, or when its blocking count is not
+     lower than the previous round's (the loop is not converging).
+   - **Time budget:** 10 hours from round 1's start. When it runs out, finish the fix batch in
+     progress and stop starting rounds.
+   - When any of these limits ends the review phase, every still-open `automated-review`
+     issue gets the `deferred-by-round-cap` label and a backlog entry, the cycle summary and
+     BUILD_REPORT say which limit fired, and the cycle proceeds to close-out. Deferred issues
+     stay OPEN for a human or the next cycle; they are not closed or deleted.
 5. **Run the `close-out` skill BEFORE releasing the lock.** Invoke `close-out` (via the
    Skill tool) with the app id + stamp. It is the completion audit: it re-checks every
    requirement of this whole process against the real repo + running stack and picks up
@@ -123,7 +146,8 @@ With the lock held:
 - Never `docker compose down -v`. Screenshots use the **gilligan** project only. No
   `Co-Authored-By` footer; no em dashes in committed docs.
 - CI reds and review findings are fixed autonomously (in-loop), never escalated to a
-  human to resolve.
+  human to resolve, within the review-round cap of step 4b. Findings deferred by the cap
+  stay open and labeled `deferred-by-round-cap`; that is the designed exit, not a pause.
 
 ## Note on durability
 

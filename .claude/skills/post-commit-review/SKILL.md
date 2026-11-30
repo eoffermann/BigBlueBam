@@ -44,6 +44,12 @@ of the autonomous brainstorming-to-build workflow (the build half is the
 4. **Do not recurse.** The fix commits from step 3 get reviewed by the *next* pipeline run
    after they are pushed; do not launch a new pipeline from within this one.
 
+5. **Inside an autonomous cycle, the round cap applies.** Each pipeline run is one review
+   round, and `autonomous-cycle` step 4b caps a cycle at 3 rounds, with a severity bar from
+   round 2 and an early stop when the loop is not converging. A fix push that would start a
+   4th round gets no new pipeline run; its findings are deferred with the
+   `deferred-by-round-cap` label instead.
+
 ## Notes
 
 - If `gh run list` shows CI still in progress, the ci-watchdog handles the waiting -

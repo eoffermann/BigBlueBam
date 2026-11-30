@@ -323,7 +323,11 @@ backticks are the objective checks - run them, do not eyeball.
 
 - [ ] `post-commit-review` ran over the substantive code push; every `automated-review`
       issue it filed is CLOSED - fixed in its own `Fixes #<n>` commit, or closed with a
-      reason. Nothing is left open and unaddressed.
+      reason. Nothing is left open and unaddressed, EXCEPT issues labeled
+      `deferred-by-round-cap` under the autonomous-cycle review-round cap (step 4b): those
+      pass this item when each is listed in `<stamp>_REVIEW_BACKLOG_<app>.md` with its reason
+      and the BUILD_REPORT names the limit that fired. Do not start a new review round from
+      close-out to clear them.
 - [ ] If the repo is public, automated-review issues do not leave exploit-grade detail open
       on an unfixed vuln - fix fast and close, and flag the disclosure posture to the human.
 
