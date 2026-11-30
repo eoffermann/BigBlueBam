@@ -62,24 +62,34 @@ vi.mock('../src/services/scheduled-post.service.js', () => ({
 }));
 
 // Issue #156: attachment keys are claimed against upload grants before the insert.
-const { claimAttachmentKeys, leaseGrantsForPromotion, releaseGrantLeases } = vi.hoisted(() => ({
+const { claimAttachmentKeys, leaseGrantsForPromotion, releaseGrantLeases, renewGrantLeases } = vi.hoisted(() => ({
   claimAttachmentKeys: vi.fn(),
   // #499: by default the poster leases every key it attaches (its own fresh uploads).
   leaseGrantsForPromotion: vi.fn(async (p: { keys: string[]; token?: string }) => ({
     leased: [...new Set(p.keys)],
     busy: [] as string[],
+    retryAfterSeconds: 0,
   })),
   releaseGrantLeases: vi.fn(async (..._a: unknown[]) => undefined),
+  // #506: by default every renewal succeeds (the post still holds its lease).
+  renewGrantLeases: vi.fn(async (keys: string[], _token: string) => keys),
 }));
 vi.mock('../src/lib/upload-grants.js', () => ({
+  MATERIALIZE_LEASE_HEARTBEAT_MS: 30_000,
   claimAttachmentKeys: (...a: unknown[]) => claimAttachmentKeys(...a),
   leaseGrantsForPromotion: (p: { keys: string[]; token?: string }) => leaseGrantsForPromotion(p),
   releaseGrantLeases: (...a: unknown[]) => releaseGrantLeases(...a),
+  renewGrantLeases: (keys: string[], token: string) => renewGrantLeases(keys, token),
 }));
 
 // #493: the claimed keys' staged presigned bytes are moved to their final key inside the post.
-const { materializeStagedUploads, StagedUploadChangedError, StagedObjectTooLargeError, fakeStore } = vi.hoisted(() => ({
+const { materializeStagedUploads, StagedUploadChangedError, StagedObjectTooLargeError, UploadLeaseLostError, fakeStore } = vi.hoisted(() => ({
   materializeStagedUploads: vi.fn(async (..._a: unknown[]) => new Map<string, number>()),
+  UploadLeaseLostError: class UploadLeaseLostError extends Error {
+    constructor(readonly key: string) {
+      super('lease lost');
+    }
+  },
   StagedUploadChangedError: class StagedUploadChangedError extends Error {
     constructor(readonly key: string) {
       super('changed');
@@ -100,6 +110,7 @@ vi.mock('../src/lib/staged-uploads.js', () => ({
   materializeStagedUploads: (...a: unknown[]) => materializeStagedUploads(...a),
   StagedUploadChangedError,
   StagedObjectTooLargeError,
+  UploadLeaseLostError,
 }));
 // #496: the org's maximum file size, checked against the staged object's real size at post time.
 const ORG_MAX_BYTES = 25 * 1024 * 1024;
@@ -298,7 +309,7 @@ describe('malformed :id is rejected with 400 (not a 500 from Postgres 22P02)', (
     // The claim runs on the post transaction (issue #168), and the rejection
     // aborts it, which rolls back any grant the claim consumed.
     expect(claimAttachmentKeys).toHaveBeenCalledWith(
-      { keys: [key], orgId: ORG, userId: USER, channelId: CH, leaseToken: expect.any(String) },
+      { keys: [key], orgId: ORG, userId: USER, channelId: CH, leaseToken: expect.any(String), leasedKeys: [key] },
       tx.handle,
     );
     expect(tx.outcome).toBe('rolled_back');
@@ -422,7 +433,7 @@ describe('POST message is one transaction: grant claim + message + attachments (
     const order: string[] = [];
     leaseGrantsForPromotion.mockImplementationOnce(async (p: { keys: string[] }) => {
       order.push('lease');
-      return { leased: p.keys, busy: [] };
+      return { leased: p.keys, busy: [], retryAfterSeconds: 0 };
     });
     materializeStagedUploads.mockImplementationOnce(async () => {
       order.push('materialize');
@@ -444,10 +455,88 @@ describe('POST message is one transaction: grant claim + message + attachments (
     const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
     expect(res.statusCode).toBe(201);
     expect(order).toEqual(['lease', 'materialize', 'tx-open', 'claim']);
-    expect(materializeStagedUploads).toHaveBeenCalledWith(fakeStore, [key], { maxBytes: ORG_MAX_BYTES });
+    expect(materializeStagedUploads).toHaveBeenCalledWith(fakeStore, [key], {
+      maxBytes: ORG_MAX_BYTES,
+      ownsKey: expect.any(Function),
+    });
     const leaseToken = leaseGrantsForPromotion.mock.calls.at(-1)?.[0]?.token;
     expect(leaseToken).toEqual(expect.any(String));
-    expect(claimAttachmentKeys.mock.calls.at(-1)?.[0]).toMatchObject({ leaseToken });
+    // #506: the claim requires this post's token on every key it leased.
+    expect(claimAttachmentKeys.mock.calls.at(-1)?.[0]).toMatchObject({ leaseToken, leasedKeys: [key] });
+    await app.close();
+  });
+
+  it('#506: the promotion renews the lease per key through ownsKey, guarded by this post token', async () => {
+    renewGrantLeases.mockClear();
+    let ownsKey: ((k: string) => Promise<boolean>) | undefined;
+    materializeStagedUploads.mockImplementationOnce(async (...a: unknown[]) => {
+      ownsKey = (a[2] as { ownsKey: (k: string) => Promise<boolean> }).ownsKey;
+      expect(await ownsKey(key)).toBe(true);
+      return new Map<string, number>();
+    });
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
+    makeTx();
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(201);
+    const leaseToken = leaseGrantsForPromotion.mock.calls.at(-1)?.[0]?.token;
+    expect(renewGrantLeases).toHaveBeenCalledWith([key], leaseToken);
+    // A renewal that no longer returns the key means the lease was lost.
+    renewGrantLeases.mockResolvedValueOnce([]);
+    expect(await ownsKey?.(key)).toBe(false);
+    await app.close();
+  });
+
+  it('#506: a heartbeat renews every leased key while the promotion runs, and stops when it ends', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      renewGrantLeases.mockClear();
+      let duringPromotion = 0;
+      materializeStagedUploads.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(30_000 * 2); // a promotion two heartbeats long
+        duringPromotion = renewGrantLeases.mock.calls.length;
+        return new Map<string, number>();
+      });
+      claimAttachmentKeys.mockResolvedValueOnce({ ok: true, claimed: [key] });
+      makeTx();
+      selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+      const app = await buildApp();
+      const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+      expect(res.statusCode).toBe(201);
+      const leaseToken = leaseGrantsForPromotion.mock.calls.at(-1)?.[0]?.token;
+      expect(duringPromotion).toBe(2);
+      expect(renewGrantLeases).toHaveBeenCalledWith([key], leaseToken);
+      vi.advanceTimersByTime(30_000 * 3);
+      expect(renewGrantLeases).toHaveBeenCalledTimes(2); // cleared with the promotion
+      await app.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#506: a lease lost before the claim is a 409 upload_lease_lost, never a "not uploaded by you"', async () => {
+    claimAttachmentKeys.mockResolvedValueOnce({ ok: false, lost: [key] });
+    const tx = makeTx();
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatchObject({ code: 'CONFLICT' });
+    expect(res.json().error.message).toMatch(/another post of the same file took over/);
+    expect(res.json().error.details[0]).toMatchObject({ issue: 'upload_lease_lost', key });
+    expect(tx.outcome).toBe('rolled_back');
+    await app.close();
+  });
+
+  it('#506: a lease lost during the promotion is a 409 upload_lease_lost and opens no transaction', async () => {
+    materializeStagedUploads.mockRejectedValueOnce(new UploadLeaseLostError(key) as never);
+    selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
+    const app = await buildApp();
+    const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.details[0]).toMatchObject({ issue: 'upload_lease_lost', key });
+    expect(mockDb.transaction).not.toHaveBeenCalled();
     await app.close();
   });
 
@@ -481,12 +570,16 @@ describe('POST message is one transaction: grant claim + message + attachments (
 
   it('#499: a key another post is promoting right now is a 409 upload_in_progress, with nothing copied', async () => {
     materializeStagedUploads.mockClear();
-    leaseGrantsForPromotion.mockResolvedValueOnce({ leased: [], busy: [key] });
+    // #506: a post whose pod died leaves a short lease; Retry-After says how long is left on it.
+    leaseGrantsForPromotion.mockResolvedValueOnce({ leased: [], busy: [key], retryAfterSeconds: 97 });
     selWhereLimit([{ id: CH, org_id: ORG, quiet_hours_policy: null }]);
     const app = await buildApp();
     const res = await app.inject({ method: 'POST', url: `/v1/channels/${CH}/messages`, headers: auth, payload });
     expect(res.statusCode).toBe(409);
-    expect(res.json().error.details[0]).toMatchObject({ issue: 'upload_in_progress', key });
+    expect(res.headers['retry-after']).toBe('97');
+    expect(res.json().error.message).toMatch(/try again in 97 seconds/);
+    expect(res.json().error.message).not.toMatch(/in a moment/);
+    expect(res.json().error.details[0]).toMatchObject({ issue: 'upload_in_progress', key, retry_after_seconds: 97 });
     expect(materializeStagedUploads).not.toHaveBeenCalled();
     expect(mockDb.transaction).not.toHaveBeenCalled();
     await app.close();

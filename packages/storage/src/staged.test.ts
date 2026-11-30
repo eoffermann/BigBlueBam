@@ -105,6 +105,57 @@ describe('materializeStagedObject (#498)', () => {
     expect(d.objects.has(FINAL)).toBe(false);
   });
 
+  it('#506: a caller that lost its claim (stillOwned false) never deletes the final key', async () => {
+    // Another holder took the key over and committed the object at the final key; this caller's
+    // copy then reported failure. Deleting the final key now would delete the other's attachment.
+    const d = await seeded();
+    d.copyTo = async (dest, src) => {
+      const source = d.objects.get(src);
+      if (source) d.objects.set(dest, { ...source, modifiedAt: new Date() });
+      throw new Error('connection reset');
+    };
+    const asked: number[] = [];
+    await expect(
+      materializeStagedObject(d, {
+        stagingKey: STAGING,
+        finalKey: FINAL,
+        stillOwned: async () => {
+          asked.push(1);
+          return false;
+        },
+      }),
+    ).rejects.toThrow('connection reset');
+    expect(asked.length).toBeGreaterThan(0);
+    expect(d.objects.get(FINAL)?.body.toString()).toBe('Smoke on the horizon');
+  });
+
+  it('#506: a stillOwned that throws is treated as lost, and a lost claim leaves the staging object too', async () => {
+    const d = await seeded();
+    const r = await materializeStagedObject(d, {
+      stagingKey: STAGING,
+      finalKey: FINAL,
+      stillOwned: async () => {
+        throw new Error('database unreachable');
+      },
+    });
+    expect(r.outcome).toBe('copied');
+    expect(d.objects.has(FINAL)).toBe(true);
+    expect(d.objects.has(STAGING)).toBe(true);
+  });
+
+  it('#506: a caller that still owns its claim removes a failed copy, as without stillOwned', async () => {
+    const d = await seeded();
+    d.copyTo = async (dest, src) => {
+      const source = d.objects.get(src);
+      if (source) d.objects.set(dest, { ...source, modifiedAt: new Date() });
+      throw new Error('connection reset');
+    };
+    await expect(
+      materializeStagedObject(d, { stagingKey: STAGING, finalKey: FINAL, stillOwned: async () => true }),
+    ).rejects.toThrow('connection reset');
+    expect(d.objects.has(FINAL)).toBe(false);
+  });
+
   it('bounds a copy that never answers with StorageTimeoutError', async () => {
     const d = await seeded();
     d.copyTo = () => new Promise<void>(() => undefined);
