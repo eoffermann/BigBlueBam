@@ -199,6 +199,8 @@ function ExtractionNotice({ engagement }: { engagement: EngagementDetail }) {
   const extract = useExtractDeliverables();
   const last = engagement.last_extraction ?? null;
 
+  // Both statuses are typed from the shared BurnExtractionStatus / BurnExtractionRunStatus enums
+  // (#503), so a misspelled value here fails the typecheck instead of never matching.
   if (engagement.extraction_status === 'awaiting_scan') {
     return (
       <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">

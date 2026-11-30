@@ -84,6 +84,15 @@ export interface MaterializeStagedObjectOptions {
    * its compare-and-set claim here. A throw aborts with nothing copied.
    */
   beforeCopy?: (staged: ObjectStat) => Promise<void>;
+  /**
+   * Whether the caller still holds the right to write these keys (#506). Asked right before every
+   * delete (the staging object, and a partial or wrong copy at the final key). When it resolves
+   * false (or throws), nothing is deleted: another holder may own the final key by now, and its
+   * committed message may already point at it. A caller whose claim is a lease that can lapse
+   * (Banter) must pass it; a caller whose claim cannot be taken over (Bin's compare-and-set on the
+   * version row) omits it, and every delete runs as before.
+   */
+  stillOwned?: () => Promise<boolean>;
   /** Budget for each stat and delete. Default DEFAULT_STORAGE_TIMEOUT_MS. */
   timeoutMs?: number;
   /** Budget for the copy. Default DEFAULT_STAGED_COPY_TIMEOUT_MS. */
@@ -112,6 +121,7 @@ const comparableIntegrity = (tag: string) => !!tag && !tag.includes('-');
  *   7. on any failure in 5-6, remove whatever landed at the final key, then rethrow
  *      (StagedObjectChangedError for a failed ifMatch);
  *   8. delete the staging object (best effort) and return the final stat.
+ * Every delete (2, 3, 7, 8) first asks `stillOwned`, when given, and is skipped once it says no.
  *
  * Every storage call is bounded (StorageTimeoutError on expiry). A timed-out copy may still finish
  * in the background, so never hold a DB transaction or row lock across this call (#499).
@@ -123,8 +133,16 @@ export async function materializeStagedObject(
   const { stagingKey, finalKey } = opts;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_STORAGE_TIMEOUT_MS;
   const copyTimeoutMs = opts.copyTimeoutMs ?? DEFAULT_STAGED_COPY_TIMEOUT_MS;
-  const bestEffortDelete = (key: string) =>
-    withStorageTimeout('delete', driver.delete(key), timeoutMs).catch(() => undefined);
+  const owned = async () => {
+    if (!opts.stillOwned) return true;
+    return opts.stillOwned().catch(() => false);
+  };
+  // Every delete is conditional on still owning the keys (#506): a caller that lost its claim
+  // leaves both keys to their new owner.
+  const bestEffortDelete = async (key: string) => {
+    if (!(await owned())) return;
+    await withStorageTimeout('delete', driver.delete(key), timeoutMs).catch(() => undefined);
+  };
 
   const staged = await withStorageTimeout('stat', driver.stat(stagingKey), timeoutMs);
   if (!staged) return { outcome: 'not_staged' };
@@ -162,7 +180,9 @@ export async function materializeStagedObject(
     if (!final || final.size !== staged.size || integrityDiffers) throw new StagedObjectNotLandedError(finalKey);
   } catch (err) {
     // Nothing references the final key yet (the caller's claim guarantees it), so a partial or
-    // wrong copy is removed rather than left for a retry to mistake for the real bytes.
+    // wrong copy is removed rather than left for a retry to mistake for the real bytes. Only while
+    // the claim is still held (`stillOwned`): once it is lost, another holder may have copied or
+    // committed the final key, and deleting it would delete their attachment.
     await bestEffortDelete(finalKey);
     if (isStoragePreconditionFailedError(err)) throw new StagedObjectChangedError(finalKey);
     throw err;

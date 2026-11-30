@@ -66,8 +66,9 @@ export const burnEngagements = pgTable(
     timezone: varchar('timezone', { length: 64 }).notNull().default('UTC'),
     // draft | extracting | active | superseded | closed
     status: varchar('status', { length: 16 }).notNull().default('active'),
-    // pending | running | extracted | partial | failed | rejected_limits | not_applicable
-    // | awaiting_scan (the SOW's virus scan is pending, #500) | not_clean (it failed the scan, #500)
+    // BurnExtractionStatus in @bigbluebam/shared is the one list of values (#503): pending |
+    // running | extracted | partial | failed | rejected_limits | not_applicable | awaiting_scan
+    // (the SOW's virus scan is pending, #500) | not_clean (it failed the scan, #500)
     extraction_status: varchar('extraction_status', { length: 16 }).notNull().default('pending'),
     source_doc_hash: varchar('source_doc_hash', { length: 64 }),
     extracted_at: timestamp('extracted_at', { withTimezone: true }),

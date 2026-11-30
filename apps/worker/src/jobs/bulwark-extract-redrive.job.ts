@@ -25,6 +25,7 @@ import {
   bulwarkExtractStrandedJobId,
   bulwarkExtractionRedriveResultSchema,
 } from '@bigbluebam/shared';
+import { liveJobKeys } from '@bigbluebam/shared/job-queue';
 import { parseBulwarkData, type postBulwark } from './bulwark-shared.js';
 
 export interface ExtractRedriveDeps {
@@ -33,16 +34,11 @@ export interface ExtractRedriveDeps {
   now?: () => number;
 }
 
-/** The job states in which a job for a contract is still going to run (#464). */
-const LIVE_JOB_STATES = ['waiting', 'delayed', 'active', 'prioritized', 'paused', 'waiting-children'] as const;
-
-// The contracts that already have a job that will run: a job deferring at the extraction cap sits
-// in `delayed`, one between attempts too.
-async function contractsWithLiveJobs(queue: ExtractRedriveDeps['queue']): Promise<Set<string>> {
-  const jobs = await queue.getJobs([...LIVE_JOB_STATES]);
-  const out = new Set<string>();
-  for (const j of jobs) if (j?.data?.contract_id) out.add(j.data.contract_id);
-  return out;
+// The contracts that already have a job that will run (#464): a job deferring at the extraction
+// cap sits in `delayed`, one between attempts too. The shared liveJobKeys check (#504), the same
+// one Burn's re-drive runs.
+function contractsWithLiveJobs(queue: ExtractRedriveDeps['queue']): Promise<Set<string>> {
+  return liveJobKeys(queue, (data) => data.contract_id);
 }
 
 export async function processBulwarkExtractRedriveJob(

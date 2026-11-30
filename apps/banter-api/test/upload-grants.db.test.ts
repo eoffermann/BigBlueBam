@@ -203,17 +203,20 @@ describe.skipIf(!DATABASE_URL)('banter upload grants (issue #156, real DB)', () 
     expect(await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: first })).toEqual({
       leased: [key],
       busy: [],
+      retryAfterSeconds: 0,
     });
-    // A concurrent post of the same key is told it is busy, and cannot claim the grant either.
-    expect(await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: second })).toEqual({
-      leased: [],
-      busy: [key],
-    });
+    // A concurrent post of the same key is told it is busy (for at most one short lease), and
+    // cannot claim the grant either.
+    const busy = await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: second });
+    expect(busy).toMatchObject({ leased: [], busy: [key] });
+    expect(busy.retryAfterSeconds).toBeGreaterThan(0);
+    expect(busy.retryAfterSeconds).toBeLessThanOrEqual(lib.MATERIALIZE_LEASE_SECONDS);
     expect((await claim({ keys: [key], orgId: ORG_A, userId: ALICE, channelId: GENERAL })).ok).toBe(false);
     // Someone else's key is neither leased nor busy for Bob.
     expect(await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: BOB, token: second })).toEqual({
       leased: [],
       busy: [],
+      retryAfterSeconds: 0,
     });
     // The holder claims it.
     let out: Awaited<ReturnType<typeof lib.claimAttachmentKeys>> | undefined;
@@ -234,5 +237,98 @@ describe.skipIf(!DATABASE_URL)('banter upload grants (issue #156, real DB)', () 
     // A stale holder's release does not free the new holder's lease.
     await lib.releaseGrantLeases([key], first);
     expect((await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: first })).busy).toEqual([key]);
+  });
+
+  /** Make a lease look as if it was taken `seconds` ago and never renewed. */
+  async function ageLease(key: string, seconds: number) {
+    await sql`
+      UPDATE banter_upload_grants
+      SET materialize_lease_until = now() + ${lib.MATERIALIZE_LEASE_SECONDS - seconds}::int * interval '1 second'
+      WHERE storage_key = ${key}`;
+  }
+
+  it('#506: the holder renews its lease (token-guarded); a renewal by anyone else changes nothing', async () => {
+    const key = `banter/uploads/${randomUUID()}-renew.pdf`;
+    await lib.recordUploadGrant(key, ORG_A, ALICE);
+    const holder = randomUUID();
+    await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: holder });
+    await ageLease(key, 100); // 20 s left
+    expect(await lib.renewGrantLeases([key], randomUUID())).toEqual([]);
+    expect(await lib.renewGrantLeases([key], holder)).toEqual([key]);
+    const [row] = await sql<{ left: number }[]>`
+      SELECT EXTRACT(EPOCH FROM (materialize_lease_until - now()))::int AS left
+      FROM banter_upload_grants WHERE storage_key = ${key}`;
+    expect(row?.left).toBeGreaterThan(lib.MATERIALIZE_LEASE_SECONDS - 5);
+  });
+
+  it('#506: a lease taken over after it lapsed is lost: no renewal, and the claim reports it lost', async () => {
+    const key = `banter/uploads/${randomUUID()}-lost.pdf`;
+    await lib.recordUploadGrant(key, ORG_A, ALICE);
+    const a = randomUUID();
+    const b = randomUUID();
+    await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: a });
+    await ageLease(key, lib.MATERIALIZE_LEASE_SECONDS + 1); // A stalled past its lease
+    expect((await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: b })).leased).toEqual([key]);
+    expect(await lib.renewGrantLeases([key], a)).toEqual([]);
+    const ROLLBACK = new Error('rollback');
+    let out: Awaited<ReturnType<typeof lib.claimAttachmentKeys>> | undefined;
+    await dbMod.db
+      .transaction(async (tx) => {
+        out = await lib.claimAttachmentKeys(
+          { keys: [key], orgId: ORG_A, userId: ALICE, channelId: GENERAL, leaseToken: a, leasedKeys: [key] },
+          tx,
+        );
+        throw ROLLBACK;
+      })
+      .catch((err) => {
+        if (err !== ROLLBACK) throw err;
+      });
+    expect(out).toEqual({ ok: false, lost: [key] });
+    // Once B's lease also lapses (B released it, or B's pod died), A's token is still not on the
+    // row, so A still cannot claim what it copied.
+    await lib.releaseGrantLeases([key], b);
+    await dbMod.db
+      .transaction(async (tx) => {
+        out = await lib.claimAttachmentKeys(
+          { keys: [key], orgId: ORG_A, userId: ALICE, channelId: GENERAL, leaseToken: a, leasedKeys: [key] },
+          tx,
+        );
+        throw ROLLBACK;
+      })
+      .catch((err) => {
+        if (err !== ROLLBACK) throw err;
+      });
+    expect(out).toEqual({ ok: false, lost: [key] });
+  });
+
+  it('#506: a holder whose lease lapsed but was taken by nobody still claims its key', async () => {
+    const key = `banter/uploads/${randomUUID()}-lapsed.pdf`;
+    await lib.recordUploadGrant(key, ORG_A, ALICE);
+    const a = randomUUID();
+    await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: a });
+    await ageLease(key, lib.MATERIALIZE_LEASE_SECONDS + 1);
+    let out: Awaited<ReturnType<typeof lib.claimAttachmentKeys>> | undefined;
+    await dbMod.db.transaction(async (tx) => {
+      out = await lib.claimAttachmentKeys(
+        { keys: [key], orgId: ORG_A, userId: ALICE, channelId: GENERAL, leaseToken: a, leasedKeys: [key] },
+        tx,
+      );
+    });
+    expect(out).toEqual({ ok: true, claimed: [key] });
+  });
+
+  it('#506: a crashed post leaves a short lease, and the busy answer carries the seconds left on it', async () => {
+    const key = `banter/uploads/${randomUUID()}-crash.pdf`;
+    await lib.recordUploadGrant(key, ORG_A, ALICE);
+    await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: randomUUID() });
+    await ageLease(key, 30); // the pod died 30 s ago; nothing renews or releases
+    const busy = await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: randomUUID() });
+    expect(busy.busy).toEqual([key]);
+    expect(busy.retryAfterSeconds).toBeGreaterThanOrEqual(lib.MATERIALIZE_LEASE_SECONDS - 32);
+    expect(busy.retryAfterSeconds).toBeLessThanOrEqual(lib.MATERIALIZE_LEASE_SECONDS - 29);
+    await ageLease(key, lib.MATERIALIZE_LEASE_SECONDS + 1);
+    expect((await lib.leaseGrantsForPromotion({ keys: [key], orgId: ORG_A, userId: ALICE, token: randomUUID() })).leased).toEqual([
+      key,
+    ]);
   });
 });

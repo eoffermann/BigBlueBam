@@ -83,6 +83,12 @@ export const BurnEngagementStatus = z.enum([
 ]);
 export type BurnEngagementStatus = z.infer<typeof BurnEngagementStatus>;
 
+/**
+ * burn_engagements.extraction_status. The column is varchar(16) with no CHECK, so this enum is
+ * the one list of values: every writer and reader (burn-api, the worker, the SPA) uses it.
+ * `awaiting_scan`: the SOW's current Bin version is still waiting for its virus scan (#500).
+ * `not_clean`: it failed the scan, so it was not read (#500).
+ */
 export const BurnExtractionStatus = z.enum([
   'pending',
   'running',
@@ -91,8 +97,26 @@ export const BurnExtractionStatus = z.enum([
   'failed',
   'rejected_limits',
   'not_applicable',
+  'awaiting_scan',
+  'not_clean',
 ]);
 export type BurnExtractionStatus = z.infer<typeof BurnExtractionStatus>;
+
+/** burn_extraction_runs.status: one row per extraction run (spec 3.1 / 4.1). */
+export const BurnExtractionRunStatus = z.enum(['running', 'succeeded', 'partial', 'failed', 'rejected_limits']);
+export type BurnExtractionRunStatus = z.infer<typeof BurnExtractionRunStatus>;
+
+/**
+ * The engagement's latest extraction run, as GET /v1/engagements/:id returns it in
+ * `last_extraction` (#500). A failed run carries a plain-language reason in `error`.
+ */
+export const BurnLastExtractionRun = z.object({
+  status: BurnExtractionRunStatus,
+  error: z.string().nullable(),
+  started_at: z.string(),
+  finished_at: z.string().nullable(),
+});
+export type BurnLastExtractionRun = z.infer<typeof BurnLastExtractionRun>;
 
 export const BurnDeliverableKind = z.enum([
   'work_product',

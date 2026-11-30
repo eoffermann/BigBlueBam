@@ -32,6 +32,11 @@
       "types": "./dist/internal-llm-client.d.ts",
       "import": "./dist/internal-llm-client.js",
       "require": "./dist/internal-llm-client.cjs"
+    },
+    "./job-queue": {
+      "types": "./dist/job-queue.d.ts",
+      "import": "./dist/job-queue.js",
+      "require": "./dist/job-queue.cjs"
     }
   },
   "main": "./dist/index.cjs",

@@ -21,7 +21,7 @@
  * which Node fetch's 300 s headers timeout cut off on any contract of a few chunks.
  */
 import { createHash } from 'node:crypto';
-import { DelayedError, type Job, UnrecoverableError } from 'bullmq';
+import { type Job, UnrecoverableError } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import {
@@ -42,6 +42,7 @@ import {
   type BulwarkExtractionNotStartedRequest,
   type BulwarkRunExtractionRequest,
 } from '@bigbluebam/shared';
+import { deferJob } from '../utils/job-deferral.js';
 import { orgDb, withOrgScope } from '../utils/org-scope.js';
 import { getObjectBuffer } from '../utils/storage.js';
 import { BulwarkHttpError, parseBulwarkData, parseBulwarkErrorDetail, postBulwark } from './bulwark-shared.js';
@@ -263,25 +264,24 @@ async function startExtraction(
         // job back in the delayed set (no attempt spent, no worker slot held) and start later.
         const waitMs =
           parseBulwarkErrorDetail(bulwarkExtractionCapacityDetailSchema, err)?.retry_after_ms ?? EXTRACT_CAPACITY_FALLBACK_WAIT_MS;
-        const deferrals = job.data.capacity_deferrals ?? 0;
-        if (token && typeof job.moveToDelayed === 'function') {
-          const now = Date.now();
-          const since = job.data.capacity_since ?? now;
-          if (now - since >= EXTRACT_CAPACITY_DEFER_WINDOW_MS) {
-            // End this stretch (one attempt spent, BullMQ backoff); the next attempt waits afresh.
-            const { capacity_since: _s, capacity_deferrals: _d, ...rest } = job.data;
-            await job.updateData(rest);
-            throw new Error(
-              `bulwark-extract: bulwark-api stayed at its extraction cap for ${Math.round((now - since) / 60_000)} min (${deferrals} deferrals); retrying after backoff`,
-            );
-          }
-          logger.info(
-            { jobId: job.id, waitMs, deferral: deferrals + 1, waitingMs: now - since, windowMs: EXTRACT_CAPACITY_DEFER_WINDOW_MS },
-            'bulwark-extract: bulwark-api is at its extraction cap; putting this job back to start later',
+        // The shared attempt-free deferral (#504): throws DelayedError inside the window. Past it
+        // the stretch is cleared and this throws once (one attempt spent, BullMQ backoff); the
+        // next attempt waits afresh. With no lock token it waits in-process below.
+        const deferral = await deferJob(job, token, {
+          countKey: 'capacity_deferrals',
+          sinceKey: 'capacity_since',
+          windowMs: EXTRACT_CAPACITY_DEFER_WINDOW_MS,
+          delayMs: waitMs,
+          onDefer: ({ deferral: n, waitingMs }) =>
+            logger.info(
+              { jobId: job.id, waitMs, deferral: n, waitingMs, windowMs: EXTRACT_CAPACITY_DEFER_WINDOW_MS },
+              'bulwark-extract: bulwark-api is at its extraction cap; putting this job back to start later',
+            ),
+        });
+        if (deferral.kind === 'budget_spent') {
+          throw new Error(
+            `bulwark-extract: bulwark-api stayed at its extraction cap for ${Math.round(deferral.waitingMs / 60_000)} min (${deferral.deferrals} deferrals); retrying after backoff`,
           );
-          await job.updateData({ ...job.data, capacity_deferrals: deferrals + 1, capacity_since: since });
-          await job.moveToDelayed(Date.now() + waitMs, token);
-          throw new DelayedError();
         }
         capacityWaits += 1;
         if (capacityWaits > EXTRACT_CAPACITY_MAX_WAITS) {

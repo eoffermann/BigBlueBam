@@ -20,6 +20,8 @@ export default defineConfig({
     'src/cross-app-access.ts',
     // The internal LLM proxy client (#283) carries INTERNAL_SERVICE_SECRET: server-only.
     'src/internal-llm-client.ts',
+    // The live-BullMQ-job check shared by the worker and burn-api re-drives (#504): server-only.
+    'src/job-queue.ts',
   ],
   format: ['esm', 'cjs'],
   dts: true,

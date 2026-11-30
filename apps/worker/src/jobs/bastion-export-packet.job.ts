@@ -20,7 +20,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { PassThrough, Readable } from 'node:stream';
-import { DelayedError, type Job } from 'bullmq';
+import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import JSZip from 'jszip';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
@@ -41,8 +41,9 @@ import {
   type BastionPacketContents,
   type BastionPacketStage,
 } from '@bigbluebam/shared';
+import { deferJob } from '../utils/job-deferral.js';
 import { sanitizeForWinAnsi } from './bill-pdf-generate.job.js';
-import { bodyData, parseContract, postBastion } from './bastion-shared.js';
+import { bodyData, parseContract, type postBastion } from './bastion-shared.js';
 
 export interface PacketStorageEnv {
   S3_ENDPOINT?: string | null;
@@ -262,7 +263,7 @@ export async function renderSummaryPdf(c: BastionPacketContents): Promise<Buffer
     const lines: string[] = [];
     let cur = '';
     for (const w of words) {
-      if ((cur + ' ' + w).trim().length > max) {
+      if (`${cur} ${w}`.trim().length > max) {
         if (cur) lines.push(cur);
         cur = w;
       } else cur = `${cur} ${w}`.trim();
@@ -344,14 +345,17 @@ export async function processBastionExportPacketJob(
     // job's own dead attempt, so completing here would leave the packet to the reaper. Wait until
     // the lease goes stale and claim again; a live builder finishes first and the retry sees that.
     if (claim.status === 'running') {
-      const deferrals = job.data.held_deferrals ?? 0;
-      if (deferrals < MAX_HELD_DEFERRALS && typeof job.moveToDelayed === 'function') {
-        const waitMs = claim.retry_after_ms ?? HELD_FALLBACK_WAIT_MS;
-        log('another attempt holds this packet; waiting for its lease to lapse, then claiming again', { waitMs, deferral: deferrals + 1, of: MAX_HELD_DEFERRALS });
-        await job.updateData({ ...job.data, held_deferrals: deferrals + 1 });
-        await job.moveToDelayed(Date.now() + waitMs, token);
-        throw new DelayedError();
-      }
+      // The shared attempt-free deferral (#504) with a count budget: throws DelayedError while
+      // deferrals remain. This job has always deferred without requiring the lock token.
+      const waitMs = claim.retry_after_ms ?? HELD_FALLBACK_WAIT_MS;
+      const { deferrals } = await deferJob(job, token, {
+        countKey: 'held_deferrals',
+        maxDeferrals: MAX_HELD_DEFERRALS,
+        delayMs: waitMs,
+        requireToken: false,
+        onDefer: ({ deferral }) =>
+          log('another attempt holds this packet; waiting for its lease to lapse, then claiming again', { waitMs, deferral, of: MAX_HELD_DEFERRALS }),
+      });
       logger.warn({ packet_id, deferrals }, 'bastion-export-packet: still held by another attempt after every wait; leaving it to that attempt');
       return 'skipped';
     }
