@@ -45,8 +45,19 @@ import { enqueueFeedFanin } from '../services/feed-queue.js';
 import { BANTER_UPLOAD_PREFIX, attachmentDownloadUrl } from '../lib/attachment-download.js';
 import { randomUUID } from 'node:crypto';
 import { StagedCopyUnsupportedError, StagedObjectNotLandedError, StorageTimeoutError } from '@bigbluebam/storage';
-import { claimAttachmentKeys, leaseGrantsForPromotion, releaseGrantLeases } from '../lib/upload-grants.js';
-import { StagedObjectTooLargeError, StagedUploadChangedError, materializeStagedUploads } from '../lib/staged-uploads.js';
+import {
+  MATERIALIZE_LEASE_HEARTBEAT_MS,
+  claimAttachmentKeys,
+  leaseGrantsForPromotion,
+  releaseGrantLeases,
+  renewGrantLeases,
+} from '../lib/upload-grants.js';
+import {
+  StagedObjectTooLargeError,
+  StagedUploadChangedError,
+  UploadLeaseLostError,
+  materializeStagedUploads,
+} from '../lib/staged-uploads.js';
 import { getOrgMaxFileSizeBytes } from '../lib/file-limits.js';
 import { getBanterStorageDriver } from '../lib/storage-driver.js';
 
@@ -59,8 +70,19 @@ class AttachmentNotAllowed extends Error {
 
 /** Another in-flight post holds the promotion lease on these upload keys (#499). */
 class UploadBusy extends Error {
-  constructor(public readonly keys: string[]) {
+  constructor(
+    public readonly keys: string[],
+    /** Seconds until the other post's lease lapses if it never finishes (#506). */
+    public readonly retryAfterSeconds: number,
+  ) {
     super('upload is being attached by another post');
+  }
+}
+
+/** This post's promotion lease was taken over by another post before the claim (#506). */
+class UploadLeaseLost extends Error {
+  constructor(public readonly keys: string[]) {
+    super('upload lease lost to another post');
   }
 }
 import { RELATIONSHIP_FLAGS, type FeedDirectRecipient } from '@bigbluebam/shared';
@@ -626,13 +648,30 @@ export default async function messageRoutes(fastify: FastifyInstance) {
               token: leaseToken,
             });
             leasedKeys = lease.leased;
-            if (lease.busy.length > 0) throw new UploadBusy(lease.busy);
+            if (lease.busy.length > 0) throw new UploadBusy(lease.busy, lease.retryAfterSeconds);
             if (leasedKeys.length > 0) {
-              // #496: the staged object's real size is checked against the org limit before it
-              // is copied, and the attachment rows record what was actually stored.
-              realSizes = await materializeStagedUploads(storage, leasedKeys, {
-                maxBytes: await getOrgMaxFileSizeBytes(user.org_id),
-              });
+              // #506: the lease is short and kept alive. A heartbeat renews every leased key while
+              // the promotion runs, and the promotion renews (and re-checks) a key's lease before
+              // copying it and before any delete, so it stops, and deletes nothing, once another
+              // post has taken the key over. A pod that dies here frees the keys within
+              // MATERIALIZE_LEASE_SECONDS.
+              const held = leasedKeys;
+              const heartbeat = setInterval(() => {
+                renewGrantLeases(held, leaseToken).catch((renewErr) =>
+                  request.log.warn({ err: renewErr }, 'banter post: renewing upload grant leases failed'),
+                );
+              }, MATERIALIZE_LEASE_HEARTBEAT_MS);
+              heartbeat.unref?.();
+              try {
+                // #496: the staged object's real size is checked against the org limit before it
+                // is copied, and the attachment rows record what was actually stored.
+                realSizes = await materializeStagedUploads(storage, leasedKeys, {
+                  maxBytes: await getOrgMaxFileSizeBytes(user.org_id),
+                  ownsKey: async (key) => (await renewGrantLeases([key], leaseToken)).includes(key),
+                });
+              } finally {
+                clearInterval(heartbeat);
+              }
             }
           }
         }
@@ -646,10 +685,16 @@ export default async function messageRoutes(fastify: FastifyInstance) {
                 userId: user.id,
                 channelId: id,
                 leaseToken,
+                // #506: a key this post promoted is claimed only while its grant still carries
+                // this post's token; otherwise another post owns it and this one must not commit.
+                leasedKeys,
               },
               tx,
             );
-            if (!result.ok) throw new AttachmentNotAllowed(result.rejected);
+            if (!result.ok) {
+              if ('lost' in result) throw new UploadLeaseLost(result.lost);
+              throw new AttachmentNotAllowed(result.rejected);
+            }
           }
 
           [message] = await tx
@@ -765,12 +810,34 @@ export default async function messageRoutes(fastify: FastifyInstance) {
           });
         }
         if (err instanceof UploadBusy) {
-          // #499: another post of the same upload is moving its bytes right now.
+          // #499: another post of the same upload is moving its bytes right now. #506: Retry-After
+          // is the time left on that post's lease: when it is still running it renews the lease
+          // and finishes sooner; when its pod died, the key is free once the lease lapses.
+          reply.header('Retry-After', String(err.retryAfterSeconds));
           return reply.status(409).send({
             error: {
               code: 'CONFLICT',
-              message: 'An attached file is still being attached to another message. Try again in a moment.',
-              details: err.keys.map((key) => ({ field: 'attachments', issue: 'upload_in_progress', key })),
+              message: `An attached file is still being attached to another message. Check whether that message was posted, or try again in ${err.retryAfterSeconds} seconds.`,
+              details: err.keys.map((key) => ({
+                field: 'attachments',
+                issue: 'upload_in_progress',
+                key,
+                retry_after_seconds: err.retryAfterSeconds,
+              })),
+              request_id: request.id,
+            },
+          });
+        }
+        if (err instanceof UploadLeaseLost || err instanceof UploadLeaseLostError) {
+          // #506: this post took too long and another post of the same upload took it over. This
+          // post committed nothing and removed nothing; the other post owns the file now.
+          const keys = err instanceof UploadLeaseLost ? err.keys : [err.key];
+          return reply.status(409).send({
+            error: {
+              code: 'CONFLICT',
+              message:
+                'This message was not posted: another post of the same file took over while it was being attached. Check whether that message was posted before posting again.',
+              details: keys.map((key) => ({ field: 'attachments', issue: 'upload_lease_lost', key })),
               request_id: request.id,
             },
           });

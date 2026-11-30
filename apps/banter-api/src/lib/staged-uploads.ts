@@ -51,21 +51,49 @@ export class StagedUploadChangedError extends Error {
 }
 
 /**
- * Move each claimed key's staged bytes to its final key, once. Call it only with keys whose upload
- * grant this post just claimed, inside the message transaction (the claim serializes concurrent
- * posts of one key). A key with nothing staged (a direct upload, or a legacy key) is left alone.
+ * This post's promotion lease on a key was taken over by another post (#506): its own lease lapsed
+ * while it was promoting. The post stops (it copies, deletes and commits nothing more for the key)
+ * and answers 409; the other post now owns the key.
+ */
+export class UploadLeaseLostError extends Error {
+  constructor(readonly key: string) {
+    super('Another post took over this upload while it was being attached');
+    this.name = 'UploadLeaseLostError';
+  }
+}
+
+export interface MaterializeStagedUploadsOptions {
+  maxBytes?: number;
+  /**
+   * Renew this post's promotion lease on `key` and report whether it still holds it (#506). Asked
+   * before each key, right before its copy, and before every delete the promotion makes. A false
+   * before the key or the copy stops the promotion with UploadLeaseLostError; a false before a
+   * delete skips the delete, so a post that lost its lease never removes another post's final
+   * object. Omit only when no lease is in play.
+   */
+  ownsKey?: (key: string) => Promise<boolean>;
+}
+
+/**
+ * Move each leased key's staged bytes to its final key, once. Call it only with keys whose upload
+ * grant this post holds the promotion lease on (leaseGrantsForPromotion), before the message
+ * transaction claims them. A key with nothing staged (a direct upload, or a legacy key) is left alone.
  */
 export async function materializeStagedUploads(
   driver: StorageDriver,
   keys: readonly string[],
-  opts: { maxBytes?: number } = {},
+  opts: MaterializeStagedUploadsOptions = {},
 ): Promise<Map<string, number>> {
   // #496: the real size of each key's object, for the attachment row. The client-declared
   // size_bytes is only a fallback for a key with nothing stored.
   const sizes = new Map<string, number>();
+  const { ownsKey } = opts;
   for (const key of keys) {
     const stagingKey = banterStagingKey(key);
     if (!stagingKey) continue;
+    // #506: renew the lease before each key (a long promotion keeps it), and stop at once when it
+    // is gone rather than copying under a lease another post now holds.
+    if (ownsKey && !(await ownsKey(key))) throw new UploadLeaseLostError(key);
     try {
       // The shared promotion (#498). Write-once: an object already at the final key is kept.
       // #496: a staged object over the org's maximum file size is refused (and deleted) before
@@ -75,6 +103,14 @@ export async function materializeStagedUploads(
         finalKey: key,
         keepExistingFinal: true,
         maxBytes: opts.maxBytes,
+        ...(ownsKey
+          ? {
+              beforeCopy: async () => {
+                if (!(await ownsKey(key))) throw new UploadLeaseLostError(key);
+              },
+              stillOwned: () => ownsKey(key),
+            }
+          : {}),
       });
       if (result.outcome !== 'not_staged') {
         sizes.set(key, result.final.size);
