@@ -215,6 +215,52 @@ describe('bin-av-scan streams the object and bounds its size (#505)', () => {
     }
   });
 
+  it('clamav: a last chunk spanning several INSTREAM frames that arrives with EOF is sent whole before the end frame (#510)', async () => {
+    const clamd = await fakeClamd(64 * 1024 * 1024);
+    try {
+      vi.mocked(resolveAvConfig).mockResolvedValue({ mode: 'clamav', clamavHost: '127.0.0.1', clamavPort: clamd.port });
+      // One 5.5-frame chunk with the signature in its last frame, then EOF in the same tick (the
+      // source ignores pause). An end frame queued between the frames would truncate the scan and
+      // clamd would answer OK.
+      const size = 5 * CHUNK + CHUNK / 2;
+      const last = Buffer.alloc(size, 0x61);
+      last.write(EICAR, size - EICAR.length - 10, 'latin1');
+      const { EventEmitter } = await import('node:events');
+      class EndsWithLastChunk extends EventEmitter {
+        constructor() {
+          super();
+          setImmediate(() => {
+            this.emit('data', last);
+            this.emit('end');
+          });
+        }
+        pause() {
+          return this;
+        }
+        resume() {
+          return this;
+        }
+        destroy() {
+          /* nothing held */
+        }
+      }
+      storage.__setWorkerStorageDriverForTests({
+        ...createInMemoryStorageDriver(),
+        getStream: async () => ({
+          stream: new EndsWithLastChunk() as unknown as NodeJS.ReadableStream,
+          contentType: 'application/pdf',
+          size,
+        }),
+      });
+      const ex = fakeDb([ASSET]);
+      await processBinAvScanJob(job(), {} as never, logger);
+      expect(clamd.seen.bytes).toBe(size);
+      expect(verdicts(ex)).toEqual(['infected']);
+    } finally {
+      await clamd.close();
+    }
+  });
+
   it('clamav: a found signature is infected', async () => {
     const clamd = await fakeClamd(64 * 1024 * 1024);
     try {

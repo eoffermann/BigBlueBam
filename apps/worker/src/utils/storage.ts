@@ -244,7 +244,8 @@ export interface StreamObjectOptions extends StorageReadOptions {
  * passed to `onChunk` in order; the stream is paused until the callback settles (so a slow
  * consumer, such as a clamd socket, applies backpressure instead of piling chunks up), and a
  * callback that returns `false` stops the read and releases the request. A throwing callback
- * rejects with its error. Returns null only when the object does not exist; storage trouble and
+ * rejects with its error. The read resolves only after the last `onChunk` call has settled, even
+ * when the stream ends while it is still running (#510). Returns null only when the object does not exist; storage trouble and
  * missing configuration are thrown (#469). The GET's answer and every wait for a chunk (not
  * counting time spent inside `onChunk`) are bounded by WORKER_STORAGE_TIMEOUT_MS (#491).
  */
@@ -272,6 +273,11 @@ export async function streamObject(
   return new Promise((resolve, reject) => {
     let bytes = 0;
     let done = false;
+    // #510: a chunk is with `onChunk` (the stream is paused until it settles). Node can emit 'end'
+    // right after the last chunk when that chunk and EOF were buffered together, so 'end' alone
+    // does not mean the consumer is finished; the read resolves only once the last chunk settled.
+    let busy = false;
+    let ended = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const clear = () => {
       if (timer) clearTimeout(timer);
@@ -308,10 +314,12 @@ export async function streamObject(
         });
         return;
       }
+      busy = true;
       Promise.resolve()
         .then(() => onChunk(chunk))
         .then(
           (answer) => {
+            busy = false;
             if (done) return;
             if (answer === false) {
               finish(() => {
@@ -320,17 +328,27 @@ export async function streamObject(
               });
               return;
             }
+            if (ended) {
+              finish(() => resolve({ outcome: 'read', bytes, stopped: false }));
+              return;
+            }
             arm();
             stream.resume();
           },
-          (err: unknown) =>
+          (err: unknown) => {
+            busy = false;
             finish(() => {
               releaseStream(stream);
               reject(err);
-            }),
+            });
+          },
         );
     });
-    stream.once('end', () => finish(() => resolve({ outcome: 'read', bytes, stopped: false })));
+    stream.once('end', () => {
+      ended = true;
+      // With a chunk still in `onChunk`, its settlement resolves the read (#510).
+      if (!busy) finish(() => resolve({ outcome: 'read', bytes, stopped: false }));
+    });
     stream.once('error', (err) => finish(() => reject(err)));
     arm();
   });

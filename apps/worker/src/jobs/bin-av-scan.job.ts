@@ -244,23 +244,33 @@ function connectClamd(host: string, port: number): Promise<StreamScanner | null>
         socket.once('close', onDrain);
       });
     };
+    const writeFrames = async (chunk: Buffer): Promise<boolean> => {
+      for (let off = 0; off < chunk.length; off += CLAMD_FRAME_BYTES) {
+        if (closed || response) return false;
+        const slice = chunk.subarray(off, Math.min(off + CLAMD_FRAME_BYTES, chunk.length));
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(slice.length, 0);
+        await send(header);
+        await send(slice);
+        bytes += slice.length;
+      }
+      return !(closed || response);
+    };
+    // #510: the chunk write still sending, if any. Writes are chained so frames never interleave,
+    // and finish() waits for the chain, so the zero-length end frame can never be queued between
+    // the frames of a chunk that spans several, which would have clamd scan a truncated stream.
+    let writing: Promise<unknown> = Promise.resolve();
     socket.once('connect', () => {
       connected = true;
       socket.write('zINSTREAM\0');
       resolveConnect({
-        async write(chunk) {
-          for (let off = 0; off < chunk.length; off += CLAMD_FRAME_BYTES) {
-            if (closed || response) return false;
-            const slice = chunk.subarray(off, Math.min(off + CLAMD_FRAME_BYTES, chunk.length));
-            const header = Buffer.alloc(4);
-            header.writeUInt32BE(slice.length, 0);
-            await send(header);
-            await send(slice);
-            bytes += slice.length;
-          }
-          return !(closed || response);
+        write(chunk) {
+          const next = writing.then(() => writeFrames(chunk));
+          writing = next.catch(() => undefined);
+          return next;
         },
         async finish() {
+          await writing;
           const endedEarly = closed || !!response;
           if (!endedEarly) {
             // A zero-length frame ends the stream; clamd replies and closes.
