@@ -8,6 +8,7 @@ import { env } from '../env.js';
 import { parseToken, verifySecret } from '../lib/ingest-keys.js';
 import { consumeToken } from '../lib/rate-limit.js';
 import { resolveKey, processBatch } from '../services/ingest.service.js';
+import { ingestRouteOptions } from '../server-options.js';
 
 function defaultBucket(rl: Record<string, unknown> | null, hasCaptures: boolean) {
   const refill = Number(rl?.refill_per_sec ?? 50);
@@ -39,7 +40,8 @@ export default async function ingestRoutes(fastify: FastifyInstance) {
     },
   );
 
-  fastify.post('/v1', async (request, reply) => {
+  // Exempt from the global per-IP limiter; the token buckets below are the limit.
+  fastify.post('/v1', ingestRouteOptions, async (request, reply) => {
     const sendErr = (status: number, code: string, message: string, extra?: Record<string, unknown>) =>
       reply.status(status).send({ error: { code, message, details: [], request_id: request.id, ...extra } });
 

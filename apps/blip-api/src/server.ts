@@ -5,6 +5,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import { env } from './env.js';
+import { blipServerNetworkOptions } from './server-options.js';
 import { createErrorHandler, httpSystemErrorRecorder } from '@bigbluebam/logging';
 import { healthCheckPlugin } from '@bigbluebam/service-health';
 import { db, connection } from './db/index.js';
@@ -21,9 +22,7 @@ const fastify = Fastify({
         : undefined,
   },
   genReqId: () => crypto.randomUUID(),
-  // Telemetry batches can be large; the per-route ingest cap is enforced in the
-  // handler from the resolved tracked-app config, but keep a generous ceiling.
-  bodyLimit: 8 * 1024 * 1024,
+  ...blipServerNetworkOptions,
 });
 
 // Wire 5xxs into the platform-wide system_errors table via the api's internal
