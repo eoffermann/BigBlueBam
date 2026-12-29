@@ -162,8 +162,8 @@ export async function resolveMentionsToUsers(
       and(
         eq(users.org_id, orgId),
         sql`(
-          regexp_replace(regexp_replace(lower(${users.display_name}), '\\s+', '-', 'g'), '[^a-z0-9-]', '', 'g') = ANY(${slugArray}::text[])
-          OR lower(${users.display_name}) = ANY(${nameArray}::text[])
+          regexp_replace(regexp_replace(lower(${users.display_name}), '\\s+', '-', 'g'), '[^a-z0-9-]', '', 'g') = ANY(${sql.param(slugArray)}::text[])
+          OR lower(${users.display_name}) = ANY(${sql.param(nameArray)}::text[])
         )`,
       ),
     );

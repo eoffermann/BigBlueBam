@@ -118,8 +118,8 @@ export async function countTicketsByPhrase(
              COUNT(*)::int AS count
         FROM tickets
        WHERE tickets.search_vector @@ ${tsQuery}
-         AND tickets.created_at >= ${opts.since}
-         AND tickets.created_at < ${until}
+         AND tickets.created_at >= ${opts.since.toISOString()}::timestamptz
+         AND tickets.created_at < ${until.toISOString()}::timestamptz
          ${statusClause}
        GROUP BY bucket_start
        ORDER BY bucket_start ASC

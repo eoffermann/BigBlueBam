@@ -104,11 +104,11 @@ export async function authenticateDeviceToken(
   const next = nextDeviceSessionExpiry(currentExpiry, now);
   const lastUsed = row.last_used_at ? new Date(row.last_used_at).getTime() : 0;
   if (next) {
-    db.execute(sql`UPDATE sessions SET expires_at = ${next}, last_used_at = ${now} WHERE id = ${row.id}`).catch(
+    db.execute(sql`UPDATE sessions SET expires_at = ${next.toISOString()}::timestamptz, last_used_at = ${now.toISOString()}::timestamptz WHERE id = ${row.id}`).catch(
       onWriteError,
     );
   } else if (now.getTime() - lastUsed > 60_000) {
-    db.execute(sql`UPDATE sessions SET last_used_at = ${now} WHERE id = ${row.id}`).catch(onWriteError);
+    db.execute(sql`UPDATE sessions SET last_used_at = ${now.toISOString()}::timestamptz WHERE id = ${row.id}`).catch(onWriteError);
   }
 
   return {

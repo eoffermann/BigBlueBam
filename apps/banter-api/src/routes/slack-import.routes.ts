@@ -458,7 +458,7 @@ export default async function slackImportRoutes(fastify: FastifyInstance) {
       if (mergeTargets.length > 0) {
         const channelsCheck = await db.execute<{ id: string }>(sql`
           SELECT id FROM banter_channels
-          WHERE id = ANY(${mergeTargets}::uuid[]) AND org_id = ${user.org_id}
+          WHERE id = ANY(${sql.param(mergeTargets)}::uuid[]) AND org_id = ${user.org_id}
         `);
         const rows = Array.isArray(channelsCheck)
           ? channelsCheck
@@ -480,7 +480,7 @@ export default async function slackImportRoutes(fastify: FastifyInstance) {
       if (mapTargets.length > 0) {
         const usersCheck = await db.execute<{ user_id: string }>(sql`
           SELECT user_id FROM organization_memberships
-          WHERE user_id = ANY(${mapTargets}::uuid[]) AND org_id = ${user.org_id}
+          WHERE user_id = ANY(${sql.param(mapTargets)}::uuid[]) AND org_id = ${user.org_id}
         `);
         const rows = Array.isArray(usersCheck)
           ? usersCheck

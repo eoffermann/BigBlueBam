@@ -137,7 +137,7 @@ function buildConditionSql(condition: {
     case 'in': {
       const values = condition.value as string[];
       if (!values || values.length === 0) return undefined;
-      return sql`${col} = ANY(${values}::text[])`;
+      return sql`${col} = ANY(${sql.param(values)}::text[])`;
     }
     case 'contains': {
       const pattern = `%${escapeLike(String(condition.value))}%`;

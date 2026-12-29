@@ -231,7 +231,7 @@ async function rangedDelete(
       reportType != null
         ? sql`AND report_type = ${reportType}`
         : excludeTypes && excludeTypes.length > 0
-          ? sql`AND report_type <> ALL(${excludeTypes})`
+          ? sql`AND report_type <> ALL(${sql.param(excludeTypes)})`
           : sql``;
 
     const victims = rows<{ received_at: string; id: string; capture_count: number }>(

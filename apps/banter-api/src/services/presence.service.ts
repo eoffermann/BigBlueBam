@@ -61,9 +61,9 @@ export async function touchActivity(userId: string, now = new Date()): Promise<v
     // Returns the PREVIOUS last_seen_at only when the row was updated.
     const rows = (await db.execute(sql`
       WITH prev AS (SELECT id, last_seen_at FROM users WHERE id = ${userId})
-      UPDATE users u SET last_seen_at = ${now}
+      UPDATE users u SET last_seen_at = ${now.toISOString()}::timestamptz
       FROM prev
-      WHERE u.id = prev.id AND (prev.last_seen_at IS NULL OR prev.last_seen_at < ${bumpBefore})
+      WHERE u.id = prev.id AND (prev.last_seen_at IS NULL OR prev.last_seen_at < ${bumpBefore.toISOString()}::timestamptz)
       RETURNING prev.last_seen_at AS previous
     `)) as unknown as { previous: Date | string | null }[];
     const updated = rows[0];

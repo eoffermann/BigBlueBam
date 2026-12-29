@@ -606,7 +606,7 @@ export async function grantAccessAndSummon(
         SELECT COALESCE(
           jsonb_agg(
             CASE
-              WHEN elem->>'userId' = ANY(${args.userIds}::text[])
+              WHEN elem->>'userId' = ANY(${sql.param(args.userIds)}::text[])
                AND elem->>'outcome' = 'no_access'
               THEN jsonb_set(elem - 'reason', '{outcome}', '"granted"'::jsonb)
               ELSE elem
