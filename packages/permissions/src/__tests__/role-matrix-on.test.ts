@@ -12,6 +12,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { permissionsPlugin } from '../index.js';
+import { resolve } from '../resolver.js';
 import { PERMISSIONS_BY_ID } from '../generated/permissions.js';
 import type { PermissionContext } from '../types.js';
 
@@ -209,6 +210,68 @@ for (const [appName, cases] of Object.entries(MATRIX)) {
     }
   });
 }
+
+describe('enforcement on: detached memberships', () => {
+  // A user with any per-account override is detached from their group and
+  // resolves only from account_permissions rows. Their snapshot is what the
+  // group held when they detached (modelled as the defaults before the
+  // back-fill delta), plus what the delta writes for detached users.
+  const DELTA = '0411_permissions_seed_actions_delta_023.sql';
+  let snapshots: Record<Role, Map<string, boolean>>;
+
+  beforeAll(async () => {
+    const modelUrl = pathToFileURL(resolvePath(repoRoot, 'scripts', 'lib', 'permission-grants-model.mjs')).href;
+    const model = (await import(/* @vite-ignore */ modelUrl)) as {
+      replayMigrations: (root: string, opts?: { exclude?: string[] }) => { state: ModelState };
+      detachedSnapshotIds: (text: string) => { insert: Set<string>; update: Set<string> };
+    };
+    const before = model.replayMigrations(repoRoot, { exclude: [DELTA] }).state;
+    const after = model.replayMigrations(repoRoot).state;
+    const { readFileSync } = await import('node:fs');
+    const sql = readFileSync(resolvePath(repoRoot, 'infra', 'postgres', 'migrations', DELTA), 'utf8');
+    const { insert, update } = model.detachedSnapshotIds(sql);
+    snapshots = {} as Record<Role, Map<string, boolean>>;
+    for (const role of ROLES) {
+      const snap = new Map(before.defaults[role]);
+      for (const id of insert) {
+        if (!snap.has(id) && after.defaults[role].has(id)) snap.set(id, after.defaults[role].get(id)!);
+      }
+      for (const id of update) {
+        if (snap.has(id) && after.defaults[role].has(id)) snap.set(id, after.defaults[role].get(id)!);
+      }
+      snapshots[role] = snap;
+    }
+  });
+
+  function detachedStatus(role: Role, id: string): 'A' | 'D' {
+    const ctx = contextFor(role, {
+      memberships: [{ group_id: groupIds[role], scope_type: 'org', scope_id: ORG_ID, detached_at: new Date('2026-01-01') }],
+      account_overrides: [...snapshots[role]].map(([permission_id, granted]) => ({
+        scope_type: 'org' as const,
+        scope_id: ORG_ID,
+        permission_id,
+        granted,
+        is_snapshot: true,
+      })),
+    });
+    return resolve(ctx, id, { org_id: ORG_ID, project_id: null }).decision === 'allow' ? 'A' : 'D';
+  }
+
+  const CASES: Record<string, string> = {
+    'bin.asset.create': 'AAADD',
+    'bam.priority.create': 'AADDD',
+    'bam.org.update': 'AADDD',
+    'bam.phase.delete': 'AAADD',
+    'bam.task_comment.create': 'AAAAA',
+    'bill.payment.delete': 'AADDD',
+    'blip.key.create': 'AADDD',
+  };
+  for (const [id, expected] of Object.entries(CASES)) {
+    it(`${id} -> ${expected} for detached users`, () => {
+      expect(ROLES.map((r) => detachedStatus(r, id)).join('')).toBe(expected);
+    });
+  }
+});
 
 describe('enforcement on: project scope without a project role', () => {
   it('a plain Member is refused project deletion with the project in scope', async () => {

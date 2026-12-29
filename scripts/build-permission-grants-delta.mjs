@@ -635,7 +635,8 @@ export function renderMigration(root = ROOT) {
   parts.push('--   corrections (admins manage org settings and SMTP, members manage project');
   parts.push('--   structure, imports and webhooks in projects they belong to, viewers');
   parts.push('--   comment and react, guests comment on tasks). Project Slack and GitHub');
-  parts.push('--   integrations stay with org admins and project admins.');
+  parts.push('--   integrations stay with org admins and project admins. Users detached from');
+  parts.push('--   their group by a per-account override get snapshot rows for the same ids.');
   const revoked = CORRECTIONS.filter((c) => c.granted === false).flatMap((c) => c.ids.map((id) => `${c.role} ${id}`));
   parts.push('-- Client impact: additive grants, plus these revocations from the built-in');
   parts.push(`--   defaults: ${revoked.join(', ')}.`);
@@ -653,6 +654,52 @@ export function renderMigration(root = ROOT) {
     parts.push(`-- ${c.role}: ${c.why}`);
     parts.push(guardedInsert(c.ids.map((id) => ({ role: c.role, id, granted: c.granted ?? true })), 'update'));
   }
+
+  // Detached memberships. A user who has ever had a per-account override
+  // is detached from their group (0144 account_permissions_detach): the
+  // resolver reads only their account_permissions rows at that scope, so
+  // new group defaults never reach them. Give every detached membership of
+  // a built-in group snapshot rows for the ids this migration fills or
+  // corrects, and bring existing snapshot rows for corrected ids in line.
+  // Operator overrides (is_snapshot = false) are left alone. is_snapshot =
+  // true keeps the detach trigger from firing again.
+  const builtinIn = ROLES.map((r) => `'${GROUP_IDS[r]}'`).join(',\n                        ');
+  const correctedIds = [...new Set(CORRECTIONS.flatMap((c) => c.ids))].sort();
+  const snapshotIds = [...new Set([...rows.map((r) => r.id), ...correctedIds])].sort();
+  const idList = (ids) => ids.map((id) => `       '${id}'`).join(',\n');
+  parts.push('');
+  parts.push('-- Detached memberships (users with a per-account override) read only their');
+  parts.push('-- account_permissions rows, so give them snapshot rows for every id above.');
+  parts.push('-- ON CONFLICT DO NOTHING keeps operator overrides and existing snapshots.');
+  parts.push('INSERT INTO account_permissions (user_id, scope_type, scope_id, permission_id, granted, is_snapshot, set_by, set_at, notes)');
+  parts.push("SELECT agm.user_id, agm.scope_type, agm.scope_id, pgd.permission_id, pgd.granted, true, NULL, now(),");
+  parts.push(`       'built-in default added by ${DELTA_FILE.replace(/\.sql$/, '')}'`);
+  parts.push('  FROM account_group_memberships agm');
+  parts.push('  JOIN permission_group_defaults pgd ON pgd.group_id = agm.group_id');
+  parts.push(' WHERE agm.detached_at IS NOT NULL');
+  parts.push(`   AND agm.group_id IN (${builtinIn})`);
+  parts.push('   AND pgd.permission_id IN (');
+  parts.push(idList(snapshotIds));
+  parts.push('   )');
+  parts.push('ON CONFLICT (user_id, scope_type, scope_id, permission_id) DO NOTHING;');
+  parts.push('');
+  parts.push('-- Existing snapshot rows (not operator overrides) for the corrected ids take');
+  parts.push("-- the group's new default.");
+  parts.push('UPDATE account_permissions ap');
+  parts.push('   SET granted = pgd.granted');
+  parts.push('  FROM account_group_memberships agm');
+  parts.push('  JOIN permission_group_defaults pgd ON pgd.group_id = agm.group_id');
+  parts.push(' WHERE ap.is_snapshot = true');
+  parts.push('   AND agm.user_id = ap.user_id');
+  parts.push('   AND agm.scope_type = ap.scope_type');
+  parts.push('   AND agm.scope_id IS NOT DISTINCT FROM ap.scope_id');
+  parts.push('   AND agm.detached_at IS NOT NULL');
+  parts.push(`   AND agm.group_id IN (${builtinIn})`);
+  parts.push('   AND pgd.permission_id = ap.permission_id');
+  parts.push('   AND ap.granted IS DISTINCT FROM pgd.granted');
+  parts.push('   AND ap.permission_id IN (');
+  parts.push(idList(correctedIds));
+  parts.push('   );');
 
   // Keep the factory-defaults snapshot (0161) in step, so "Reset to
   // defaults" in the permission editor restores these grants instead of

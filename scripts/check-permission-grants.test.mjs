@@ -9,8 +9,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { checkPermissionGrants } from './check-permission-grants.mjs';
-import { GROUP_IDS, listMigrations, loadDeltaInput, splitSql } from './lib/permission-grants-model.mjs';
-import { DELTA_FILE, renderMigration } from './build-permission-grants-delta.mjs';
+import {
+  GROUP_IDS,
+  detachedSnapshotIds,
+  listMigrations,
+  loadDeltaInput,
+  replayMigrations,
+  splitSql,
+} from './lib/permission-grants-model.mjs';
+import { CORRECTIONS, DELTA_FILE, renderMigration } from './build-permission-grants-delta.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -34,6 +41,18 @@ test('the committed migration matches the generator output', () => {
   assert.equal(problems, undefined);
   const committed = readFileSync(join(ROOT, 'infra', 'postgres', 'migrations', DELTA_FILE), 'utf8').replace(/\r\n/g, '\n');
   assert.equal(committed, sql);
+});
+
+test('detached memberships get snapshot rows for every id the delta fills or corrects', () => {
+  const frozen = loadDeltaInput(ROOT);
+  const { state } = replayMigrations(ROOT, { only: frozen.input });
+  const filled = [...state.present].filter((id) => ['owner', 'admin', 'member', 'viewer', 'guest'].some((r) => !state.defaults[r].has(id)));
+  const corrected = [...new Set(CORRECTIONS.flatMap((c) => c.ids))];
+  const committed = readFileSync(join(ROOT, 'infra', 'postgres', 'migrations', DELTA_FILE), 'utf8');
+  const { insert, update } = detachedSnapshotIds(committed);
+  assert.ok(filled.length > 300, `expected the delta to fill many ids, got ${filled.length}`);
+  assert.deepEqual([...insert].sort(), [...new Set([...filled, ...corrected])].sort());
+  assert.deepEqual([...update].sort(), corrected.sort());
 });
 
 test('the generator input is the frozen list and nothing else', () => {

@@ -496,6 +496,28 @@ export function loadDeltaInput(root) {
   return { delta: json.delta, input: [...json.input] };
 }
 
+/**
+ * Ids a migration writes into detached users' account_permissions:
+ *   insert  ids given snapshot rows (INSERT INTO account_permissions ...
+ *           WHERE agm.detached_at IS NOT NULL ...)
+ *   update  ids whose existing snapshot rows take the new group default
+ *           (UPDATE account_permissions ... WHERE ap.is_snapshot = true ...)
+ */
+export function detachedSnapshotIds(text) {
+  const out = { insert: new Set(), update: new Set() };
+  for (const stmt of splitSql(text)) {
+    const head = stmt.replace(/\s+/g, ' ').trim();
+    if (!/detached_at IS NOT NULL/i.test(head)) continue;
+    const ids = stringLiterals(stmt).filter((s) => ID_LITERAL.test(s));
+    if (/^INSERT INTO account_permissions\b/i.test(head) && /ON CONFLICT .* DO NOTHING$/i.test(head)) {
+      for (const id of ids) out.insert.add(id);
+    } else if (/^UPDATE account_permissions\b/i.test(head) && /is_snapshot = true/i.test(head)) {
+      for (const id of ids) out.update.add(id);
+    }
+  }
+  return out;
+}
+
 /** Group-default map for one built-in role, as the resolver keys it. */
 export function groupDefaultsFor(state, roles = ROLES) {
   const out = new Map();
