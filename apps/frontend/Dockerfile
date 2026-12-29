@@ -216,6 +216,10 @@ COPY docs/apps/ /usr/share/nginx/html/docs/apps/
 # without a rebuild. User-uploaded avatars are served separately via /files/.
 COPY assets/default-avatars/ /usr/share/nginx/html/avatars/
 
+# iOS universal links / password autofill association file, served by every
+# nginx profile at /.well-known/apple-app-site-association.
+COPY infra/nginx/well-known/ /usr/share/nginx/well-known/
+
 # Two nginx config profiles are baked into the image and the right one is
 # picked at container start by infra/nginx/entrypoint.sh, which lives at
 # /docker-entrypoint.d/ so the official nginx image runs it before starting

@@ -1,0 +1,30 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["A5T3Y4546X.com.bigblueceiling.bbam.banter"],
+        "components": [
+          { "/": "/banter", "comment": "Banter home: channel list" },
+          { "/": "/banter/", "comment": "Banter home: channel list" },
+          { "/": "/banter/channels/*", "comment": "Channel; ?message= and ?thread=&message= also match" },
+          { "/": "/banter/dm/*", "comment": "Direct message; ?message= also matches" },
+          { "/": "/banter/go/*", "comment": "Banter short link" }
+        ]
+      },
+      {
+        "appIDs": ["A5T3Y4546X.com.bigblueceiling.bbam.bam"],
+        "components": [
+          { "/": "/b3/projects/*/board", "?": { "task": "?*" }, "comment": "Task drawer on its board" },
+          { "/": "/b3/tasks/ref/*", "comment": "Task by human ref, e.g. BAM-123" },
+          { "/": "/b3/tasks/*", "comment": "Task by id (notification links)" }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": [
+      "A5T3Y4546X.com.bigblueceiling.bbam.banter",
+      "A5T3Y4546X.com.bigblueceiling.bbam.bam"
+    ]
+  }
+}
