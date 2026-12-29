@@ -29,4 +29,24 @@ describe('session active org coverage across services', () => {
     expect({ cookie: s.src.includes('row.session.active_org_id') }).toEqual({ cookie: true });
     expect({ device: s.src.includes('device.activeOrgId') }).toEqual({ device: true });
   });
+
+  // Sockets that resolve their own identity share lib/socket-identity.ts.
+  const socketServices = ['beacon-api', 'board-api', 'brief-api', 'bureau-api'];
+
+  it('every copy of lib/socket-identity.ts is identical', () => {
+    const copies = socketServices.map((name) => ({
+      name,
+      src: norm(readFileSync(join(appsDir, name, 'src', 'lib', 'socket-identity.ts'), 'utf8')),
+    }));
+    const reference = copies[0]?.src;
+    for (const c of copies) {
+      expect({ name: c.name, same: c.src === reference }).toEqual({ name: c.name, same: true });
+    }
+  });
+
+  it.each(socketServices)('%s auth plugin leaves socket refusals to the handler', (name) => {
+    const src = services.find((s) => s.name === name)?.src ?? '';
+    expect(src).toContain('request.wsRefusal = { code: WS_CLOSE.NOT_A_MEMBER');
+    expect(src).toContain('request.deviceToken = token;');
+  });
 });

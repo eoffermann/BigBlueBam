@@ -261,14 +261,16 @@ export class BureauWsClient {
         this.setStatus('disconnected');
         return;
       }
-      // 4401 is the server's auth-failure code. Reconnecting won't help on
-      // that path, but the host app is the only one with credentials, so
-      // we surface the close to wildcard subscribers and stop retrying.
-      if (event.code === 4401) {
+      // Auth failures: 4001 (no, expired or refused credential) and 4003
+      // (NOT_A_MEMBER) from the suite-wide WS_CLOSE codes, and the legacy
+      // 4401 an older server sends. Reconnecting won't help on that path,
+      // but the host app is the only one with credentials, so we surface
+      // the close to wildcard subscribers and stop retrying.
+      if (event.code === 4001 || event.code === 4003 || event.code === 4401) {
         this.logger.warn('[bureau-client] auth failed; not reconnecting');
         const waiters = this.connectWaiters.splice(0);
         for (const w of waiters) {
-          w.reject(new Error('bureau-client: authentication failed (4401)'));
+          w.reject(new Error(`bureau-client: authentication failed (${event.code})`));
         }
         this.setStatus('disconnected');
         return;
