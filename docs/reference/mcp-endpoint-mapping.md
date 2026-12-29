@@ -583,11 +583,11 @@ Covers `permissions-admin.routes.ts` and `permissions-divergences.routes.ts`.
 
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
-| `GET /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Get project Slack integration config | `apps/frontend/src/pages/settings.tsx` |
-| `PUT /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Upsert Slack integration (SSRF-guarded) | `apps/frontend/src/pages/settings.tsx` |
+| `GET /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Get project Slack integration config (project member; webhook URL, token and signing secret masked as has_* flags) | `apps/frontend/src/pages/settings.tsx` |
+| `PUT /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Upsert Slack integration (project admin; SSRF-guarded; omitted credentials are kept) | `apps/frontend/src/pages/settings.tsx` |
 | `POST /projects/:id/slack-integration/test` | — _(skip: Slack integration config — UI-only)_ | Send a Slack test message | `apps/frontend/src/pages/settings.tsx` |
 | `DELETE /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Disconnect Slack integration | `apps/frontend/src/pages/settings.tsx` |
-| `POST /webhooks/slack/command` | — _(skip: inbound webhook — public-inbound)_ | Public Slack slash-command handler | external (Slack) |
+| `POST /webhooks/slack/command` | — _(skip: inbound webhook — public-inbound)_ | Slack slash-command handler (requires an integration's slash-command token, plus a valid Slack signature when the integration has a signing secret; looks up tasks only in the matched projects) | external (Slack) |
 
 
 ## Bam — Integrations: Webhooks

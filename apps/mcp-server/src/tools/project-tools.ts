@@ -102,7 +102,7 @@ export function registerProjectTools(server: McpServer, api: ApiClient): void {
 
   registerTool(server, {
     name: 'test_slack_webhook',
-    description: 'Send a test message to the Slack webhook configured for a project. Requires project admin or org admin role.',
+    description: 'Send a test message to the Slack webhook configured for a project. Requires the project admin role.',
     input: {
       project_id: z.string().uuid().describe('The project ID'),
     },
@@ -125,7 +125,7 @@ export function registerProjectTools(server: McpServer, api: ApiClient): void {
 
   registerTool(server, {
     name: 'disconnect_github_integration',
-    description: 'Remove the GitHub integration from a project. This is destructive — it deletes the webhook config and all linked commit/PR references. Requires project admin or org admin role.',
+    description: 'Remove the GitHub integration from a project. This is destructive: it deletes the webhook config and all linked commit/PR references. Requires the project admin role.',
     input: {
       project_id: z.string().uuid().describe('The project ID'),
       confirm: z.boolean().describe('Must be true to proceed with the destructive action.'),
@@ -156,7 +156,7 @@ export function registerProjectTools(server: McpServer, api: ApiClient): void {
 
   registerTool(server, {
     name: 'update_project',
-    description: 'Update a project\'s editable fields (name, description, slug, icon, color, default sprint duration). Only the supplied fields change. Requires project admin (or org owner/admin).',
+    description: 'Update a project\'s editable fields (name, description, slug, icon, color, default sprint duration). Only the supplied fields change. Requires the project admin role.',
     input: {
       project_id: z.string().uuid().describe('The project ID'),
       name: z.string().max(255).optional().describe('New project name'),
@@ -187,7 +187,7 @@ export function registerProjectTools(server: McpServer, api: ApiClient): void {
 
   registerTool(server, {
     name: 'archive_project',
-    description: 'Archive a project (destructive — the project disappears from active lists). Requires project admin (or org owner/admin). Requires confirm:true — the first call without it returns a confirmation prompt and changes nothing.',
+    description: 'Archive a project (destructive: the project disappears from active lists). Requires the project admin role. Requires confirm:true; the first call without it returns a confirmation prompt and changes nothing.',
     input: {
       project_id: z.string().uuid().describe('The project ID to archive'),
       confirm: z.boolean().describe('Must be true to confirm archiving'),
@@ -256,7 +256,7 @@ export function registerProjectTools(server: McpServer, api: ApiClient): void {
 
   registerTool(server, {
     name: 'add_project_member',
-    description: 'Add an existing org member to a project with the given project role. Requires project admin (or org owner/admin). The user must already belong to the org.',
+    description: 'Add an existing org member to a project with the given project role. Requires the project admin role. The user must already belong to the org.',
     input: {
       project_id: z.string().uuid().describe('The project ID'),
       user_id: z.string().uuid().describe('The org member\'s user UUID to add'),
