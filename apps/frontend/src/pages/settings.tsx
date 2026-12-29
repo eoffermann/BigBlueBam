@@ -11,6 +11,7 @@ import { useCan } from '@bigbluebam/ui/use-can';
 import { api, ApiError } from '@/lib/api';
 import { changePassword } from '@/lib/api/people';
 import { formatDate } from '@/lib/utils';
+import { canManageProject, projectWriteErrorMessage } from '@/lib/project-admin';
 import { SettingsLlmProviders } from '@/pages/settings-llm-providers';
 import { OrgSmtpSettingsForm } from '@/components/settings/org-smtp-settings-form';
 import { SlackImportCard } from '@/components/settings/slack-import-card';
@@ -198,6 +199,10 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const [slackNotifySprintCompleted, setSlackNotifySprintCompleted] = useState(true);
   const [slackEnabled, setSlackEnabled] = useState(true);
   const [slackTestStatus, setSlackTestStatus] = useState<string | null>(null);
+  // Error text for failed integration writes (403 for non-admins, etc.).
+  const [webhookError, setWebhookError] = useState<string | null>(null);
+  const [slackError, setSlackError] = useState<string | null>(null);
+  const [ghError, setGhError] = useState<string | null>(null);
 
   // GitHub integration state (per project, editing one at a time)
   const [ghProjectId, setGhProjectId] = useState<string>('');
@@ -227,6 +232,13 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
     enabled: activeTab === 'integrations',
   });
   const projects = projectsRes?.data ?? [];
+  // Integration writes need the project admin role (the API answers 403
+  // otherwise); write controls are disabled for everyone else.
+  const canManage = (projectId: string) =>
+    canManageProject(
+      user,
+      projects.find((p) => p.id === projectId) as { membership_role?: string } | undefined,
+    );
 
   // Fetch API keys
   const { data: apiKeysRes } = useQuery({
@@ -326,6 +338,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const createWebhook = useMutation({
     mutationFn: ({ projectId, data }: { projectId: string; data: { url: string; events: string[]; secret: string } }) =>
       api.post(`/projects/${projectId}/webhooks`, data),
+    onMutate: () => setWebhookError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['all-webhooks'] });
       setShowAddWebhook(null);
@@ -333,6 +346,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
       setWebhookSecret('');
       setWebhookEvents([]);
     },
+    onError: (err) => setWebhookError(projectWriteErrorMessage(err)),
   });
 
   // Fetch helpdesk settings
@@ -413,19 +427,23 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   // Delete webhook mutation
   const deleteWebhook = useMutation({
     mutationFn: (id: string) => api.delete(`/webhooks/${id}`),
+    onMutate: () => setWebhookError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['all-webhooks'] });
     },
+    onError: (err) => setWebhookError(projectWriteErrorMessage(err)),
   });
 
   // Update webhook mutation
   const updateWebhook = useMutation({
     mutationFn: ({ id, data }: { id: string; data: { url: string; events: string[] } }) =>
       api.patch(`/webhooks/${id}`, data),
+    onMutate: () => setWebhookError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['all-webhooks'] });
       setEditingWebhookId(null);
     },
+    onError: (err) => setWebhookError(projectWriteErrorMessage(err)),
   });
 
   // Slack integration: fetch current config for selected project
@@ -478,17 +496,21 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
         notify_on_sprint_completed: slackNotifySprintCompleted,
         enabled: slackEnabled,
       }),
+    onMutate: () => setSlackError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['slack-integration', slackProjectId] });
     },
+    onError: (err) => setSlackError(projectWriteErrorMessage(err)),
   });
 
   // Delete Slack integration mutation
   const deleteSlack = useMutation({
     mutationFn: () => api.delete(`/projects/${slackProjectId}/slack-integration`),
+    onMutate: () => setSlackError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['slack-integration', slackProjectId] });
     },
+    onError: (err) => setSlackError(projectWriteErrorMessage(err)),
   });
 
   // Send test message mutation
@@ -497,8 +519,8 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
     onSuccess: (res) => {
       setSlackTestStatus(res.data.ok ? `OK (${res.data.status})` : `Failed (${res.data.status})`);
     },
-    onError: () => {
-      setSlackTestStatus('Failed — see server logs');
+    onError: (err) => {
+      setSlackTestStatus(projectWriteErrorMessage(err));
     },
   });
 
@@ -557,18 +579,22 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
           regenerate_secret: opts.regenerate === true ? true : undefined,
         },
       ),
+    onMutate: () => setGhError(null),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['github-integration', ghProjectId] });
       if (res.data.webhook_secret) setGhRevealedSecret(res.data.webhook_secret);
     },
+    onError: (err) => setGhError(projectWriteErrorMessage(err)),
   });
 
   const deleteGithub = useMutation({
     mutationFn: () => api.delete(`/projects/${ghProjectId}/github-integration`),
+    onMutate: () => setGhError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['github-integration', ghProjectId] });
       setGhRevealedSecret(null);
     },
+    onError: (err) => setGhError(projectWriteErrorMessage(err)),
   });
 
   const handleCopyUrl = (url: string) => {
@@ -1589,8 +1615,12 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-1">Webhooks</h2>
                     <p className="text-sm text-zinc-500">
                       Receive HTTP POST notifications when events occur. Configure webhooks per project.
+                      Only project admins can add, change or remove a project's webhooks.
                     </p>
                   </div>
+                  {webhookError && (
+                    <p role="alert" className="text-sm text-red-600 dark:text-red-400">{webhookError}</p>
+                  )}
 
                   {projects.map((project) => {
                     const projectWebhooks = webhooksData?.[project.id] ?? [];
@@ -1602,13 +1632,15 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                             size="sm"
                             variant="secondary"
                             onClick={() => setShowAddWebhook(showAddWebhook === project.id ? null : project.id)}
+                            disabled={!canManage(project.id)}
+                            title={canManage(project.id) ? undefined : 'Only project admins can add webhooks'}
                           >
                             <Plus className="h-3.5 w-3.5" />
                             Add Webhook
                           </Button>
                         </div>
 
-                        {showAddWebhook === project.id && (
+                        {showAddWebhook === project.id && canManage(project.id) && (
                           <div className="p-4 rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800/50 space-y-3">
                             <Input
                               id={`webhook-url-${project.id}`}
@@ -1673,6 +1705,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                                       {wh.events.join(', ')} &middot; {wh.is_active ? 'Active' : 'Inactive'}
                                     </p>
                                   </div>
+                                  {canManage(project.id) && (
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
                                       onClick={() => {
@@ -1693,8 +1726,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                                       <Trash2 className="h-4 w-4" />
                                     </button>
                                   </div>
+                                  )}
                                 </div>
-                                {editingWebhookId === wh.id && (
+                                {editingWebhookId === wh.id && canManage(project.id) && (
                                   <div className="mt-2 p-4 rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800/50 space-y-3">
                                     <Input
                                       id={`edit-webhook-url-${wh.id}`}
@@ -1785,7 +1819,13 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     </select>
                   </div>
 
-                  {slackProjectId && (
+                  {slackProjectId && !canManage(slackProjectId) && (
+                    <p className="text-sm text-zinc-500">
+                      Only project admins can change this project's Slack integration.
+                    </p>
+                  )}
+
+                  {slackProjectId && canManage(slackProjectId) && (
                     <>
                       <Input
                         id="slack-webhook-url"
@@ -1907,6 +1947,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                           <span className="text-xs text-zinc-500">Test: {slackTestStatus}</span>
                         )}
                       </div>
+                      {slackError && (
+                        <p role="alert" className="text-sm text-red-600 dark:text-red-400">{slackError}</p>
+                      )}
                     </>
                   )}
 
@@ -1944,7 +1987,13 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     onValueChange={setGhProjectId}
                   />
 
-                  {ghProjectId && (
+                  {ghProjectId && !canManage(ghProjectId) && (
+                    <p className="text-sm text-zinc-500">
+                      Only project admins can change this project's GitHub integration.
+                    </p>
+                  )}
+
+                  {ghProjectId && canManage(ghProjectId) && (
                     <div className="space-y-4 pt-2 border-t border-zinc-200 dark:border-zinc-700">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <Input
@@ -2024,6 +2073,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                           </>
                         )}
                       </div>
+                      {ghError && (
+                        <p role="alert" className="text-sm text-red-600 dark:text-red-400">{ghError}</p>
+                      )}
 
                       {ghRevealedSecret && (
                         <div className="p-4 rounded-lg border border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-950 space-y-3">
