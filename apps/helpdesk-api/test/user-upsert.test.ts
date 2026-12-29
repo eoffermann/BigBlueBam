@@ -199,8 +199,60 @@ describe('upsertHelpdeskUserByEmail — update path', () => {
     expect(result.created).toBe(false);
     // Critical assertion: no argon2.hash call on the update path.
     expect(argon2Hash).not.toHaveBeenCalled();
-    // Returned row still carries the original hash (no password_hash in
-    // the update set, so the DB side would not have touched it either).
-    expect(result.data.password_hash).toBe('$argon2id$original');
+    // The update set never names password_hash.
+    const setArg = mockUpdate.mock.results[0]!.value.set.mock.calls[0][0];
+    expect(setArg).not.toHaveProperty('password_hash');
+  });
+
+  it('returns the fixed customer summary', async () => {
+    const existing = makeUser({
+      email_verification_token: 'some-token',
+      email_verification_token_hash: 'a'.repeat(64),
+    });
+    mockSelect.mockReturnValueOnce(chainable([existing]));
+    mockUpdate.mockReturnValueOnce(chainable([existing]));
+
+    const result = await upsertHelpdeskUserByEmail(
+      { email: 'jane@acme.com', display_name: 'Jane' },
+      ORG_ID,
+    );
+
+    expect(Object.keys(result.data).sort()).toEqual(SUMMARY_KEYS);
+    expect(result.data).toMatchObject({ id: USER_ID, org_id: ORG_ID, email: 'jane@acme.com' });
+  });
+});
+
+const SUMMARY_KEYS = [
+  'created_at',
+  'display_name',
+  'email',
+  'email_verified',
+  'id',
+  'is_active',
+  'org_id',
+  'updated_at',
+];
+
+describe('upsertHelpdeskUserByEmail: create path output', () => {
+  let upsertHelpdeskUserByEmail: Function;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.resetModules();
+    const mod = await import('../src/services/user-upsert.service.js');
+    upsertHelpdeskUserByEmail = mod.upsertHelpdeskUserByEmail;
+  });
+
+  it('returns the fixed customer summary for a new customer', async () => {
+    mockSelect.mockReturnValueOnce(chainable([]));
+    mockInsert.mockReturnValueOnce(chainable([{ user: makeUser(), created: true }]));
+
+    const result = await upsertHelpdeskUserByEmail(
+      { email: 'jane@acme.com', display_name: 'Jane', password: 'longenoughpassword' },
+      ORG_ID,
+    );
+
+    expect(Object.keys(result.data).sort()).toEqual(SUMMARY_KEYS);
+    expect(result.data.id).toBe(USER_ID);
   });
 });
