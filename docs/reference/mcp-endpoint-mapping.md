@@ -882,7 +882,7 @@ Realtime T4 co-editing of article bodies runs on a Yjs WebSocket at `/beacon/ws`
 | `POST /beacons/:id/verify` | `beacon_verify` | Record a verification event | `apps/beacon/src/hooks/use-beacons.ts` |
 | `GET /beacons/:id/versions` | `beacon_versions` | List Beacon version history | `apps/beacon/src/hooks/use-beacons.ts` |
 | `GET /beacons/:id/versions/:v` | `beacon_version_get` | Get a specific Beacon version | `apps/beacon/src/hooks/use-beacons.ts` |
-| `POST /entries/upsert` | `beacon_upsert_by_slug` | Idempotent create-or-update by slug | — |
+| `POST /entries/upsert` | `beacon_upsert_by_slug` | Idempotent create-or-update by slug within the caller org (update needs read + edit rights) | — |
 
 ### Tags, links, comments, attachments
 
