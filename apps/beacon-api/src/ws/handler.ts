@@ -7,14 +7,10 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import Redis from 'ioredis';
 import { and, eq } from 'drizzle-orm';
+import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
-import {
-  sessions,
-  users,
-  beaconEntries,
-  accountGroupMemberships,
-  permissionGroups,
-} from '../db/schema/index.js';
+import { beaconEntries } from '../db/schema/index.js';
+import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
 import { env } from '../env.js';
 import {
   loadYjsState,
@@ -264,37 +260,43 @@ export default async function websocketHandler(fastify: FastifyInstance) {
   });
 
   const connectionHandler = async (socket: WebSocket, request: FastifyRequest) => {
-    // Authenticate via session cookie
-    const sessionId = request.cookies?.session;
-    if (!sessionId) {
+    // Frames can arrive while the async auth/seed below runs (the y-websocket
+    // client sends its sync-step-1 on open). Hold them (bounded) and handle
+    // them in order once the room is joined.
+    const early: (Buffer | string)[] = [];
+    let onFrame: ((raw: Buffer | string) => Promise<void>) | null = null;
+    socket.on('message', (raw: Buffer | string) => {
+      if (onFrame) {
+        void onFrame(raw);
+      } else if (early.length < WS_EARLY_FRAME_LIMIT) {
+        early.push(raw);
+      } else {
+        // More frames than a client sends before it is ready: refuse the
+        // socket rather than drop them silently.
+        early.length = 0;
+        socket.close(WS_CLOSE.RATE_LIMITED, 'Rate limit exceeded');
+      }
+    });
+    // Set once the identity is known (startSocketRecheck); stopped on close.
+    let stopRecheck: () => void = () => {};
+    socket.on('close', () => stopRecheck());
+    socket.on('error', () => stopRecheck());
+
+    // Cookie session or device (bbs_) token, with the REST org order:
+    // X-Org-Id, then the session's active org (switch-org), then the default.
+    const identity = await resolveSocketIdentity(request);
+    if (!identity.ok) {
       sendAuthMessage(socket, AUTH_DENIED);
-      socket.close(4001, 'Authentication required');
+      socket.close(identity.code, identity.reason);
       return;
     }
+    // The client may have gone while auth ran; its close event has fired.
+    if (socket.readyState !== socket.OPEN) return;
+    const { userId, orgId, displayName } = identity;
 
-    const result = await db
-      .select({
-        session: sessions,
-        user: {
-          id: users.id,
-          org_id: users.org_id,
-          email: users.email,
-          display_name: users.display_name,
-          is_active: users.is_active,
-          is_superuser: users.is_superuser,
-        },
-      })
-      .from(sessions)
-      .innerJoin(users, eq(sessions.user_id, users.id))
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
-
-    const row = result[0];
-    if (!row || new Date(row.session.expires_at) <= new Date() || !row.user.is_active) {
-      sendAuthMessage(socket, AUTH_DENIED);
-      socket.close(4001, 'Invalid or expired session');
-      return;
-    }
+    // A device-token socket re-validates its session, membership and role
+    // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).
+    stopRecheck = startSocketRecheck(socket, request, identity, fastify.log);
 
     // Beacon id: y-websocket appends the room name to the PATH (/ws/<beaconId>)
     // — that is what the Beacon client actually dials. The ?doc= query form is
@@ -308,29 +310,14 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       return;
     }
 
-    // Role is resolved from the user's org-scope permission-group membership,
-    // same as the auth plugin / Brief WS handler.
-    const [roleRow] = await db
-      .select({ legacy_role: permissionGroups.legacy_role })
-      .from(accountGroupMemberships)
-      .innerJoin(permissionGroups, eq(permissionGroups.id, accountGroupMemberships.group_id))
-      .where(
-        and(
-          eq(accountGroupMemberships.user_id, row.user.id),
-          eq(accountGroupMemberships.scope_type, 'org'),
-          eq(accountGroupMemberships.scope_id, row.user.org_id),
-        ),
-      )
-      .limit(1);
-    const userRole = roleRow?.legacy_role ?? 'member';
-
-    // Check beacon access
+    // Check beacon access. identity.role is the user's role in orgId (the
+    // org-scope permission-group membership, as in the auth plugin).
     const access = await checkBeaconAccessForWs(
       beaconId,
-      row.user.id,
-      row.user.org_id,
-      userRole,
-      row.user.is_superuser,
+      userId,
+      orgId,
+      identity.role,
+      identity.isSuperuser,
     );
 
     if (!access.hasAccess) {
@@ -346,10 +333,10 @@ export default async function websocketHandler(fastify: FastifyInstance) {
 
     const client: ConnectedClient = {
       ws: socket,
-      userId: row.user.id,
-      orgId: row.user.org_id,
+      userId,
+      orgId,
       beaconId,
-      displayName: row.user.display_name,
+      displayName,
       canEdit: access.canEdit,
       controlledAwarenessIds: new Set(),
     };
@@ -360,22 +347,30 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     // client. Must complete BEFORE we send sync step 1 so the client receives
     // the existing article, not a blank doc.
     if (room.clients.size === 0) {
-      await loadOrSeedRoom(room, beaconId, row.user.org_id);
+      await loadOrSeedRoom(room, beaconId, orgId);
+    }
+
+    // The client may have gone during the access check or the seeding. Its
+    // close event has already fired, so it must not join the room (it would
+    // stay there for good and keep the room from being cleaned up).
+    if (socket.readyState !== socket.OPEN) {
+      if (room.clients.size === 0) setTimeout(() => cleanupRoom(beaconId), 5_000);
+      return;
     }
 
     room.clients.add(client);
-    room.lastOrgId = row.user.org_id;
+    room.lastOrgId = orgId;
 
     // Send sync step 1 to kick off the Yjs sync handshake
     sendSyncStep1(client, room);
 
     // Proactively push the full current doc state as an update. The standard
     // step1 -> client-step1 -> step2 handshake relies on receiving the CLIENT's
-    // sync-step-1, but the client sends that immediately on open — during the
-    // async auth/seed awaits above, BEFORE socket.on('message') is attached
-    // below, so `ws` drops it and the server never replies with the seed. The
-    // FIRST client would then never receive existing/seeded content. An
-    // unconditional full-state update is idempotent and closes that race.
+    // sync-step-1, which the client sends immediately on open, during the
+    // async auth/seed awaits above. Those early frames are now queued and
+    // replayed below, but an unconditional full-state update is idempotent and
+    // keeps the FIRST client seeded even if its early frames overflowed the
+    // queue.
     {
       const fullState = Y.encodeStateAsUpdate(room.doc);
       const fullEncoder = encoding.createEncoder();
@@ -394,7 +389,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     encoding.writeVarUint8Array(awarenessEncoder, awarenessStates);
     socket.send(Buffer.from(encoding.toUint8Array(awarenessEncoder)));
 
-    socket.on('message', async (raw: Buffer | string) => {
+    const handleFrame = async (raw: Buffer | string) => {
       try {
         const data = raw instanceof Buffer ? new Uint8Array(raw) : new Uint8Array(Buffer.from(raw));
         const decoder = decoding.createDecoder(data);
@@ -488,7 +483,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       } catch (err) {
         fastify.log.warn({ err }, 'Invalid Beacon WebSocket message');
       }
-    });
+    };
 
     socket.on('close', () => {
       room.clients.delete(client);
@@ -526,6 +521,14 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         setTimeout(() => cleanupRoom(beaconId), 5_000);
       }
     });
+
+    // Frames that arrived during auth/seed, in order. Frames arriving
+    // meanwhile keep queuing until the queue is drained; only then go live.
+    while (early.length > 0) {
+      const raw = early.shift();
+      if (raw !== undefined) await handleFrame(raw);
+    }
+    onFrame = handleFrame;
   };
 
   // Both URL shapes hit the same handler: /ws/<beaconId> is what the stock

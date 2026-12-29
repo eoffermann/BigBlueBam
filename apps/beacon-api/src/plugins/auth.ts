@@ -2,6 +2,9 @@ import fp from 'fastify-plugin';
 import {
   type DeviceAuthErrorCode,
   SESSION_EXPIRES_HEADER,
+  WS_CLOSE,
+  WS_REASON_NOT_A_MEMBER,
+  type WsRefusal,
   deviceAuthErrorBody,
   deviceAuthThrottledBody,
   isDeviceToken,
@@ -57,6 +60,10 @@ declare module 'fastify' {
     deviceAuthError: DeviceAuthErrorCode | null;
     /** Expiry of the device session that authenticated this request. */
     deviceExpiresAt: Date | null;
+    /** The device token that authenticated this request (sockets re-check it). */
+    deviceToken: string | null;
+    /** On a WebSocket upgrade: a refusal for the socket handler to close with. */
+    wsRefusal: WsRefusal | null;
     user: AuthUser | null;
     sessionId: string | null;
     impersonator: AuthUser | null;
@@ -78,16 +85,18 @@ interface BaseUserRow {
 /**
  * Resolves the active organization context for a user.
  *
- * Precedence:
- *   1. X-Org-Id request header (if user is a member of that org)
- *   2. The user's default membership (is_default=true)
- *   3. The user's first membership (by joined_at)
- *   4. Fallback to users.org_id if no memberships exist yet (pre-migration)
+ * Precedence (same as banter-api and apps/api):
+ *   1. X-Org-Id request header (if user is a member of that org; 403 if not)
+ *   2. sessions.active_org_id (set by Bam's /auth/switch-org)
+ *   3. The user's default membership (is_default=true)
+ *   4. The user's first membership (by joined_at)
+ *   5. Fallback to users.org_id if no memberships exist yet (pre-migration)
  */
-async function resolveOrgContext(
+export async function resolveOrgContext(
   userId: string,
   fallbackOrgId: string,
   requestedOrgId: string | undefined,
+  sessionActiveOrgId: string | null = null,
 ): Promise<{ memberships: OrgMembership[]; activeOrgId: string; activeRole: string }> {
   const rows = await db
     .select({
@@ -138,21 +147,27 @@ async function resolveOrgContext(
       );
     }
   }
-  if (!active) {
-    active = memberships.find((m) => m.is_default);
+  // Then the org pinned on the session by Bam's /auth/switch-org (web
+  // cookie sessions and device sessions both store it in
+  // sessions.active_org_id). A session org the user is no longer a member
+  // of falls through to the default membership.
+  if (!active && sessionActiveOrgId) {
+    active = memberships.find((m) => m.org_id === sessionActiveOrgId);
   }
-  if (!active) {
-    active = memberships[0];
+  const chosen = active ?? memberships.find((m) => m.is_default) ?? memberships[0];
+  if (!chosen) {
+    // Unreachable: rows.length > 0 was checked above.
+    throw new OrgMembershipError('User has no organization memberships');
   }
 
   return {
     memberships,
-    activeOrgId: active!.org_id,
-    activeRole: active!.role,
+    activeOrgId: chosen.org_id,
+    activeRole: chosen.role,
   };
 }
 
-function getRequestedOrgId(request: FastifyRequest): string | undefined {
+export function getRequestedOrgId(request: FastifyRequest): string | undefined {
   const header = request.headers['x-org-id'];
   let value: string | undefined;
   if (typeof header === 'string' && header.length > 0) value = header;
@@ -167,12 +182,14 @@ async function buildAuthUser(
   row: BaseUserRow,
   apiKeyScope: string | null,
   request: FastifyRequest,
+  sessionActiveOrgId: string | null = null,
 ): Promise<AuthUser> {
   const requestedOrgId = getRequestedOrgId(request);
   const { memberships, activeOrgId, activeRole } = await resolveOrgContext(
     row.id,
     row.org_id,
     requestedOrgId,
+    sessionActiveOrgId,
   );
 
   return {
@@ -204,6 +221,8 @@ async function authPlugin(fastify: FastifyInstance) {
   fastify.decorateRequest('user', null);
   fastify.decorateRequest('deviceAuthError', null);
   fastify.decorateRequest('deviceExpiresAt', null);
+  fastify.decorateRequest('deviceToken', null);
+  fastify.decorateRequest('wsRefusal', null);
   fastify.addHook('onSend', async (request: FastifyRequest, reply: FastifyReply) => {
     if (request.deviceExpiresAt) {
       reply.header(SESSION_EXPIRES_HEADER, request.deviceExpiresAt.toISOString());
@@ -239,7 +258,7 @@ async function authPlugin(fastify: FastifyInstance) {
 
       const row = result[0];
       if (row && new Date(row.session.expires_at) > new Date() && row.user.is_active) {
-        request.user = await buildAuthUser(row.user, null, request);
+        request.user = await buildAuthUser(row.user, null, request, row.session.active_org_id ?? null);
         request.sessionId = sessionId;
         return;
       }
@@ -253,6 +272,12 @@ async function authPlugin(fastify: FastifyInstance) {
       // API-key path. A refused token records why, for requireAuth's 401.
       if (isDeviceToken(token)) {
         if (deviceAuthFailures.isBlocked(request.ip)) {
+          // On a WebSocket upgrade, leave the refusal to the socket handler so
+          // it closes with the contract code instead of failing the handshake.
+          if (request.ws) {
+            request.wsRefusal = { code: WS_CLOSE.RATE_LIMITED, reason: 'RATE_LIMITED' };
+            return;
+          }
           return reply.status(429).send(deviceAuthThrottledBody(request.id));
         }
         const device = await authenticateDeviceToken(token, (err) => {
@@ -264,9 +289,10 @@ async function authPlugin(fastify: FastifyInstance) {
           return;
         }
         // A device session acts as the user without platform SuperUser powers.
-        request.user = await buildAuthUser({ ...device.user, is_superuser: false }, null, request);
+        request.user = await buildAuthUser({ ...device.user, is_superuser: false }, null, request, device.activeOrgId);
         request.sessionId = device.sessionId;
         request.deviceExpiresAt = device.expiresAt;
+        request.deviceToken = token;
         return;
       }
       const prefix = token.slice(0, 8);
@@ -318,6 +344,10 @@ async function authPlugin(fastify: FastifyInstance) {
     }
     } catch (err) {
       if (err instanceof OrgMembershipError) {
+        if (request.ws) {
+          request.wsRefusal = { code: WS_CLOSE.NOT_A_MEMBER, reason: WS_REASON_NOT_A_MEMBER };
+          return;
+        }
         return reply.status(403).send({
           error: {
             code: 'FORBIDDEN',

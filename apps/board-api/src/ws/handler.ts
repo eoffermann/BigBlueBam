@@ -2,16 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
 import Redis from 'ioredis';
 import { eq, and } from 'drizzle-orm';
+import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
-import {
-  sessions,
-  users,
-  boards,
-  boardCollaborators,
-  projectMembers,
-  accountGroupMemberships,
-  permissionGroups,
-} from '../db/schema/index.js';
+import { boards, boardCollaborators, projectMembers } from '../db/schema/index.js';
+import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
 import { env } from '../env.js';
 import { saveScene } from './persistence.js';
 import { BoardRedisState } from './redis-state.js';
@@ -51,6 +45,7 @@ const CURSOR_COLORS = [
   '#98D8C8', // mint
   '#F7DC6F', // gold
 ];
+const DEFAULT_CURSOR_COLOR = '#FF6B6B';
 
 const clients = new Map<WebSocket, ConnectedClient>();
 // Dirty scene state used to live in this Map, but multi-instance setups
@@ -107,7 +102,7 @@ function assignColor(boardId: string): string {
     if (!usedColors.has(color)) return color;
   }
   // All colors taken, cycle based on count
-  return CURSOR_COLORS[usedColors.size % CURSOR_COLORS.length]!;
+  return CURSOR_COLORS[usedColors.size % CURSOR_COLORS.length] ?? DEFAULT_CURSOR_COLOR;
 }
 
 export default async function websocketHandler(fastify: FastifyInstance) {
@@ -307,58 +302,48 @@ export default async function websocketHandler(fastify: FastifyInstance) {
   }
 
   fastify.get('/ws', { websocket: true }, async (socket, request) => {
-    // Authenticate via session cookie
-    const sessionId = request.cookies?.session;
-    if (!sessionId) {
-      socket.close(4001, 'Authentication required');
+    // Frames can arrive while the async auth below runs. Hold them (bounded)
+    // and handle them in order once `connected` has been sent.
+    const early: (Buffer | string)[] = [];
+    let onFrame: ((raw: Buffer | string) => Promise<void>) | null = null;
+    socket.on('message', (raw: Buffer | string) => {
+      if (onFrame) {
+        void onFrame(raw);
+      } else if (early.length < WS_EARLY_FRAME_LIMIT) {
+        early.push(raw);
+      } else {
+        // More frames than a client sends before it is ready: refuse the
+        // socket rather than drop them silently.
+        early.length = 0;
+        socket.close(WS_CLOSE.RATE_LIMITED, 'Rate limit exceeded');
+      }
+    });
+    // Set once the identity is known (startSocketRecheck); stopped on close.
+    let stopRecheck: () => void = () => {};
+    socket.on('close', () => stopRecheck());
+    socket.on('error', () => stopRecheck());
+
+    // Cookie session or device (bbs_) token, with the REST org order:
+    // X-Org-Id, then the session's active org (switch-org), then the default.
+    const identity = await resolveSocketIdentity(request);
+    if (!identity.ok) {
+      socket.close(identity.code, identity.reason);
       return;
     }
+    // The client may have gone while auth ran; its close event has fired.
+    if (socket.readyState !== socket.OPEN) return;
 
-    const result = await db
-      .select({
-        session: sessions,
-        user: {
-          id: users.id,
-          org_id: users.org_id,
-          email: users.email,
-          display_name: users.display_name,
-          is_active: users.is_active,
-          is_superuser: users.is_superuser,
-        },
-      })
-      .from(sessions)
-      .innerJoin(users, eq(sessions.user_id, users.id))
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
+    const { userId, orgId, displayName } = identity;
+    const userRole = identity.role;
+    const isSuperuser = identity.isSuperuser;
 
-    const row = result[0];
-    if (!row || new Date(row.session.expires_at) <= new Date() || !row.user.is_active) {
-      socket.close(4001, 'Invalid or expired session');
-      return;
-    }
-
-    const userId = row.user.id;
-    const orgId = row.user.org_id;
-    const displayName = row.user.display_name;
-
-    // Wave E.F: role is resolved from the user's org-scope group membership.
-    const [roleRow] = await db
-      .select({ legacy_role: permissionGroups.legacy_role })
-      .from(accountGroupMemberships)
-      .innerJoin(permissionGroups, eq(permissionGroups.id, accountGroupMemberships.group_id))
-      .where(
-        and(
-          eq(accountGroupMemberships.user_id, userId),
-          eq(accountGroupMemberships.scope_type, 'org'),
-          eq(accountGroupMemberships.scope_id, orgId),
-        ),
-      )
-      .limit(1);
-    const userRole = roleRow?.legacy_role ?? 'member';
+    // A device-token socket re-validates its session, membership and role
+    // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).
+    stopRecheck = startSocketRecheck(socket, request, identity, fastify.log);
 
     const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
     const roleIdx = ROLE_HIERARCHY.indexOf(userRole as (typeof ROLE_HIERARCHY)[number]);
-    const isAdminOrOwner = row.user.is_superuser || roleIdx >= 2;
+    const isAdminOrOwner = isSuperuser || roleIdx >= 2;
 
     const client: ConnectedClient = {
       ws: socket,
@@ -366,7 +351,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       orgId,
       boardId: null,
       displayName,
-      color: CURSOR_COLORS[0]!,
+      color: DEFAULT_CURSOR_COLOR,
       canEdit: false,
       isAdminOrOwner,
       msgCount: 0,
@@ -383,7 +368,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       }),
     );
 
-    socket.on('message', async (raw: Buffer | string) => {
+    const handleFrame = async (raw: Buffer | string) => {
       // Per-client WebSocket rate limiting
       const now = Date.now();
       if (now - client.msgWindowStart > WS_RATE_LIMIT_WINDOW_MS) {
@@ -406,7 +391,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
 
             // Validate access and determine edit permissions
             let canEdit: boolean;
-            if (row.user.is_superuser) {
+            if (isSuperuser) {
               canEdit = true;
             } else {
               const access = await checkBoardAccess(boardId, userId, orgId, userRole);
@@ -670,7 +655,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       } catch {
         fastify.log.warn('Invalid WebSocket message received');
       }
-    });
+    };
 
     socket.on('close', async () => {
       const boardId = client.boardId;
@@ -711,5 +696,13 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         void maybeFlushOnRoomEmpty(boardId);
       }
     });
+
+    // Frames that arrived during auth, in order. Frames arriving meanwhile
+    // keep queuing until the queue is drained; only then go live.
+    while (early.length > 0) {
+      const raw = early.shift();
+      if (raw !== undefined) await handleFrame(raw);
+    }
+    onFrame = handleFrame;
   });
 }

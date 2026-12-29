@@ -170,15 +170,25 @@ export class DeviceAuthFailureLimiter {
 /**
  * WebSocket close codes shared by every socket (contract with the mobile
  * clients). 4001 carries a reason: one of the DeviceAuthErrorCode values, or
- * 'Unauthorized' when no credential was sent.
+ * 'Unauthorized' when no credential was sent. 4003 (NOT_A_MEMBER) is final:
+ * the org is unavailable and the mobile client falls back to the default
+ * org. 4012 (RECONNECT) asks the client to reconnect now, e.g. with reason
+ * ROLE_CHANGED.
  */
 export const WS_CLOSE = {
   UNAUTHORIZED: 4001,
   NOT_A_MEMBER: 4003,
+  RECONNECT: 4012,
   RATE_LIMITED: 4029,
 } as const;
 export const WS_REASON_NOT_A_MEMBER = 'NOT_A_MEMBER';
 export const WS_REASON_UNAUTHORIZED = 'Unauthorized';
+/**
+ * 4012 (RECONNECT) reason when the user's role in the socket's org changed
+ * while it was open. The user still belongs to the org: reconnecting picks
+ * up the new rights.
+ */
+export const WS_REASON_ROLE_CHANGED = 'ROLE_CHANGED';
 /** How often a socket opened with a device token re-validates it. */
 export const DEVICE_SOCKET_RECHECK_MS = 5 * 60 * 1000;
 /** Client frames held while a socket is still authenticating. */

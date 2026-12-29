@@ -1,8 +1,8 @@
 /**
  * Bureau WebSocket hub (workstream 2 — Agent B).
  *
- *   GET /bureau/ws  — raw WebSocket upgrade, authenticated by the shared
- *                     session cookie at handshake time.
+ *   GET /bureau/ws  — raw WebSocket upgrade, authenticated at handshake time
+ *                     by the shared session cookie or a device (bbs_) token.
  *
  * Implements §8 of the bureau design doc: an 11-message client→server and
  * 11-message server→client protocol over JSON frames, with Redis PubSub
@@ -20,9 +20,13 @@
  *     Redis key layout from §7 of the design doc so a future refactor
  *     can lift them verbatim into a dedicated services/presence.service.ts.
  *
- * Authentication: copies the session-cookie pattern from
- * apps/board-api/src/ws/handler.ts. A missing or invalid session is
- * closed with 4401 (per the assignment's "no session, close 4401").
+ * Authentication: lib/socket-identity.ts, shared with the board, beacon and
+ * brief sockets. The org follows the REST order (X-Org-Id, then the
+ * session's active org, then the default membership). A missing, invalid
+ * or refused credential closes 4001 with a reason; an X-Org-Id the user is
+ * not a member of closes 4003 NOT_A_MEMBER (WS_CLOSE in @bigbluebam/shared).
+ * This replaced the earlier 4401; bureau-client treats 4001, 4003 and 4401
+ * as final.
  *
  * LiveKit handoff: on enter_room, we mint a token via
  * @bigbluebam/livekit-tokens for `bureau-room-{roomId}` with a 3600s TTL
@@ -42,8 +46,9 @@ import Redis from 'ioredis';
 import { and, eq, sql } from 'drizzle-orm';
 import { buildLiveKitIdentity, mintRoomToken } from '@bigbluebam/livekit-tokens';
 import { nanoid } from 'nanoid';
+import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
-import { sessions, users } from '../db/schema/index.js';
+import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
 import { bureauKnocks, bureauSummons } from '../db/schema/bureau.js';
 import { env } from '../env.js';
 import {
@@ -205,69 +210,40 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       // Cap the buffer so a flooding client can't balloon memory while we
       // are still authenticating it. 100 frames is far beyond anything a
       // legitimate client sends pre-`connected`.
-      if (preInitFrames.length < 100) preInitFrames.push(raw);
+      if (preInitFrames.length < WS_EARLY_FRAME_LIMIT) {
+        preInitFrames.push(raw);
+      } else {
+        // Refuse the socket rather than drop frames silently.
+        preInitFrames.length = 0;
+        socket.close(WS_CLOSE.RATE_LIMITED, 'Rate limit exceeded');
+      }
     };
     socket.on('message', earlyMessageListener);
 
-    // ── Authenticate via shared session cookie at handshake time ──
-    const sessionId = request.cookies?.session;
-    if (!sessionId) {
-      socket.close(4401, 'Authentication required');
+    // Set once the identity is known (startSocketRecheck); stopped on close.
+    let stopRecheck: () => void = () => {};
+    socket.on('close', () => stopRecheck());
+    socket.on('error', () => stopRecheck());
+
+    // ── Authenticate at handshake time: cookie session or device (bbs_)
+    //    token, with the REST org order: X-Org-Id, then the session's active
+    //    org (switch-org), then the default membership. ──
+    const identity = await resolveSocketIdentity(request);
+    if (!identity.ok) {
+      socket.close(identity.code, identity.reason);
       return;
     }
-    const [row] = await db
-      .select({
-        session: sessions,
-        user: {
-          id: users.id,
-          org_id: users.org_id,
-          display_name: users.display_name,
-          is_active: users.is_active,
-          is_superuser: users.is_superuser,
-        },
-      })
-      .from(sessions)
-      .innerJoin(users, eq(sessions.user_id, users.id))
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
+    // The client may have gone while auth ran; its close event has fired.
+    if (socket.readyState !== socket.OPEN) return;
 
-    if (!row || new Date(row.session.expires_at) <= new Date() || !row.user.is_active) {
-      socket.close(4401, 'Invalid or expired session');
-      return;
-    }
+    const { userId, orgId, displayName, isSuperuser } = identity;
+    // The caller's role in orgId, used by the door / lock / knock permission
+    // checks below.
+    const userRole = identity.role;
 
-    const userId = row.user.id;
-    const orgId = row.user.org_id;
-    const displayName = row.user.display_name;
-    const isSuperuser = row.user.is_superuser;
-
-    // Resolve the caller's org role once — used by the door / lock / knock
-    // permission checks below. Cheap: single join, scoped to (user, org).
-    let userRole = 'member';
-    try {
-      const { accountGroupMemberships, permissionGroups } = await import(
-        '../db/schema/index.js'
-      );
-      const [roleRow] = await db
-        .select({ legacy_role: permissionGroups.legacy_role })
-        .from(accountGroupMemberships)
-        .innerJoin(
-          permissionGroups,
-          eq(permissionGroups.id, accountGroupMemberships.group_id),
-        )
-        .where(
-          and(
-            eq(accountGroupMemberships.user_id, userId),
-            eq(accountGroupMemberships.scope_type, 'org'),
-            eq(accountGroupMemberships.scope_id, orgId),
-          ),
-        )
-        .limit(1);
-      if (roleRow?.legacy_role) userRole = roleRow.legacy_role;
-    } catch {
-      // Fall back to 'member' — the role lookup is a defense-in-depth gate;
-      // the per-room ACL check still applies regardless.
-    }
+    // A device-token socket re-validates its session, membership and role
+    // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).
+    stopRecheck = startSocketRecheck(socket, request, identity, fastify.log);
 
     // ── Per-socket Redis subscriber. We pub from fastify.redis (the
     //    shared connection) and sub from THIS connection only, because
@@ -282,6 +258,11 @@ export default async function wsRoutes(fastify: FastifyInstance) {
     } catch (err) {
       fastify.log.error({ err }, 'Bureau WS subscriber connect failed');
       socket.close(1011, 'Redis unavailable');
+      return;
+    }
+    // Gone while the subscriber connected: no presence session exists yet.
+    if (socket.readyState !== socket.OPEN) {
+      await subscriber.quit().catch(() => {});
       return;
     }
 
@@ -1877,22 +1858,6 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       }
     };
 
-    // Swap the early buffering listener for the real handler, then replay
-    // anything that arrived during setup — in arrival order, sequentially,
-    // so e.g. subscribe_floor → enter_room keeps its semantics. (D-13.)
-    socket.off('message', earlyMessageListener);
-    socket.on('message', (raw: Buffer | string) => {
-      void handleMessage(raw);
-    });
-    if (preInitFrames.length > 0) {
-      const buffered = preInitFrames.splice(0);
-      void (async () => {
-        for (const raw of buffered) {
-          await handleMessage(raw);
-        }
-      })();
-    }
-
     // ── Connection close (graceful or not): tear down presence state,
     //    publish leave events, unsubscribe the per-socket subscriber.
     const cleanup = async () => {
@@ -1984,6 +1949,15 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       }
     };
 
+    // The client may have gone during setup (presence session, subscribe,
+    // bring resume). Its close event has already fired and the listeners
+    // below would never run, so tear down the presence session and the
+    // subscriber now.
+    if (socket.readyState !== socket.OPEN) {
+      void cleanup();
+      return;
+    }
+
     socket.on('close', () => {
       void cleanup();
     });
@@ -1991,5 +1965,21 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       fastify.log.warn({ err, userId }, 'Bureau WS socket error');
       void cleanup();
     });
+
+    // Swap the early buffering listener for the real handler, then replay
+    // anything that arrived during setup — in arrival order, sequentially,
+    // so e.g. subscribe_floor → enter_room keeps its semantics. (D-13.)
+    socket.off('message', earlyMessageListener);
+    socket.on('message', (raw: Buffer | string) => {
+      void handleMessage(raw);
+    });
+    if (preInitFrames.length > 0) {
+      const buffered = preInitFrames.splice(0);
+      void (async () => {
+        for (const raw of buffered) {
+          await handleMessage(raw);
+        }
+      })();
+    }
   });
 }

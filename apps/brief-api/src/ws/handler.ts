@@ -6,14 +6,8 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import Redis from 'ioredis';
-import { and, eq } from 'drizzle-orm';
-import { db } from '../db/index.js';
-import {
-  sessions,
-  users,
-  accountGroupMemberships,
-  permissionGroups,
-} from '../db/schema/index.js';
+import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
+import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
 import { env } from '../env.js';
 import {
   loadYjsState,
@@ -235,37 +229,43 @@ export default async function websocketHandler(fastify: FastifyInstance) {
   });
 
   const connectionHandler = async (socket: WebSocket, request: FastifyRequest) => {
-    // Authenticate via session cookie
-    const sessionId = request.cookies?.session;
-    if (!sessionId) {
+    // Frames can arrive while the async auth/load below runs (the y-websocket
+    // client sends its sync-step-1 on open). Hold them (bounded) and handle
+    // them in order once the room is joined.
+    const early: (Buffer | string)[] = [];
+    let onFrame: ((raw: Buffer | string) => Promise<void>) | null = null;
+    socket.on('message', (raw: Buffer | string) => {
+      if (onFrame) {
+        void onFrame(raw);
+      } else if (early.length < WS_EARLY_FRAME_LIMIT) {
+        early.push(raw);
+      } else {
+        // More frames than a client sends before it is ready: refuse the
+        // socket rather than drop them silently.
+        early.length = 0;
+        socket.close(WS_CLOSE.RATE_LIMITED, 'Rate limit exceeded');
+      }
+    });
+    // Set once the identity is known (startSocketRecheck); stopped on close.
+    let stopRecheck: () => void = () => {};
+    socket.on('close', () => stopRecheck());
+    socket.on('error', () => stopRecheck());
+
+    // Cookie session or device (bbs_) token, with the REST org order:
+    // X-Org-Id, then the session's active org (switch-org), then the default.
+    const identity = await resolveSocketIdentity(request);
+    if (!identity.ok) {
       sendAuthMessage(socket, AUTH_DENIED);
-      socket.close(4001, 'Authentication required');
+      socket.close(identity.code, identity.reason);
       return;
     }
+    // The client may have gone while auth ran; its close event has fired.
+    if (socket.readyState !== socket.OPEN) return;
+    const { userId, orgId, displayName } = identity;
 
-    const result = await db
-      .select({
-        session: sessions,
-        user: {
-          id: users.id,
-          org_id: users.org_id,
-          email: users.email,
-          display_name: users.display_name,
-          is_active: users.is_active,
-          is_superuser: users.is_superuser,
-        },
-      })
-      .from(sessions)
-      .innerJoin(users, eq(sessions.user_id, users.id))
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
-
-    const row = result[0];
-    if (!row || new Date(row.session.expires_at) <= new Date() || !row.user.is_active) {
-      sendAuthMessage(socket, AUTH_DENIED);
-      socket.close(4001, 'Invalid or expired session');
-      return;
-    }
+    // A device-token socket re-validates its session, membership and role
+    // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).
+    stopRecheck = startSocketRecheck(socket, request, identity, fastify.log);
 
     // Document id: y-websocket appends the room name to the PATH
     // (/ws/<docId>) — that is what the Brief client actually dials. The
@@ -279,28 +279,14 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       return;
     }
 
-    // Wave E.F: role is resolved from the user's org-scope group membership.
-    const [roleRow] = await db
-      .select({ legacy_role: permissionGroups.legacy_role })
-      .from(accountGroupMemberships)
-      .innerJoin(permissionGroups, eq(permissionGroups.id, accountGroupMemberships.group_id))
-      .where(
-        and(
-          eq(accountGroupMemberships.user_id, row.user.id),
-          eq(accountGroupMemberships.scope_type, 'org'),
-          eq(accountGroupMemberships.scope_id, row.user.org_id),
-        ),
-      )
-      .limit(1);
-    const userRole = roleRow?.legacy_role ?? 'member';
-
-    // Check document access
+    // Check document access. identity.role is the user's role in orgId (the
+    // org-scope permission-group membership, as in the auth plugin).
     const access = await checkDocumentAccessForWs(
       docId,
-      row.user.id,
-      row.user.org_id,
-      userRole,
-      row.user.is_superuser,
+      userId,
+      orgId,
+      identity.role,
+      identity.isSuperuser,
     );
 
     if (!access.hasAccess) {
@@ -321,10 +307,10 @@ export default async function websocketHandler(fastify: FastifyInstance) {
 
     const client: ConnectedClient = {
       ws: socket,
-      userId: row.user.id,
-      orgId: row.user.org_id,
+      userId,
+      orgId,
       docId,
-      displayName: row.user.display_name,
+      displayName,
       canEdit: access.canEdit,
       controlledAwarenessIds: new Set(),
     };
@@ -333,11 +319,19 @@ export default async function websocketHandler(fastify: FastifyInstance) {
 
     // Load persisted state if this is the first client
     if (room.clients.size === 0) {
-      await loadDocIntoRoom(room, docId, row.user.org_id);
+      await loadDocIntoRoom(room, docId, orgId);
+    }
+
+    // The client may have gone during the access check or the load. Its
+    // close event has already fired, so it must not join the room (it would
+    // stay there for good and keep the room from being cleaned up).
+    if (socket.readyState !== socket.OPEN) {
+      if (room.clients.size === 0) setTimeout(() => cleanupRoom(docId), 5_000);
+      return;
     }
 
     room.clients.add(client);
-    room.lastOrgId = row.user.org_id;
+    room.lastOrgId = orgId;
 
     // Send sync step 1 to kick off the Yjs sync handshake
     sendSyncStep1(client, room);
@@ -352,7 +346,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     encoding.writeVarUint8Array(awarenessEncoder, awarenessStates);
     socket.send(Buffer.from(encoding.toUint8Array(awarenessEncoder)));
 
-    socket.on('message', async (raw: Buffer | string) => {
+    const handleFrame = async (raw: Buffer | string) => {
       try {
         const data = raw instanceof Buffer ? new Uint8Array(raw) : new Uint8Array(Buffer.from(raw));
         const decoder = decoding.createDecoder(data);
@@ -449,7 +443,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       } catch (err) {
         fastify.log.warn({ err }, 'Invalid Brief WebSocket message');
       }
-    });
+    };
 
     socket.on('close', () => {
       room.clients.delete(client);
@@ -487,6 +481,14 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         setTimeout(() => cleanupRoom(docId), 5_000);
       }
     });
+
+    // Frames that arrived during auth/load, in order. Frames arriving
+    // meanwhile keep queuing until the queue is drained; only then go live.
+    while (early.length > 0) {
+      const raw = early.shift();
+      if (raw !== undefined) await handleFrame(raw);
+    }
+    onFrame = handleFrame;
   };
 
   // Both URL shapes hit the same handler: /ws/<docId> is what the stock
