@@ -413,7 +413,7 @@ function isBlockedIpv4(ip: string): boolean {
   const n = ipv4ToInt(ip);
   if (n === null) return true;
   for (const [base, bits] of BLOCKED_IPV4_CIDRS) {
-    const b = ipv4ToInt(base)!;
+    const b = ipv4ToInt(base) ?? 0;
     const size = 2 ** (32 - bits);
     if (n >= b && n < b + size) return true;
   }
@@ -446,13 +446,13 @@ function isIpv6Literal(value: string): boolean {
   let s = value;
   const v4Tail = s.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (v4Tail) {
-    if (ipv4ToInt(v4Tail[2]!) === null) return false;
-    s = `${v4Tail[1]}0:0`; // an embedded IPv4 address occupies two groups
+    if (ipv4ToInt(v4Tail[2] ?? '') === null) return false;
+    s = `${v4Tail[1] ?? ''}0:0`; // an embedded IPv4 address occupies two groups
   }
   const halves = s.split('::');
   if (halves.length > 2) return false;
-  const groups = (part: string) => (part === '' ? [] : part.split(':'));
-  const all = [...groups(halves[0]!), ...(halves.length === 2 ? groups(halves[1]!) : [])];
+  const groups = (part: string | undefined) => (part ? part.split(':') : []);
+  const all = [...groups(halves[0]), ...(halves.length === 2 ? groups(halves[1]) : [])];
   if (all.some((g) => !/^[0-9a-f]{1,4}$/i.test(g))) return false;
   return halves.length === 2 ? all.length < 8 : all.length === 8;
 }
@@ -515,7 +515,7 @@ export function checkOrgSmtpDestination(host: string, port: number): SmtpDestina
   if (labels.some((l) => l.length === 0 || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) {
     return internal;
   }
-  if (!/^[a-z][a-z0-9-]*$/.test(labels[labels.length - 1]!)) return internal;
+  if (!/^[a-z][a-z0-9-]*$/.test(labels[labels.length - 1] ?? '')) return internal;
   if (h === 'localhost' || INTERNAL_SUFFIXES.some((s) => h.endsWith(s))) return internal;
   return { ok: true };
 }
@@ -543,7 +543,8 @@ export async function checkOrgSmtpRelay(
   } catch {
     return { ok: true, address: null };
   }
-  if (records.length === 0) return { ok: true, address: null };
+  const first = records[0];
+  if (!first) return { ok: true, address: null };
   for (const r of records) {
     if (!isPublicSmtpAddress(r.address)) {
       return {
@@ -553,5 +554,5 @@ export async function checkOrgSmtpRelay(
       };
     }
   }
-  return { ok: true, address: records[0]!.address };
+  return { ok: true, address: first.address };
 }
