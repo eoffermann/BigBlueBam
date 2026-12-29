@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { eq, asc } from 'drizzle-orm';
+import { normalizeUploadMime } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { beaconAttachments, beaconEntries, users } from '../db/schema/index.js';
 import { uploadFile, deleteFile, getPresignedGetUrl } from '../lib/minio.js';
@@ -16,10 +17,11 @@ export class AttachmentError extends Error {
   }
 }
 
-const BLOCKED_MIME_TYPES = ['image/svg+xml'];
-
-export function isAllowedContentType(contentType: string): boolean {
-  if (BLOCKED_MIME_TYPES.includes(contentType)) return false;
+// Document types a browser can run (SVG, HTML, XML) and malformed type
+// strings are refused by the shared normalizeUploadMime before the allow-list.
+export function isAllowedContentType(raw: string): boolean {
+  const contentType = normalizeUploadMime(raw);
+  if (!contentType) return false;
   if (contentType.startsWith('image/')) return true;
   if (contentType.startsWith('text/')) return true;
   const allowed = [
@@ -100,9 +102,10 @@ export async function uploadAttachment(input: UploadAttachmentInput) {
     );
   }
 
+  const contentType = normalizeUploadMime(input.contentType)!;
   const storageKey = buildStorageKey(input.orgId, input.beaconId, input.filename);
 
-  await uploadFile(env.S3_BUCKET, storageKey, input.buffer, input.contentType);
+  await uploadFile(env.S3_BUCKET, storageKey, input.buffer, contentType);
 
   try {
     const rows = await db
@@ -110,7 +113,7 @@ export async function uploadAttachment(input: UploadAttachmentInput) {
       .values({
         beacon_id: input.beaconId,
         filename: input.filename,
-        content_type: input.contentType,
+        content_type: contentType,
         size_bytes: input.buffer.length,
         storage_key: storageKey,
         sort_order: 0,

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { and, eq, desc } from 'drizzle-orm';
+import { normalizeUploadMime } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { tickets } from '../db/schema/tickets.js';
 import { helpdeskTicketAttachments } from '../db/schema/helpdesk-ticket-attachments.js';
@@ -38,9 +39,13 @@ const ALLOWED_MIME_EXACT = [
   'text/csv',
 ];
 
+// Document types a browser can run (SVG, HTML, XML) and malformed type
+// strings are refused by the shared normalizeUploadMime before the allow-list.
 function isAllowedMimeType(mimeType: string): boolean {
-  if (ALLOWED_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))) return true;
-  if (ALLOWED_MIME_EXACT.includes(mimeType)) return true;
+  const essence = normalizeUploadMime(mimeType);
+  if (!essence) return false;
+  if (ALLOWED_MIME_PREFIXES.some((prefix) => essence.startsWith(prefix))) return true;
+  if (ALLOWED_MIME_EXACT.includes(essence)) return true;
   return false;
 }
 
@@ -163,6 +168,7 @@ export default async function attachmentRoutes(fastify: FastifyInstance) {
         });
       }
 
+      const contentType = normalizeUploadMime(file.mimetype)!;
       const buffer = await file.toBuffer();
       if (buffer.length > MAX_ATTACHMENT_SIZE) {
         return reply.status(413).send({
@@ -180,7 +186,7 @@ export default async function attachmentRoutes(fastify: FastifyInstance) {
       const storageKey = `helpdesk-attachments/${id}/${uuid}/${safeFilename}`;
 
       try {
-        await uploadFile(env.S3_BUCKET, storageKey, buffer, file.mimetype);
+        await uploadFile(env.S3_BUCKET, storageKey, buffer, contentType);
       } catch (err) {
         request.log.error({ err }, 'Failed to upload attachment to object storage');
         return reply.status(500).send({
@@ -199,7 +205,7 @@ export default async function attachmentRoutes(fastify: FastifyInstance) {
           ticket_id: id,
           uploaded_by: user.id,
           filename: file.filename.slice(0, 512),
-          content_type: file.mimetype.slice(0, 128),
+          content_type: contentType.slice(0, 128),
           size_bytes: buffer.length,
           storage_key: storageKey,
           scan_status: 'pending',
@@ -218,7 +224,7 @@ export default async function attachmentRoutes(fastify: FastifyInstance) {
           id: row?.id ?? null,
           ticket_id: id,
           filename: file.filename,
-          content_type: file.mimetype,
+          content_type: contentType,
           size_bytes: buffer.length,
           scan_status: 'pending',
           url: presignedUrl,

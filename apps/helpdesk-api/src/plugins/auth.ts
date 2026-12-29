@@ -11,6 +11,8 @@ export interface HelpdeskUser {
   display_name: string;
   email_verified: boolean;
   is_active: boolean;
+  /** Owning org. Null only for customers created before org scoping. */
+  org_id: string | null;
 }
 
 declare module 'fastify' {
@@ -37,6 +39,7 @@ async function helpdeskAuthPlugin(fastify: FastifyInstance) {
           display_name: helpdeskUsers.display_name,
           email_verified: helpdeskUsers.email_verified,
           is_active: helpdeskUsers.is_active,
+          org_id: helpdeskUsers.org_id,
         },
       })
       .from(helpdeskSessions)

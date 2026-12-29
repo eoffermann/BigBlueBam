@@ -29,6 +29,7 @@ import { sql } from 'drizzle-orm';
 import StreamZip from 'node-stream-zip';
 import { Client as MinioClient } from 'minio';
 import crypto from 'node:crypto';
+import { normalizeUploadMime } from '@bigbluebam/shared';
 import { getDb } from '../utils/db.js';
 
 // ---------------------------------------------------------------------------
@@ -1297,7 +1298,9 @@ async function importFiles(
       if (normalizeRows<{ id: string }>(lookup).length > 0) continue;
 
       const filename = file.name ?? file.title ?? 'unnamed';
-      const mime = file.mimetype ?? 'application/octet-stream';
+      // The archive's declared type is untrusted: keep it only when it is a
+      // well-formed type that a browser cannot run as a document.
+      const mime = normalizeUploadMime(file.mimetype) ?? 'application/octet-stream';
       const size = typeof file.size === 'number' ? file.size : 0;
 
       // Look for a local file inside the archive at the conventional
@@ -1312,11 +1315,13 @@ async function importFiles(
 
       let storageKey: string | null = null;
       let isStub = true;
+      // The file id comes from the archive; keep it to one plain key segment.
+      const safeFileId = String(file.id).replace(/[^A-Za-z0-9_-]/g, '_');
       let originalUrl = file.url_private_download ?? file.url_private ?? null;
 
       if (localKey) {
         const buffer = await archive.zip.entryData(localKey);
-        storageKey = `attachments/${ctx.row.org_id}/slack-imports/${ctx.importId}/${file.id}`;
+        storageKey = `attachments/${ctx.row.org_id}/slack-imports/${ctx.importId}/${safeFileId}`;
         if (ctx.minio) {
           await ctx.minio.putObject(ctx.bucket, storageKey, buffer, buffer.length, {
             'Content-Type': mime,
@@ -1327,7 +1332,7 @@ async function importFiles(
         try {
           const buf = await downloadSlackUrl(ctx, originalUrl);
           if (buf) {
-            storageKey = `attachments/${ctx.row.org_id}/slack-imports/${ctx.importId}/${file.id}`;
+            storageKey = `attachments/${ctx.row.org_id}/slack-imports/${ctx.importId}/${safeFileId}`;
             if (ctx.minio) {
               await ctx.minio.putObject(
                 ctx.bucket,

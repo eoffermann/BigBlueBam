@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
+import { normalizeUploadMime } from '@bigbluebam/shared';
 import { env } from '../env.js';
 import { uploadFile } from '../services/upload.service.js';
 import { requireHelpdeskAuth } from '../plugins/auth.js';
@@ -20,9 +21,13 @@ const ALLOWED_MIME_EXACT = [
   'text/plain',
 ];
 
+// Document types a browser can run (SVG, HTML, XML) and malformed type
+// strings are refused by the shared normalizeUploadMime before the allow-list.
 function isAllowedMimeType(mimeType: string): boolean {
-  if (ALLOWED_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))) return true;
-  if (ALLOWED_MIME_EXACT.includes(mimeType)) return true;
+  const essence = normalizeUploadMime(mimeType);
+  if (!essence) return false;
+  if (ALLOWED_MIME_PREFIXES.some((prefix) => essence.startsWith(prefix))) return true;
+  if (ALLOWED_MIME_EXACT.includes(essence)) return true;
   return false;
 }
 
@@ -45,7 +50,7 @@ export default async function helpdeskUploadRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const contentType = file.mimetype;
+      const contentType = normalizeUploadMime(file.mimetype) ?? file.mimetype;
 
       if (!isAllowedMimeType(contentType)) {
         return reply.status(400).send({
@@ -73,7 +78,13 @@ export default async function helpdeskUploadRoutes(fastify: FastifyInstance) {
 
       const uuid = randomUUID();
       const safeFilename = file.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const key = `helpdesk/${uuid}-${safeFilename}`;
+      // Keys carry the customer's org so the api's GET /files/* serves the
+      // object only to that org. Customers created before org scoping have
+      // no org and keep the old unscoped layout.
+      const orgId = request.helpdeskUser!.org_id;
+      const key = orgId
+        ? `helpdesk/${orgId}/${uuid}-${safeFilename}`
+        : `helpdesk/${uuid}-${safeFilename}`;
 
       await uploadFile(env.S3_BUCKET, key, buffer, contentType);
 
