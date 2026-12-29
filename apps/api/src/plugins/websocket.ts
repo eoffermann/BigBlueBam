@@ -24,7 +24,7 @@ import { users } from '../db/schema/users.js';
 import { projectMemberships } from '../db/schema/project-memberships.js';
 import { projects } from '../db/schema/projects.js';
 import { env } from '../env.js';
-import { buildAuthUser, type AuthUser } from './auth.js';
+import { buildAuthUser, OrgMembershipError, type AuthUser } from './auth.js';
 
 const REDIS_CHANNEL = 'bigbluebam:events';
 
@@ -141,7 +141,11 @@ async function authenticateRequest(request: FastifyRequest): Promise<AuthUser | 
   if (!(new Date(row.session.expires_at).getTime() + 30_000 > Date.now())) return null;
   if (!row.user.is_active) return null;
 
-  return await buildAuthUser(row.user, null, request);
+  // Same org precedence as REST (X-Org-Id, then the session's active org from
+  // switch-org, then the default membership). Without the session's active
+  // org, a multi-org user's socket stayed in the default org and every
+  // project subscribe in the org they had switched to was refused.
+  return await buildAuthUser(row.user, null, request, row.session.active_org_id ?? null);
 }
 
 // ── Plugin ───────────────────────────────────────────────────
@@ -224,6 +228,7 @@ async function websocketPlugin(fastify: FastifyInstance) {
         socket.send(JSON.stringify({
           type: 'connected',
           userId: user.id,
+          orgId: user.active_org_id,
         }));
 
         // Handle incoming messages
@@ -309,6 +314,11 @@ async function websocketPlugin(fastify: FastifyInstance) {
         });
       })
       .catch((err) => {
+        if (err instanceof OrgMembershipError) {
+          fastify.log.warn({ err: err.message }, '[ws] Org not allowed');
+          socket.close(4003, 'Not a member of the requested organization');
+          return;
+        }
         fastify.log.error({ err }, '[ws] Auth error');
         socket.close(4001, 'Unauthorized');
       });
