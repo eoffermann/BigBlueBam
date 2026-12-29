@@ -66,14 +66,18 @@ function makeRepo({ permissions, migrations, gates, tools = [] }) {
 }
 
 const CATALOG_SQL = (ids) =>
-  `INSERT INTO permissions (id, app, resource, verb, description, is_destructive, requires_confirmation, is_read, requires_superuser) VALUES\n` +
-  ids.map((id) => `  ('${id}', 'x', 'y', 'z', 'd', false, false, false, false)`).join(',\n') +
-  `\nON CONFLICT (id) DO NOTHING;`;
+  [
+    'INSERT INTO permissions (id, app, resource, verb, description, is_destructive, requires_confirmation, is_read, requires_superuser) VALUES',
+    ids.map((id) => `  ('${id}', 'x', 'y', 'z', 'd', false, false, false, false)`).join(',\n'),
+    'ON CONFLICT (id) DO NOTHING;',
+  ].join('\n');
 
 const GRANTS_SQL = (rows) =>
-  'INSERT INTO permission_group_defaults (group_id, permission_id, granted) VALUES\n' +
-  rows.map(([role, id, g]) => `  ('${GROUP_IDS[role]}', '${id}', ${g})`).join(',\n') +
-  '\nON CONFLICT (group_id, permission_id) DO NOTHING;';
+  [
+    'INSERT INTO permission_group_defaults (group_id, permission_id, granted) VALUES',
+    rows.map(([role, id, g]) => `  ('${GROUP_IDS[role]}', '${id}', ${g})`).join(',\n'),
+    'ON CONFLICT (group_id, permission_id) DO NOTHING;',
+  ].join('\n');
 
 const ALL = (id, owner = true, admin = true, member = true, viewer = false, guest = false) => [
   ['owner', id, owner], ['admin', id, admin], ['member', id, member], ['viewer', id, viewer], ['guest', id, guest],
