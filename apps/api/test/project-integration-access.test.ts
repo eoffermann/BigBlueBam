@@ -16,12 +16,16 @@ const { fakeDb, dbState } = vi.hoisted(() => {
     membershipRole: null as string | null,
     projectsTable: null as unknown,
     membershipsTable: null as unknown,
+    slackTable: null as unknown,
+    slackRow: null as Record<string, unknown> | null,
+    lastSet: null as Record<string, unknown> | null,
   };
   const rowsFor = (table: unknown): unknown[] => {
     if (table === dbState.projectsTable) return dbState.projectOrg ? [{ org_id: dbState.projectOrg }] : [];
     if (table === dbState.membershipsTable) {
       return dbState.membershipRole ? [{ user_id: 'u', role: dbState.membershipRole }] : [];
     }
+    if (table === dbState.slackTable) return dbState.slackRow ? [dbState.slackRow] : [];
     return [];
   };
   const fakeDb = {
@@ -29,6 +33,14 @@ const { fakeDb, dbState } = vi.hoisted(() => {
       from: (table: unknown) => ({
         where: () => ({ limit: async () => rowsFor(table) }),
       }),
+    }),
+    update: () => ({
+      set: (values: Record<string, unknown>) => {
+        dbState.lastSet = values;
+        return {
+          where: () => ({ returning: async () => [{ ...(dbState.slackRow ?? {}), ...values }] }),
+        };
+      },
     }),
   };
   return { fakeDb, dbState };
@@ -74,6 +86,7 @@ vi.mock('../src/services/import.service.js', () => ({
 
 import { projects } from '../src/db/schema/projects.js';
 import { projectMemberships } from '../src/db/schema/project-memberships.js';
+import { slackIntegrations } from '../src/db/schema/slack-integrations.js';
 import slackIntegrationRoutes from '../src/routes/slack-integration.routes.js';
 import githubIntegrationRoutes from '../src/routes/github-integration.routes.js';
 import webhookRoutes from '../src/routes/webhook.routes.js';
@@ -90,6 +103,7 @@ let app: FastifyInstance;
 beforeAll(async () => {
   dbState.projectsTable = projects;
   dbState.membershipsTable = projectMemberships;
+  dbState.slackTable = slackIntegrations;
   app = Fastify({ logger: false });
   app.decorateRequest('user', null);
   // Production default posture: requireCan never blocks.
@@ -121,6 +135,8 @@ afterAll(() => app.close());
 beforeEach(() => {
   dbState.projectOrg = null;
   dbState.membershipRole = null;
+  dbState.slackRow = null;
+  dbState.lastSet = null;
 });
 
 const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, orgRole: Caller['orgRole']) =>
@@ -197,5 +213,65 @@ describe('a project in the caller\'s org', () => {
     for (const [method, url] of MEMBER_ROUTES) {
       expect((await call(method, url, 'member')).statusCode, `${method} ${url}`).toBe(400);
     }
+  });
+});
+
+describe('the Slack webhook URL and token are write-only', () => {
+  const WEBHOOK = 'https://hooks.slack.com/services/T000/B000/abcdefWXYZ';
+  const TOKEN = 'slash-token-value';
+  const url = `/projects/${PROJECT}/slack-integration`;
+
+  beforeEach(() => {
+    dbState.projectOrg = ORG_A;
+    dbState.membershipRole = 'admin';
+    dbState.slackRow = {
+      id: 'slack-1',
+      project_id: PROJECT,
+      webhook_url: WEBHOOK,
+      slash_command_token: TOKEN,
+      notify_on_task_created: true,
+      notify_on_task_completed: true,
+      notify_on_sprint_started: true,
+      notify_on_sprint_completed: true,
+      enabled: true,
+    };
+  });
+
+  it('GET returns a hint of the URL and whether a token is set, not the values', async () => {
+    const res = await call('GET', url, 'member');
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toContain(WEBHOOK);
+    expect(res.body).not.toContain(TOKEN);
+    const data = res.json().data;
+    expect(data).not.toHaveProperty('webhook_url');
+    expect(data).not.toHaveProperty('slash_command_token');
+    expect(data.webhook_url_hint).toBe('https://hooks.slack.com/…WXYZ');
+    expect(data.has_slash_command_token).toBe(true);
+  });
+
+  it('PUT without the URL or token keeps both and does not echo them', async () => {
+    const res = await app.inject({
+      method: 'PUT',
+      url,
+      headers: { 'x-org-role': 'member' },
+      payload: { enabled: false },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(dbState.lastSet).not.toHaveProperty('webhook_url');
+    expect(dbState.lastSet).not.toHaveProperty('slash_command_token');
+    expect(dbState.lastSet).toMatchObject({ enabled: false });
+    expect(res.body).not.toContain(WEBHOOK);
+    expect(res.body).not.toContain(TOKEN);
+  });
+
+  it('PUT with null clears the token', async () => {
+    await app.inject({ method: 'PUT', url, headers: { 'x-org-role': 'member' }, payload: { slash_command_token: null } });
+    expect(dbState.lastSet).toMatchObject({ slash_command_token: null });
+  });
+
+  it('connecting Slack for the first time still needs a webhook URL', async () => {
+    dbState.slackRow = null;
+    const res = await app.inject({ method: 'PUT', url, headers: { 'x-org-role': 'member' }, payload: { enabled: true } });
+    expect(res.statusCode).toBe(400);
   });
 });

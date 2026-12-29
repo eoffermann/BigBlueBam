@@ -84,12 +84,14 @@ interface WebhookData {
 interface SlackIntegrationData {
   id: string;
   project_id: string;
-  webhook_url: string;
+  // The saved webhook URL and token are never sent back; only a hint of
+  // the URL and whether a token is set.
+  webhook_url_hint: string;
+  has_slash_command_token: boolean;
   notify_on_task_created: boolean;
   notify_on_task_completed: boolean;
   notify_on_sprint_started: boolean;
   notify_on_sprint_completed: boolean;
-  slash_command_token: string | null;
   enabled: boolean;
   created_at: string;
   updated_at: string;
@@ -183,6 +185,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const [slackProjectId, setSlackProjectId] = useState<string>('');
   const [slackWebhookUrl, setSlackWebhookUrl] = useState('');
   const [slackToken, setSlackToken] = useState('');
+  const [slackClearToken, setSlackClearToken] = useState(false);
   const [slackNotifyTaskCreated, setSlackNotifyTaskCreated] = useState(true);
   const [slackNotifyTaskCompleted, setSlackNotifyTaskCompleted] = useState(true);
   const [slackNotifySprintStarted, setSlackNotifySprintStarted] = useState(true);
@@ -430,17 +433,17 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   useEffect(() => {
     if (!slackProjectId) return;
     const row = slackIntegrationRes?.data;
+    // The URL and token fields start blank: blank keeps the saved value.
+    setSlackWebhookUrl('');
+    setSlackToken('');
+    setSlackClearToken(false);
     if (row) {
-      setSlackWebhookUrl(row.webhook_url);
-      setSlackToken(row.slash_command_token ?? '');
       setSlackNotifyTaskCreated(row.notify_on_task_created);
       setSlackNotifyTaskCompleted(row.notify_on_task_completed);
       setSlackNotifySprintStarted(row.notify_on_sprint_started);
       setSlackNotifySprintCompleted(row.notify_on_sprint_completed);
       setSlackEnabled(row.enabled);
     } else {
-      setSlackWebhookUrl('');
-      setSlackToken('');
       setSlackNotifyTaskCreated(true);
       setSlackNotifyTaskCompleted(true);
       setSlackNotifySprintStarted(true);
@@ -454,8 +457,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const saveSlack = useMutation({
     mutationFn: () =>
       api.put(`/projects/${slackProjectId}/slack-integration`, {
-        webhook_url: slackWebhookUrl,
-        slash_command_token: slackToken || null,
+        // Left out = keep the saved value; null clears the token.
+        ...(slackWebhookUrl.trim() ? { webhook_url: slackWebhookUrl.trim() } : {}),
+        ...(slackToken ? { slash_command_token: slackToken } : slackClearToken ? { slash_command_token: null } : {}),
         notify_on_task_created: slackNotifyTaskCreated,
         notify_on_task_completed: slackNotifyTaskCompleted,
         notify_on_sprint_started: slackNotifySprintStarted,
@@ -1775,7 +1779,11 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                         id="slack-webhook-url"
                         label="Incoming webhook URL"
                         type="password"
-                        placeholder="https://hooks.slack.com/services/T00/B00/XXX"
+                        placeholder={
+                          slackIntegrationRes?.data
+                            ? `Saved (${slackIntegrationRes.data.webhook_url_hint}). Enter a new URL to replace it.`
+                            : 'https://hooks.slack.com/services/T00/B00/XXX'
+                        }
                         value={slackWebhookUrl}
                         onChange={(e) => setSlackWebhookUrl(e.target.value)}
                       />
@@ -1783,10 +1791,25 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                         id="slack-token"
                         label="Slash command verification token (optional)"
                         type="password"
-                        placeholder="Leave blank if not using /bbb"
+                        placeholder={
+                          slackIntegrationRes?.data?.has_slash_command_token
+                            ? 'Saved. Enter a new token to replace it.'
+                            : 'Leave blank if not using /bbb'
+                        }
                         value={slackToken}
                         onChange={(e) => setSlackToken(e.target.value)}
                       />
+                      {slackIntegrationRes?.data?.has_slash_command_token && !slackToken && (
+                        <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                          <input
+                            type="checkbox"
+                            checked={slackClearToken}
+                            onChange={(e) => setSlackClearToken(e.target.checked)}
+                            className="rounded border-zinc-300 text-primary-600 focus:ring-primary-500"
+                          />
+                          Remove the saved token
+                        </label>
+                      )}
 
                       <div className="space-y-2">
                         <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Notify on</label>
@@ -1822,7 +1845,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                           size="sm"
                           onClick={() => saveSlack.mutate()}
                           loading={saveSlack.isPending}
-                          disabled={!slackWebhookUrl.trim()}
+                          disabled={!slackWebhookUrl.trim() && !slackIntegrationRes?.data}
                         >
                           Save
                         </Button>

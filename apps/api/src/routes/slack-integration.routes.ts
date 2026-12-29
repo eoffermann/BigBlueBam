@@ -17,12 +17,37 @@ import { requireProjectAdmin } from '../middleware/authorize.js';
 //
 // Every route requires the project to be in the caller's org and the
 // caller to be an org owner/admin or a project admin (requireProjectAdmin);
-// mutations also need read_write scope. The GET returns the webhook URL and
-// slash-command token so the settings form can show and re-save them, which
-// is why it is limited to the people who may change them.
+// mutations also need read_write scope.
+//
+// The webhook URL and the slash-command token are write-only: responses
+// carry a short hint of the URL and whether a token is set, never the
+// values themselves. A PUT that leaves webhook_url out keeps the saved URL;
+// slash_command_token left out keeps the saved token and null clears it.
+
+type SlackIntegrationRow = typeof slackIntegrations.$inferSelect;
+
+/** "https://hooks.slack.com/…WXYZ": enough to recognize the saved URL. */
+export function webhookUrlHint(url: string): string {
+  let origin = '';
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    origin = '';
+  }
+  return `${origin}/…${url.slice(-4)}`;
+}
+
+export function publicSlackIntegration(row: SlackIntegrationRow) {
+  const { webhook_url, slash_command_token, ...rest } = row;
+  return {
+    ...rest,
+    webhook_url_hint: webhookUrlHint(webhook_url),
+    has_slash_command_token: Boolean(slash_command_token),
+  };
+}
 
 const upsertSchema = z.object({
-  webhook_url: z.string().url(),
+  webhook_url: z.string().url().optional(),
   notify_on_task_created: z.boolean().optional(),
   notify_on_task_completed: z.boolean().optional(),
   notify_on_sprint_started: z.boolean().optional(),
@@ -47,7 +72,7 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
         .from(slackIntegrations)
         .where(eq(slackIntegrations.project_id, request.params.id))
         .limit(1);
-      return reply.send({ data: row ?? null });
+      return reply.send({ data: row ? publicSlackIntegration(row) : null });
     },
   );
 
@@ -66,16 +91,18 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
       const userId = request.user!.id;
 
       // SSRF protection: reject private/internal URLs (BAM-020)
-      const urlCheck = validateExternalUrl(data.webhook_url);
-      if (!urlCheck.safe) {
-        return reply.status(400).send({
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: `Invalid webhook URL: ${urlCheck.reason}`,
-            details: [{ field: 'webhook_url', issue: urlCheck.reason }],
-            request_id: request.id,
-          },
-        });
+      if (data.webhook_url !== undefined) {
+        const urlCheck = validateExternalUrl(data.webhook_url);
+        if (!urlCheck.safe) {
+          return reply.status(400).send({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: `Invalid webhook URL: ${urlCheck.reason}`,
+              details: [{ field: 'webhook_url', issue: urlCheck.reason }],
+              request_id: request.id,
+            },
+          });
+        }
       }
 
       const [existing] = await db
@@ -86,9 +113,9 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
 
       if (existing) {
         const updateValues: Record<string, unknown> = {
-          webhook_url: data.webhook_url,
           updated_at: new Date(),
         };
+        if (data.webhook_url !== undefined) updateValues.webhook_url = data.webhook_url;
         if (data.notify_on_task_created !== undefined) updateValues.notify_on_task_created = data.notify_on_task_created;
         if (data.notify_on_task_completed !== undefined) updateValues.notify_on_task_completed = data.notify_on_task_completed;
         if (data.notify_on_sprint_started !== undefined) updateValues.notify_on_sprint_started = data.notify_on_sprint_started;
@@ -101,7 +128,18 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
           .set(updateValues)
           .where(eq(slackIntegrations.project_id, request.params.id))
           .returning();
-        return reply.send({ data: updated });
+        return reply.send({ data: updated ? publicSlackIntegration(updated) : null });
+      }
+
+      if (data.webhook_url === undefined) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'webhook_url is required to connect Slack',
+            details: [{ field: 'webhook_url', issue: 'required' }],
+            request_id: request.id,
+          },
+        });
       }
 
       const [created] = await db
@@ -118,7 +156,7 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
           created_by: userId,
         })
         .returning();
-      return reply.status(201).send({ data: created });
+      return reply.status(201).send({ data: created ? publicSlackIntegration(created) : null });
     },
   );
 
