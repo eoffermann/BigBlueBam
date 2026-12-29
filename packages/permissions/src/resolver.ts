@@ -2,7 +2,12 @@
 // See docs/permissions-overhaul-plan.md "Resolution algorithm" for the
 // full prose specification.
 
-import { ALWAYS_PERMITTED, PERMISSIONS_BY_ID, TOOL_TO_PERMISSION } from './generated/permissions.js';
+import {
+  ALWAYS_PERMITTED,
+  PERMISSIONS_BY_ID,
+  REST_PERMISSION_TO_TOOLS,
+  TOOL_TO_PERMISSION,
+} from './generated/permissions.js';
 import type {
   AccountGroupMembership,
   AccountPermissionRow,
@@ -68,17 +73,44 @@ export function matchesAllowedToolPattern(pattern: string, name: string): boolea
   return name === pattern;
 }
 
-// Reverse of TOOL_TO_PERMISSION, built on first use. Several tools can map
-// to the same permission id.
+/**
+ * Glob match of an allowed_tools pattern against a permission id, used only
+ * when no tool name is known. A '<prefix>.*' or '<prefix>_*' pattern covers
+ * '<prefix>', '<prefix>.<rest>' and '<prefix>_<rest>', so the documented
+ * 'banter_*' form keeps covering the banter.* permission ids that
+ * banter-api routes require.
+ */
+export function matchesAllowedPermissionPattern(pattern: string, permissionId: string): boolean {
+  if (pattern === '*') return true;
+  if (pattern.endsWith('.*') || pattern.endsWith('_*')) {
+    const prefix = pattern.slice(0, -2);
+    return (
+      permissionId === prefix ||
+      permissionId.startsWith(prefix + '.') ||
+      permissionId.startsWith(prefix + '_')
+    );
+  }
+  if (pattern.endsWith('*')) {
+    return permissionId.startsWith(pattern.slice(0, -1));
+  }
+  return permissionId === pattern;
+}
+
+// Permission id -> every MCP tool linked to it, built on first use: the
+// tools that map to the id themselves (reverse of TOOL_TO_PERMISSION) plus
+// the tools whose REST route requires it (REST_PERMISSION_TO_TOOLS).
 let permissionToTools: Map<string, string[]> | null = null;
 function toolsForPermission(permissionId: string): readonly string[] {
   if (!permissionToTools) {
-    permissionToTools = new Map();
-    for (const [tool, perm] of TOOL_TO_PERMISSION) {
-      const list = permissionToTools.get(perm);
-      if (list) list.push(tool);
-      else permissionToTools.set(perm, [tool]);
-    }
+    const sets = new Map<string, Set<string>>();
+    const add = (perm: string, tool: string) => {
+      const set = sets.get(perm);
+      if (set) set.add(tool);
+      else sets.set(perm, new Set([tool]));
+    };
+    for (const [tool, perm] of TOOL_TO_PERMISSION) add(perm, tool);
+    for (const [perm, tools] of REST_PERMISSION_TO_TOOLS) for (const tool of tools) add(perm, tool);
+    permissionToTools = new Map([...sets].map(([perm, set]) => [perm, [...set]]));
   }
   return permissionToTools.get(permissionId) ?? [];
 }
@@ -88,10 +120,15 @@ function toolsForPermission(permissionId: string): readonly string[] {
  *
  * allowed_tools holds MCP tool-name globs (the §15 contract). When the
  * caller names the tool being invoked (the MCP path), the globs are matched
- * against that tool name only, exactly as the §15 outer gate does. When no
- * tool name is known (a REST request made directly with an agent's key),
- * the action is covered if a glob matches the permission id itself or any
- * MCP tool that maps to the permission.
+ * against that tool name only, exactly as the §15 outer gate does.
+ *
+ * With no tool name (a REST request, including the REST call an MCP tool
+ * makes on the agent's behalf), the action is covered when a glob matches
+ * the permission id itself, or matches any MCP tool linked to the
+ * permission: one that maps to it, or one whose REST route requires it. So
+ * a policy that allows 'create_task' also covers POST /projects/:id/tasks.
+ * The tool name is never read from the request, so a direct REST caller
+ * cannot widen its own coverage.
  */
 function agentPolicyCovers(
   allowedTools: readonly string[],
@@ -103,7 +140,7 @@ function agentPolicyCovers(
   }
   const tools = toolsForPermission(permissionId);
   return allowedTools.some(
-    (p) => matchesAllowedToolPattern(p, permissionId) || tools.some((t) => matchesAllowedToolPattern(p, t)),
+    (p) => matchesAllowedPermissionPattern(p, permissionId) || tools.some((t) => matchesAllowedToolPattern(p, t)),
   );
 }
 

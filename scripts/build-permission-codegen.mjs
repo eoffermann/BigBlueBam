@@ -192,7 +192,117 @@ function buildTypeScript(manifest) {
   lines.push(']);');
   lines.push('');
 
+  // ── REST permission ID → MCP tool names. The REST route a tool calls
+  //    usually requires a different permission id from the one the tool
+  //    itself maps to (create_task -> bam.task.create, but its route
+  //    POST /projects/:id/tasks requires bam.project_task.create). The
+  //    resolver uses this map so an agent policy that allows a tool by
+  //    name also covers the REST route behind that tool.
+  const restToTools = buildRestPermissionToTools(manifest);
+  lines.push('/**');
+  lines.push(' * REST permission ID → the MCP tools that call that REST route.');
+  lines.push(' * Derived from docs/reference/mcp-endpoint-mapping.md (the REST ↔ MCP');
+  lines.push(' * surface map) joined to the manifest\'s REST sources by app, method');
+  lines.push(' * and path. Used by the resolver\'s agent-policy check when a REST');
+  lines.push(' * request carries no tool name.');
+  lines.push(' */');
+  lines.push('export const REST_PERMISSION_TO_TOOLS: ReadonlyMap<string, readonly string[]> = new Map([');
+  for (const [perm, tools] of restToTools) {
+    lines.push(`  [${JSON.stringify(perm)}, ${JSON.stringify(tools)}],`);
+  }
+  lines.push(']);');
+  lines.push('');
+
   return lines.join('\n');
+}
+
+// Map a surface-map section heading to the manifest app that serves it.
+// "## Bam — Tasks" -> bam, "## Banter (app)" -> banter, "## Cross-app — ..."
+// -> bam (the cross-app platform routes live in apps/api). Headings that
+// name several apps at once are intros with no tables and return null.
+function appForHeading(heading) {
+  const text = heading.replace(/^#+\s*/, '').trim();
+  if (/^cross-app\b/i.test(text)) return 'bam';
+  const m = /^([A-Za-z]+)\b(.*)$/.exec(text);
+  if (!m) return null;
+  if (/[\/·]/.test(m[2].split('—')[0])) return null;
+  return m[1].toLowerCase();
+}
+
+function normalizeRoute(method, path) {
+  const p = path
+    .trim()
+    // Some sections list the external URL (/book/api/v1/...); the manifest
+    // records the route as the service sees it.
+    .replace(/^\/[a-z0-9]+\/api(?=\/|$)/, '')
+    .replace(/^\/v1(?=\/|$)/, '')
+    .replace(/:[A-Za-z0-9_]+/g, ':')
+    .replace(/\/+$/, '');
+  return `${method.toUpperCase()} ${p || '/'}`;
+}
+
+const TOOL_NAME_RE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+
+function buildRestPermissionToTools(manifest) {
+  const docPath = join(ROOT, 'docs/reference/mcp-endpoint-mapping.md');
+  const routeTools = new Map(); // `${app} ${METHOD} ${path}` -> Set<tool>
+  if (existsSync(docPath)) {
+    let app = null;
+    for (const raw of readFileSync(docPath, 'utf8').split(/\r?\n/)) {
+      if (/^## /.test(raw)) {
+        app = appForHeading(raw);
+        continue;
+      }
+      if (!app) continue;
+      const row = /^\|\s*`(GET|POST|PUT|PATCH|DELETE)\s+([^`]+)`\s*\|([^|]*)\|/.exec(raw);
+      if (!row) continue;
+      const toolCell = row[3].trim();
+      if (toolCell.startsWith('—')) continue;
+      const tools = [...toolCell.matchAll(/`([^`]+)`/g)].map((t) => t[1].trim()).filter((t) => TOOL_NAME_RE.test(t));
+      if (tools.length === 0) continue;
+      const key = `${app} ${normalizeRoute(row[1], row[2])}`;
+      const set = routeTools.get(key) ?? new Set();
+      for (const t of tools) set.add(t);
+      routeTools.set(key, set);
+    }
+  } else {
+    console.warn(`! ${docPath} not found; REST_PERMISSION_TO_TOOLS will be empty`);
+  }
+
+  const out = new Map();
+  let restSources = 0;
+  let matched = 0;
+  for (const p of manifest.permissions) {
+    for (const s of p.sources ?? []) {
+      if (s.source !== 'rest' || !s.ref) continue;
+      restSources++;
+      const sp = s.ref.indexOf(' ');
+      if (sp < 0) continue;
+      const key = `${p.app} ${normalizeRoute(s.ref.slice(0, sp), s.ref.slice(sp + 1))}`;
+      const tools = routeTools.get(key);
+      if (!tools) continue;
+      matched++;
+      const set = new Set(out.get(p.id) ?? []);
+      for (const t of tools) set.add(t);
+      out.set(p.id, [...set].sort());
+    }
+  }
+  console.log(`  REST_PERMISSION_TO_TOOLS: ${matched}/${restSources} REST sources linked to MCP tools (${out.size} permission ids)`);
+  if (process.env.DEBUG_REST_TOOLS) {
+    // Surface-map rows with tools that no manifest REST source matched.
+    const used = new Set();
+    for (const p of manifest.permissions) {
+      for (const s of p.sources ?? []) {
+        if (s.source !== 'rest' || !s.ref) continue;
+        const sp = s.ref.indexOf(' ');
+        used.add(`${p.app} ${normalizeRoute(s.ref.slice(0, sp), s.ref.slice(sp + 1))}`);
+      }
+    }
+    for (const [key, tools] of routeTools) {
+      if (!used.has(key)) console.log(`  unmatched surface-map row: ${key} -> ${[...tools].join(', ')}`);
+    }
+  }
+  return new Map([...out.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
 function main() {
