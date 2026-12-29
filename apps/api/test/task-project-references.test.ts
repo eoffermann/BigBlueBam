@@ -37,7 +37,7 @@ vi.mock('../src/services/task-links-queue.service.js', () => ({
   enqueueTaskLinkTitleFetch: vi.fn(async () => undefined),
 }));
 
-import { calls, resetMockDb, setRows, writesTo } from './helpers/table-mock-db.js';
+import { calls, mockDb, resetMockDb, setRows, writesTo } from './helpers/table-mock-db.js';
 
 const ORG = '1a000000-0000-4000-8000-000000000001';
 const OTHER_ORG = '1a000000-0000-4000-8000-000000000002';
@@ -84,7 +84,11 @@ async function buildApp(): Promise<FastifyInstance> {
   app.addHook('onRequest', async (req) => {
     (req as unknown as { user: typeof caller }).user = caller;
   });
-  for (const path of ['../src/routes/task.routes.js', '../src/routes/template.routes.js']) {
+  for (const path of [
+    '../src/routes/task.routes.js',
+    '../src/routes/template.routes.js',
+    '../src/routes/sprint.routes.js',
+  ]) {
     const mod = await import(path);
     await app.register(mod.default);
   }
@@ -369,6 +373,81 @@ describe('task templates', () => {
     });
     expect(res.statusCode).toBe(400);
     expect(taskWrites()).toHaveLength(0);
+    await app.close();
+  });
+});
+
+describe('POST /sprints/:id/complete', () => {
+  // The sprint row is read with a raw SELECT ... FOR UPDATE.
+  function activeSprint() {
+    vi.spyOn(mockDb, 'execute').mockResolvedValueOnce([
+      { id: SPRINT, project_id: PROJECT, name: 'Sprint 4', status: 'active' },
+    ]);
+  }
+
+  it('refuses to carry forward a task from another project and changes nothing', async () => {
+    setRows('tasks', [
+      { id: TASK, project_id: PROJECT },
+      { id: '1d000000-0000-4000-8000-000000000009', project_id: OTHER_PROJECT },
+    ]);
+    activeSprint();
+    const app = await buildApp();
+    const res = await app.inject({
+      method: 'POST',
+      url: `/sprints/${SPRINT}/complete`,
+      payload: {
+        carry_forward: {
+          target_sprint_id: SPRINT,
+          tasks: [{ task_id: '1d000000-0000-4000-8000-000000000009', action: 'backlog' }],
+        },
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.details[0].field).toBe('carry_forward.tasks');
+    expect(taskWrites()).toHaveLength(0);
+    expect(writesTo('sprints')).toHaveLength(0);
+    expect(writesTo('sprint_tasks')).toHaveLength(0);
+    await app.close();
+  });
+
+  it('refuses a carry-forward target sprint from another project', async () => {
+    setRows('tasks', [{ id: TASK, project_id: PROJECT }]);
+    activeSprint();
+    const app = await buildApp();
+    const res = await app.inject({
+      method: 'POST',
+      url: `/sprints/${SPRINT}/complete`,
+      payload: {
+        carry_forward: { target_sprint_id: FOREIGN_SPRINT, tasks: [{ task_id: TASK, action: 'carry_forward' }] },
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.details[0].field).toBe('carry_forward.target_sprint_id');
+    expect(taskWrites()).toHaveLength(0);
+    expect(writesTo('sprints')).toHaveLength(0);
+    await app.close();
+  });
+
+  it('completes a sprint whose carry-forward stays inside the project', async () => {
+    setRows('tasks', [{ id: TASK, project_id: PROJECT }]);
+    setRows('sprints', [
+      { id: SPRINT, project_id: PROJECT },
+      { id: '2c000000-0000-4000-8000-000000000005', project_id: PROJECT },
+    ]);
+    activeSprint();
+    const app = await buildApp();
+    const res = await app.inject({
+      method: 'POST',
+      url: `/sprints/${SPRINT}/complete`,
+      payload: {
+        carry_forward: {
+          target_sprint_id: '2c000000-0000-4000-8000-000000000005',
+          tasks: [{ task_id: TASK, action: 'carry_forward' }],
+        },
+      },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(taskWrites().some((c) => c.op === 'update')).toBe(true);
     await app.close();
   });
 });

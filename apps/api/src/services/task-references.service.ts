@@ -11,6 +11,8 @@
 //     move, bulk update/move, CSV import)
 //   - task-upsert.service (POST /v1/tasks/upsert-by-external-id)
 //   - template.routes (task template create and apply)
+//   - sprint.routes POST /sprints/:id/complete (carry-forward target sprint;
+//     the listed tasks must also be in the sprint's project)
 // Parent links are checked separately by the parent-link code.
 // ---------------------------------------------------------------------------
 
