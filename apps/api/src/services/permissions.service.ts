@@ -26,6 +26,69 @@ import {
   agentPolicies,
   permissionGroupDefaults,
 } from '../db/schema/index.js';
+import { projectMemberships } from '../db/schema/project-memberships.js';
+import { projects } from '../db/schema/projects.js';
+import {
+  BUILTIN_ADMIN_GROUP_ID,
+  PROJECT_ADMIN_GROUP_ID,
+  isLiveOrgMember,
+  projectAdminDefaults,
+  projectAdminMemberships,
+} from '../lib/permission-scope.js';
+
+/**
+ * Stored group ids whose defaults a context needs. The project-admin
+ * group is not a stored group: its defaults come from the built-in Admin
+ * group, so Admin is loaded in its place.
+ */
+export function groupIdsToLoad(memberships: readonly { group_id: string }[]): string[] {
+  const ids = new Set<string>();
+  for (const m of memberships) {
+    ids.add(m.group_id === PROJECT_ADMIN_GROUP_ID ? BUILTIN_ADMIN_GROUP_ID : m.group_id);
+  }
+  return [...ids];
+}
+
+/** group_defaults map for the resolver, including project-admin entries. */
+export function buildGroupDefaults(
+  defaultRows: readonly { group_id: string; permission_id: string; granted: boolean }[],
+): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  for (const d of defaultRows) out.set(`${d.group_id}:${d.permission_id}`, d.granted);
+  for (const [key, granted] of projectAdminDefaults(defaultRows)) out.set(key, granted);
+  return out;
+}
+
+/**
+ * Project-scope Admin memberships for the projects in `orgId` that the
+ * user administers (project_memberships.role = 'admin'). Only queried for
+ * live org Members; see lib/permission-scope.ts for the rules.
+ */
+export async function loadProjectAdminMemberships(
+  userId: string,
+  orgId: string | null | undefined,
+  memberships: readonly { group_id: string; scope_type: string; scope_id: string | null; detached_at: unknown }[],
+  overrides: readonly { scope_type: string; scope_id: string | null; granted: boolean }[] = [],
+): Promise<{ group_id: string; scope_type: 'project'; scope_id: string; detached_at: null }[]> {
+  if (!orgId || !isLiveOrgMember(memberships, orgId)) return [];
+  const rows = await db
+    .select({ project_id: projectMemberships.project_id })
+    .from(projectMemberships)
+    .innerJoin(projects, eq(projects.id, projectMemberships.project_id))
+    .where(
+      and(
+        eq(projectMemberships.user_id, userId),
+        eq(projectMemberships.role, 'admin'),
+        eq(projects.org_id, orgId),
+      ),
+    );
+  return projectAdminMemberships(
+    memberships,
+    orgId,
+    rows.map((r) => r.project_id),
+    overrides,
+  );
+}
 
 interface RedisLike {
   get(key: string): Promise<string | null>;
@@ -111,20 +174,7 @@ export async function loadPermissionContext(
       ),
     );
 
-  // 2. Defaults for every group the user is in.
-  const groupIds = memberships.map((m) => m.group_id);
-  const defaultRows = groupIds.length
-    ? await db
-        .select({
-          group_id: permissionGroupDefaults.group_id,
-          permission_id: permissionGroupDefaults.permission_id,
-          granted: permissionGroupDefaults.granted,
-        })
-        .from(permissionGroupDefaults)
-        .where(inArray(permissionGroupDefaults.group_id, groupIds))
-    : [];
-
-  // 3. Per-account overrides at every scope this user has a membership at.
+  // 2. Per-account overrides at every scope this user has a membership at.
   //    We fetch all overrides for the user; the resolver narrows by scope.
   const overrides = await db
     .select({
@@ -136,6 +186,27 @@ export async function loadPermissionContext(
     })
     .from(accountPermissions)
     .where(eq(accountPermissions.user_id, user.id));
+
+  // 3. Project admin roles. A Member who administers a project gets the
+  //    built-in Admin group at that project's scope (see
+  //    lib/permission-scope.ts), so project-admin actions resolve allow in
+  //    that project only.
+  const projectAdminRows = await loadProjectAdminMemberships(user.id, orgId, memberships, overrides);
+  memberships.push(...projectAdminRows);
+
+  // 3b. Defaults for every group the user is in. The project-admin group
+  //     is not stored; its defaults derive from the built-in Admin group.
+  const groupIds = groupIdsToLoad(memberships);
+  const defaultRows = groupIds.length
+    ? await db
+        .select({
+          group_id: permissionGroupDefaults.group_id,
+          permission_id: permissionGroupDefaults.permission_id,
+          granted: permissionGroupDefaults.granted,
+        })
+        .from(permissionGroupDefaults)
+        .where(inArray(permissionGroupDefaults.group_id, groupIds))
+    : [];
 
   // 4. Agent policy for service/agent users.
   let agentPolicy: PermissionContext['agent_policy'] | undefined;
@@ -151,10 +222,7 @@ export async function loadPermissionContext(
     agentPolicy = policy ? { enabled: policy.enabled, allowed_tools: policy.allowed_tools } : { enabled: false, allowed_tools: [] };
   }
 
-  const groupDefaults = new Map<string, boolean>();
-  for (const d of defaultRows) {
-    groupDefaults.set(`${d.group_id}:${d.permission_id}`, d.granted);
-  }
+  const groupDefaults = buildGroupDefaults(defaultRows);
 
   const ctx: PermissionContext = {
     subject: {

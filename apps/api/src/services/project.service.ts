@@ -8,6 +8,7 @@ import { sprints } from '../db/schema/sprints.js';
 import type { CreateProjectInput, UpdateProjectInput } from '@bigbluebam/shared';
 import { logActivity } from './activity.service.js';
 import { enqueueNotification } from './notification-fanout.service.js';
+import { refreshPermissionContext } from './permission-context-refresh.js';
 
 function slugify(text: string): string {
   return text
@@ -177,6 +178,9 @@ export async function createProject(orgId: string, data: CreateProjectInput, cre
     return project!;
   });
 
+  // The creator is now the project's admin.
+  await refreshPermissionContext(creatorUserId, orgId);
+
   return result;
 }
 
@@ -329,6 +333,16 @@ export async function addProjectMember(
       role,
     })
     .returning();
+
+  if (role === 'admin') {
+    // A project admin role feeds the user's permission context.
+    try {
+      const [proj] = await db.select({ org_id: projects.org_id }).from(projects).where(eq(projects.id, projectId)).limit(1);
+      await refreshPermissionContext(userId, proj?.org_id);
+    } catch {
+      // Best effort; the context TTL covers it.
+    }
+  }
 
   if (actorId) {
     logActivity(projectId, actorId, 'member.added', membership!.id, { user_id: userId, role }).catch(() => {});

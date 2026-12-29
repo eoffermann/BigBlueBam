@@ -15,6 +15,7 @@ import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
 import { generatePassword } from './password-generator.service.js';
+import { refreshPermissionContext } from './permission-context-refresh.js';
 
 export async function getOrganization(orgId: string) {
   const [org] = await db
@@ -1028,6 +1029,7 @@ export async function addMemberToProjects(
       .onConflictDoNothing({
         target: [projectMemberships.project_id, projectMemberships.user_id],
       });
+    if (toInsert.some((a) => a.role === 'admin')) await refreshPermissionContext(userId, orgId);
   }
 
   return {
@@ -1069,6 +1071,9 @@ export async function updateMemberProjectRole(
       user_id: projectMemberships.user_id,
       role: projectMemberships.role,
     });
+
+  // Project admin roles feed the user's permission context.
+  if (updated) await refreshPermissionContext(userId, orgId);
 
   return updated ?? null;
 }
@@ -1469,6 +1474,8 @@ export async function removeMemberFromProject(
       ),
     )
     .returning({ project_id: projectMemberships.project_id });
+
+  if (deleted) await refreshPermissionContext(userId, orgId);
 
   return deleted ? true : false;
 }

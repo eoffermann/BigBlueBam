@@ -29,6 +29,11 @@ import {
   users,
 } from '../db/schema/index.js';
 import { recordDivergence } from '../services/permissions-telemetry.service.js';
+import {
+  buildGroupDefaults,
+  groupIdsToLoad,
+  loadProjectAdminMemberships,
+} from '../services/permissions.service.js';
 import { env } from '../env.js';
 
 function timingSafeStringEqual(a: string, b: string): boolean {
@@ -120,18 +125,6 @@ async function buildContextForUser(userId: string, scope: PermissionScope): Prom
       ),
     );
 
-  const groupIds = memberships.map((m) => m.group_id);
-  const defaults = groupIds.length
-    ? await db
-        .select({
-          group_id: permissionGroupDefaults.group_id,
-          permission_id: permissionGroupDefaults.permission_id,
-          granted: permissionGroupDefaults.granted,
-        })
-        .from(permissionGroupDefaults)
-        .where(inArray(permissionGroupDefaults.group_id, groupIds))
-    : [];
-
   const overrides = await db
     .select({
       scope_type: accountPermissions.scope_type,
@@ -142,6 +135,21 @@ async function buildContextForUser(userId: string, scope: PermissionScope): Prom
     })
     .from(accountPermissions)
     .where(eq(accountPermissions.user_id, userId));
+
+  // Project admin roles count the same way as in the api's own loader.
+  memberships.push(...(await loadProjectAdminMemberships(userId, orgId, memberships, overrides)));
+
+  const groupIds = groupIdsToLoad(memberships);
+  const defaults = groupIds.length
+    ? await db
+        .select({
+          group_id: permissionGroupDefaults.group_id,
+          permission_id: permissionGroupDefaults.permission_id,
+          granted: permissionGroupDefaults.granted,
+        })
+        .from(permissionGroupDefaults)
+        .where(inArray(permissionGroupDefaults.group_id, groupIds))
+    : [];
 
   let agentPolicy: PermissionContext['agent_policy'];
   if (user.kind === 'agent' || user.kind === 'service') {
@@ -158,10 +166,7 @@ async function buildContextForUser(userId: string, scope: PermissionScope): Prom
       : { enabled: false, allowed_tools: [] };
   }
 
-  const groupDefaults = new Map<string, boolean>();
-  for (const d of defaults) {
-    groupDefaults.set(`${d.group_id}:${d.permission_id}`, d.granted);
-  }
+  const groupDefaults = buildGroupDefaults(defaults);
 
   return {
     subject: {
