@@ -87,10 +87,21 @@ export class UserNotFoundError extends Error {
 
 /**
  * Returns the set of org_ids where the given user holds owner OR admin
- * via their account_group_memberships row at org scope. Used by the
- * eligibility check below.
+ * via their account_group_memberships row at org scope AND is still a
+ * member (organization_memberships row). A role row without a membership
+ * carries no authority: older removal paths deleted only the membership and
+ * left the role row behind. Used by the eligibility check below.
  */
 export async function listOrgsAdministeredBy(userId: string): Promise<string[]> {
+  const [roleRows, memberOrgs] = await Promise.all([
+    listOrgsWithAdminRoleRow(userId),
+    listOrgsUserBelongsTo(userId),
+  ]);
+  const member = new Set(memberOrgs);
+  return roleRows.filter((orgId) => member.has(orgId));
+}
+
+async function listOrgsWithAdminRoleRow(userId: string): Promise<string[]> {
   const rows = await db
     .select({ org_id: accountGroupMemberships.scope_id })
     .from(accountGroupMemberships)

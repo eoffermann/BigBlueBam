@@ -14,7 +14,7 @@ import { apiKeys } from '../db/schema/api-keys.js';
 import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { orgMemberInvitations } from '../db/schema/org-member-invitations.js';
-import { resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
+import { resolveUserOrgRole, setUserOrgRole, clearUserOrgRole } from './role-resolver.js';
 import { generatePassword } from './password-generator.service.js';
 import { checkAdminDeletionEligibility } from './user-deletion.service.js';
 import { checkRankAbove } from './role-rank.js';
@@ -968,18 +968,21 @@ export async function removeMember(
   // Only remove the MEMBERSHIP row — the user identity lives globally and
   // may still be a member of other orgs. Deleting the user row outright
   // would have cascade-deleted their sessions, API keys, and every other
-  // org's membership of the same user.
-  const [deleted] = await db
-    .delete(organizationMemberships)
-    .where(
-      and(
-        eq(organizationMemberships.user_id, userId),
-        eq(organizationMemberships.org_id, orgId),
-      ),
-    )
-    .returning();
-
-  return deleted ?? null;
+  // org's membership of the same user. The org-scope role row goes with the
+  // membership, so a removed member keeps no role in this org.
+  return await db.transaction(async (tx) => {
+    const [deleted] = await tx
+      .delete(organizationMemberships)
+      .where(
+        and(
+          eq(organizationMemberships.user_id, userId),
+          eq(organizationMemberships.org_id, orgId),
+        ),
+      )
+      .returning();
+    await clearUserOrgRole(userId, orgId, tx);
+    return deleted ?? null;
+  });
 }
 
 /** Detailed view of a single member in the current org, including the
