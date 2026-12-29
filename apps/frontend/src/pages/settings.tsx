@@ -364,7 +364,8 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const { data: slackIntegrationRes } = useQuery({
     queryKey: ['slack-integration', slackProjectId],
     queryFn: () => api.get<{ data: SlackIntegrationData | null }>(`/projects/${slackProjectId}/slack-integration`),
-    enabled: activeTab === 'integrations' && !!slackProjectId,
+    // The config is readable only by admins of the project (or org).
+    enabled: activeTab === 'integrations' && !!slackProjectId && canManage(slackProjectId),
   });
 
   // Load fetched slack config into form state when project changes
@@ -452,7 +453,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const { data: ghIntegrationRes } = useQuery({
     queryKey: ['github-integration', ghProjectId],
     queryFn: () => api.get<{ data: GithubIntegrationData | null }>(`/projects/${ghProjectId}/github-integration`),
-    enabled: activeTab === 'integrations' && !!ghProjectId,
+    enabled: activeTab === 'integrations' && !!ghProjectId && canManage(ghProjectId),
   });
   const { data: ghPhasesRes } = useQuery({
     queryKey: ['project-phases', ghProjectId],
