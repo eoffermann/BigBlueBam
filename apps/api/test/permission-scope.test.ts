@@ -17,7 +17,7 @@ import {
   projectAdminMemberships,
   scopeFromRequestParts,
 } from '../src/lib/permission-scope.js';
-import { buildGroupDefaults, groupIdsToLoad } from '../src/services/permissions.service.js';
+import { buildGroupDefaults, groupIdsToLoad, loadProjectAdminMemberships } from '../src/services/permissions.service.js';
 
 const ORG = '00000000-0000-4000-8000-0000000000a1';
 const PROJECT = '00000000-0000-4000-8000-0000000000b1';
@@ -78,6 +78,11 @@ describe('projectAdminMemberships', () => {
       { group_id: BUILTIN_MEMBER_GROUP_ID, scope_type: 'project', scope_id: PROJECT, detached_at: null },
     ];
     expect(projectAdminMemberships(withProject, ORG, [PROJECT])).toEqual([]);
+  });
+
+  it('a failing project lookup degrades to no project-admin rows instead of failing the request', async () => {
+    // The mocked db has no select(), so the lookup throws.
+    await expect(loadProjectAdminMemberships('u-member', ORG, memberOrg)).resolves.toEqual([]);
   });
 
   it('loads the built-in Admin defaults in place of the project-admin group', () => {

@@ -23,9 +23,10 @@ import { scopeFromRequestParts } from '../lib/permission-scope.js';
 /**
  * scopeLoader: pull project_id out of the request when it's available.
  * `:projectId` / `:project_id` / `:projId` params are auto-detected, as is
- * `:id` on /projects/:id and its sub-routes, and a project id an earlier
- * preHandler resolved from an entity. Routes that derive the project some
- * other way can set request.permissionScopeOverride.
+ * `:id` on /projects/:id and its sub-routes, and a project id that a
+ * preHandler listed before requireCan resolved from an entity (see
+ * lib/permission-scope.ts). Routes that derive the project some other way
+ * can set request.permissionScopeOverride.
  */
 export function loadScopeFromRequest(request: FastifyRequest): PermissionScope {
   const user = (request as unknown as { user?: { active_org_id?: string } }).user;

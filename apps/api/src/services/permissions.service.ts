@@ -71,17 +71,26 @@ export async function loadProjectAdminMemberships(
   overrides: readonly { scope_type: string; scope_id: string | null; granted: boolean }[] = [],
 ): Promise<{ group_id: string; scope_type: 'project'; scope_id: string; detached_at: null }[]> {
   if (!orgId || !isLiveOrgMember(memberships, orgId)) return [];
-  const rows = await db
-    .select({ project_id: projectMemberships.project_id })
-    .from(projectMemberships)
-    .innerJoin(projects, eq(projects.id, projectMemberships.project_id))
-    .where(
-      and(
-        eq(projectMemberships.user_id, userId),
-        eq(projectMemberships.role, 'admin'),
-        eq(projects.org_id, orgId),
-      ),
-    );
+  let rows: { project_id: string }[];
+  try {
+    rows = await db
+      .select({ project_id: projectMemberships.project_id })
+      .from(projectMemberships)
+      .innerJoin(projects, eq(projects.id, projectMemberships.project_id))
+      .where(
+        and(
+          eq(projectMemberships.user_id, userId),
+          eq(projectMemberships.role, 'admin'),
+          eq(projects.org_id, orgId),
+        ),
+      );
+  } catch (err) {
+    // Project admin roles only add grants. If the lookup fails, resolve
+    // from the org-level memberships alone rather than failing every
+    // permission check (and, for satellites, every dual-read call).
+    serviceLogger?.warn({ err, userId, orgId }, 'project admin lookup failed; continuing without project-admin rows');
+    return [];
+  }
   return projectAdminMemberships(
     memberships,
     orgId,
@@ -104,9 +113,11 @@ interface RedisLike {
  * Falls back to an in-process Map when redis is unavailable.
  */
 let cache: PermissionsCache | null = null;
+let serviceLogger: { warn: (obj: unknown, msg?: string) => void } | undefined;
 
 export function bindPermissionsCache(redis: RedisLike | null, logger?: { warn: (obj: unknown, msg?: string) => void }) {
   cache = new PermissionsCache(redis, logger);
+  serviceLogger = logger;
 }
 
 /**

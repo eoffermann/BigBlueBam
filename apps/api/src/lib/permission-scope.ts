@@ -24,7 +24,14 @@ const PROJECT_ID_ROUTE = /^\/projects\/:id(?:\/|$)/;
  *   - On /projects/:id and its sub-routes, `:id` is the project.
  *   - A project id that an earlier preHandler resolved from an entity
  *     (requireProjectAccessForEntity sets request.resolvedProjectId) is
- *     used when nothing else names the project.
+ *     used when nothing else names the project. This only applies when
+ *     that preHandler runs BEFORE requireCan. Most entity routes (for
+ *     example /labels/:id, /epics/:id, /comments/:id) list requireCan
+ *     first, so their scope has no project and project-admin grants do
+ *     not reach them; they resolve from the org-level defaults. Today
+ *     that makes no difference, because the only project-admin id where
+ *     Admin and Member differ is bam.project.delete on /projects/:id.
+ *     Reorder the preHandlers on a route that needs project scope.
  */
 export function scopeFromRequestParts(parts: {
   orgId: string | null | undefined;
