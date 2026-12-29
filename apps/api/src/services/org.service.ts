@@ -1,4 +1,4 @@
-import { eq, and, sql, inArray, desc, lt, or, isNull } from 'drizzle-orm';
+import { eq, and, sql, inArray, desc, lt, or, isNull, ne } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import argon2 from 'argon2';
 import type Redis from 'ioredis';
@@ -15,6 +15,7 @@ import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
 import { generatePassword } from './password-generator.service.js';
+import { RUN_CREDENTIAL_KEY_NAME } from '../lib/run-credential-name.js';
 
 export async function getOrganization(orgId: string) {
   const [org] = await db
@@ -1198,7 +1199,15 @@ export async function listMemberApiKeys(
       last_used_at: apiKeys.last_used_at,
     })
     .from(apiKeys)
-    .where(and(eq(apiKeys.user_id, targetUserId), eq(apiKeys.org_id, orgId)))
+    // Bolt run credentials are short-lived system keys minted per automation
+    // run; they are not part of the member's own keys.
+    .where(
+      and(
+        eq(apiKeys.user_id, targetUserId),
+        eq(apiKeys.org_id, orgId),
+        ne(apiKeys.name, RUN_CREDENTIAL_KEY_NAME),
+      ),
+    )
     .orderBy(apiKeys.created_at);
 
   return rows;

@@ -35,13 +35,13 @@ import { users } from '../db/schema/users.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { organizations } from '../db/schema/organizations.js';
 import { resolveUserOrgRole } from './role-resolver.js';
+import { RUN_CREDENTIAL_KEY_NAME } from '../lib/run-credential-name.js';
 
-/**
- * Name stamped on every run credential row. It is reserved: users cannot
- * give one of their own keys this name, so it identifies run credentials in
- * the key lists, the revoke route and the purge.
- */
-export const RUN_CREDENTIAL_KEY_NAME = 'Bolt automation run (temporary)';
+// The reserved name stamped on every run credential row. Users cannot give
+// one of their own keys this name, so it identifies run credentials in the
+// key lists, the revoke route and the purge.
+export { RUN_CREDENTIAL_KEY_NAME, isRunCredentialKeyName } from '../lib/run-credential-name.js';
+
 /** Lifetime of one run credential. The worker re-mints before it runs out. */
 export const RUN_CREDENTIAL_TTL_SECONDS = 15 * 60;
 /**
@@ -51,11 +51,6 @@ export const RUN_CREDENTIAL_TTL_SECONDS = 15 * 60;
  * counting as current forever. A long run re-mints within this window.
  */
 export const RUN_CREDENTIAL_MAX_EXECUTION_AGE_MS = 2 * 60 * 60 * 1000;
-
-/** True when a key name is the reserved run credential name. */
-export function isRunCredentialKeyName(name: string): boolean {
-  return name.trim().toLowerCase() === RUN_CREDENTIAL_KEY_NAME.toLowerCase();
-}
 
 export type RunCredentialScope = 'read' | 'read_write' | 'admin';
 

@@ -19,6 +19,7 @@ import { pgTable, uuid, varchar, text, timestamp } from 'drizzle-orm/pg-core';
 // (api keys, locked-account marker hashes) still use randomBytes directly
 // because they are not user-typed.
 import { generatePassword } from './services/password-generator.service.js';
+import { isRunCredentialKeyName } from './lib/run-credential-name.js';
 import { seedDefaultPriorities } from './services/priorities.service.js';
 
 // Wave E.F: fixed UUIDs of the five built-in permission groups (seeded by
@@ -368,6 +369,10 @@ async function createApiKey(flags: Record<string, string>) {
   }
   if (!orgSlug && !orgIdFlag) {
     console.error('Error: provide either --org-slug or --org-id (P2-8: API keys must be bound to one org)');
+    process.exit(1);
+  }
+  if (name && isRunCredentialKeyName(name)) {
+    console.error('Error: that key name is reserved for Bolt automation runs; choose another --name');
     process.exit(1);
   }
 
