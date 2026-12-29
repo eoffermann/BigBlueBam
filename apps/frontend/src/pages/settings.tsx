@@ -81,15 +81,19 @@ interface WebhookData {
   updated_at: string;
 }
 
+// The API never returns the stored webhook URL, slash-command token or
+// signing secret; it reports whether each is set plus a short URL hint.
 interface SlackIntegrationData {
   id: string;
   project_id: string;
-  webhook_url: string;
+  has_webhook_url: boolean;
+  webhook_url_hint: string | null;
   notify_on_task_created: boolean;
   notify_on_task_completed: boolean;
   notify_on_sprint_started: boolean;
   notify_on_sprint_completed: boolean;
-  slash_command_token: string | null;
+  has_slash_command_token: boolean;
+  has_signing_secret: boolean;
   enabled: boolean;
   created_at: string;
   updated_at: string;
@@ -181,8 +185,13 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
 
   // Slack integration state (per project, editing one at a time)
   const [slackProjectId, setSlackProjectId] = useState<string>('');
+  // Webhook URL, token and signing secret fields hold only NEW values typed
+  // by the admin. Left blank, the stored value is kept.
   const [slackWebhookUrl, setSlackWebhookUrl] = useState('');
   const [slackToken, setSlackToken] = useState('');
+  const [slackClearToken, setSlackClearToken] = useState(false);
+  const [slackSigningSecret, setSlackSigningSecret] = useState('');
+  const [slackClearSigningSecret, setSlackClearSigningSecret] = useState(false);
   const [slackNotifyTaskCreated, setSlackNotifyTaskCreated] = useState(true);
   const [slackNotifyTaskCompleted, setSlackNotifyTaskCompleted] = useState(true);
   const [slackNotifySprintStarted, setSlackNotifySprintStarted] = useState(true);
@@ -430,17 +439,18 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   useEffect(() => {
     if (!slackProjectId) return;
     const row = slackIntegrationRes?.data;
+    setSlackWebhookUrl('');
+    setSlackToken('');
+    setSlackClearToken(false);
+    setSlackSigningSecret('');
+    setSlackClearSigningSecret(false);
     if (row) {
-      setSlackWebhookUrl(row.webhook_url);
-      setSlackToken(row.slash_command_token ?? '');
       setSlackNotifyTaskCreated(row.notify_on_task_created);
       setSlackNotifyTaskCompleted(row.notify_on_task_completed);
       setSlackNotifySprintStarted(row.notify_on_sprint_started);
       setSlackNotifySprintCompleted(row.notify_on_sprint_completed);
       setSlackEnabled(row.enabled);
     } else {
-      setSlackWebhookUrl('');
-      setSlackToken('');
       setSlackNotifyTaskCreated(true);
       setSlackNotifyTaskCompleted(true);
       setSlackNotifySprintStarted(true);
@@ -454,8 +464,14 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const saveSlack = useMutation({
     mutationFn: () =>
       api.put(`/projects/${slackProjectId}/slack-integration`, {
-        webhook_url: slackWebhookUrl,
-        slash_command_token: slackToken || null,
+        // Omitted fields keep the stored value; null clears it.
+        webhook_url: slackWebhookUrl.trim() || undefined,
+        slash_command_token: slackToken.trim() ? slackToken.trim() : slackClearToken ? null : undefined,
+        signing_secret: slackSigningSecret.trim()
+          ? slackSigningSecret.trim()
+          : slackClearSigningSecret
+            ? null
+            : undefined,
         notify_on_task_created: slackNotifyTaskCreated,
         notify_on_task_completed: slackNotifyTaskCompleted,
         notify_on_sprint_started: slackNotifySprintStarted,
@@ -1775,18 +1791,60 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                         id="slack-webhook-url"
                         label="Incoming webhook URL"
                         type="password"
-                        placeholder="https://hooks.slack.com/services/T00/B00/XXX"
+                        placeholder={
+                          slackIntegrationRes?.data?.webhook_url_hint
+                            ? `Saved: ${slackIntegrationRes.data.webhook_url_hint} (leave blank to keep)`
+                            : 'https://hooks.slack.com/services/T00/B00/XXX'
+                        }
                         value={slackWebhookUrl}
                         onChange={(e) => setSlackWebhookUrl(e.target.value)}
                       />
                       <Input
                         id="slack-token"
-                        label="Slash command verification token (optional)"
+                        label="Slash command verification token (needed for /bbb)"
                         type="password"
-                        placeholder="Leave blank if not using /bbb"
+                        placeholder={
+                          slackIntegrationRes?.data?.has_slash_command_token
+                            ? 'Saved (leave blank to keep)'
+                            : 'Leave blank if not using /bbb'
+                        }
                         value={slackToken}
                         onChange={(e) => setSlackToken(e.target.value)}
                       />
+                      {slackIntegrationRes?.data?.has_slash_command_token && (
+                        <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                          <input
+                            type="checkbox"
+                            checked={slackClearToken}
+                            onChange={(e) => setSlackClearToken(e.target.checked)}
+                            className="rounded border-zinc-300 text-primary-600 focus:ring-primary-500"
+                          />
+                          Remove the saved token (turns off /bbb)
+                        </label>
+                      )}
+                      <Input
+                        id="slack-signing-secret"
+                        label="Slack app signing secret (recommended for /bbb)"
+                        type="password"
+                        placeholder={
+                          slackIntegrationRes?.data?.has_signing_secret
+                            ? 'Saved (leave blank to keep)'
+                            : 'Basic Information > App Credentials > Signing Secret'
+                        }
+                        value={slackSigningSecret}
+                        onChange={(e) => setSlackSigningSecret(e.target.value)}
+                      />
+                      {slackIntegrationRes?.data?.has_signing_secret && (
+                        <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                          <input
+                            type="checkbox"
+                            checked={slackClearSigningSecret}
+                            onChange={(e) => setSlackClearSigningSecret(e.target.checked)}
+                            className="rounded border-zinc-300 text-primary-600 focus:ring-primary-500"
+                          />
+                          Remove the saved signing secret
+                        </label>
+                      )}
 
                       <div className="space-y-2">
                         <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Notify on</label>
@@ -1822,7 +1880,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                           size="sm"
                           onClick={() => saveSlack.mutate()}
                           loading={saveSlack.isPending}
-                          disabled={!slackWebhookUrl.trim()}
+                          disabled={!slackWebhookUrl.trim() && !slackIntegrationRes?.data?.has_webhook_url}
                         >
                           Save
                         </Button>
@@ -1860,6 +1918,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     <p>
                       <strong>Slash command:</strong> Apps → Create App → Slash Commands → add <code className="font-mono">/bbb</code>
                       {' '}with request URL <code className="font-mono">/b3/api/webhooks/slack/command</code>.
+                      {' '}Paste the app's verification token above; <code className="font-mono">/bbb</code> only answers
+                      requests that carry it, and only for tasks in the projects connected with that token. Adding the signing secret makes
+                      BigBlueBam also check Slack's request signature.
                     </p>
                   </div>
                 </div>
