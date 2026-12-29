@@ -1,9 +1,9 @@
 {
   "counts": {
-    "total": 1399,
+    "total": 1400,
     "mcp_tools_scanned": 802,
-    "rest_routes_scanned": 886,
-    "read_permissions": 542,
+    "rest_routes_scanned": 887,
+    "read_permissions": 543,
     "destructive_permissions": 134
   },
   "permissions": [
@@ -8590,6 +8590,23 @@
           "source": "mcp",
           "ref": "banter_list_user_groups",
           "file": "banter-tools.ts"
+        }
+      ]
+    },
+    {
+      "id": "banter.user_presence.list",
+      "app": "banter",
+      "resource": "user_presence",
+      "verb": "list",
+      "is_destructive": false,
+      "is_read": true,
+      "requires_confirmation": false,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "GET /v1/users/presence",
+          "file": "presence.routes.ts"
         }
       ]
     },

@@ -14,6 +14,8 @@ import { db } from '../db/index.js';
 import { sessions, users, banterChannelMemberships, banterChannels } from '../db/schema/index.js';
 import { env } from '../env.js';
 import { OrgMembershipError, getRequestedOrgId, resolveOrgContext } from '../plugins/auth.js';
+import { applyPresenceUpdate, presenceUpdateSchema } from '../routes/presence.routes.js';
+import { touchActivity } from '../services/presence.service.js';
 
 interface ConnectedClient {
   ws: WebSocket;
@@ -66,6 +68,9 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         void onFrame(raw);
       } else if (early.length < WS_EARLY_FRAME_LIMIT) {
         early.push(raw);
+      } else {
+        // Too many frames before auth finished: same close as the rate limit.
+        socket.close(WS_CLOSE.RATE_LIMITED, 'Rate limit exceeded');
       }
     });
     let recheck: ReturnType<typeof setInterval> | null = null;
@@ -83,6 +88,8 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       return;
     }
     const { userId, orgId, displayName, deviceToken } = identity;
+    // Opening a socket is activity (throttled; never throws).
+    void touchActivity(userId);
 
     // A device-token socket re-validates its session, so a signed-out or
     // revoked device loses its live sockets within DEVICE_SOCKET_RECHECK_MS.
@@ -235,6 +242,25 @@ export default async function websocketHandler(fastify: FastifyInstance) {
               // Set typing key in Redis with 5s TTL
               await fastify.redis.setex(`banter:typing:${channelId}:${userId}`, 5, '1');
             }
+            void touchActivity(userId);
+            break;
+          }
+          case 'presence.update': {
+            // Same contract as POST /v1/me/presence: no status and no custom
+            // status fields is a heartbeat (activity only).
+            const { type: _t, ...fields } = msg as Record<string, unknown>;
+            const parsed = presenceUpdateSchema.safeParse(fields);
+            if (!parsed.success) {
+              socket.send(
+                JSON.stringify({
+                  type: 'error',
+                  data: { code: 'VALIDATION_ERROR', frame: 'presence.update' },
+                  timestamp: new Date().toISOString(),
+                }),
+              );
+              break;
+            }
+            await applyPresenceUpdate(userId, parsed.data);
             break;
           }
           case 'typing.stop': {

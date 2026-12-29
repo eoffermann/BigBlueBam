@@ -23,6 +23,7 @@ import {
   permissionGroups,
   impersonationSessions,
 } from '../db/schema/index.js';
+import { touchActivity } from '../services/presence.service.js';
 
 const UUID_REGEX_HEADER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -459,6 +460,17 @@ async function authPlugin(fastify: FastifyInstance) {
     request.impersonator = request.user;
     request.user = await buildAuthUser(target, null, request);
     request.isImpersonating = true;
+  });
+
+  // Presence: any authenticated Banter request is activity (bumps
+  // users.last_seen_at at most every couple of minutes). Only cookie and
+  // device sessions count: an API key (agents, scripts, MCP) acting as a
+  // user is not that person being present, and neither is an impersonating
+  // SuperUser.
+  fastify.addHook('onResponse', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!request.user || request.isImpersonating || reply.statusCode >= 400) return;
+    if (request.user.api_key_scope !== null) return;
+    void touchActivity(request.user.id);
   });
 
   fastify.addHook('onSend', async (request: FastifyRequest, reply: FastifyReply) => {

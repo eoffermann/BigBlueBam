@@ -1269,15 +1269,20 @@ export function registerBanterTools(server: McpServer, api: ApiClient, banterApi
 
   registerTool(server, {
     name: 'banter_set_presence',
-    description: 'Set the authenticated user\'s presence status in Banter. The status is ephemeral — it auto-expires via a Redis TTL, so callers should not treat it as persistent.',
+    description:
+      "Set the authenticated user's Banter status. 'idle' (shown as Away) and 'dnd' stay until the user sets 'online' or 'offline'; 'online' and 'offline' hand presence back to activity (online while active, idle after 5 minutes, offline after 30). Custom status text and emoji persist until changed.",
     input: {
       status: z.enum(['online', 'idle', 'dnd', 'offline']).describe('Presence status.'),
-      status_text: z.string().max(128).optional().describe('Custom status text.'),
-      status_emoji: z.string().max(8).optional().describe('Status emoji.'),
+      status_text: z.string().max(200).optional().describe('Custom status text.'),
+      status_emoji: z.string().max(10).optional().describe('Status emoji.'),
     },
-    returns: z.object({ status: z.string(), expires_at: z.string().optional() }).passthrough(),
+    returns: z.object({ user_id: z.string(), status: z.string() }).passthrough(),
     handler: async ({ status, status_text, status_emoji }) => {
-      const result = await banter.post('/v1/me/presence', { status, status_text, status_emoji });
+      const result = await banter.post('/v1/me/presence', {
+        status,
+        custom_status_text: status_text,
+        custom_status_emoji: status_emoji,
+      });
       return result.ok ? ok(result.data) : writeErr('banter_set_presence', 'setting presence', result);
     },
   });

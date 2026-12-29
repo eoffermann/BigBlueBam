@@ -17,26 +17,9 @@ import { publishBoltEvent } from '../lib/bolt-events.js';
 import { loadEnrichedActor, loadEnrichedOrg } from '../lib/bolt-enrich.js';
 import { channelDeepLink, dmDeepLink } from '../lib/notify.js';
 import { clearChannelSubscriptions } from '../services/feed-subscriptions.service.js';
-
-/**
- * Derive a coarse presence label from the user's last_seen_at timestamp.
- * This is a LIGHTWEIGHT approximation — real presence (typing indicators,
- * active-tab detection, etc.) would need a per-connection tracker. For
- * sidebar dots, the heuristic is:
- *   - seen within 5 min  → 'online'
- *   - seen within 30 min → 'idle'
- *   - older / never seen → 'offline'
- * Frontend passes this through presenceColor() which maps to Tailwind
- * bg-presence-{online,idle,dnd,offline} classes.
- */
-function derivePresence(lastSeenAt: Date | string | null): 'online' | 'idle' | 'offline' {
-  if (!lastSeenAt) return 'offline';
-  const t = typeof lastSeenAt === 'string' ? new Date(lastSeenAt).getTime() : lastSeenAt.getTime();
-  const ageMs = Date.now() - t;
-  if (ageMs < 5 * 60 * 1000) return 'online';
-  if (ageMs < 30 * 60 * 1000) return 'idle';
-  return 'offline';
-}
+// Presence comes from the shared effective-status rule (explicit sticky
+// status, else activity), the same values presence.changed carries.
+import { getPresenceView, getPresenceViews } from '../services/presence.service.js';
 
 const createChannelSchema = z.object({
   name: z
@@ -270,7 +253,15 @@ export default async function channelRoutes(fastify: FastifyInstance) {
         .map((r) => r.channel.id);
       const dmParticipants = new Map<
         string,
-        { id: string; display_name: string; avatar_url: string | null; presence?: string }
+        {
+          id: string;
+          display_name: string;
+          avatar_url: string | null;
+          presence?: string;
+          last_seen_at?: string | null;
+          custom_status_text?: string | null;
+          custom_status_emoji?: string | null;
+        }
       >();
       if (dmChannelIds.length > 0) {
         const participantRows = await db
@@ -289,12 +280,17 @@ export default async function channelRoutes(fastify: FastifyInstance) {
               ne(banterChannelMemberships.user_id, user.id),
             ),
           );
+        const views = await getPresenceViews(participantRows.map((p) => p.user_id));
         for (const p of participantRows) {
+          const v = views.get(p.user_id);
           dmParticipants.set(p.channel_id, {
             id: p.user_id,
             display_name: p.display_name,
             avatar_url: p.avatar_url,
-            presence: derivePresence(p.last_seen_at),
+            presence: v?.status ?? 'offline',
+            last_seen_at: v?.last_seen_at ?? null,
+            custom_status_text: v?.custom_status_text ?? null,
+            custom_status_emoji: v?.custom_status_emoji ?? null,
           });
         }
       }
@@ -928,6 +924,9 @@ export default async function channelRoutes(fastify: FastifyInstance) {
         display_name: string;
         avatar_url: string | null;
         presence?: string;
+        last_seen_at?: string | null;
+        custom_status_text?: string | null;
+        custom_status_emoji?: string | null;
       } | null = null;
       if (channel.type === 'dm') {
         const [other] = await db
@@ -947,11 +946,15 @@ export default async function channelRoutes(fastify: FastifyInstance) {
           )
           .limit(1);
         if (other) {
+          const view = await getPresenceView(other.id);
           dm_other_participant = {
             id: other.id,
             display_name: other.display_name,
             avatar_url: other.avatar_url,
-            presence: derivePresence(other.last_seen_at),
+            presence: view.status,
+            last_seen_at: view.last_seen_at,
+            custom_status_text: view.custom_status_text,
+            custom_status_emoji: view.custom_status_emoji,
           };
         }
       }
@@ -1280,7 +1283,20 @@ export default async function channelRoutes(fastify: FastifyInstance) {
         .where(eq(banterChannelMemberships.channel_id, id))
         .orderBy(banterChannelMemberships.joined_at);
 
-      return reply.send({ data: members });
+      // Effective presence per member (same rule as presence.changed).
+      const views = await getPresenceViews(members.map((m) => m.user_id));
+      return reply.send({
+        data: members.map((m) => {
+          const v = views.get(m.user_id);
+          return {
+            ...m,
+            presence: v?.status ?? 'offline',
+            last_seen_at: v?.last_seen_at ?? null,
+            custom_status_text: v?.custom_status_text ?? null,
+            custom_status_emoji: v?.custom_status_emoji ?? null,
+          };
+        }),
+      });
     },
   );
 
