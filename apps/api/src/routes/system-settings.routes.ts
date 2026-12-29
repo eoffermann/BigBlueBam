@@ -377,7 +377,7 @@ function registerSuperuserSettingsRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // ─── GET /system-settings/:key — read a single setting (SuperUser only) ─
+  // ─── GET /system-settings/:key: read a single setting (SuperUser only) ─
   fastify.get<{ Params: { key: string } }>(
     '/system-settings/:key',
     { preHandler: [requireAuth, shadowOnly('bam.system_setting.get')] },
