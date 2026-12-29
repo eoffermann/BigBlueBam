@@ -398,18 +398,23 @@ export async function listScopedPeople(
   for (const acc of page) {
     const isSelf = acc.user.id === caller.id;
 
-    // Authority over the person's whole account (same rule as
-    // checkAdminDeletionEligibility): never self, never a SuperUser target,
-    // a SuperUser caller is always allowed; otherwise admin in EVERY org the target belongs to and
-    // outranking them in each. Drives delete_account and the caps for
-    // actions on the global account (reset_password, disable).
+    // Authority over the person's whole account (checkGlobalAccountAuthority):
+    // never self; a SuperUser caller holds it over every other account,
+    // SuperUsers included; otherwise the target is not a SuperUser and the
+    // caller is admin in EVERY org the target belongs to and outranks them
+    // in each. Drives the caps for actions on the global account
+    // (reset_password, which also covers the reset link, force-password-
+    // change and sign-out-everywhere; disable; manage_keys) and
+    // delete_account. Deleting a SuperUser is refused (softDeleteUser), so
+    // delete_account also needs a non-SuperUser target.
     let accountAuthority = false;
+    let targetIsSuperuser = false;
     if (!isSelf) {
-      const targetIsSuperuser = await dataAccess.isSuperuser(acc.user.id);
-      if (!targetIsSuperuser) {
-        if (caller.isSuperuser) {
-          accountAuthority = true;
-        } else if (callerAdminOrgs) {
+      targetIsSuperuser = await dataAccess.isSuperuser(acc.user.id);
+      if (caller.isSuperuser) {
+        accountAuthority = true;
+      } else if (!targetIsSuperuser) {
+        if (callerAdminOrgs) {
           const targetOrgs = await dataAccess.listOrgsUserBelongsTo(acc.user.id);
           // Admin everywhere means every target org is in the caller's
           // scope, so acc.rolesByOrg holds the target's role in each.
@@ -420,7 +425,7 @@ export async function listScopedPeople(
         }
       }
     }
-    const deleteAccount = accountAuthority;
+    const deleteAccount = accountAuthority && !targetIsSuperuser;
 
     const memberships: PersonMembership[] = [];
     // Emit one membership row per org IN the caller's visible scope, sorted
@@ -447,9 +452,11 @@ export async function listScopedPeople(
         role: targetRoleInOrg,
         caps: {
           ...baseCaps,
-          // The password and the active flag belong to the global account.
+          // The password, sessions, active flag and API keys belong to the
+          // global account.
           reset_password: baseCaps.reset_password && accountAuthority,
           disable: baseCaps.disable && accountAuthority,
+          manage_keys: baseCaps.manage_keys && accountAuthority,
           delete_account: deleteAccount,
         },
       });

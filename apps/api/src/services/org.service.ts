@@ -721,14 +721,14 @@ export async function checkGlobalAccountAuthority(opts: {
           allowed: false,
           reason: 'insufficient_rank',
           message:
-            'This person holds a role at or above yours in another of their organizations, so you cannot change their account',
+            'This person holds a role at or above yours in another of their organizations, so you cannot change their account. To end their access here, use Remove from organization.',
         };
       default:
         return {
           allowed: false,
           reason: 'not_admin_everywhere',
           message:
-            'This person also belongs to an organization you do not administer, so only an admin of every one of their organizations (or a SuperUser) can change their account',
+            'This person also belongs to an organization you do not administer, so only an admin of every one of their organizations (or a SuperUser) can change their account. To end their access here, use Remove from organization.',
         };
     }
   }
@@ -1080,22 +1080,18 @@ export async function getOrgMemberDetail(orgId: string, userId: string) {
   };
 }
 
-/** Updates display_name / timezone on the target user row. Rank check is
- *  expected to be enforced by the caller. Returns the updated user or null
- *  if target isn't a member of this org. */
+/** Updates display_name / timezone on the target user row. Both live on the
+ *  users row and show in every org the member belongs to, so changing them
+ *  needs authority over the whole account (checkGlobalAccountAuthority).
+ *  Returns the updated user or null if target isn't a member of this org. */
 export async function updateMemberProfile(
   orgId: string,
   userId: string,
   data: { display_name?: string; timezone?: string },
-  opts: { callerRole: string; callerIsSuperuser: boolean },
+  opts: GlobalAccountCaller,
 ) {
-  const targetRole = await getMembershipRole(orgId, userId);
-  if (!targetRole) return null;
-
-  const rank = checkRankAbove(opts.callerRole, targetRole, opts.callerIsSuperuser);
-  if (!rank.allowed) {
-    throw new InsufficientRankError(rank.reason);
-  }
+  const check = await requireGlobalAccountAuthority({ orgId, targetUserId: userId, ...opts });
+  if (!check.ok) return null;
 
   const updateValues: Record<string, unknown> = { updated_at: new Date() };
   if (data.display_name !== undefined) updateValues.display_name = data.display_name;
@@ -1549,6 +1545,9 @@ export async function forcePasswordChange(
  * target's notification prefs are preserved (we drop only that one key). An
  * admin may reset themselves (innocuous) or any member they outrank.
  */
+// The first-run-tour flag stays on org rank alone: clearing it only shows the
+// member the welcome tour again on their next visit and changes no access,
+// credential or identity, so it is exempt from checkGlobalAccountAuthority.
 export async function resetMemberFtue(
   orgId: string,
   targetUserId: string,

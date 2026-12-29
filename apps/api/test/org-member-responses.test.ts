@@ -80,7 +80,7 @@ describe('member-management results carry no credentials', () => {
       ORG,
       TARGET,
       { display_name: 'Renamed' },
-      { callerRole: 'owner', callerIsSuperuser: false },
+      { callerUserId: CALLER, callerRole: 'owner', callerIsSuperuser: true },
     );
     expectNoSecrets(result);
     expect(result).toMatchObject({ id: TARGET, display_name: 'Renamed' });

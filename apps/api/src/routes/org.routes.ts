@@ -662,6 +662,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
           request.params.userId,
           data,
           {
+            callerUserId: request.user!.id,
             callerRole: request.user!.role,
             callerIsSuperuser: request.user!.is_superuser,
           },

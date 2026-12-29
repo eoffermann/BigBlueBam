@@ -118,6 +118,54 @@ describe('account authority needs a live membership in every target org', () => 
   });
 });
 
+describe('display name and timezone are global account fields', () => {
+  const twoOrgTarget: Seed = {
+    memberships: [
+      { user_id: CALLER, org_id: ORG_A },
+      { user_id: TARGET, org_id: ORG_A },
+      { user_id: TARGET, org_id: ORG_B },
+    ],
+    roles: [
+      { user_id: CALLER, org_id: ORG_A, role: 'owner' },
+      { user_id: TARGET, org_id: ORG_A, role: 'member' },
+      { user_id: TARGET, org_id: ORG_B, role: 'owner' },
+    ],
+  };
+
+  it('updateMemberProfile refuses an owner of one shared org when the member also belongs to another org', async () => {
+    seed(twoOrgTarget);
+    const svc = await import('../src/services/org.service.js');
+    await expect(
+      svc.updateMemberProfile(ORG_A, TARGET, { display_name: 'Renamed' }, {
+        callerUserId: CALLER,
+        callerRole: 'owner',
+        callerIsSuperuser: false,
+      }),
+    ).rejects.toBeInstanceOf(svc.InsufficientRankError);
+    expect(writes('update', 'users')).toHaveLength(0);
+  });
+
+  it('updateMemberProfile allows a caller with authority over the whole account', async () => {
+    seed({
+      memberships: [
+        { user_id: CALLER, org_id: ORG_A },
+        { user_id: TARGET, org_id: ORG_A },
+      ],
+      roles: [
+        { user_id: CALLER, org_id: ORG_A, role: 'owner' },
+        { user_id: TARGET, org_id: ORG_A, role: 'member' },
+      ],
+    });
+    const svc = await import('../src/services/org.service.js');
+    await svc.updateMemberProfile(ORG_A, TARGET, { display_name: 'Renamed' }, {
+      callerUserId: CALLER,
+      callerRole: 'owner',
+      callerIsSuperuser: false,
+    });
+    expect(writes('update', 'users')).toHaveLength(1);
+  });
+});
+
 describe('removing a member removes their org role row', () => {
   it('removeMember deletes the membership and the org-scope role row', async () => {
     seed({

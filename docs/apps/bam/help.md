@@ -429,11 +429,14 @@ or **Decline**. The invite result reads "invitation sent (joins when they
 accept)" for those.
 
 Actions that change a person's whole account (reset password, send a reset
-link, change email, enable or disable, force a password change, sign out
-everywhere, create an API key for them) need authority over every org the
-person belongs to: you must be an admin or owner in each of their orgs and rank
-above them in each. Nobody but a SuperUser can change a SuperUser's account,
-and only a SuperUser can re-enable an account a SuperUser disabled.
+link, change email, change display name or timezone, enable or disable, force a
+password change, sign out everywhere, create an API key for them) need
+authority over every org the person belongs to: you must be an admin or owner
+in each of their orgs and rank above them in each. Nobody but a SuperUser can
+change a SuperUser's account, and only a SuperUser can re-enable an account a
+SuperUser disabled. When someone leaves your team but also belongs to another
+org (for example their own personal org), use **Remove from organization**: it
+ends their access to your org without touching the rest of their account.
 
 To add a member to a project, use the project's member controls (project admin
 only) or add the user to projects from their **Projects** tab. Note that

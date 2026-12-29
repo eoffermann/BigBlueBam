@@ -357,6 +357,33 @@ describe('listScopedPeople: caps for actions on the global account', () => {
       expect(m.caps.delete_account).toBe(false);
     }
   });
+
+  it('manage_keys follows authority over the whole account', async () => {
+    const result = await listScopedPeople(caller, {}, buildDataAccess(people));
+    const alice = result.data.find((p) => p.user.id === ALICE)!.memberships[0]!.caps;
+    expect(alice.manage_keys).toBe(true);
+    const carol = result.data.find((p) => p.user.id === CAROL)!.memberships[0]!.caps;
+    expect(carol.manage_keys).toBe(false);
+    // Org-local project management is unaffected.
+    expect(carol.manage_projects).toBe(true);
+  });
+
+  it('a SuperUser caller keeps reset_password, disable and manage_keys on another SuperUser, but not delete_account', async () => {
+    const fixture: FixturePerson[] = [
+      { id: SU, email: 'su@x.com', display_name: 'Su', is_superuser: true, orgs: { [ORG_A]: 'member' } },
+      { id: DAVE, email: 'dave@x.com', display_name: 'Dave', is_superuser: true, orgs: { [ORG_A]: 'member' } },
+    ];
+    const result = await listScopedPeople(
+      { id: SU, isSuperuser: true, orgMemberships: [] },
+      {},
+      buildDataAccess(fixture),
+    );
+    const caps = result.data.find((p) => p.user.id === DAVE)!.memberships[0]!.caps;
+    expect(caps.reset_password).toBe(true);
+    expect(caps.disable).toBe(true);
+    expect(caps.manage_keys).toBe(true);
+    expect(caps.delete_account).toBe(false);
+  });
 });
 
 // ─── (c) delete_account ───────────────────────────────────────────────────────
