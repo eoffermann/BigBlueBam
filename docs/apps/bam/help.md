@@ -498,7 +498,14 @@ To configure the org override, open **/settings**, select the **Integrations**
 tab, and scroll to the **Organization Email (SMTP)** card. Fill in the same
 fields and save; the card confirms whether the org is using its own relay or
 falling back to the platform relay. The relay password is masked on read, so
-leaving the dots in place keeps the stored password unchanged. **Test relay**
+leaving the dots in place keeps the stored password unchanged. The org relay
+must be a public mail server on port 25, 465, 587 or 2525; private, internal
+and local network addresses are refused (a relay inside your own network has
+to be set up as the platform relay by a SuperUser). The org relay signs in only
+with the username and password entered on this card: if you leave them blank,
+it connects without signing in and never uses the platform relay's
+credentials. If **Test relay** fails, it reports the kind of failure (for
+example sign-in rejected, timeout, or TLS mismatch). **Test relay**
 checks whichever relay will actually send (your org override if set, otherwise
 the platform fallback). To stop using the org relay, click **Use platform
 relay**, which clears the override. Changes take effect within 30 seconds.
