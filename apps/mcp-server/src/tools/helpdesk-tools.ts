@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { isUuid } from '../middleware/resolve-helpers.js';
 import { handleScopeError } from '../middleware/scope-check.js';
 
@@ -27,10 +28,7 @@ export function registerHelpdeskTools(server: McpServer, api: ApiClient, helpdes
     const headers: Record<string, string> = {};
 
     // Forward the bearer token from the main API client
-    const token = (api as unknown as { token?: string }).token;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
+    Object.assign(headers, outboundAuthHeaders(api));
 
     if (extraHeaders) {
       for (const [k, v] of Object.entries(extraHeaders)) {

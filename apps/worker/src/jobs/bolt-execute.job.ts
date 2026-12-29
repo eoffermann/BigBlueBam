@@ -246,6 +246,139 @@ function resolveParameters(
 }
 
 // ---------------------------------------------------------------------------
+// Run credential: who the automation's actions act as
+// ---------------------------------------------------------------------------
+
+/**
+ * A short-lived key for the person who last wrote the automation's actions,
+ * pinned to the automation org, minted by the api (POST
+ * /internal/bolt/run-credential) for one running execution. Every MCP tool
+ * call of that execution is made with it; it is revoked when it ends.
+ */
+export interface RunCredential {
+  token: string;
+  keyId: string;
+  userId: string;
+  orgId: string;
+  expiresAtMs: number;
+}
+
+type RunCredentialResult = { ok: true; credential: RunCredential } | { ok: false; error: string };
+
+/** Re-mint when less than this much lifetime is left before a tool call. */
+const RUN_CREDENTIAL_REFRESH_MARGIN_MS = 2 * 60_000;
+
+async function mintRunCredential(
+  apiUrl: string,
+  automationId: string,
+  orgId: string,
+  executionId: string,
+): Promise<RunCredentialResult> {
+  try {
+    const res = await fetch(`${apiUrl}/internal/bolt/run-credential`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Service-Secret': process.env.INTERNAL_SERVICE_SECRET ?? '',
+      },
+      // The api issues a credential only while this execution is running.
+      body: JSON.stringify({
+        automation_id: automationId,
+        org_id: orgId,
+        execution_id: executionId,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      data?: { token?: string; key_id?: string; user_id?: string; org_id?: string; expires_at?: string };
+      error?: { message?: string };
+    };
+    const d = body.data;
+    if (!res.ok || !d?.token || !d.key_id || !d.user_id || !d.org_id || !d.expires_at) {
+      return {
+        ok: false,
+        error: body.error?.message ?? `run credential request failed (${res.status})`,
+      };
+    }
+    // The api decides the org from the automation row; it must match.
+    if (d.org_id !== orgId) {
+      return { ok: false, error: 'run credential was issued for a different org' };
+    }
+    return {
+      ok: true,
+      credential: {
+        token: d.token,
+        keyId: d.key_id,
+        userId: d.user_id,
+        orgId: d.org_id,
+        expiresAtMs: new Date(d.expires_at).getTime(),
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `run credential request failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+async function revokeRunCredential(apiUrl: string, keyId: string, logger: Logger): Promise<void> {
+  try {
+    const res = await fetch(`${apiUrl}/internal/bolt/run-credential/${keyId}`, {
+      method: 'DELETE',
+      headers: { 'X-Internal-Service-Secret': process.env.INTERNAL_SERVICE_SECRET ?? '' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok && res.status !== 404) {
+      logger.warn({ keyId, status: res.status }, 'Bolt run credential revoke failed; it expires on its own');
+    }
+  } catch (err) {
+    logger.warn({ keyId, err }, 'Bolt run credential revoke failed; it expires on its own');
+  }
+}
+
+/** Holds the current run credential of one execution and renews it before it runs out. */
+class RunCredentialHolder {
+  private credential: RunCredential | null = null;
+
+  constructor(
+    private readonly apiUrl: string,
+    private readonly automationId: string,
+    private readonly orgId: string,
+    private readonly executionId: string,
+    private readonly logger: Logger,
+  ) {}
+
+  async current(): Promise<RunCredentialResult> {
+    if (
+      this.credential &&
+      this.credential.expiresAtMs - Date.now() > RUN_CREDENTIAL_REFRESH_MARGIN_MS
+    ) {
+      return { ok: true, credential: this.credential };
+    }
+    const previous = this.credential;
+    const result = await mintRunCredential(
+      this.apiUrl,
+      this.automationId,
+      this.orgId,
+      this.executionId,
+    );
+    if (result.ok) {
+      this.credential = result.credential;
+      if (previous) await revokeRunCredential(this.apiUrl, previous.keyId, this.logger);
+    }
+    return result;
+  }
+
+  async release(): Promise<void> {
+    if (!this.credential) return;
+    const { keyId } = this.credential;
+    this.credential = null;
+    await revokeRunCredential(this.apiUrl, keyId, this.logger);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // MCP tool call
 // ---------------------------------------------------------------------------
 
@@ -253,7 +386,7 @@ async function callMcpTool(
   mcpUrl: string,
   toolName: string,
   parameters: Record<string, unknown>,
-  orgId: string,
+  credential: RunCredential,
   logger: Logger,
 ): Promise<{ success: boolean; response: unknown; error?: string; durationMs: number }> {
   const startTime = Date.now();
@@ -263,7 +396,11 @@ async function callMcpTool(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Org-Id': orgId,
+        // The identity the tool acts as, and the org it acts in. mcp-server
+        // checks that the credential resolves to this org and actor.
+        Authorization: `Bearer ${credential.token}`,
+        'X-Org-Id': credential.orgId,
+        'X-Actor-Id': credential.userId,
         'X-Internal-Secret': process.env.INTERNAL_SERVICE_SECRET ?? '',
       },
       body: JSON.stringify({
@@ -326,6 +463,85 @@ function sleep(ms: number): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Owner failure notification
+// ---------------------------------------------------------------------------
+
+/**
+ * G8: when an execution fails and the automation opted in, write a unified
+ * notification row for the automation owner. Every failure path calls this,
+ * including a run whose credential the api refused. The row is written
+ * directly (rather than POSTed to Banter) because the worker shares the
+ * database with every B-app and notifications land in the global bell. A
+ * failed insert (for example, an owner whose user row is gone) is logged and
+ * never blocks the execution bookkeeping.
+ */
+async function notifyOwnerOnFailure(
+  db: ReturnType<typeof getDb>,
+  logger: Logger,
+  args: {
+    automation: {
+      id: string;
+      org_id: string;
+      name: string;
+      created_by: string;
+      notify_owner_on_failure: boolean;
+    };
+    execution_id: string;
+    status: string;
+    errorStep: number | null;
+    failureMessage: string | null;
+  },
+): Promise<void> {
+  const { automation, execution_id, status, errorStep, failureMessage } = args;
+  if (automation.notify_owner_on_failure !== true) return;
+  try {
+    const title = `Automation "${automation.name}" failed`;
+    const body = (failureMessage ?? 'Execution failed without a recorded error message').slice(
+      0,
+      500,
+    );
+    await db.execute(sql`
+      INSERT INTO notifications (
+        id, user_id, org_id, type, title, body, is_read, created_at, metadata,
+        source_app, category, deep_link
+      )
+      VALUES (
+        gen_random_uuid(),
+        ${automation.created_by},
+        ${automation.org_id},
+        'bolt_execution_failed',
+        ${title},
+        ${body},
+        false,
+        NOW(),
+        ${JSON.stringify({
+          execution_id,
+          automation_id: automation.id,
+          status,
+          error_step: errorStep,
+        })}::jsonb,
+        'bolt',
+        'execution_failed',
+        ${`/bolt/executions/${execution_id}`}
+      )
+    `);
+    logger.info(
+      { execution_id, automation_id: automation.id, owner_id: automation.created_by },
+      'Bolt execution: failure notification delivered to owner',
+    );
+  } catch (err) {
+    logger.error(
+      {
+        execution_id,
+        automation_id: automation.id,
+        err: err instanceof Error ? err.message : String(err),
+      },
+      'Bolt execution: failed to write owner failure notification',
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Processor
 // ---------------------------------------------------------------------------
 
@@ -350,6 +566,7 @@ export async function processBoltExecuteJob(
 
   const db = getDb();
   const mcpUrl = process.env.MCP_INTERNAL_URL ?? 'http://mcp-server:3001';
+  const apiUrl = (process.env.API_INTERNAL_URL ?? 'http://api:4000').replace(/\/+$/, '');
   const startTime = Date.now();
 
   // 1. Load automation — uses typed Drizzle query via bolt-schema stubs so the
@@ -375,6 +592,24 @@ export async function processBoltExecuteJob(
       UPDATE bolt_executions
       SET status = 'failed',
           error_message = 'Automation not found',
+          completed_at = NOW(),
+          duration_ms = ${Date.now() - startTime}
+      WHERE id = ${execution_id}
+    `);
+    return;
+  }
+
+  // 1b. The job's org must be the automation's org. Actions act in the
+  //     automation org only, so a job that names another org is refused.
+  if (automation.org_id !== org_id) {
+    logger.error(
+      { execution_id, automation_id, job_org_id: org_id, automation_org_id: automation.org_id },
+      'Execution org does not match the automation org; refusing to run actions',
+    );
+    await db.execute(sql`
+      UPDATE bolt_executions
+      SET status = 'failed',
+          error_message = 'Execution org does not match the automation org',
           completed_at = NOW(),
           duration_ms = ${Date.now() - startTime}
       WHERE id = ${execution_id}
@@ -441,134 +676,184 @@ export async function processBoltExecuteJob(
   // The row value is authoritative; job payload is a convenience copy.
   const templateStrict = automation.template_strict === true || job.data.template_strict === true;
 
-  for (let i = 0; i < actionRows.length; i++) {
-    const action = actionRows[i]!;
-    const stepStartTime = Date.now();
+  // Who the actions act as: the person who last wrote them, in the
+  // automation org, through a short-lived credential the api issues for this
+  // running execution. No credential, no actions.
+  const runCredential = new RunCredentialHolder(
+    apiUrl,
+    automation.id,
+    automation.org_id,
+    execution_id,
+    logger,
+  );
+  const firstCredential = await runCredential.current();
+  if (!firstCredential.ok) {
+    const message = `Automation actions did not run: ${firstCredential.error}`;
+    logger.warn({ execution_id, automation_id, error: firstCredential.error }, message);
+    await db.execute(sql`
+      UPDATE bolt_executions
+      SET status = 'failed',
+          error_message = ${message},
+          completed_at = NOW(),
+          duration_ms = ${Date.now() - startTime}
+      WHERE id = ${execution_id}
+    `);
+    // The owner learns that the automation stopped and why (the message says
+    // how to make it run again), the same way as for any other failed run.
+    await notifyOwnerOnFailure(db, logger, {
+      automation,
+      execution_id,
+      status: 'failed',
+      errorStep: null,
+      failureMessage: message,
+    });
+    return;
+  }
 
-    // Resolve template variables in parameters
-    const rawParams = (action.parameters ?? {}) as Record<string, unknown>;
-    const { resolved: resolvedParams, warnings: templateWarnings } = resolveParameters(
-      rawParams,
-      templateContext,
-    );
+  try {
+    for (let i = 0; i < actionRows.length; i++) {
+      const action = actionRows[i]!;
+      const stepStartTime = Date.now();
 
-    // Log every warning so they show up in container logs.
-    for (const w of templateWarnings) {
-      logger.warn(
-        {
-          execution_id,
-          step: i,
-          mcp_tool: action.mcp_tool,
-          param_path: w.path,
-          expression: w.expression,
-          reason: w.reason,
-        },
-        w.reason === 'unresolved'
-          ? 'Template path did not resolve'
-          : 'Template coerced a non-scalar value embedded in a string',
+      // Resolve template variables in parameters
+      const rawParams = (action.parameters ?? {}) as Record<string, unknown>;
+      const { resolved: resolvedParams, warnings: templateWarnings } = resolveParameters(
+        rawParams,
+        templateContext,
       );
-    }
 
-    // Stash warnings alongside the resolved parameters so post-mortem tools can
-    // surface them in the execution-step UI. We piggy-back on parameters_resolved
-    // rather than adding a new column so no schema migration is needed here.
-    const parametersResolvedForStorage: Record<string, unknown> =
-      templateWarnings.length > 0
-        ? { ...resolvedParams, _template_warnings: templateWarnings }
-        : resolvedParams;
+      // Log every warning so they show up in container logs.
+      for (const w of templateWarnings) {
+        logger.warn(
+          {
+            execution_id,
+            step: i,
+            mcp_tool: action.mcp_tool,
+            param_path: w.path,
+            expression: w.expression,
+            reason: w.reason,
+          },
+          w.reason === 'unresolved'
+            ? 'Template path did not resolve'
+            : 'Template coerced a non-scalar value embedded in a string',
+        );
+      }
 
-    logger.info(
-      { execution_id, step: i, mcp_tool: action.mcp_tool, warnings: templateWarnings.length },
-      'Executing action step',
-    );
+      // Stash warnings alongside the resolved parameters so post-mortem tools can
+      // surface them in the execution-step UI. We piggy-back on parameters_resolved
+      // rather than adding a new column so no schema migration is needed here.
+      const parametersResolvedForStorage: Record<string, unknown> =
+        templateWarnings.length > 0
+          ? { ...resolvedParams, _template_warnings: templateWarnings }
+          : resolvedParams;
 
-    // Execute with retry logic
-    let stepSuccess = false;
-    let stepResponse: unknown = null;
-    let stepError: string | undefined;
-
-    // Strict mode: if ANY template warning occurred, abort this step before
-    // calling the MCP tool. The step is recorded as failed with a clear error.
-    if (templateStrict && templateWarnings.length > 0) {
-      const firstUnresolved =
-        templateWarnings.find((w) => w.reason === 'unresolved') ?? templateWarnings[0]!;
-      stepError = `Template resolution failed: {{ ${firstUnresolved.expression} }} did not resolve (param "${firstUnresolved.path}"). Strict mode is enabled; either disable strict mode or fix the template.`;
-      logger.warn(
-        { execution_id, step: i, mcp_tool: action.mcp_tool, warnings: templateWarnings },
-        'Aborting step: strict template mode and unresolved template(s)',
+      logger.info(
+        { execution_id, step: i, mcp_tool: action.mcp_tool, warnings: templateWarnings.length },
+        'Executing action step',
       );
-    } else {
-      const maxAttempts = action.on_error === 'retry' ? Math.max(1, action.retry_count + 1) : 1;
 
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        if (attempt > 0) {
-          logger.info(
-            { execution_id, step: i, attempt, mcp_tool: action.mcp_tool },
-            'Retrying action step',
+      // Execute with retry logic
+      let stepSuccess = false;
+      let stepResponse: unknown = null;
+      let stepError: string | undefined;
+
+      // Strict mode: if ANY template warning occurred, abort this step before
+      // calling the MCP tool. The step is recorded as failed with a clear error.
+      if (templateStrict && templateWarnings.length > 0) {
+        const firstUnresolved =
+          templateWarnings.find((w) => w.reason === 'unresolved') ?? templateWarnings[0]!;
+        stepError = `Template resolution failed: {{ ${firstUnresolved.expression} }} did not resolve (param "${firstUnresolved.path}"). Strict mode is enabled; either disable strict mode or fix the template.`;
+        logger.warn(
+          { execution_id, step: i, mcp_tool: action.mcp_tool, warnings: templateWarnings },
+          'Aborting step: strict template mode and unresolved template(s)',
+        );
+      } else {
+        const maxAttempts = action.on_error === 'retry' ? Math.max(1, action.retry_count + 1) : 1;
+
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (attempt > 0) {
+            logger.info(
+              { execution_id, step: i, attempt, mcp_tool: action.mcp_tool },
+              'Retrying action step',
+            );
+            await sleep(action.retry_delay_ms);
+          }
+
+          const credential = await runCredential.current();
+          if (!credential.ok) {
+            stepResponse = null;
+            stepError = `Automation actions did not run: ${credential.error}`;
+            break;
+          }
+          const result = await callMcpTool(
+            mcpUrl,
+            action.mcp_tool,
+            resolvedParams,
+            credential.credential,
+            logger,
           );
-          await sleep(action.retry_delay_ms);
+          stepResponse = result.response;
+
+          if (result.success) {
+            stepSuccess = true;
+            stepError = undefined;
+            break;
+          }
+
+          stepError = result.error;
         }
+      }
 
-        const result = await callMcpTool(mcpUrl, action.mcp_tool, resolvedParams, org_id, logger);
-        stepResponse = result.response;
+      const totalStepDuration = Date.now() - stepStartTime;
 
-        if (result.success) {
-          stepSuccess = true;
-          stepError = undefined;
+      // Record the step result
+      await db.execute(sql`
+        INSERT INTO bolt_execution_steps (execution_id, action_id, step_index, mcp_tool, parameters_resolved, status, response, error_message, duration_ms)
+        VALUES (
+          ${execution_id},
+          ${action.id},
+          ${i},
+          ${action.mcp_tool},
+          ${JSON.stringify(parametersResolvedForStorage)}::jsonb,
+          ${stepSuccess ? 'success' : 'failed'},
+          ${stepResponse ? JSON.stringify(stepResponse) : null}::jsonb,
+          ${stepError ?? null},
+          ${totalStepDuration}
+        )
+      `);
+
+      // Store step result for {{ step[N].result.* }} references
+      templateContext.stepResults[i] = (stepResponse as Record<string, unknown>) ?? {};
+
+      if (!stepSuccess) {
+        logger.warn(
+          { execution_id, step: i, mcp_tool: action.mcp_tool, error: stepError },
+          'Action step failed',
+        );
+
+        // Strict-mode template failures always halt execution regardless of on_error,
+        // because the failure is a configuration error rather than a runtime MCP error.
+        if (
+          (templateStrict && templateWarnings.length > 0) ||
+          action.on_error === 'stop' ||
+          action.on_error === 'retry'
+        ) {
+          // stop: halt execution immediately
+          // retry: retries already exhausted above, so halt
+          hasFailure = true;
+          failedStepIndex = i;
+          failureMessage = stepError ?? 'Action step failed';
           break;
         }
 
-        stepError = result.error;
-      }
-    }
-
-    const totalStepDuration = Date.now() - stepStartTime;
-
-    // Record the step result
-    await db.execute(sql`
-      INSERT INTO bolt_execution_steps (execution_id, action_id, step_index, mcp_tool, parameters_resolved, status, response, error_message, duration_ms)
-      VALUES (
-        ${execution_id},
-        ${action.id},
-        ${i},
-        ${action.mcp_tool},
-        ${JSON.stringify(parametersResolvedForStorage)}::jsonb,
-        ${stepSuccess ? 'success' : 'failed'},
-        ${stepResponse ? JSON.stringify(stepResponse) : null}::jsonb,
-        ${stepError ?? null},
-        ${totalStepDuration}
-      )
-    `);
-
-    // Store step result for {{ step[N].result.* }} references
-    templateContext.stepResults[i] = (stepResponse as Record<string, unknown>) ?? {};
-
-    if (!stepSuccess) {
-      logger.warn(
-        { execution_id, step: i, mcp_tool: action.mcp_tool, error: stepError },
-        'Action step failed',
-      );
-
-      // Strict-mode template failures always halt execution regardless of on_error,
-      // because the failure is a configuration error rather than a runtime MCP error.
-      if (
-        (templateStrict && templateWarnings.length > 0) ||
-        action.on_error === 'stop' ||
-        action.on_error === 'retry'
-      ) {
-        // stop: halt execution immediately
-        // retry: retries already exhausted above, so halt
+        // on_error === 'continue': log and proceed to next action
         hasFailure = true;
-        failedStepIndex = i;
-        failureMessage = stepError ?? 'Action step failed';
-        break;
+        if (failedStepIndex === null) failedStepIndex = i;
+        if (!failureMessage) failureMessage = stepError ?? 'Action step failed';
       }
-
-      // on_error === 'continue': log and proceed to next action
-      hasFailure = true;
-      if (failedStepIndex === null) failedStepIndex = i;
-      if (!failureMessage) failureMessage = stepError ?? 'Action step failed';
     }
+  } finally {
+    await runCredential.release();
   }
 
   // 5. Determine final execution status
@@ -611,61 +896,15 @@ export async function processBoltExecuteJob(
     WHERE id = ${execution_id}
   `);
 
-  // 7. G8 — if execution failed AND automation opted in, write a unified
-  //    notification row for the automation owner. We write the DB row directly
-  //    (rather than POSTing to Banter HTTP) because the worker shares the
-  //    database with every B-app and notifications land in the global bell.
-  //    Failure of the notification insert must never block the execution
-  //    bookkeeping above, so the whole block is wrapped in try/catch.
-  if (
-    (finalStatus === 'failed' || finalStatus === 'partial') &&
-    automation.notify_owner_on_failure === true
-  ) {
-    try {
-      const title = `Automation "${automation.name}" failed`;
-      const body = (failureMessage ?? 'Execution failed without a recorded error message').slice(
-        0,
-        500,
-      );
-      await db.execute(sql`
-        INSERT INTO notifications (
-          id, user_id, org_id, type, title, body, is_read, created_at, metadata,
-          source_app, category, deep_link
-        )
-        VALUES (
-          gen_random_uuid(),
-          ${automation.created_by},
-          ${automation.org_id},
-          'bolt_execution_failed',
-          ${title},
-          ${body},
-          false,
-          NOW(),
-          ${JSON.stringify({
-            execution_id,
-            automation_id,
-            status: finalStatus,
-            error_step: failedStepIndex,
-          })}::jsonb,
-          'bolt',
-          'execution_failed',
-          ${`/bolt/executions/${execution_id}`}
-        )
-      `);
-      logger.info(
-        { execution_id, automation_id, owner_id: automation.created_by },
-        'Bolt execution: failure notification delivered to owner',
-      );
-    } catch (err) {
-      logger.error(
-        {
-          execution_id,
-          automation_id,
-          err: err instanceof Error ? err.message : String(err),
-        },
-        'Bolt execution: failed to write owner failure notification',
-      );
-    }
+  // 7. G8: if the execution failed and the automation opted in, tell the owner.
+  if (finalStatus === 'failed' || finalStatus === 'partial') {
+    await notifyOwnerOnFailure(db, logger, {
+      automation,
+      execution_id,
+      status: finalStatus,
+      errorStep: failedStepIndex,
+      failureMessage,
+    });
   }
 
   logger.info(

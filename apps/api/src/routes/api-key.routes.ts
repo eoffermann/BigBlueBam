@@ -1,10 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import { eq, asc, and } from 'drizzle-orm';
+import { eq, asc, and, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { randomBytes } from 'crypto';
 import argon2 from 'argon2';
 import { db } from '../db/index.js';
 import { apiKeys } from '../db/schema/api-keys.js';
+import { RUN_CREDENTIAL_KEY_NAME, isRunCredentialKeyName } from '../lib/run-credential-name.js';
 import { requireAuth, requireWebSession } from '../plugins/auth.js';
 import * as orgService from '../services/org.service.js';
 import { getOrgPermissions, isOrgPrivileged } from '../services/org-permissions.js';
@@ -27,7 +28,9 @@ export default async function apiKeyRoutes(fastify: FastifyInstance) {
           last_used_at: apiKeys.last_used_at,
         })
         .from(apiKeys)
-        .where(eq(apiKeys.user_id, request.user!.id))
+        // Bolt run credentials are short-lived system keys, minted and
+        // revoked per automation run; they are not the user's to manage.
+        .where(and(eq(apiKeys.user_id, request.user!.id), ne(apiKeys.name, RUN_CREDENTIAL_KEY_NAME)))
         .orderBy(asc(apiKeys.created_at));
 
       // Show prefix + last 4 chars hint
@@ -51,6 +54,17 @@ export default async function apiKeyRoutes(fastify: FastifyInstance) {
         expires_at: z.string().datetime().optional(),
       });
       const body = schema.parse(request.body);
+
+      if (isRunCredentialKeyName(body.name)) {
+        return reply.status(400).send({
+          error: {
+            code: 'RESERVED_KEY_NAME',
+            message: 'That key name is reserved for Bolt automation runs. Choose another name.',
+            details: [{ field: 'name', issue: 'reserved' }],
+            request_id: request.id,
+          },
+        });
+      }
 
       // Admin-scope keys may only be created by org owners or SuperUsers.
       // Org admins, members, and all other roles are blocked — this is stricter
@@ -169,6 +183,7 @@ export default async function apiKeyRoutes(fastify: FastifyInstance) {
           and(
             eq(apiKeys.id, request.params.id),
             eq(apiKeys.user_id, request.user!.id),
+            ne(apiKeys.name, RUN_CREDENTIAL_KEY_NAME),
           ),
         )
         .limit(1);
@@ -255,11 +270,12 @@ export default async function apiKeyRoutes(fastify: FastifyInstance) {
     '/auth/api-keys/:id',
     { preHandler: [requireAuth, fastify.requireCan('bam.auth_api_key.delete')] },
     async (request, reply) => {
-      // Ensure the key belongs to the current user
+      // Ensure the key belongs to the current user. A Bolt run credential is
+      // revoked by its run, not by hand, so it is not found here.
       const [existing] = await db
         .select()
         .from(apiKeys)
-        .where(eq(apiKeys.id, request.params.id))
+        .where(and(eq(apiKeys.id, request.params.id), ne(apiKeys.name, RUN_CREDENTIAL_KEY_NAME)))
         .limit(1);
 
       if (!existing) {

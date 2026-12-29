@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { isUuid } from '../middleware/resolve-helpers.js';
 
 function createBlastClient(blastApiUrl: string, api: ApiClient) {
@@ -11,10 +12,7 @@ function createBlastClient(blastApiUrl: string, api: ApiClient) {
     const url = `${baseUrl}${path}`;
     const headers: Record<string, string> = {};
 
-    const token = (api as unknown as { token?: string }).token;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
+    Object.assign(headers, outboundAuthHeaders(api));
 
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
@@ -81,14 +79,14 @@ async function generateWithLlm(
 ): Promise<string | null> {
   if (!cfg.apiInternalUrl) return null;
   const baseUrl = cfg.apiInternalUrl.replace(/\/$/, '');
-  const token = (api as unknown as { token?: string }).token;
-  if (!token) return null;
+  const authHeaders = outboundAuthHeaders(api);
+  if (!authHeaders['Authorization']) return null;
 
   // 1. Resolve the org's effective LLM provider (project -> org -> system).
   let provider: ResolvedLlmProvider | null = null;
   try {
     const res = await fetch(`${baseUrl}/llm-providers/resolve`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders,
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return null;

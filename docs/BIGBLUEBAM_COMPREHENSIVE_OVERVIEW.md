@@ -1222,7 +1222,7 @@ All HTTP traffic enters through one nginx container (`frontend`) on port 80 (`HT
 
 ### 17.3 Required configuration
 
-Required env vars (`.env`, copied from `.env.example`; Compose hard-fails on missing values via `${VAR:?}` interpolation): `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `SESSION_SECRET` (32+ chars, `openssl rand -hex 32`), `INTERNAL_HELPDESK_SECRET`, `INTERNAL_SERVICE_SECRET`, and `MCP_INTERNAL_API_TOKEN` (a `bbam_svc_` service-account token minted via `create-service-account`). Notable optional knobs: `PUBLIC_URL` (must be the address users actually reach the stack at - a stale `localhost` breaks deep-links), `COOKIE_SECURE`, `CORS_ORIGIN`, OAuth/SMTP/LiveKit/Qdrant credentials, and `BBB_RLS_ENFORCE`. The deploy script auto-generates secrets; a bare `docker compose up` requires setting them by hand.
+Required env vars (`.env`, copied from `.env.example`; Compose hard-fails on missing values via `${VAR:?}` interpolation): `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `SESSION_SECRET` (32+ chars, `openssl rand -hex 32`), `INTERNAL_HELPDESK_SECRET`, and `INTERNAL_SERVICE_SECRET` (`MCP_INTERNAL_API_TOKEN` is retired: Bolt automation actions act with a per-execution run credential for the person who last wrote them). Notable optional knobs: `PUBLIC_URL` (must be the address users actually reach the stack at - a stale `localhost` breaks deep-links), `COOKIE_SECURE`, `CORS_ORIGIN`, OAuth/SMTP/LiveKit/Qdrant credentials, and `BBB_RLS_ENFORCE`. The deploy script auto-generates secrets; a bare `docker compose up` requires setting them by hand.
 
 ### 17.4 Migrate-on-boot and the volume-safety rule
 

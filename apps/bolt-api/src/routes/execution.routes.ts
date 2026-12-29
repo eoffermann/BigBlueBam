@@ -64,7 +64,14 @@ export default async function executionRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const execution = await executionService.getExecution(id, request.user!.org_id);
+      // Step parameters and tool responses are shown only to the automation
+      // owner, the person its actions run as, and org admins (see
+      // canSeeStepDetail); other members see each step without them.
+      const execution = await executionService.getExecution(id, request.user!.org_id, {
+        id: request.user!.id,
+        role: request.user!.role,
+        is_superuser: request.user!.is_superuser,
+      });
       if (!execution) {
         return reply.status(404).send({
           error: {

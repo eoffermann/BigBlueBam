@@ -1,4 +1,4 @@
-import { eq, and, sql, inArray, desc, lt, or, isNull } from 'drizzle-orm';
+import { eq, and, sql, inArray, desc, lt, or, isNull, ne } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import argon2 from 'argon2';
 import type Redis from 'ioredis';
@@ -19,6 +19,7 @@ import { generatePassword } from './password-generator.service.js';
 import { checkAdminDeletionEligibility } from './user-deletion.service.js';
 import { checkRankAbove, ROLE_HIERARCHY } from './role-rank.js';
 import { disableAccountValues } from './account-disable.js';
+import { RUN_CREDENTIAL_KEY_NAME } from '../lib/run-credential-name.js';
 
 /**
  * The columns of a users row that member-management responses may carry.
@@ -1711,7 +1712,15 @@ export async function listMemberApiKeys(
       last_used_at: apiKeys.last_used_at,
     })
     .from(apiKeys)
-    .where(and(eq(apiKeys.user_id, targetUserId), eq(apiKeys.org_id, orgId)))
+    // Bolt run credentials are short-lived system keys minted per automation
+    // run; they are not part of the member's own keys.
+    .where(
+      and(
+        eq(apiKeys.user_id, targetUserId),
+        eq(apiKeys.org_id, orgId),
+        ne(apiKeys.name, RUN_CREDENTIAL_KEY_NAME),
+      ),
+    )
     .orderBy(apiKeys.created_at);
 
   return rows;

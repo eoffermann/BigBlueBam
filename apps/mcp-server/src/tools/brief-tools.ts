@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import {
   resolveDocumentId,
   resolveProjectId,
@@ -21,10 +22,7 @@ function createBriefClient(briefApiUrl: string, api: ApiClient) {
     const headers: Record<string, string> = {};
 
     // Forward the bearer token from the main API client
-    const token = (api as unknown as { token?: string }).token;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
+    Object.assign(headers, outboundAuthHeaders(api));
 
     const init: RequestInit = { method, headers };
     if (body !== undefined) {

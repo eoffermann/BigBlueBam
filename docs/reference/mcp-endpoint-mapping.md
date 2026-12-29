@@ -57,8 +57,8 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Bureau | 42 | 37 | 5 | 0 |
 | Blip | 40 | 38 | 2 | 0 |
 | Helpdesk | 38 | 15 | 23 | 0 |
-| Cross-app platform | 43 | 32 | 11 | 6 |
-| **Total** | **1022** | **756** | **266** | **16** |
+| Cross-app platform | 45 | 32 | 13 | 6 |
+| **Total** | **1024** | **756** | **268** | **16** |
 
 _Counts are summed from the per-section tables (each row's REST endpoint counted once even when several MCP tools share it). After the `feat/mcp-endpoint-parity` build the "with an MCP tool" total roughly doubled (≈334 → ≈690). Of the ~247 endpoints still tool-less, the large majority are now annotated `— _(skip: …)_` with a reason — auth/OAuth/session, public-inbound (forms/booking/portal/tracking), multipart/binary upload, binary export (PDF/SVG/CSV/.ics), raw credential/API-key admin, SuperUser/permission/account admin (Bam org/admin held to a deliberately conservative scope this pass), Yjs/scene/WebSocket realtime sync, internal/service-to-service routes, and slug/name resolvers done internally — plus the deferred Helpdesk `X-Agent-Key` agent routes. Some endpoints are shared by multiple MCP tools and many are internal / webhook / public-inbound (not user-facing), so treat the totals as close approximations of the surface size, not an exact public-API inventory. The remaining intentional gaps cluster in **Bam org/admin** (SuperUser & permissions admin, integrations, credentials — UI/CLI-only) and a few per-app binary/upload/realtime tails._
 
@@ -106,7 +106,8 @@ stay terse:
   land are read/inspect plus invite, role change, project membership, password
   reset/reset-link, and org read — see the Bam — Org & Members table.
 - **Verification.** Each app's new tools are smoke-tested on the local Docker
-  stack via the internal `POST /tools/call` route (service-account harness),
+  stack via the internal `POST /tools/call` route (which now needs a run
+  credential from `POST /internal/bolt/run-credential` for a test automation),
   exercising tool → REST → response, with self-cleaning test data. The
   mcp-server `tsc --noEmit` must pass before each commit.
 
@@ -1877,6 +1878,8 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | `POST /internal/helpdesk/tasks/:id/reopen` | — _(skip: internal service-to-service route)_ | Internal: reopen ticket's task to first non-terminal phase | — |
 | `POST /internal/llm/chat` | — _(skip: internal service-to-service route)_ | Internal: proxy chat completion through stored provider keys | — |
 | `POST /internal/permissions/dual-read` | — _(skip: internal service-to-service route)_ | Internal: MCP permission dual-read + divergence telemetry | — |
+| `POST /internal/bolt/run-credential` | — _(skip: internal service-to-service route)_ | Internal: mint the short-lived run credential a Bolt automation's MCP actions act with (the person who last wrote the actions, pinned to the automation org), only for a running execution; called by the worker; the public nginx answers 404 | — |
+| `DELETE /internal/bolt/run-credential/:key_id` | — _(skip: internal service-to-service route)_ | Internal: revoke a Bolt run credential when the execution ends | — |
 | `GET /public/config` | `get_public_config` | Public runtime flags (signup/bootstrap) | `apps/frontend/src` (usePublicConfig) |
 | `POST /public/beta-signup` | `submit_beta_signup` | Public beta "notify me" form submission | — |
 

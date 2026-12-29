@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { eq, and, inArray, isNull, desc } from 'drizzle-orm';
+import { eq, and, inArray, isNull, desc, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { randomBytes } from 'crypto';
 import argon2 from 'argon2';
@@ -15,6 +15,7 @@ import { disableAccountValues } from '../services/account-disable.js';
 import * as orgService from '../services/org.service.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import { env } from '../env.js';
+import { RUN_CREDENTIAL_KEY_NAME } from '../lib/run-credential-name.js';
 
 /**
  * Service-account REST routes.
@@ -104,7 +105,9 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
           rotated_at: apiKeys.rotated_at,
         })
         .from(apiKeys)
-        .where(inArray(apiKeys.user_id, userIds));
+        // A service account that owns a Bolt automation also holds short-lived
+        // run credentials; they are not its own keys.
+        .where(and(inArray(apiKeys.user_id, userIds), ne(apiKeys.name, RUN_CREDENTIAL_KEY_NAME)));
 
       const policyRows = await db
         .select({
@@ -385,7 +388,13 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
       const [existing] = await db
         .select()
         .from(apiKeys)
-        .where(and(eq(apiKeys.user_id, svc.id), isNull(apiKeys.rotated_at)))
+        .where(
+          and(
+            eq(apiKeys.user_id, svc.id),
+            isNull(apiKeys.rotated_at),
+            ne(apiKeys.name, RUN_CREDENTIAL_KEY_NAME),
+          ),
+        )
         .orderBy(desc(apiKeys.created_at))
         .limit(1);
 

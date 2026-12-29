@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 
 /**
  * Helper to make requests to the blank-api service.
@@ -13,10 +14,7 @@ function createBlankClient(blankApiUrl: string, api: ApiClient) {
     const url = `${baseUrl}${path}`;
     const headers: Record<string, string> = {};
 
-    const token = (api as unknown as { token?: string }).token;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
+    Object.assign(headers, outboundAuthHeaders(api));
 
     const init: RequestInit = { method, headers };
     if (body !== undefined) {

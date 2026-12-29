@@ -206,6 +206,8 @@ To inspect a run:
 5. The "Trigger Event" panel shows the raw event JSON, and "Condition Evaluation" shows how each condition was scored.
 6. The "Execution Steps" timeline lists each action attempt in order with its result.
 
+An automation's actions run as the person who last saved its trigger, conditions or actions, with that person's access, so a step's parameters and response can contain things other people cannot see. Only the automation's owner, the person it runs as, and org admins see them; everyone else sees each step's tool, status, error and duration, with the note "Step details are shown only to the automation's owner, the person it runs as, and org admins." Renaming, enabling or disabling an automation does not change who it runs as. If that person is deactivated or leaves the org, the run fails with a message saying so, and saving the automation again makes it run as you.
+
 ### Retrying a failed run
 
 A failed or partial run can be re-queued from its detail page.

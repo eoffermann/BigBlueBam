@@ -138,25 +138,22 @@ Read this before deploying the release that adds migration `0294_slack_integrati
 
 **Project routes act only for project members, service accounts included.** Every route under `/projects/:id` (task, phase, sprint, label, epic, custom field, view, template, webhook and import writes, among others) needs the caller to be a member of that project, in the caller's active org. SuperUsers pass. Service accounts get no org-wide exception.
 
-- Bolt automation actions run as the internal MCP service account (`MCP_INTERNAL_API_TOKEN`). Before deploying, list the enabled automations whose actions name a project or task (for example `create_task`, `update_task`, `move_task`, `bulk_update_tasks`, `create_sprint`, `create_label`, `create_phase`, `create_custom_field`):
+- Bolt automation actions act as the person who last wrote the automation's trigger, conditions or actions (see the Bolt section of the README), so they write only to projects where that person is a member. Before deploying, list the enabled automations whose actions name a project or task (for example `create_task`, `update_task`, `move_task`, `bulk_update_tasks`, `create_sprint`, `create_label`, `create_phase`, `create_custom_field`) and confirm the person each runs as belongs to those projects:
 
   ```bash
   docker compose exec -T postgres psql -U bigbluebam -d bigbluebam -c \
-    "SELECT a.org_id, a.name, b.mcp_tool, b.parameters->>'project_id' AS project_id
+    "SELECT a.org_id, a.name,
+            COALESCE((SELECT v.created_by FROM bolt_automation_versions v
+                       WHERE v.automation_id = a.id ORDER BY v.version DESC LIMIT 1),
+                     a.created_by) AS runs_as,
+            b.mcp_tool, b.parameters->>'project_id' AS project_id
        FROM bolt_actions b JOIN bolt_automations a ON a.id = b.automation_id
       WHERE a.enabled AND (b.parameters ? 'project_id' OR b.parameters ? 'task_id')
       ORDER BY a.org_id, a.name;"
   ```
 
-- Then add the service account to those projects (idempotent; re-run after creating projects):
-
-  ```bash
-  docker compose exec api node dist/cli.js add-service-account-to-projects \
-    --email svc+mcp-internal-<org-slug>@system.local --all-projects
-  ```
-
-  A project admin can also add it on the project's Members page. Without a membership, the API answers `404 Project not found` and the Bolt execution log records a failed step.
-- Service accounts created from Settings > Agents follow the same rule: add them to the projects they work in.
+  Without a membership, the API answers `404 Project not found` and the Bolt execution log records a failed step. A project admin can add the person on the project's Members page.
+- Service accounts, including those created from Settings > Agents, follow the same rule: add them to the projects they work in with `cli add-service-account-to-projects --email <svc email> --all-projects` (idempotent; re-run after creating projects) or on the project's Members page.
 
 **Webhooks and integrations need the project admin role.** Creating, changing and removing project webhooks, and changing the Slack and GitHub integrations, answer `403` for project members without the admin role. The Settings page shows those controls only to project admins.
 

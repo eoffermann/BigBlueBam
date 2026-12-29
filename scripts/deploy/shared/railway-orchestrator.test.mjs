@@ -708,8 +708,8 @@ describe('buildAuthoritativeVariables', () => {
     // Brief was absent from the mcp-server catalog + env-hints entirely; once
     // wired it computes with /v1 like the other bare-path-client satellites.
     expect(auth.BRIEF_API_URL).toBe('http://brief-api.railway.internal:8080/v1');
-    // MCP_INTERNAL_API_TOKEN is a `user` var — must NOT be in the authoritative
-    // (overwritable) set, so reconcile never wipes a minted token.
+    // MCP_INTERNAL_API_TOKEN is retired (mcp-server /tools/call uses a
+    // per-execution run credential); it must not come back as a managed var.
     expect(auth.MCP_INTERNAL_API_TOKEN).toBeUndefined();
   });
 });

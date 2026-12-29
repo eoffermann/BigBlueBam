@@ -9,11 +9,12 @@
 // /auth/service-accounts), so such an exception would reach every project
 // in the org.
 //
-// The internal MCP account (MCP_INTERNAL_API_TOKEN), which runs Bolt
-// automation actions such as create_task, therefore needs a membership in
-// each project its automations write to. Operators add it with
+// A service account therefore needs a membership in each project it works
+// in. Operators add it with
 //   cli add-service-account-to-projects --email <svc email> --all-projects
-// or a project admin adds it on the project's Members page.
+// or a project admin adds it on the project's Members page. Bolt automation
+// actions do not use a service account: they act as the person who last
+// wrote the automation, with that person's own project memberships.
 // ---------------------------------------------------------------------------
 
 import { eq, and, inArray } from 'drizzle-orm';

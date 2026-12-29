@@ -19,6 +19,7 @@ import { pgTable, uuid, varchar, text, timestamp } from 'drizzle-orm/pg-core';
 // (api keys, locked-account marker hashes) still use randomBytes directly
 // because they are not user-typed.
 import { generatePassword } from './services/password-generator.service.js';
+import { isRunCredentialKeyName } from './lib/run-credential-name.js';
 import { seedDefaultPriorities } from './services/priorities.service.js';
 import {
   addServiceAccountToProjects,
@@ -124,14 +125,16 @@ Examples:
   cli create-api-key --email alice@co.com --name "ci-bot" --scope read_write \\
       --org-slug acme --project-id <uuid> --expires-days 90
 
-  # Create a locked service account for internal service-to-service calls
-  # (e.g. mcp-server's /tools/call route). Prints the bbam_svc_ token ONCE.
-  cli create-service-account --name "mcp-internal" --org-slug acme --all-projects
+  # Create a locked service account (an agent identity that acts inside one
+  # org). Prints the bbam_svc_ token ONCE. Bolt automation actions do not use
+  # one: they act as the person who last wrote them, with a per-execution
+  # credential.
+  cli create-service-account --name "triage-agent" --org-slug acme --all-projects
 
   # Project routes act for a service account only in projects it belongs to.
-  # Bolt automations run as the mcp-internal account, so add it to projects
-  # its rules write to (idempotent; re-run after creating projects):
-  cli add-service-account-to-projects --email svc+mcp-internal-acme@system.local --all-projects
+  # Add it to the projects it works in (idempotent; re-run after creating
+  # projects):
+  cli add-service-account-to-projects --email svc+triage-agent-acme@system.local --all-projects
 
   # Mint a per-agent helpdesk API key for a Bam employee (printed ONCE)
   cli create-helpdesk-agent-key --email agent@co.com --name "agent-mbp" \\
@@ -380,6 +383,10 @@ async function createApiKey(flags: Record<string, string>) {
     console.error('Error: provide either --org-slug or --org-id (P2-8: API keys must be bound to one org)');
     process.exit(1);
   }
+  if (name && isRunCredentialKeyName(name)) {
+    console.error('Error: that key name is reserved for Bolt automation runs; choose another --name');
+    process.exit(1);
+  }
 
   const { db, client } = getDb();
   try {
@@ -600,8 +607,6 @@ async function createServiceAccount(flags: Record<string, string>) {
     console.log('');
     console.log('  [Store this token NOW, it will not be shown again]');
     console.log(`  Token:      ${fullToken}`);
-    console.log('');
-    console.log('  Set MCP_INTERNAL_API_TOKEN to this value on mcp-server.');
 
     if (flags['all-projects'] === 'true') {
       const result = await addServiceAccountToProjects(db, { userId: user!.id });
@@ -628,8 +633,8 @@ function printProjectEnrollment(result: AddServiceAccountToProjectsResult) {
 
 /**
  * Add a service account to projects in its org, as a project member, so
- * project routes act for it there (Bolt automation actions run through the
- * internal MCP service account). Idempotent: re-run after creating projects.
+ * project routes act for it there. Idempotent: re-run after creating
+ * projects.
  */
 async function addServiceAccountToProjectsCli(flags: Record<string, string>) {
   requireFlags(flags, ['email']);
