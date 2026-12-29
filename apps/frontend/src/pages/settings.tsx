@@ -210,6 +210,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const [helpdeskNotifyOnReply, setHelpdeskNotifyOnReply] = useState(true);
   const [helpdeskSaving, setHelpdeskSaving] = useState(false);
   const [helpdeskSaved, setHelpdeskSaved] = useState(false);
+  const [helpdeskSaveError, setHelpdeskSaveError] = useState<string | null>(null);
 
   // Fetch projects for integrations
   const { data: projectsRes } = useQuery({
@@ -362,21 +363,24 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
       setHelpdeskDefaultProject(helpdeskSettingsRes.default_project_id ?? '');
       setHelpdeskDefaultPhase(helpdeskSettingsRes.default_phase_id ?? '');
       setHelpdeskWelcomeMessage(helpdeskSettingsRes.welcome_message ?? '');
-      setHelpdeskCategories((helpdeskSettingsRes.ticket_categories ?? []).join('\n'));
-      setHelpdeskNotifyOnStatus(helpdeskSettingsRes.notify_client_on_status_change ?? true);
-      setHelpdeskNotifyOnReply(helpdeskSettingsRes.notify_client_on_agent_reply ?? true);
+      setHelpdeskCategories((helpdeskSettingsRes.categories ?? []).join('\n'));
+      setHelpdeskNotifyOnStatus(helpdeskSettingsRes.notify_on_status_change ?? true);
+      setHelpdeskNotifyOnReply(helpdeskSettingsRes.notify_on_agent_reply ?? true);
     }
   }, [helpdeskSettingsRes]);
 
   const handleSaveHelpdeskSettings = async () => {
     setHelpdeskSaving(true);
+    setHelpdeskSaveError(null);
     try {
       const csrfMatch = typeof document !== 'undefined'
         ? document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/)
         : null;
       const csrfHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
       if (csrfMatch) csrfHeaders['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]!);
-      await fetch('/helpdesk-api/helpdesk/settings', {
+      // No X-Org-Slug: helpdesk-api uses this session's active org, and only
+      // its owners and admins may save.
+      const res = await fetch('/helpdesk-api/helpdesk/settings', {
         method: 'PATCH',
         credentials: 'include',
         headers: csrfHeaders,
@@ -386,16 +390,25 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
           default_project_id: helpdeskDefaultProject || null,
           default_phase_id: helpdeskDefaultPhase || null,
           welcome_message: helpdeskWelcomeMessage,
-          ticket_categories: helpdeskCategories.split('\n').map((c) => c.trim()).filter(Boolean),
-          notify_client_on_status_change: helpdeskNotifyOnStatus,
-          notify_client_on_agent_reply: helpdeskNotifyOnReply,
+          categories: helpdeskCategories.split('\n').map((c) => c.trim()).filter(Boolean),
+          notify_on_status_change: helpdeskNotifyOnStatus,
+          notify_on_agent_reply: helpdeskNotifyOnReply,
         }),
       });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        setHelpdeskSaveError(
+          res.status === 403
+            ? 'Only owners and admins of this organization can change helpdesk settings.'
+            : body?.error?.message ?? 'Could not save helpdesk settings.',
+        );
+        return;
+      }
       setHelpdeskSaved(true);
       setTimeout(() => setHelpdeskSaved(false), 2000);
       queryClient.invalidateQueries({ queryKey: ['helpdesk-settings'] });
     } catch {
-      // error handling
+      setHelpdeskSaveError('Could not save helpdesk settings.');
     } finally {
       setHelpdeskSaving(false);
     }
@@ -2314,6 +2327,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                 <div className="flex items-center gap-3">
                   <Button onClick={handleSaveHelpdeskSettings} loading={helpdeskSaving}>Save Settings</Button>
                   {helpdeskSaved && <span className="text-sm text-green-600">Saved!</span>}
+                  {helpdeskSaveError && <span className="text-sm text-red-600">{helpdeskSaveError}</span>}
                 </div>
               </div>
             )}
