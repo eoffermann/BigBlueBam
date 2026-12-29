@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 
-// Beacon slug writes must work whether or not migration 0412 (per-org slug
+// Beacon slug writes must work whether or not migration 0409 (per-org slug
 // key) has run yet. On Railway the migrate service and beacon-api deploy
 // independently, so beacon-api can be live for a while against a database
 // that still has the old global UNIQUE (slug) key. Inserts therefore use an

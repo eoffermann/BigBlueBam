@@ -1,4 +1,4 @@
--- 0411_permissions_seed_actions_delta_021.sql
+-- 0404_permissions_seed_actions_delta_022.sql
 -- Why: Catalog delta. Seeds the five permissions the manifest generator
 --   path-derives from the org invitation routes (GET /org/invitations,
 --   DELETE /org/invitations/:id, GET /me/org-invitations and the accept and

@@ -161,7 +161,7 @@ export async function createBeacon(
   const expiresAt = new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000);
 
   // uniqueSlug's check and the insert are not atomic, and before migration
-  // 0412 has run slugs are still unique across all orgs, so the checked slug
+  // 0409 has run slugs are still unique across all orgs, so the checked slug
   // can still be taken. ON CONFLICT DO NOTHING names no target, so it works
   // with either the per-org key or the old global key; it returns no row in
   // that case and the insert is retried with a fresh random suffix.

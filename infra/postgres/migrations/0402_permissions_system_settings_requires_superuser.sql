@@ -1,4 +1,4 @@
--- 0401_permissions_system_settings_requires_superuser.sql
+-- 0402_permissions_system_settings_requires_superuser.sql
 -- Why: The platform system-settings routes (GET/PUT /system-settings[/:key],
 --   POST /system-settings/smtp/test, POST /system-settings/password_policy/preview)
 --   are SuperUser-only and now enforce that with requirePlatformSuperuser. Their

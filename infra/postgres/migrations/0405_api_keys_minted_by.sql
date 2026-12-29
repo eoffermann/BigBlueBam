@@ -1,4 +1,4 @@
--- 0412_api_keys_minted_by.sql
+-- 0405_api_keys_minted_by.sql
 -- Why: Records who minted an API key when it was not the key's own user (an
 --   org admin minting a key for a member). The auth plugin pins such a key to
 --   api_keys.org_id and never grants it SuperUser powers, even if its user is

@@ -1,9 +1,10 @@
--- 0404_helpdesk_settings_defaults_same_org.sql
+-- 0406_helpdesk_settings_defaults_same_org.sql
 -- Why: A helpdesk_settings row's default project must be a project of the
 --      row's own org, and its default phase a phase of that project. PATCH
 --      /helpdesk/settings now checks this on write; this clears values
 --      stored before that check so every row satisfies the rule.
---      Numbered 0404 to stay clear of unmerged branches that use 0228-0403.
+--      Written as 0404 and renumbered to 0406 when merged with the other
+--      security fixes.
 -- Client impact: data fix only. Rows whose default project belongs to a
 --      different org get default_project_id and default_phase_id set to
 --      NULL; rows whose default phase is outside the default project (or

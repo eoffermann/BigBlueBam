@@ -1,4 +1,4 @@
--- 0228_bolt_automations_actions_updated_by.sql
+-- 0408_bolt_automations_actions_updated_by.sql
 -- Why: A Bolt automation's actions run with the rights of the person who last
 --      wrote its trigger, conditions or actions. updated_by also moves when
 --      someone only renames, enables or disables an automation, so it cannot

@@ -3,7 +3,7 @@ import { organizations } from './organizations.js';
 import { users } from './users.js';
 
 /**
- * Pending invitations for EXISTING accounts to join an org (migration 0410).
+ * Pending invitations for EXISTING accounts to join an org (migration 0403).
  *
  * Inviting an email that already has an account never writes an
  * organization_memberships row. It records one of these rows instead; the

@@ -12,7 +12,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 //  - requireHelpdeskAdmin's raw SQL (sessions, organization_memberships,
 //    account_group_memberships -> permission_groups.legacy_role) resolves
 //    the owner/admin role on the real schema.
-//  - Migration 0404 leaves every helpdesk_settings row with a default
+//  - Migration 0406 leaves every helpdesk_settings row with a default
 //    project of its own org and a default phase of that project.
 
 const url = process.env.DATABASE_URL;
@@ -217,12 +217,12 @@ describe.skipIf(!reachable)('helpdesk admin guard on the real schema', () => {
 
 const migrationPath = fileURLToPath(
   new URL(
-    '../../../infra/postgres/migrations/0404_helpdesk_settings_defaults_same_org.sql',
+    '../../../infra/postgres/migrations/0406_helpdesk_settings_defaults_same_org.sql',
     import.meta.url,
   ),
 );
 
-describe.skipIf(!reachable)('migration 0404 helpdesk settings defaults (real Postgres)', () => {
+describe.skipIf(!reachable)('migration 0406 helpdesk settings defaults (real Postgres)', () => {
   it('keeps each row default project and phase inside its own org', async () => {
     await inTx(async (tx) => {
       const orgA = await makeOrg(tx);

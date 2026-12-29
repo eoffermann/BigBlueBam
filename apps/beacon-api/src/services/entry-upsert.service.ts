@@ -2,7 +2,7 @@
 // beacon_upsert_by_slug service (AGENTIC_TODO §14 Wave 4)
 //
 // Idempotent create-or-update on `slug` inside the caller's organization.
-// Slugs are unique per org (UNIQUE (organization_id, slug), migration 0412),
+// Slugs are unique per org (UNIQUE (organization_id, slug), migration 0409),
 // so the natural key is (organization_id, slug) and a slug used by another
 // org is never seen, updated or returned here.
 //
@@ -112,7 +112,7 @@ async function findOrgEntry(slug: string, orgId: string): Promise<BeaconRow | un
  *
  * Status codes on refusal (no row is returned in either case):
  *   - 409 SLUG_UNAVAILABLE: the org already has an entry with this slug that
- *     the caller cannot see, or (only before migration 0412 has run) the
+ *     the caller cannot see, or (only before migration 0409 has run) the
  *     slug is held under the old global key. Pick another slug.
  *   - 403 FORBIDDEN: the caller can see the entry but may not edit it.
  */
@@ -161,10 +161,10 @@ export async function upsertEntryBySlug(
     // applies the normal read / edit checks to that row.
     //
     // The conflict clause names no target on purpose. A targeted
-    // ON CONFLICT (organization_id, slug) only parses once migration 0412 has
+    // ON CONFLICT (organization_id, slug) only parses once migration 0409 has
     // created that key, so this code would fail every create if it went live
     // before migrate finished. Untargeted, it works with either key: the
-    // per-org key after 0412, or the old global UNIQUE (slug) before it. The
+    // per-org key after 0409, or the old global UNIQUE (slug) before it. The
     // only unique keys on beacon_entries are the primary key and the slug key.
     const inserted = await db
       .insert(beaconEntries)
@@ -204,7 +204,7 @@ export async function upsertEntryBySlug(
     existing = await findOrgEntry(slug, orgId);
     if (!existing) {
       // The insert hit a slug key but the caller's org has no entry with
-      // this slug. That happens only on a database where migration 0412 has
+      // this slug. That happens only on a database where migration 0409 has
       // not run yet, so slugs are still unique across all orgs. Nothing
       // about the other row is returned.
       throw new EntryUpsertError('SLUG_UNAVAILABLE', SLUG_UNAVAILABLE_MESSAGE, 409);

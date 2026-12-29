@@ -134,7 +134,7 @@ This rebuilds all images and replaces all containers. Data volumes are untouched
 
 ### Upgrade notes: project access, task references and the Slack integration
 
-Read this before deploying the release that adds migration `0294_slack_integration_signing_secret.sql`.
+Read this before deploying the release that adds migration `0407_slack_integration_signing_secret.sql`.
 
 **Project routes act only for project members, service accounts included.** Every route under `/projects/:id` (task, phase, sprint, label, epic, custom field, view, template, webhook and import writes, among others) needs the caller to be a member of that project, in the caller's active org. SuperUsers pass. Service accounts get no org-wide exception.
 

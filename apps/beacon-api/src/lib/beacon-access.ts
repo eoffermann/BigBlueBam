@@ -31,7 +31,7 @@
 //     (the "project gate"), and then org admins / owners may edit any beacon
 //     while other roles may edit only beacons they own or created.
 //
-// Slugs are unique per organization (migration 0412), so any lookup that turns
+// Slugs are unique per organization (migration 0409), so any lookup that turns
 // a slug into a row must also filter on the caller's org: see slugInOrg().
 // A consequence: a slug link (/beacon/<slug>) resolves in the org that is
 // active when it is opened, and a SuperUser reads by slug only inside the

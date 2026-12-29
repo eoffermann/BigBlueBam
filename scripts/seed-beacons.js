@@ -573,9 +573,9 @@ async function main() {
   const beacons = [];
   const beaconTags = [];
   // beacon_entries.slug is unique per org (UNIQUE (organization_id, slug),
-  // migration 0412). Before 0412 it was globally unique. The dedupe set still
+  // migration 0409). Before 0409 it was globally unique. The dedupe set still
   // starts from every slug already in the DB, not just this org's: that is
-  // stricter than needed after 0412 but keeps the bulk INSERT safe on a DB
+  // stricter than needed after 0409 but keeps the bulk INSERT safe on a DB
   // that predates it (where a second org would collide with the first org's
   // slugs and die on beacon_entries_slug_key).
   const existingSlugRows = await sql`SELECT slug FROM beacon_entries`;

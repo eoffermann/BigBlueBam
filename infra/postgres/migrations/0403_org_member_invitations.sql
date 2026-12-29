@@ -1,10 +1,10 @@
--- 0410_org_member_invitations.sql
+-- 0403_org_member_invitations.sql
 -- Why: Adding an existing account to an org needs the invitee's acceptance.
 --      Inviting an email that already has an account now records a pending
 --      invitation here instead of writing organization_memberships; the
 --      invitee accepts or declines it while signed in, and only acceptance
---      creates the membership. Numbered 0410 to stay clear of unmerged
---      branches that use the 0228-0399 range.
+--      creates the membership. Written as 0410 and renumbered to 0403
+--      when merged with the other security fixes.
 -- Client impact: additive only (one new table; no existing table touched).
 --
 -- No RLS policy on purpose: the invitee reads their own invitations while

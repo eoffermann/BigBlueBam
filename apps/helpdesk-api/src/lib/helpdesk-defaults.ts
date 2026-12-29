@@ -5,7 +5,7 @@
  * row's own org, and its default_phase_id is a phase of that project.
  *
  * PATCH /helpdesk/settings enforces the rule when the values are written
- * (routes/settings.routes.ts) and migration 0404 cleans rows written before
+ * (routes/settings.routes.ts) and migration 0406 cleans rows written before
  * that check existed. The helpers here apply the same rule where the values
  * are used (ticket creation, the settings read the Bam Settings page saves
  * back), so a value that does not satisfy it is treated as unset.

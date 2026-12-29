@@ -40,10 +40,14 @@ function nextDeltaNumber() {
   const maxMigrationNum = allFiles
     .filter((f) => /^\d{4}_.*\.sql$/.test(f))
     .reduce((m, f) => Math.max(m, parseInt(f.slice(0, 4), 10)), 0);
-  const deltaFiles = allFiles.filter((f) =>
-    /^\d{4}_permissions_seed_actions_delta_/.test(f),
-  );
-  const nextDeltaIdx = deltaFiles.length + 1;
+  // The delta index is one past the highest _delta_NNN suffix, not the count
+  // of delta files: parallel branches can leave gaps (delta_022 may merge
+  // before delta_021), and a count would then reuse an existing suffix.
+  const deltaIdxs = allFiles
+    .map((f) => /^\d{4}_permissions_seed_actions_delta_(\d+)\.sql$/.exec(f))
+    .filter(Boolean)
+    .map((m) => parseInt(m[1], 10));
+  const nextDeltaIdx = deltaIdxs.reduce((m, n) => Math.max(m, n), 0) + 1;
   return {
     migrationNum: String(maxMigrationNum + 1).padStart(4, '0'),
     deltaIdx: String(nextDeltaIdx).padStart(3, '0'),

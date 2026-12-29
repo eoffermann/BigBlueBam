@@ -85,7 +85,7 @@ export const beaconEntries = pgTable(
       table.status,
     ),
     index('idx_beacon_entries_slug').on(table.slug),
-    // Slugs are unique per organization (migration 0412). Every slug lookup
+    // Slugs are unique per organization (migration 0409). Every slug lookup
     // must also filter on organization_id: see lib/beacon-access.ts.
     uniqueIndex('beacon_entries_org_slug_key').on(table.organization_id, table.slug),
   ],
