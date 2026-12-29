@@ -17,3 +17,5 @@ export * from './banter-feed.js';
 export * from './bureau-surface.js';
 // Device (mobile) Bearer sessions: token format, hashing, sliding expiry.
 export * from './device-session.js';
+// User-supplied file bytes: upload type validation and safe serving headers.
+export * from './file-serving.js';
