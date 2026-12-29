@@ -79,6 +79,9 @@ function fakeDb(smtp: Record<string, unknown> | null, campaign?: Record<string, 
   return { db, updates };
 }
 
+/** Options passed to the first createTransport call (empty when it was not called). */
+const firstTransportOpts = (): Record<string, unknown> => createTransport.mock.calls[0]?.[0] ?? {};
+
 const emailJob = (org_id?: string) =>
   ({ id: 'j-1', data: { to: 'person@example.com', subject: 'Hi', html: '<p>Hi</p>', org_id } }) as Job<EmailJobData>;
 
@@ -104,7 +107,7 @@ describe('org-scoped worker sends connect to the checked relay address', () => {
     dbState.current = fakeDb({ host: 'smtp.org-relay.example', port: 465, secure: true, user: 'u', password: 'p' }).db;
     await processEmailJob(emailJob('org-b'), ENV, logger);
     expect(createTransport).toHaveBeenCalledTimes(1);
-    const opts = createTransport.mock.calls[0]![0];
+    const opts = firstTransportOpts();
     expect(opts.host).toBe('93.184.216.34');
     expect(opts.tls).toEqual({ servername: 'smtp.org-relay.example' });
     expect(opts.auth).toEqual({ user: 'u', pass: 'p' });
@@ -113,7 +116,7 @@ describe('org-scoped worker sends connect to the checked relay address', () => {
   it('prefers the IPv4 record of a dual-stack org relay', async () => {
     dbState.current = fakeDb({ host: 'smtp.dual-stack.example', port: 587 }).db;
     await processEmailJob(emailJob('org-c'), ENV, logger);
-    expect(createTransport.mock.calls[0]![0].host).toBe('142.250.102.108');
+    expect(firstTransportOpts().host).toBe('142.250.102.108');
   });
 
   it('does not send when the org relay name does not resolve', async () => {
@@ -139,7 +142,7 @@ describe('org-scoped worker sends connect to the checked relay address', () => {
   it('keeps using the platform relay by name for platform-level mail', async () => {
     dbState.current = fakeDb(null).db;
     await processEmailJob(emailJob(), ENV, logger);
-    const opts = createTransport.mock.calls[0]![0];
+    const opts = firstTransportOpts();
     expect(opts.host).toBe('relay.platform.example');
     expect(opts.tls).toBeUndefined();
     expect(lookup).not.toHaveBeenCalled();
@@ -184,7 +187,7 @@ describe('Blast campaign with an org relay that cannot be used', () => {
     const { db } = fakeDb({ host: 'smtp.org-relay.example', port: 587 }, campaign);
     dbState.current = db;
     await processBlastSendJob(blastJob, ENV, logger);
-    const opts = createTransport.mock.calls[0]![0];
+    const opts = firstTransportOpts();
     expect(opts.host).toBe('93.184.216.34');
     expect(opts.tls).toEqual({ servername: 'smtp.org-relay.example' });
   });
