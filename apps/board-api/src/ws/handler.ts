@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
 import Redis from 'ioredis';
 import { eq, and } from 'drizzle-orm';
-import { WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
+import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { boards, boardCollaborators, projectMembers } from '../db/schema/index.js';
 import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
@@ -311,6 +311,11 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         void onFrame(raw);
       } else if (early.length < WS_EARLY_FRAME_LIMIT) {
         early.push(raw);
+      } else {
+        // More frames than a client sends before it is ready: refuse the
+        // socket rather than drop them silently.
+        early.length = 0;
+        socket.close(WS_CLOSE.RATE_LIMITED, 'Rate limit exceeded');
       }
     });
     // Set once the identity is known (startSocketRecheck); stopped on close.

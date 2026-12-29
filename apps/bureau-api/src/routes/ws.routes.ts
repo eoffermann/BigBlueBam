@@ -46,7 +46,7 @@ import Redis from 'ioredis';
 import { and, eq, sql } from 'drizzle-orm';
 import { buildLiveKitIdentity, mintRoomToken } from '@bigbluebam/livekit-tokens';
 import { nanoid } from 'nanoid';
-import { WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
+import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
 import { bureauKnocks, bureauSummons } from '../db/schema/bureau.js';
@@ -210,7 +210,13 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       // Cap the buffer so a flooding client can't balloon memory while we
       // are still authenticating it. 100 frames is far beyond anything a
       // legitimate client sends pre-`connected`.
-      if (preInitFrames.length < WS_EARLY_FRAME_LIMIT) preInitFrames.push(raw);
+      if (preInitFrames.length < WS_EARLY_FRAME_LIMIT) {
+        preInitFrames.push(raw);
+      } else {
+        // Refuse the socket rather than drop frames silently.
+        preInitFrames.length = 0;
+        socket.close(WS_CLOSE.RATE_LIMITED, 'Rate limit exceeded');
+      }
     };
     socket.on('message', earlyMessageListener);
 

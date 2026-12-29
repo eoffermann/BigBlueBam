@@ -26,6 +26,7 @@ vi.mock('argon2', () => ({ default: { verify: vi.fn(), hash: vi.fn() } }));
 vi.mock('@bigbluebam/shared', async (orig) => ({
   ...(await orig<typeof import('@bigbluebam/shared')>()),
   DEVICE_SOCKET_RECHECK_MS: 60,
+  WS_EARLY_FRAME_LIMIT: 3,
 }));
 vi.mock('../src/services/yjs-persistence.service.js', () => ({
   loadYjsState: vi.fn(async () => null),
@@ -255,6 +256,40 @@ describe('Brief /ws auth (#518)', () => {
     await s.joined();
     state.executeQueue.push([], [{ expires_at: new Date(Date.now() + 3_600_000) }]); // recheck
     expect(await s.closed()).toEqual({ code: 4001, reason: 'SESSION_REVOKED' });
+  });
+
+  it('closes 4029 RATE_LIMITED (not an HTTP 429) when the IP is over the device-token cap', async () => {
+    const { deviceAuthFailures } = await import('../src/lib/device-auth.js');
+    const blocked = vi.spyOn(deviceAuthFailures, 'isBlocked').mockReturnValue(true);
+    try {
+      const s = await open(bearer);
+      expect(await s.closed()).toEqual({ code: 4029, reason: 'RATE_LIMITED' });
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
+  it('joins a cookie session whose session org is no longer a membership in the default', async () => {
+    state.sessionOrg = STRANGER_ORG;
+    const s = await open(web);
+    await s.joined();
+    expect(access).toHaveBeenCalledWith(DOC_ID, USER_ID, HOME_ORG, 'member', false);
+    s.ws.terminate();
+  });
+
+  it('closes 4029 when more frames than WS_EARLY_FRAME_LIMIT arrive before it is ready', async () => {
+    state.selectDelayMs = 150; // slow session lookup: the frames land mid-auth
+    const s = await open(web, [1, 2, 3, 4, 5].map(() => clientSyncStep1()));
+    expect(await s.closed()).toEqual({ code: 4029, reason: 'Rate limit exceeded' });
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it('never handles frames sent on a socket it refuses', async () => {
+    const s = await open({}, [clientSyncStep1()]);
+    expect(await s.closed()).toEqual({ code: 4001, reason: 'Unauthorized' });
+    await new Promise((r) => setTimeout(r, 50));
+    // Only the Yjs permission-denied frame; no sync reply.
+    expect(s.frames).toEqual([[2, 1]]);
   });
 
   it('closes a device socket 4003 at the next recheck once its membership is removed', async () => {

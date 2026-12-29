@@ -190,9 +190,17 @@ export function startSocketRecheck(
   const { deviceToken } = current;
   if (!deviceToken) return () => {};
   const timer = setInterval(() => {
+    // A closing socket's 'close' event can lag its close frame; stop here
+    // rather than keep re-checking it.
+    if (socket.readyState !== socket.OPEN) {
+      clearInterval(timer);
+      return;
+    }
     recheckSocketIdentity(request, { ...current, deviceToken })
       .then((refusal) => {
-        if (refusal) socket.close(refusal.code, refusal.reason);
+        if (!refusal) return;
+        clearInterval(timer);
+        socket.close(refusal.code, refusal.reason);
       })
       .catch((err) => log.warn({ err }, 'socket identity recheck failed'));
   }, DEVICE_SOCKET_RECHECK_MS);

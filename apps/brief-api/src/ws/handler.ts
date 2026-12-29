@@ -6,7 +6,7 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import Redis from 'ioredis';
-import { WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
+import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
 import { env } from '../env.js';
 import {
@@ -239,6 +239,11 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         void onFrame(raw);
       } else if (early.length < WS_EARLY_FRAME_LIMIT) {
         early.push(raw);
+      } else {
+        // More frames than a client sends before it is ready: refuse the
+        // socket rather than drop them silently.
+        early.length = 0;
+        socket.close(WS_CLOSE.RATE_LIMITED, 'Rate limit exceeded');
       }
     });
     // Set once the identity is known (startSocketRecheck); stopped on close.

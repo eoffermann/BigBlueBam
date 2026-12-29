@@ -22,6 +22,7 @@ vi.mock('argon2', () => ({ default: { verify: vi.fn(), hash: vi.fn() } }));
 vi.mock('@bigbluebam/shared', async (orig) => ({
   ...(await orig<typeof import('@bigbluebam/shared')>()),
   DEVICE_SOCKET_RECHECK_MS: 60,
+  WS_EARLY_FRAME_LIMIT: 3,
 }));
 vi.mock('../src/ws/persistence.js', () => ({ saveScene: vi.fn() }));
 vi.mock('../src/ws/redis-state.js', () => ({
@@ -264,6 +265,38 @@ describe('Board /ws auth (#518)', () => {
     state.executeQueue.push([deviceRow({ active_org_id: OTHER_ORG })]); // recheck
     await vi.advanceTimersByTimeAsync(60);
     expect(await s.closed()).toEqual({ code: 4003, reason: 'ROLE_CHANGED' });
+  });
+
+  it('closes 4029 RATE_LIMITED (not an HTTP 429) when the IP is over the device-token cap', async () => {
+    const { deviceAuthFailures } = await import('../src/lib/device-auth.js');
+    const blocked = vi.spyOn(deviceAuthFailures, 'isBlocked').mockReturnValue(true);
+    try {
+      const s = await open(bearer);
+      expect(await s.closed()).toEqual({ code: 4029, reason: 'RATE_LIMITED' });
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
+  it('connects a cookie session whose session org is no longer a membership in the default', async () => {
+    state.sessionOrg = STRANGER_ORG;
+    const s = await open(web);
+    expect((await s.next('connected')).data?.org_id).toBe(HOME_ORG);
+    s.ws.terminate();
+  });
+
+  it('closes 4029 when more frames than WS_EARLY_FRAME_LIMIT arrive before it is ready', async () => {
+    state.selectDelayMs = 150; // slow session lookup: the frames land mid-auth
+    const s = await open(web, [1, 2, 3, 4, 5].map(() => ({ type: 'ping' })));
+    expect(await s.closed()).toEqual({ code: 4029, reason: 'Rate limit exceeded' });
+    expect(s.frames.map((f) => f.type)).not.toContain('pong');
+  });
+
+  it('never handles frames sent on a socket it refuses', async () => {
+    const s = await open({}, [{ type: 'ping' }]);
+    expect(await s.closed()).toEqual({ code: 4001, reason: 'Unauthorized' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(s.frames).toEqual([]);
   });
 
   it('keeps a device socket open at the recheck while nothing changed', async () => {
