@@ -948,6 +948,19 @@ site/               → Marketing site (served at /)
 
 ---
 
+## Testing before merge
+
+GitHub Actions does not run on pull requests or branch pushes. The workflows run once per merge, on pushes to `main` and `stable`, and on demand with `workflow_dispatch`. The full local suite is the gate before every merge:
+
+1. Bring the branch up to date with `main`.
+2. Run every job the workflows run (lint, migration lint, permission catalog, help index, typecheck, migration replay, `db:check`, the test suite of every workspace package, and seed-smoke when its paths change) against throwaway Postgres and Redis containers. On the maintainer's machine this is `local-ci.sh` in the worktrees folder. It holds a shared lock so only one full suite runs at a time, and it prints a results block.
+3. Merge only on a pass. In the pull request, record what ran, the commit it ran on, the result, and what could not be covered locally.
+4. When several branches are ready, combine them, run the suite once on the combination, and merge them together.
+
+While developing, run only the tests for what you are changing.
+
+---
+
 ## Documentation
 <!-- AUTODOCS:DOCS_INDEX:START -->
 

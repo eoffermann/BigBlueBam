@@ -1,9 +1,11 @@
 name: Migration Replay
 
+# Runs once per merge to main, not on pull requests or branch pushes. Before
+# merging, run the full local suite (see "Testing before merge" in README.md).
 on:
-  pull_request:
+  workflow_dispatch:
   push:
-    branches: [main, recovery]
+    branches: [main]
 
 jobs:
   migration-replay:
@@ -54,7 +56,7 @@ jobs:
 
       - name: Wait for Postgres
         run: |
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if pg_isready -h localhost -p 5432 -U bigbluebam -d bigbluebam; then exit 0; fi
             sleep 1
           done
