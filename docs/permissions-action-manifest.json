@@ -1,8 +1,8 @@
 {
   "counts": {
-    "total": 1399,
+    "total": 1400,
     "mcp_tools_scanned": 802,
-    "rest_routes_scanned": 886,
+    "rest_routes_scanned": 887,
     "read_permissions": 542,
     "destructive_permissions": 134
   },
@@ -6518,6 +6518,23 @@
         {
           "source": "rest",
           "ref": "POST /v1/channels/:id/mark-read",
+          "file": "channel.routes.ts"
+        }
+      ]
+    },
+    {
+      "id": "banter.channel_me.update",
+      "app": "banter",
+      "resource": "channel_me",
+      "verb": "update",
+      "is_destructive": false,
+      "is_read": false,
+      "requires_confirmation": false,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "PATCH /v1/channels/:id/me",
           "file": "channel.routes.ts"
         }
       ]

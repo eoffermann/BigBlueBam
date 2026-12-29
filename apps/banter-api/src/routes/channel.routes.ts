@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { CHANNEL_NOTIFICATION_LEVELS } from '@bigbluebam/shared';
 import { eq, and, sql, desc, ne, isNull, inArray, or } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
@@ -160,6 +161,13 @@ async function resolveUserIdByIdentifier(
 const markReadSchema = z.object({
   message_id: z.string().uuid(),
 });
+
+const channelMeSchema = z
+  .object({
+    is_muted: z.boolean().optional(),
+    notifications: z.enum(CHANNEL_NOTIFICATION_LEVELS).optional(),
+  })
+  .strict();
 
 export default async function channelRoutes(fastify: FastifyInstance) {
   // GET /v1/channels — list user's channels with unread counts
@@ -1540,6 +1548,64 @@ export default async function channelRoutes(fastify: FastifyInstance) {
       });
 
       return reply.send({ data: updated });
+    },
+  );
+
+  // PATCH /v1/channels/:id/me — the caller's own notification settings for
+  // this channel: mute and level ('default' follows the user's global
+  // default_notification_level). Any member, for their own membership only.
+  fastify.patch(
+    '/v1/channels/:id/me',
+    { preHandler: [requireAuth, requireChannelMember] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const user = request.user;
+      if (!user) {
+        return reply.status(401).send({
+          error: { code: 'UNAUTHORIZED', message: 'Authentication required', details: [], request_id: request.id },
+        });
+      }
+      const parsed = channelMeSchema.safeParse(request.body ?? {});
+      if (!parsed.success || Object.keys(parsed.data).length === 0) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Provide is_muted and/or notifications',
+            details: parsed.success
+              ? []
+              : parsed.error.issues.map((i) => ({ field: i.path.join('.'), issue: i.message })),
+            request_id: request.id,
+          },
+        });
+      }
+
+      const [updated] = await db
+        .update(banterChannelMemberships)
+        .set(parsed.data)
+        .where(
+          and(
+            eq(banterChannelMemberships.channel_id, id),
+            eq(banterChannelMemberships.user_id, user.id),
+          ),
+        )
+        .returning({
+          is_muted: banterChannelMemberships.is_muted,
+          notifications: banterChannelMemberships.notifications,
+        });
+      if (!updated) {
+        return reply.status(404).send({
+          error: { code: 'NOT_FOUND', message: 'Channel not found', details: [], request_id: request.id },
+        });
+      }
+
+      const data = { channel_id: id, is_muted: updated.is_muted, notifications: updated.notifications };
+      // Keep the user's other devices (web tabs, phone) in step.
+      broadcastToUser(user.id, {
+        type: 'channel.membership_updated',
+        data,
+        timestamp: new Date().toISOString(),
+      });
+      return reply.send({ data });
     },
   );
 
