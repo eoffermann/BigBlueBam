@@ -27,7 +27,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GROUP_IDS, ROLES, replayMigrations } from './lib/permission-grants-model.mjs';
+import { GROUP_IDS, ROLES, loadDeltaInput, replayMigrations } from './lib/permission-grants-model.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const DELTA_FILE = '0411_permissions_seed_actions_delta_023.sql';
@@ -42,17 +42,6 @@ const CLASS_ROLES = {
   viewer: ['owner', 'admin', 'member', 'viewer'],
   guest: ['owner', 'admin', 'member', 'viewer', 'guest'],
 };
-
-// Ids added by the org-invitation catalog delta (0404) on another branch.
-// The migration guards every row with WHERE EXISTS, so these rows apply
-// when 0404 has run and are skipped otherwise.
-export const PENDING_IDS = new Set([
-  'bam.me_org_invitation.list',
-  'bam.me_org_invitation_accept.create',
-  'bam.me_org_invitation_decline.create',
-  'bam.org_invitation.list',
-  'bam.org_invitation.delete',
-]);
 
 // ─────────────────────────────────────────────────────────────────────
 // Classification of every catalog id that had no built-in defaults.
@@ -84,9 +73,6 @@ export const CLASSES = {
     'bam.task_parents.list',
     'bam.task_subtask.get',
     'bam.task_subtasks.list',
-    'bam.me_org_invitation.list',
-    'bam.me_org_invitation_accept.create',
-    'bam.me_org_invitation_decline.create',
   ],
 
   // Org administration.
@@ -112,8 +98,6 @@ export const CLASSES = {
     'bam.priority.update',
     'bam.priority_reorder.create',
     'bam.reset_password.admin',
-    'bam.org_invitation.list',
-    'bam.org_invitation.delete',
     'banter.channel_bulk.create',
     'banter.channel_bulk_add_member.create',
     'banter.feed_weight_org.update',
@@ -172,6 +156,10 @@ export const CLASSES = {
     'banter.mark_seen.feed',
     'banter.feed_dismiss.create',
     'banter.dismiss.feed',
+    // Personal per-channel mute and notification level (PATCH
+    // /channels/:id/me) and bulk presence for member lists.
+    'banter.channel_me.update',
+    'banter.user_presence.list',
     'bay.asset.get',
     'bay.asset.list',
     'bay.asset_version.get',
@@ -563,11 +551,11 @@ export function buildFillRows(catalog, present, missingIds) {
     for (const id of ids) {
       if (classOf.has(id)) problems.push(`${id} is classified twice (${classOf.get(id)} and ${cls})`);
       classOf.set(id, cls);
-      if (!present.has(id) && !PENDING_IDS.has(id)) problems.push(`${id} is classified but not in the catalog`);
+      if (!present.has(id)) problems.push(`${id} is classified but not in the catalog`);
     }
   }
   const rows = [];
-  const ids = [...new Set([...missingIds, ...PENDING_IDS])].sort();
+  const ids = [...missingIds].sort();
   for (const id of ids) {
     const p = catalog.get(id);
     let cls = classOf.get(id);
@@ -607,9 +595,19 @@ function guardedInsert(rows, conflict) {
   ].join('\n');
 }
 
-export function renderMigration() {
-  // The state this migration starts from: every file that sorts before it.
-  const { state, catalog } = replayMigrations(ROOT, { before: DELTA_FILE });
+export function renderMigration(root = ROOT) {
+  // The state this migration starts from: the frozen list of migrations it
+  // was generated from (scripts/permission-grants-delta-input.json). A
+  // migration merged later, whatever its number, does not change the input.
+  const frozen = loadDeltaInput(root);
+  if (!frozen) return { problems: ['scripts/permission-grants-delta-input.json is missing'] };
+  const inputProblems = [];
+  if (frozen.delta !== DELTA_FILE) inputProblems.push(`delta input names ${frozen.delta}, expected ${DELTA_FILE}`);
+  for (const f of frozen.input) if (f >= DELTA_FILE) inputProblems.push(`frozen input ${f} does not sort before ${DELTA_FILE}`);
+  const replay = replayMigrations(root, { only: frozen.input });
+  for (const p of replay.problems) inputProblems.push(`${p.file}: ${p.kind}: ${p.detail}`);
+  if (inputProblems.length) return { problems: inputProblems };
+  const { state, catalog } = replay;
   const missing = new Set([...state.present].filter((id) => ROLES.some((r) => !state.defaults[r].has(id))));
   const { rows, problems } = buildFillRows(catalog, state.present, missing);
   for (const c of CORRECTIONS) {

@@ -61,6 +61,8 @@ const MATRIX: Record<string, Record<string, string>> = {
     'banter.channel.list': 'AAAAD',
     'banter.admin_setting.update': 'AADDD',
     'banter.feed_weight_org.update': 'AADDD',
+    'banter.channel_me.update': 'AAAAD',
+    'banter.user_presence.list': 'AAAAD',
   },
   bay: {
     'bay.asset.create': 'AAADD',

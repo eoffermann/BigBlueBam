@@ -20,7 +20,11 @@
 //      inserted by a migration, or a migration writes
 //      permission_group_defaults in a shape the model cannot read;
 //   5. an id is granted to Owner and to no other built-in group without
-//      being listed in OWNER_ONLY_DELIBERATE.
+//      being listed in OWNER_ONLY_DELIBERATE;
+//   6. a catalog id inserted by a migration outside the frozen input of
+//      the back-fill delta (scripts/permission-grants-delta-input.json)
+//      gets its built-in defaults from a different migration. Production
+//      applies migrations in merge order, so such defaults may never land.
 //
 // It also prints the owner-only ids so they stay visible.
 //
@@ -34,6 +38,7 @@ import {
   OWNER_ONLY_DELIBERATE,
   ROLES,
   isPlatformLevel,
+  loadDeltaInput,
   loadToolPermissions,
   replayMigrations,
   scanGateIds,
@@ -80,6 +85,28 @@ export function checkPermissionGrants(root = ROOT, options = {}) {
   for (const id of missingDefaults.sort()) {
     const lacking = ROLES.filter((r) => !state.defaults[r].has(id)).join(', ');
     errors.push(`${id}: no built-in default for ${lacking}`);
+  }
+
+  // The model replays in filename order, but production applies pending
+  // migrations in the order they merge. A catalog id inserted by a
+  // migration outside the back-fill delta's frozen input gets nothing from
+  // that delta in production (it may already have run), so such an id must
+  // receive its built-in defaults in the same migration that inserts it.
+  const deltaInput = options.deltaInput !== undefined ? options.deltaInput : loadDeltaInput(root);
+  if (deltaInput) {
+    const baseline = new Set([...deltaInput.input, deltaInput.delta]);
+    for (const id of [...catalog.keys()].sort()) {
+      const from = state.insertedBy.get(id);
+      if (!from || baseline.has(from)) continue;
+      const elsewhere = ROLES.filter((r) => state.defaults[r].has(id) && state.firstDefaultFrom[r].get(id) !== from);
+      if (elsewhere.length) {
+        const files = [...new Set(elsewhere.map((r) => state.firstDefaultFrom[r].get(id)))].join(', ');
+        errors.push(
+          `${id}: inserted by ${from} but its built-in defaults (${elsewhere.join(', ')}) come from ${files}; ` +
+            'ship the defaults in the same migration as the catalog row (migrations apply in merge order, not filename order)',
+        );
+      }
+    }
   }
 
   const ownerOnly = [...catalog.keys()]

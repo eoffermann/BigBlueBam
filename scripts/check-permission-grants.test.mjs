@@ -3,13 +3,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { checkPermissionGrants } from './check-permission-grants.mjs';
-import { GROUP_IDS, splitSql } from './lib/permission-grants-model.mjs';
+import { GROUP_IDS, listMigrations, loadDeltaInput, splitSql } from './lib/permission-grants-model.mjs';
 import { DELTA_FILE, renderMigration } from './build-permission-grants-delta.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,6 +34,69 @@ test('the committed migration matches the generator output', () => {
   assert.equal(problems, undefined);
   const committed = readFileSync(join(ROOT, 'infra', 'postgres', 'migrations', DELTA_FILE), 'utf8').replace(/\r\n/g, '\n');
   assert.equal(committed, sql);
+});
+
+test('the generator input is the frozen list and nothing else', () => {
+  const frozen = loadDeltaInput(ROOT);
+  assert.equal(frozen.delta, DELTA_FILE);
+  const onDisk = new Set(listMigrations(ROOT));
+  for (const f of frozen.input) {
+    assert.ok(onDisk.has(f), `${f} is in the frozen input but not on disk`);
+    assert.ok(f < DELTA_FILE, `${f} does not sort before ${DELTA_FILE}`);
+  }
+});
+
+// A copy of the parts of the repo the generator and the check read, so a
+// test can add a migration without touching the real tree.
+function copyRepo() {
+  const root = mkdtempSync(join(tmpdir(), 'perm-grants-copy-'));
+  for (const rel of [
+    ['docs', 'permissions-action-manifest.json'],
+    ['scripts', 'permission-grants-delta-input.json'],
+    ['packages', 'permissions', 'src', 'generated', 'permissions.ts'],
+  ]) {
+    mkdirSync(join(root, ...rel.slice(0, -1)), { recursive: true });
+    cpSync(join(ROOT, ...rel), join(root, ...rel));
+  }
+  cpSync(join(ROOT, 'infra', 'postgres', 'migrations'), join(root, 'infra', 'postgres', 'migrations'), { recursive: true });
+  mkdirSync(join(root, 'apps'), { recursive: true });
+  return root;
+}
+
+function addCatalogId(root, id, file, body) {
+  const manifestPath = join(root, 'docs', 'permissions-action-manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.permissions.push(perm(id));
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  writeFileSync(join(root, 'infra', 'postgres', 'migrations', file), body);
+}
+
+test('a catalog delta merged after the back-fill delta must ship its own defaults', () => {
+  // 0404 sorts before 0411 but is not in its frozen input: in production it
+  // can apply after 0411 has run, so 0411 cannot be what grants its ids.
+  const id = 'bam.demo_widget.create';
+  const lateFile = '0404_permissions_seed_actions_delta_022.sql';
+  const without = copyRepo();
+  const withOwn = copyRepo();
+  try {
+    addCatalogId(without, id, lateFile, CATALOG_SQL([id]));
+    const textWithout = checkPermissionGrants(without).errors.join('\n');
+    assert.match(textWithout, /bam\.demo_widget\.create: no built-in default/);
+
+    // Defaults granted by a different, later file are flagged too.
+    writeFileSync(join(without, 'infra', 'postgres', 'migrations', '0412_later_grants.sql'), GRANTS_SQL(ALL(id)));
+    const textLater = checkPermissionGrants(without).errors.join('\n');
+    assert.match(textLater, /bam\.demo_widget\.create: inserted by 0404_permissions_seed_actions_delta_022\.sql but its built-in defaults/);
+
+    addCatalogId(withOwn, id, lateFile, `${CATALOG_SQL([id])}\n${GRANTS_SQL(ALL(id))}`);
+    assert.deepEqual(checkPermissionGrants(withOwn).errors, []);
+
+    // The late file does not change what the generator produces.
+    assert.equal(renderMigration(withOwn).sql, renderMigration(ROOT).sql);
+  } finally {
+    rmSync(without, { recursive: true, force: true });
+    rmSync(withOwn, { recursive: true, force: true });
+  }
 });
 
 test('splitSql keeps strings and dollar-quoted bodies whole and drops comments', () => {

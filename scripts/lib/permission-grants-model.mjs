@@ -8,7 +8,10 @@
 //   - packages/permissions resolver tests (role x action matrix built from
 //     the real post-migration defaults)
 //
-// No database is needed. The model replays the migration files in order:
+// No database is needed. The model replays the migration files in filename
+// order. Production applies pending files in the order they merge, which
+// can differ; check-permission-grants guards the one place that matters
+// (a catalog delta must ship its own built-in defaults).
 //
 //   * Catalog rows: every `INSERT INTO permissions` and
 //     `DELETE FROM permissions` statement, in any migration.
@@ -25,7 +28,7 @@
 // docs/permissions-action-manifest.json, which check:permission-catalog
 // keeps identical to the codegen output.
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 export const GROUP_IDS = Object.freeze({
@@ -371,6 +374,7 @@ function applyGenericStatement(state, stmt, file, problems) {
           continue;
         }
         const m = state.defaults[role];
+        if (!m.has(t.permissionId)) state.firstDefaultFrom[role].set(t.permissionId, file);
         if (mode === 'update' || !m.has(t.permissionId)) m.set(t.permissionId, t.granted);
       }
       return;
@@ -391,21 +395,29 @@ function applyGenericStatement(state, stmt, file, problems) {
   problems.push({ file, kind: 'unrecognized_group_default_write', detail: head.slice(0, 160) });
 }
 
-function applyCatalogStatement(state, stmt) {
+function applyCatalogStatement(state, stmt, file) {
   const head = stmt.replace(/\s+/g, ' ').trim();
   if (/^INSERT INTO permissions ?\(/i.test(head)) {
     const ids = new Set();
     for (const m of stmt.matchAll(/\(\s*'([a-z0-9_]+\.[a-z0-9_.]+)'\s*,/g)) ids.add(m[1]);
     for (const m of stmt.matchAll(/SELECT\s+'([a-z0-9_]+\.[a-z0-9_.]+)'/gi)) ids.add(m[1]);
-    for (const id of ids) if (ID_LITERAL.test(id)) state.present.add(id);
+    for (const id of ids) {
+      if (!ID_LITERAL.test(id)) continue;
+      if (!state.present.has(id)) state.insertedBy.set(id, file);
+      state.present.add(id);
+    }
     return;
   }
   if (/^DELETE FROM permissions\b/i.test(head)) {
     for (const id of stringLiterals(stmt)) {
       if (!ID_LITERAL.test(id)) continue;
       state.present.delete(id);
+      state.insertedBy.delete(id);
       // permission_group_defaults.permission_id is ON DELETE CASCADE.
-      for (const role of ROLES) state.defaults[role].delete(id);
+      for (const role of ROLES) {
+        state.defaults[role].delete(id);
+        state.firstDefaultFrom[role].delete(id);
+      }
     }
   }
 }
@@ -427,29 +439,61 @@ export function listMigrations(root) {
  * fails without a given migration).
  * options.before: stop at the first filename that sorts at or after this
  * one (the state a new migration starts from).
+ * options.only: replay only these filenames (a frozen input list); a
+ * listed file that is missing is reported as a problem.
  */
 export function replayMigrations(root, options = {}) {
   const exclude = new Set(options.exclude ?? []);
+  const only = options.only ? new Set(options.only) : null;
   const catalog = options.catalog ?? loadCatalog(root);
   const state = {
     present: new Set(),
     defaults: Object.fromEntries(ROLES.map((r) => [r, new Map()])),
     pendingGrants: new Set(),
+    // Catalog id -> the migration that inserted it.
+    insertedBy: new Map(),
+    // Per role: catalog id -> the migration that first wrote its default.
+    firstDefaultFrom: Object.fromEntries(ROLES.map((r) => [r, new Map()])),
   };
   const problems = [];
   const dir = join(root, 'infra', 'postgres', 'migrations');
-  for (const file of listMigrations(root)) {
+  const files = listMigrations(root);
+  if (only) {
+    const onDisk = new Set(files);
+    for (const f of only) if (!onDisk.has(f)) problems.push({ file: f, kind: 'frozen_input_missing', detail: f });
+  }
+  for (const file of files) {
     if (exclude.has(file)) continue;
+    if (only && !only.has(file)) continue;
     if (options.before && file >= options.before) break;
     const text = readFileSync(join(dir, file), 'utf8');
     const historic = Object.prototype.hasOwnProperty.call(HISTORIC_EFFECTS, file);
     for (const stmt of splitSql(text)) {
-      applyCatalogStatement(state, stmt);
+      applyCatalogStatement(state, stmt, file);
       if (!historic) applyGenericStatement(state, stmt, file, problems);
     }
-    if (historic) HISTORIC_EFFECTS[file](state, catalog);
+    if (historic) {
+      HISTORIC_EFFECTS[file](state, catalog);
+      for (const role of ROLES) {
+        for (const id of state.defaults[role].keys()) {
+          if (!state.firstDefaultFrom[role].has(id)) state.firstDefaultFrom[role].set(id, file);
+        }
+      }
+    }
   }
   return { state, problems, catalog };
+}
+
+/**
+ * The frozen input of the built-in defaults back-fill delta
+ * (scripts/permission-grants-delta-input.json): { delta, input[] }.
+ * Returns null when the file does not exist.
+ */
+export function loadDeltaInput(root) {
+  const path = join(root, 'scripts', 'permission-grants-delta-input.json');
+  if (!existsSync(path)) return null;
+  const json = JSON.parse(readFileSync(path, 'utf8'));
+  return { delta: json.delta, input: [...json.input] };
 }
 
 /** Group-default map for one built-in role, as the resolver keys it. */
