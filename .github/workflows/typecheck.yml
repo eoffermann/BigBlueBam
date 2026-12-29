@@ -2,14 +2,16 @@ name: Typecheck
 
 # Closes Platform_Plan.md (2026-04-13-revised) gap 2.2.2.
 #
-# Runs `tsc --noEmit` across every workspace package on every push and PR.
+# Runs `tsc --noEmit` across every workspace package on every push to main
+# and stable (not on pull requests or branch pushes; the full local suite in
+# README.md "Testing before merge" is the gate before merging).
 # Uses `pnpm -r --parallel typecheck --if-present` so a package without a
 # typecheck script (e.g. packages/ui has no own tsconfig and is consumed
 # via Vite alias) does not break the run. Every package that has a
 # tsconfig is expected to have a typecheck script.
 
 on:
-  pull_request:
+  workflow_dispatch:
   push:
     branches: [main, stable]
 

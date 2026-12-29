@@ -3,13 +3,15 @@ name: Lint
 # Closes Platform_Plan.md (2026-04-13-revised) gap 2.2.1.
 #
 # Runs Biome / per-package linters across the workspace plus the migration
-# header / idempotency check on every push and PR. The repo currently uses
+# header / idempotency check on every push to main and stable (not on pull
+# requests or branch pushes; the full local suite in README.md "Testing before
+# merge" is the gate before merging). The repo currently uses
 # a mix of Biome (frontends) and ESLint (api services); the root `pnpm lint`
 # script delegates to `turbo run lint` which fans out to whichever tool each
 # package has registered.
 
 on:
-  pull_request:
+  workflow_dispatch:
   push:
     branches: [main, stable]
 
