@@ -1,9 +1,22 @@
 // ---------------------------------------------------------------------------
-// Beacon read / edit rules, in one place.
+// Beacon read / edit rules for single-beacon access.
 //
-// Used by the HTTP guards (middleware/authorize.ts), the collaboration socket
-// (ws/auth.ts) and upsert-by-slug (services/entry-upsert.service.ts) so all
-// three agree on who may see and who may change a beacon.
+// Shared by the HTTP guards (middleware/authorize.ts), the collaboration
+// socket (ws/auth.ts), getBeacon (services/beacon.service.ts) and
+// upsert-by-slug (services/entry-upsert.service.ts), so those agree on who
+// may see and who may change one beacon.
+//
+// The read rule is NOT yet the only copy. These list / search filters encode
+// it on their own and must change together with this file:
+//   - services/beacon.service.ts: listBeacons (SQL WHERE clause).
+//   - services/search.service.ts: hybridSearch and suggestBeacons (in-memory
+//     filters after the query).
+//   - services/graph.service.ts: the two visFilter SQL fragments. They only
+//     admit 'Organization' (not 'Public') and need a project membership for
+//     every 'Project' beacon, so they are stricter than the rule below.
+//   - apps/api/src/services/visibility.service.ts: preflightBeaconEntry
+//     (the can_access preflight).
+// None of them turns a slug into a row.
 //
 // Read:
 //   - SuperUser: always.
@@ -20,6 +33,10 @@
 //
 // Slugs are unique per organization (migration 0412), so any lookup that turns
 // a slug into a row must also filter on the caller's org: see slugInOrg().
+// A consequence: a slug link (/beacon/<slug>) resolves in the org that is
+// active when it is opened, and a SuperUser reads by slug only inside the
+// active org. UUID links do not depend on the active org, so links that leave
+// the app (Bolt payload beacon.url, notification deep links) use the UUID.
 // ---------------------------------------------------------------------------
 
 import { and, eq, type SQL } from 'drizzle-orm';
