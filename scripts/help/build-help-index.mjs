@@ -176,7 +176,7 @@ const allApps = fs
 const appKeys = new Set(allApps);
 const appTitles = {};
 for (const a of allApps) {
-  const h1 = fs.readFileSync(path.join(APPS_DIR, a, 'help.md'), 'utf8').match(/^#\s+(.*)$/m);
+  const h1 = fs.readFileSync(path.join(APPS_DIR, a, 'help.md'), 'utf8').replace(/\r\n/g, '\n').match(/^#\s+(.*)$/m);
   appTitles[a] = h1 ? stripMd(h1[1]).split(' - ')[0].trim() : a;
 }
 const appDirs = allApps.filter((a) => !only || only.includes(a));
@@ -186,11 +186,15 @@ let total = 0;
 const summary = [];
 
 for (const app of appDirs) {
-  const md = fs.readFileSync(path.join(APPS_DIR, app, 'help.md'), 'utf8');
+  // Normalize CRLF: a Windows checkout with core.autocrlf=true has CRLF
+  // help.md files, and the line-anchored parsing below expects LF.
+  const md = fs.readFileSync(path.join(APPS_DIR, app, 'help.md'), 'utf8').replace(/\r\n/g, '\n');
   const { index, collisions } = buildIndex(app, md, appKeys, appTitles);
   const json = JSON.stringify(index, null, 2) + '\n';
   const outPath = path.join(APPS_DIR, app, 'help-index.json');
-  const prev = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : null;
+  const prev = fs.existsSync(outPath)
+    ? fs.readFileSync(outPath, 'utf8').replace(/\r\n/g, '\n')
+    : null;
   const changed = prev !== json;
 
   if (checkMode) {
