@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { users } from '../db/schema/bbb-refs.js';
 import { verifyAgentApiKey, requireAgentAuth } from '../lib/agent-auth.js';
+import { resolveBamSessionIdentity } from '../lib/bam-session.js';
 import * as similarTicketsService from '../services/similar-tickets.service.js';
 
 /**
@@ -30,25 +31,15 @@ const querySchema = z.object({
 });
 
 /**
- * Session-cookie org resolution. Mirrors resolveSessionIdentity in
- * agent.routes.ts but returns only the org_id. Returns null if the
- * session is missing, invalid, or expired.
+ * Session-cookie org resolution. Shares lib/bam-session.ts with
+ * resolveSessionIdentity in agent.routes.ts and returns only the org_id:
+ * X-Org-Id, then the session's active org, then the default membership.
+ * Returns null if the session is missing, invalid, or expired; a non-member
+ * X-Org-Id throws OrgMembershipError (403 FORBIDDEN).
  */
-async function resolveSessionOrgId(sessionCookie: string | undefined): Promise<string | null> {
-  if (!sessionCookie) return null;
-  try {
-    const result = await db.execute(
-      sql`SELECT u.org_id AS org_id
-          FROM sessions s
-          JOIN users u ON u.id = s.user_id
-          WHERE s.id = ${sessionCookie} AND s.expires_at > now()
-          LIMIT 1`,
-    );
-    const row = Array.isArray(result) ? result[0] : (result as any).rows?.[0];
-    return (row as any)?.org_id ?? null;
-  } catch {
-    return null;
-  }
+async function resolveSessionOrgId(request: FastifyRequest): Promise<string | null> {
+  const identity = await resolveBamSessionIdentity(request);
+  return identity?.orgId ?? null;
 }
 
 /**
@@ -73,7 +64,7 @@ async function resolveAgentOrgId(request: FastifyRequest): Promise<string | null
 }
 
 async function resolveRequestOrgId(request: FastifyRequest): Promise<string | null> {
-  const sessionOrg = await resolveSessionOrgId(request.cookies?.session);
+  const sessionOrg = await resolveSessionOrgId(request);
   if (sessionOrg) return sessionOrg;
   return resolveAgentOrgId(request);
 }
