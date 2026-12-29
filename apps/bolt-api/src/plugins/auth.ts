@@ -79,6 +79,7 @@ async function resolveOrgContext(
   userId: string,
   fallbackOrgId: string,
   requestedOrgId: string | undefined,
+  sessionActiveOrgId: string | null = null,
 ): Promise<{ memberships: OrgMembership[]; activeOrgId: string; activeRole: string }> {
   const rows = await db
     .select({
@@ -127,6 +128,13 @@ async function resolveOrgContext(
       );
     }
   }
+  // Then the org pinned on the session by Bam's /auth/switch-org (web
+  // cookie sessions and device sessions both store it in
+  // sessions.active_org_id). A session org the user is no longer a member
+  // of falls through to the default membership.
+  if (!active && sessionActiveOrgId) {
+    active = memberships.find((m) => m.org_id === sessionActiveOrgId);
+  }
   if (!active) {
     active = memberships.find((m) => m.is_default);
   }
@@ -155,24 +163,28 @@ async function buildAuthUser(
   row: BaseUserRow,
   apiKeyScope: string | null,
   request: FastifyRequest,
-  sessionActiveOrgId?: string | null,
+  sessionActiveOrgId: string | null = null,
 ): Promise<AuthUser> {
   // Priority for the resolved active org:
-  //   1. X-Org-Id request header (explicit per-request override)
+  //   1. X-Org-Id request header (explicit per-request override; 403 if the
+  //      user is not a member)
   //   2. sessions.active_org_id (set by /auth/switch-org in Bam — survives
-  //      across requests within a session)
+  //      across requests within a session); ignored if the user is no longer
+  //      a member of it
   //   3. organization_memberships.is_default = true
   //   4. first membership by joined_at
   // The Bam API uses the same priority chain; before this fix Bolt-api
   // skipped step 2, which meant a user who switched orgs in the Bam UI
   // would still see their default org's data through Bolt's MCP/automation
   // surface — invisible bug that masquerades as "where are my automations".
-  const requestedOrgId =
-    getRequestedOrgId(request) ?? sessionActiveOrgId ?? undefined;
+  // Step 2 used to be passed as if it were the header, so a stale session
+  // org returned 403 on every request (#518).
+  const requestedOrgId = getRequestedOrgId(request);
   const { memberships, activeOrgId, activeRole } = await resolveOrgContext(
     row.id,
     row.org_id,
     requestedOrgId,
+    sessionActiveOrgId,
   );
 
   return {
