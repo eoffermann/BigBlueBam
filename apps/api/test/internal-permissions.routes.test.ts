@@ -167,6 +167,53 @@ describe('POST /internal/permissions/dual-read', () => {
     expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'agent_tool_not_allowed' });
   });
 
+  describe('project in the scope', () => {
+    const PROJECT = '44444444-4444-4444-8444-444444444444';
+    const OTHER_ORG = '55555555-5555-4555-8555-555555555555';
+    const VIEWER_GROUP = '66666666-6666-4666-8666-666666666666';
+    const PROJECT_ADMIN_GROUP = '77777777-7777-4777-8777-777777777777';
+
+    // Viewer in ORG (no delete); project-admin on PROJECT (delete granted).
+    function queueProjectCase(projectOrg: string | null) {
+      queue.push(projectOrg ? [{ org_id: projectOrg }] : []); // project lookup
+      queue.push([{ id: USER, is_superuser: false, kind: 'human' }]);
+      queue.push([
+        { group_id: VIEWER_GROUP, scope_type: 'org', scope_id: ORG, detached_at: null },
+        { group_id: PROJECT_ADMIN_GROUP, scope_type: 'project', scope_id: PROJECT, detached_at: null },
+      ]);
+      queue.push([
+        { group_id: VIEWER_GROUP, permission_id: 'bam.task.delete', granted: false },
+        { group_id: PROJECT_ADMIN_GROUP, permission_id: 'bam.task.delete', granted: true },
+      ]);
+      queue.push([]); // account overrides
+    }
+
+    const body = {
+      user_id: USER,
+      permission_id: 'bam.task.delete',
+      scope: { org_id: ORG, project_id: PROJECT },
+    };
+
+    it("uses a project-scope grant when the project is in the scope's org", async () => {
+      queueProjectCase(ORG);
+      const res = await post(app, body);
+      expect(res.json().data).toMatchObject({ decision: 'allow', reason: 'project_group_default' });
+    });
+
+    it("ignores the project when it belongs to another org", async () => {
+      queueProjectCase(OTHER_ORG);
+      const res = await post(app, body);
+      expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'org_group_default' });
+      expect(recordDivergence).toHaveBeenCalledWith(expect.objectContaining({ scope_type: 'org', scope_id: ORG }));
+    });
+
+    it('ignores the project when it does not exist', async () => {
+      queueProjectCase(null);
+      const res = await post(app, body);
+      expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'org_group_default' });
+    });
+  });
+
   it('rejects calls without the internal secret', async () => {
     const res = await app.inject({
       method: 'POST',

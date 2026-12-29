@@ -26,6 +26,7 @@ import {
   accountPermissions,
   agentPolicies,
   permissionGroupDefaults,
+  projects,
   users,
 } from '../db/schema/index.js';
 import { recordDivergence } from '../services/permissions-telemetry.service.js';
@@ -74,6 +75,23 @@ const dualReadBodySchema = z.object({
   request_id: z.string().optional(),
   tool_name: z.string().optional(),
 });
+
+/**
+ * Keep a project in the scope only when it belongs to the scope's org. A
+ * project-scope membership on a project in another org must not decide a
+ * check for a call that runs in this org. With no org in the scope there is
+ * nothing to compare against, so the scope is returned unchanged.
+ */
+async function scopeWithinOrg(scope: PermissionScope): Promise<PermissionScope> {
+  if (!scope.project_id || !scope.org_id) return scope;
+  const [project] = await db
+    .select({ org_id: projects.org_id })
+    .from(projects)
+    .where(eq(projects.id, scope.project_id))
+    .limit(1);
+  if (project && project.org_id === scope.org_id) return scope;
+  return { ...scope, project_id: null };
+}
 
 /**
  * Builds a PermissionContext for a given user_id by querying the same
@@ -214,8 +232,8 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
         });
       }
 
-      const { user_id, permission_id, agent_policy_decision, scope, request_id, tool_name } =
-        parsed.data;
+      const { user_id, permission_id, agent_policy_decision, request_id, tool_name } = parsed.data;
+      const scope = await scopeWithinOrg(parsed.data.scope);
       const ctx = await buildContextForUser(user_id, scope);
       if (!ctx) {
         return reply.status(404).send({
