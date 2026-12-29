@@ -50,10 +50,11 @@ export interface ResolvedSmtpConfig {
 
 /**
  * The shape an organization stores in `organizations.settings.smtp` when it
- * configures its own relay. Every field is optional: an org can leave a
- * field blank to inherit it from the platform/env layers below. A missing
- * `host` means "no org override at all", so the resolver falls straight
- * through to the platform layer.
+ * configures its own relay. Every field is optional. A blank port, From
+ * address or TLS flag is inherited from the platform/env layers below; a
+ * blank `user` / `password` means "no credentials" and is never inherited.
+ * A missing `host` means "no org override at all", so the resolver falls
+ * straight through to the platform layer.
  *
  * The org-level resolution is its own precedence ladder, evaluated by
  * `resolveSmtpHierarchy`:
@@ -243,11 +244,14 @@ export async function isSmtpConfigured(
  * blank/whitespace host) is treated as "no override" so the caller falls
  * through to the platform layer.
  *
- * When the org sets `host` but leaves other fields blank, those individual
- * fields still fall back to the platform/env config the caller passes as
- * `fallback`. That mirrors how the platform layer mixes DB host with env
- * user/pass — an org can point at its own relay host while inheriting, say,
- * the platform From address.
+ * Credentials belong to the host they were issued for. The org layer uses
+ * ONLY the org's own `user` / `password`: a blank field resolves to null and
+ * is never filled from the platform/env layer, because the platform relay
+ * credentials must only ever be presented to the platform relay host.
+ *
+ * Non-secret fields (port, From address, TLS flag) still fall back to the
+ * platform/env config the caller passes as `fallback`, so an org can point
+ * at its own relay while inheriting, say, the platform From address.
  */
 function resolveOrgOverride(
   override: OrgSmtpOverride | null | undefined,
@@ -263,11 +267,9 @@ function resolveOrgOverride(
     fallback?.port ??
     FALLBACK_PORT;
   const rawUser = normalizeRow(override.user);
-  const user =
-    typeof rawUser === 'string' && rawUser.length > 0 ? rawUser : (fallback?.user ?? null);
+  const user = typeof rawUser === 'string' && rawUser.length > 0 ? rawUser : null;
   const rawPass = normalizeRow(override.password);
-  const pass =
-    typeof rawPass === 'string' && rawPass.length > 0 ? rawPass : (fallback?.pass ?? null);
+  const pass = typeof rawPass === 'string' && rawPass.length > 0 ? rawPass : null;
   const rawFrom = normalizeRow(override.from);
   const from =
     typeof rawFrom === 'string' && rawFrom.length > 0
@@ -350,4 +352,206 @@ export async function getSmtpConfigForOrg(
   const resolved = resolveSmtpHierarchy(override, platformSettings, env);
   orgCache.set(orgId, { value: resolved, expiresAt: now + CACHE_TTL_MS });
   return resolved;
+}
+
+// ─── Org relay destination policy ─────────────────────────────────────
+//
+// An org-chosen relay must be a public mail server on a mail port. The
+// platform relay (system_settings / env) is SuperUser-controlled and is NOT
+// subject to this policy, so an operator who needs an internal relay (for
+// example MailHog in development) configures it as the platform relay.
+//
+// The policy is checked when the org saves its relay, again right before the
+// api's relay test connects, and again before the worker sends org mail, so a
+// stored hostname whose DNS later moves to a private address is still refused.
+
+/** Ports an org relay may use: SMTP, SMTPS, submission, and the common alternate. */
+export const ORG_SMTP_ALLOWED_PORTS: readonly number[] = [25, 465, 587, 2525];
+
+export type SmtpDestinationCheck = { ok: true } | { ok: false; field: 'host' | 'port'; reason: string };
+
+/** Result of the full check including DNS. `address` is null when the host does not resolve. */
+export type OrgSmtpRelayCheck =
+  | { ok: true; address: string | null }
+  | { ok: false; field: 'host' | 'port'; reason: string };
+
+/** DNS lookup the caller supplies (for example `dns.promises.lookup(h, { all: true })`). */
+export type SmtpHostLookup = (hostname: string) => Promise<ReadonlyArray<{ address: string }>>;
+
+const BLOCKED_IPV4_CIDRS: ReadonlyArray<readonly [string, number]> = [
+  ['0.0.0.0', 8], // "this" network
+  ['10.0.0.0', 8], // private
+  ['100.64.0.0', 10], // carrier-grade NAT
+  ['127.0.0.0', 8], // loopback
+  ['169.254.0.0', 16], // link-local, cloud metadata
+  ['172.16.0.0', 12], // private (includes the default docker bridge range)
+  ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.0.2.0', 24], // documentation
+  ['192.168.0.0', 16], // private
+  ['198.18.0.0', 15], // benchmarking
+  ['198.51.100.0', 24], // documentation
+  ['203.0.113.0', 24], // documentation
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4], // reserved, broadcast
+];
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const p of parts) {
+    // No leading zeros: some resolvers read "012" as octal.
+    if (!/^(0|[1-9]\d{0,2})$/.test(p)) return null;
+    const v = Number(p);
+    if (v > 255) return null;
+    n = n * 256 + v;
+  }
+  return n;
+}
+
+function isBlockedIpv4(ip: string): boolean {
+  const n = ipv4ToInt(ip);
+  if (n === null) return true;
+  for (const [base, bits] of BLOCKED_IPV4_CIDRS) {
+    const b = ipv4ToInt(base)!;
+    const size = 2 ** (32 - bits);
+    if (n >= b && n < b + size) return true;
+  }
+  return false;
+}
+
+function isBlockedIpv6(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  // IPv4-mapped / IPv4-compatible forms: judge the embedded IPv4 address.
+  const dotted = lower.match(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (dotted) return true; // never a legitimate relay address; also covers ::ffff:a.b.c.d
+  if (lower === '::' || lower === '::1') return true;
+  if (lower.startsWith('::ffff:')) return true; // IPv4-mapped in hex form
+  const first = lower.split(':')[0] ?? '';
+  const head = first.length === 0 ? 0 : Number.parseInt(first, 16);
+  if (Number.isNaN(head)) return true;
+  if ((head & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((head & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((head & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+  if ((head & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (lower.startsWith('2001:db8:') || lower.startsWith('2001:0db8:')) return true; // documentation
+  if (lower.startsWith('64:ff9b:')) return true; // NAT64, embeds an IPv4 address
+  if (lower.startsWith('100::') || lower.startsWith('100:0:0:0:')) return true; // discard-only
+  if (first.length === 0) return true; // any other "::x" compressed-leading form
+  return false;
+}
+
+function isIpv6Literal(value: string): boolean {
+  if (!value.includes(':') || !/^[0-9a-f:.]+$/i.test(value)) return false;
+  let s = value;
+  const v4Tail = s.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Tail) {
+    if (ipv4ToInt(v4Tail[2]!) === null) return false;
+    s = `${v4Tail[1]}0:0`; // an embedded IPv4 address occupies two groups
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return false;
+  const groups = (part: string) => (part === '' ? [] : part.split(':'));
+  const all = [...groups(halves[0]!), ...(halves.length === 2 ? groups(halves[1]!) : [])];
+  if (all.some((g) => !/^[0-9a-f]{1,4}$/i.test(g))) return false;
+  return halves.length === 2 ? all.length < 8 : all.length === 8;
+}
+
+function ipFamily(value: string): 4 | 6 | 0 {
+  if (ipv4ToInt(value) !== null) return 4;
+  if (isIpv6Literal(value)) return 6;
+  return 0;
+}
+
+/** True when `address` (an IP literal) is a public unicast address. */
+export function isPublicSmtpAddress(address: string): boolean {
+  const clean = address.trim().replace(/^\[|\]$/g, '');
+  const family = ipFamily(clean);
+  if (family === 4) return !isBlockedIpv4(clean);
+  if (family === 6) return !isBlockedIpv6(clean);
+  return false;
+}
+
+/** Strip whitespace, IPv6 brackets and a trailing root dot; lowercase. */
+export function normalizeSmtpHost(host: string): string {
+  return host.trim().replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+}
+
+const INTERNAL_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.localdomain'];
+
+/**
+ * Synchronous part of the org relay policy: the port is a mail port, an IP
+ * literal is a public address, and a hostname is a fully-qualified public
+ * name (a single-label name such as a container service name, `localhost`,
+ * or an internal-only suffix is refused, as is a name whose last label is
+ * numeric, which resolvers may read as an IP address).
+ */
+export function checkOrgSmtpDestination(host: string, port: number): SmtpDestinationCheck {
+  if (!ORG_SMTP_ALLOWED_PORTS.includes(port)) {
+    return {
+      ok: false,
+      field: 'port',
+      reason: `SMTP port must be one of ${ORG_SMTP_ALLOWED_PORTS.join(', ')}.`,
+    };
+  }
+  const h = normalizeSmtpHost(host);
+  if (h.length === 0 || h.length > 253) {
+    return { ok: false, field: 'host', reason: 'SMTP host is required.' };
+  }
+  const family = ipFamily(h);
+  if (family !== 0) {
+    return isPublicSmtpAddress(h)
+      ? { ok: true }
+      : { ok: false, field: 'host', reason: 'SMTP host must be a public address, not a private or internal one.' };
+  }
+  const internal = {
+    ok: false as const,
+    field: 'host' as const,
+    reason: 'SMTP host must be a public mail server name (for example smtp.yourdomain.com).',
+  };
+  if (!/^[a-z0-9.-]+$/.test(h)) return internal;
+  const labels = h.split('.');
+  if (labels.length < 2) return internal;
+  if (labels.some((l) => l.length === 0 || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) {
+    return internal;
+  }
+  if (!/^[a-z][a-z0-9-]*$/.test(labels[labels.length - 1]!)) return internal;
+  if (h === 'localhost' || INTERNAL_SUFFIXES.some((s) => h.endsWith(s))) return internal;
+  return { ok: true };
+}
+
+/**
+ * Full org relay check: the synchronous policy plus DNS. Every address the
+ * host resolves to must be public. `address` is the first resolved address,
+ * which callers that open a connection should connect to (so the address
+ * that was checked is the one that is used); it is null when the host does
+ * not resolve, which a caller that needs to connect must treat as a failure.
+ */
+export async function checkOrgSmtpRelay(
+  host: string,
+  port: number,
+  lookup: SmtpHostLookup,
+): Promise<OrgSmtpRelayCheck> {
+  const policy = checkOrgSmtpDestination(host, port);
+  if (!policy.ok) return policy;
+  const h = normalizeSmtpHost(host);
+  if (ipFamily(h) !== 0) return { ok: true, address: h };
+
+  let records: ReadonlyArray<{ address: string }>;
+  try {
+    records = await lookup(h);
+  } catch {
+    return { ok: true, address: null };
+  }
+  if (records.length === 0) return { ok: true, address: null };
+  for (const r of records) {
+    if (!isPublicSmtpAddress(r.address)) {
+      return {
+        ok: false,
+        field: 'host',
+        reason: 'SMTP host resolves to a private or internal address.',
+      };
+    }
+  }
+  return { ok: true, address: records[0]!.address };
 }
