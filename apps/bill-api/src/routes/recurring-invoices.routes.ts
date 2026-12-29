@@ -209,7 +209,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
-        fastify.requireCan('bill.recurring_invoice.generate_now'),
+        fastify.requireCan('bill.recurring_invoice_generate_now.create'),
         requireScope('read_write'),
       ],
     },
