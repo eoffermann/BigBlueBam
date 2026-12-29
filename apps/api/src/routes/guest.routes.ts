@@ -12,6 +12,7 @@ import { organizationMemberships } from '../db/schema/organization-memberships.j
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { setUserOrgRole, clearUserOrgRole } from '../services/role-resolver.js';
 import { checkGlobalAccountAuthority } from '../services/org.service.js';
+import { isOrgPrivileged } from '../services/org-permissions.js';
 import { projects } from '../db/schema/projects.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendGuestInvitationEmail, isSmtpConfigured } from '../lib/email-queue.js';
@@ -649,6 +650,18 @@ export default async function guestRoutes(fastify: FastifyInstance) {
     '/v1/guests/:id',
     { preHandler: [requireAuth, fastify.requireCan('bam.guest.delete'), requireScope('admin')] },
     async (request, reply) => {
+      // Removing a guest is an org admin action.
+      if (!request.user!.is_superuser && !isOrgPrivileged(request.user!.role)) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Only organization admins can remove guests',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
       // Verify the user is a guest in this org. Wave E.F: filter via
       // account_group_memberships → permission_groups.legacy_role.
       const [guestUserRow] = await db

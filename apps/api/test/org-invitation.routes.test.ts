@@ -138,5 +138,32 @@ describe('org admin invitation list', () => {
     m.listPendingOrgInvitations.mockResolvedValue([]);
     const admin = await app.inject({ method: 'GET', url: '/org/invitations' });
     expect(admin.statusCode).toBe(200);
+    expect(m.listPendingOrgInvitations).toHaveBeenCalledWith('77777777-7777-4777-8777-777777777777');
+  });
+});
+
+describe('DELETE /org/invitations/:id', () => {
+  it('is refused for a plain member', async () => {
+    const res = await app.inject({ method: 'DELETE', url: `/org/invitations/${INVITATION}` });
+    expect(res.statusCode).toBe(403);
+    expect(m.revokeOrgInvitation).not.toHaveBeenCalled();
+  });
+
+  it("withdraws an invitation from the admin's own org", async () => {
+    auth = { method: 'session', role: 'admin' };
+    m.revokeOrgInvitation.mockResolvedValue(true);
+    const res = await app.inject({ method: 'DELETE', url: `/org/invitations/${INVITATION}` });
+    expect(res.statusCode).toBe(200);
+    expect(m.revokeOrgInvitation).toHaveBeenCalledWith(
+      '77777777-7777-4777-8777-777777777777',
+      INVITATION,
+    );
+  });
+
+  it('answers 404 when no open invitation matches in this org', async () => {
+    auth = { method: 'session', role: 'owner' };
+    m.revokeOrgInvitation.mockResolvedValue(false);
+    const res = await app.inject({ method: 'DELETE', url: `/org/invitations/${INVITATION}` });
+    expect(res.statusCode).toBe(404);
   });
 });
