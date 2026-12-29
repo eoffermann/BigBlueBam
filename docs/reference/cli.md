@@ -101,7 +101,7 @@ cli create-api-key --email <email> --name <key-label> --scope <scope>
 Create a locked, login-less user plus a `bbam_svc_`-prefixed API key for internal service-to-service calls. The intended use is anything that needs to call the internal MCP `/tools/call` route (apps/mcp-server) or anywhere a real human credential is wrong. Default scope is `admin`.
 
 ```
-cli create-service-account --name <account-name> (--org-slug <slug> | --org-id <uuid>) [--scope <scope>]
+cli create-service-account --name <account-name> (--org-slug <slug> | --org-id <uuid>) [--scope <scope>] [--all-projects]
 ```
 
 | Flag | Required | Description |
@@ -109,6 +109,22 @@ cli create-service-account --name <account-name> (--org-slug <slug> | --org-id <
 | `--name` | yes | Both the service account's display name and the underlying user. |
 | `--org-slug` or `--org-id` | one required | Which org the service account lives in. |
 | `--scope` | no | Defaults to `admin`. |
+| `--all-projects` | no | Also add the account as a member of every project in the org (see below). |
+
+Service accounts follow the same project access rule as people: routes under `/projects/:id` (and task, sprint, label and similar routes that resolve to a project) act for the account only in projects where it is a project member. There is no org-wide exception for service accounts. Bolt automation actions (for example `create_task` from the "SLA breach -> follow-up task" template) run as the `mcp-internal` account behind `MCP_INTERNAL_API_TOKEN`, so that account must belong to every project its rules write to. Without a membership the API answers `404 Project not found` and the Bolt execution log records a failed step.
+
+### `add-service-account-to-projects`
+
+Add an existing service account to projects in its own org, as a project member. Idempotent; re-run it after creating projects, or have a project admin add the account on the project's Members page. Projects in other orgs are never joined. Only `kind = 'service'` accounts are accepted.
+
+```
+cli add-service-account-to-projects --email <service-account-email> (--all-projects | --project-id <uuid>[,<uuid>...])
+```
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `--email` | yes | The service account's email (`svc+<name>-<org-slug>@system.local` for accounts made by `create-service-account`). |
+| `--all-projects` or `--project-id` | one required | Every project in the account's org, or a comma-separated list of project ids. |
 
 ### `create-helpdesk-agent-key`
 
@@ -215,7 +231,14 @@ docker compose exec api node dist/cli.js create-api-key \
 
 ```sh
 docker compose exec api node dist/cli.js create-service-account \
-  --name "mcp-internal" --org-slug acme
+  --name "mcp-internal" --org-slug acme --all-projects
+```
+
+Add the existing account to projects created later:
+
+```sh
+docker compose exec api node dist/cli.js add-service-account-to-projects \
+  --email svc+mcp-internal-acme@system.local --all-projects
 ```
 
 ## See also
