@@ -48,6 +48,14 @@ vi.mock('../src/lib/bolt-events.js', () => ({
   publishBoltEvent: vi.fn().mockResolvedValue(undefined),
 }));
 
+// The project reference rule has its own suite in
+// task-project-references.test.ts. These tests script the service's query
+// order, so the rule is stubbed out (changedTaskReferences stays real).
+vi.mock('../src/services/task-references.service.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/task-references.service.js')>();
+  return { ...actual, assertTaskReferencesInProject: vi.fn(async () => undefined) };
+});
+
 vi.mock('../src/env.js', () => ({
   env: {
     SESSION_TTL_SECONDS: 604800,

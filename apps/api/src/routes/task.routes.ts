@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { createTaskSchema, updateTaskSchema, moveTaskSchema, bulkUpdateSchema, staleWriteSchema, isStaleWrite, staleWriteError } from '@bigbluebam/shared';
 import * as taskService from '../services/task.service.js';
 import * as taskUpsertService from '../services/task-upsert.service.js';
+import { TaskReferenceError, taskReferenceErrorBody } from '../services/task-references.service.js';
 import * as projectService from '../services/project.service.js';
 import { db } from '../db/index.js';
 import { tasks } from '../db/schema/tasks.js';
@@ -103,6 +104,9 @@ export default async function taskRoutes(fastify: FastifyInstance) {
         );
         return reply.status(201).send({ data: task });
       } catch (err) {
+        if (err instanceof TaskReferenceError) {
+          return reply.status(400).send(taskReferenceErrorBody(err, request.id));
+        }
         if (err instanceof taskService.TaskError) {
           return reply.status(err.statusCode).send({
             error: {
@@ -185,6 +189,9 @@ export default async function taskRoutes(fastify: FastifyInstance) {
         );
         return reply.status(result.created ? 201 : 200).send(result);
       } catch (err) {
+        if (err instanceof TaskReferenceError) {
+          return reply.status(400).send(taskReferenceErrorBody(err, request.id));
+        }
         if (err instanceof taskUpsertService.TaskUpsertError) {
           return reply.status(err.statusCode).send({
             error: {
@@ -347,6 +354,9 @@ export default async function taskRoutes(fastify: FastifyInstance) {
 
         return reply.send({ data: task });
       } catch (err) {
+        if (err instanceof TaskReferenceError) {
+          return reply.status(400).send(taskReferenceErrorBody(err, request.id));
+        }
         if (err instanceof taskService.IncompleteSubtasksError) {
           return reply.status(409).send({
             error: {
@@ -408,6 +418,9 @@ export default async function taskRoutes(fastify: FastifyInstance) {
 
         return reply.send({ data: task });
       } catch (err) {
+        if (err instanceof TaskReferenceError) {
+          return reply.status(400).send(taskReferenceErrorBody(err, request.id));
+        }
         if (err instanceof taskService.IncompleteSubtasksError) {
           return reply.status(409).send({
             error: {

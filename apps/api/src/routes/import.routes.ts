@@ -11,7 +11,7 @@ import { requireProjectAccess } from '../middleware/authorize.js';
 import {
   findOrCreatePhase,
   findOrCreateLabel,
-  findUserByEmail,
+  findAssignableUserByEmail,
   getDefaultPhase,
   normalizePriority,
   runImport,
@@ -368,7 +368,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
           // Assignee
           let assigneeId: string | null = null;
           if (row['Assignee']) {
-            const user = await findUserByEmail(row['Assignee']);
+            const user = await findAssignableUserByEmail(projectId, row['Assignee']);
             if (user) assigneeId = user.id;
           }
 
@@ -477,7 +477,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
           let assigneeId: string | null = null;
           if (issue.assignees.length > 0) {
             // Try to find user by email matching the login
-            const user = await findUserByEmail(issue.assignees[0]!.login);
+            const user = await findAssignableUserByEmail(projectId, issue.assignees[0]!.login);
             if (user) assigneeId = user.id;
           }
 
