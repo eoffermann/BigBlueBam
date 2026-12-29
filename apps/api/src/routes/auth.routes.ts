@@ -1,5 +1,14 @@
-import type { FastifyInstance } from 'fastify';
-import { registerSchema, bootstrapSchema, loginSchema, updateProfileSchema } from '@bigbluebam/shared';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import {
+  DEVICE_PLATFORMS,
+  registerSchema,
+  bootstrapSchema,
+  loginSchema,
+  updateProfileSchema,
+} from '@bigbluebam/shared';
+import * as deviceSessionService from '../services/device-session.service.js';
+import type { DeviceInfo } from '../services/device-session.service.js';
+import { buildAuthUser } from '../plugins/auth.js';
 import { eq, and, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import * as authService from '../services/auth.service.js';
@@ -37,6 +46,12 @@ import { issueCsrfToken } from '../plugins/csrf.js';
 import { isPublicSignupDisabled } from '../services/platform-settings.service.js';
 import { invalidateBootstrapRequiredCache } from '../services/bootstrap-status.service.js';
 import { logSuperuserAction } from '../services/superuser-audit.service.js';
+
+const tokenLoginSchema = loginSchema.extend({
+  device_name: z.string().trim().min(1).max(100),
+  platform: z.enum(DEVICE_PLATFORMS),
+  app_id: z.string().trim().min(1).max(200).optional(),
+});
 
 export default async function authRoutes(fastify: FastifyInstance) {
   const cookieOptions = {
@@ -203,8 +218,17 @@ export default async function authRoutes(fastify: FastifyInstance) {
     });
   });
 
-  fastify.post('/auth/login', async (request, reply) => {
-    const data = loginSchema.parse(request.body);
+  /**
+   * Credential check shared by web login (cookie) and device login (Bearer
+   * token): lockout, login history and the error envelope are identical.
+   * Returns null when it has already sent the error reply.
+   */
+  async function credentialLogin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    data: { email: string; password: string; totp_code?: string },
+    device?: DeviceInfo,
+  ): Promise<{ user: typeof users.$inferSelect; session: { id: string }; deviceToken?: string } | null> {
     const ipAddress = request.ip;
     const userAgent = truncateUA(request.headers['user-agent']);
     const emailLower = data.email.toLowerCase();
@@ -220,7 +244,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
         success: false,
         failureReason: 'account_locked',
       });
-      return reply.status(429).send({
+      reply.status(429).send({
         error: {
           code: 'ACCOUNT_LOCKED',
           message: LOCKOUT_MESSAGE,
@@ -228,21 +252,17 @@ export default async function authRoutes(fastify: FastifyInstance) {
           request_id: request.id,
         },
       });
+      return null;
     }
 
     try {
-      const result = await authService.login(
-        data.email,
-        data.password,
-        data.totp_code,
-        { ipAddress, userAgent },
-      );
+      const meta = { ipAddress, userAgent };
+      const result = device
+        ? await authService.login(data.email, data.password, data.totp_code, meta, device)
+        : await authService.login(data.email, data.password, data.totp_code, meta);
 
       // Successful login — clear any accumulated failure counter.
       await clearLockout(fastify.redis, data.email);
-
-      reply.setCookie('session', result.session.id, cookieOptions);
-      issueCsrfToken(reply);
 
       await recordLoginAttempt({
         userId: result.user.id,
@@ -252,34 +272,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
         success: true,
         failureReason: null,
       });
-
-      // Wave E.F: role is resolved from the user's home-org group membership.
-      const loginRole = (await resolveUserOrgRole(result.user.id, result.user.org_id)) ?? 'member';
-
-      return reply.send({
-        data: {
-          user: {
-            id: result.user.id,
-            email: result.user.email,
-            display_name: result.user.display_name,
-            role: loginRole,
-            org_id: result.user.org_id,
-            is_superuser: result.user.is_superuser,
-            active_org_id: result.user.org_id,
-            // Identity fields the SPA gates on must be present on the login
-            // user, not just on GET /auth/me. App computes `ftueRequired` and
-            // the forced-password-change redirect straight from the store user
-            // it sets from this response; omitting these made the FTUE tour
-            // re-fire on every login (notification_prefs absent → ftue_completed
-            // reads undefined → tour shown) even after the user skipped it.
-            kind: result.user.kind,
-            timezone: result.user.timezone,
-            notification_prefs: result.user.notification_prefs,
-            force_password_change: result.user.force_password_change,
-            avatar_url: result.user.avatar_url,
-          },
-        },
-      });
+      return result;
     } catch (err) {
       if (err instanceof authService.AuthError) {
         // HB-57: Count any auth failure (bad password, unknown user, disabled
@@ -313,7 +306,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
           success: false,
           failureReason: err.failureReason ?? 'invalid_password',
         });
-        return reply.status(err.statusCode).send({
+        reply.status(err.statusCode).send({
           error: {
             code: err.code,
             message: err.message,
@@ -321,10 +314,137 @@ export default async function authRoutes(fastify: FastifyInstance) {
             request_id: request.id,
           },
         });
+        return null;
       }
       throw err;
     }
+  }
+
+  fastify.post('/auth/login', async (request, reply) => {
+    const data = loginSchema.parse(request.body);
+    const result = await credentialLogin(request, reply, data);
+    if (!result) return reply;
+
+    reply.setCookie('session', result.session.id, cookieOptions);
+    issueCsrfToken(reply);
+
+    // Wave E.F: role is resolved from the user's home-org group membership.
+    const loginRole = (await resolveUserOrgRole(result.user.id, result.user.org_id)) ?? 'member';
+
+    return reply.send({
+      data: {
+        user: {
+          id: result.user.id,
+          email: result.user.email,
+          display_name: result.user.display_name,
+          role: loginRole,
+          org_id: result.user.org_id,
+          is_superuser: result.user.is_superuser,
+          active_org_id: result.user.org_id,
+          // Identity fields the SPA gates on must be present on the login
+          // user, not just on GET /auth/me. App computes `ftueRequired` and
+          // the forced-password-change redirect straight from the store user
+          // it sets from this response; omitting these made the FTUE tour
+          // re-fire on every login (notification_prefs absent → ftue_completed
+          // reads undefined → tour shown) even after the user skipped it.
+          kind: result.user.kind,
+          timezone: result.user.timezone,
+          notification_prefs: result.user.notification_prefs,
+          force_password_change: result.user.force_password_change,
+          avatar_url: result.user.avatar_url,
+        },
+      },
+    });
   });
+
+  /**
+   * Device (mobile) login: same credential checks as /auth/login, but returns
+   * a Bearer token (shown once) instead of setting a cookie, plus the user,
+   * orgs and active org so the app needs no second round trip.
+   */
+  fastify.post('/auth/token', async (request, reply) => {
+    const data = tokenLoginSchema.parse(request.body);
+    const result = await credentialLogin(request, reply, data, {
+      device_name: data.device_name,
+      platform: data.platform,
+      app_id: data.app_id ?? null,
+    });
+    if (!result?.deviceToken) return reply;
+
+    const session = result.session as { id: string; device_id: string; expires_at: Date };
+    request.user = await buildAuthUser({ ...result.user, is_superuser: false }, null, request, null);
+    request.authMethod = 'device';
+    request.sessionId = session.id;
+    request.deviceSession = { id: session.id, device_id: session.device_id, expires_at: session.expires_at };
+
+    const [me, orgs] = await Promise.all([buildMePayload(request), listUserOrgs(result.user.id)]);
+    return reply.send({
+      data: {
+        access_token: result.deviceToken,
+        token_type: 'Bearer',
+        expires_at: session.expires_at.toISOString(),
+        device_id: session.device_id,
+        user: me,
+        orgs,
+        active_org_id: request.user.active_org_id,
+      },
+    });
+  });
+
+  /** Sign out the current device: deletes its session (the token stops working). */
+  fastify.delete('/auth/token', { preHandler: [requireAuth] }, async (request, reply) => {
+    if (request.authMethod !== 'device' || !request.deviceSession) {
+      return reply.status(400).send({
+        error: {
+          code: 'NOT_A_DEVICE_SESSION',
+          message: 'This request is not authenticated with a device token',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+    await deviceSessionService.revokeDevice(request.user!.id, request.deviceSession.device_id);
+    return reply.status(204).send();
+  });
+
+  fastify.get('/me/devices', { preHandler: [requireAuth] }, async (request, reply) => {
+    const rows = await deviceSessionService.listDevices(request.user!.id);
+    const current = request.deviceSession?.device_id ?? null;
+    return reply.send({
+      data: rows.map((r) => ({
+        device_id: r.device_id,
+        device_name: r.device_name,
+        platform: r.platform,
+        app_id: r.app_id,
+        created_at: r.created_at.toISOString(),
+        last_used_at: r.last_used_at ? r.last_used_at.toISOString() : null,
+        expires_at: r.expires_at.toISOString(),
+        current: r.device_id === current,
+      })),
+    });
+  });
+
+  fastify.delete<{ Params: { device_id: string } }>(
+    '/me/devices/:device_id',
+    { preHandler: [requireAuth] },
+    async (request, reply) => {
+      const parsed = z.string().uuid().safeParse(request.params.device_id);
+      const removed = parsed.success
+        ? await deviceSessionService.revokeDevice(request.user!.id, parsed.data)
+        : false;
+      if (!removed) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Device not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+      return reply.status(204).send();
+    },
+  );
 
   fastify.post('/auth/logout', { preHandler: [requireAuth] }, async (request, reply) => {
     if (request.sessionId) {
@@ -338,8 +458,8 @@ export default async function authRoutes(fastify: FastifyInstance) {
   });
 
   fastify.get('/auth/me', { preHandler: [requireAuth] }, async (request, reply) => {
-    const user = await authService.getUserById(request.user!.id);
-    if (!user) {
+    const me = await buildMePayload(request);
+    if (!me) {
       return reply.status(404).send({
         error: {
           code: 'NOT_FOUND',
@@ -349,6 +469,13 @@ export default async function authRoutes(fastify: FastifyInstance) {
         },
       });
     }
+    return reply.send({ data: me });
+  });
+
+  /** The /auth/me user object for the authenticated request, or null if the user is gone. */
+  async function buildMePayload(request: FastifyRequest) {
+    const user = await authService.getUserById(request.user!.id);
+    if (!user) return null;
 
     // Wave E.C: materialize the full per-action permission matrix and
     // ship it alongside the user payload so the frontend `useCan` hook
@@ -369,8 +496,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
       );
     }
 
-    return reply.send({
-      data: {
+    return {
         id: user.id,
         email: user.email,
         display_name: user.display_name,
@@ -403,13 +529,20 @@ export default async function authRoutes(fastify: FastifyInstance) {
         // `useCan` hook in @bigbluebam/ui/use-can. Empty `{}` when the
         // resolver couldn't load (deny-by-default on the client).
         permissions,
+    };
+  }
+
+  fastify.get('/auth/orgs', { preHandler: [requireAuth] }, async (request, reply) => {
+    return reply.send({
+      data: {
+        active_org_id: request.user!.active_org_id,
+        organizations: await listUserOrgs(request.user!.id),
       },
     });
   });
 
-  fastify.get('/auth/orgs', { preHandler: [requireAuth] }, async (request, reply) => {
-    const userId = request.user!.id;
-
+  /** The user's non-deleted org memberships, as /auth/orgs lists them. */
+  async function listUserOrgs(userId: string) {
     // Wave E.F: role resolved via account_group_memberships → permission_groups.
     const memberships = await db
       .select({
@@ -435,21 +568,16 @@ export default async function authRoutes(fastify: FastifyInstance) {
       // Hide soft-deleted orgs (migration 0191) from the org switcher.
       .where(and(eq(organizationMemberships.user_id, userId), isNull(organizations.deleted_at)));
 
-    return reply.send({
-      data: {
-        active_org_id: request.user!.active_org_id,
-        organizations: memberships.map((m) => ({
-          org_id: m.org_id,
-          name: m.org_name,
-          slug: m.org_slug,
-          logo_url: m.org_logo_url,
-          role: m.role ?? 'member',
-          is_default: m.is_default,
-          joined_at: m.joined_at.toISOString(),
-        })),
-      },
-    });
-  });
+    return memberships.map((m) => ({
+      org_id: m.org_id,
+      name: m.org_name,
+      slug: m.org_slug,
+      logo_url: m.org_logo_url,
+      role: m.role ?? 'member',
+      is_default: m.is_default,
+      joined_at: m.joined_at.toISOString(),
+    }));
+  }
 
   fastify.post('/auth/switch-org', {
     preHandler: [requireAuth],
@@ -517,6 +645,25 @@ export default async function authRoutes(fastify: FastifyInstance) {
           message: 'You are not a member of that organization',
           details: [],
           request_id: request.id,
+        },
+      });
+    }
+
+    // A device token keeps its token: record the org on the device session.
+    // (Session fixation is not a concern for a Bearer token the client holds.)
+    if (request.authMethod === 'device' && request.deviceSession) {
+      await deviceSessionService.setDeviceActiveOrg(request.deviceSession.id, membership.org_id);
+      return reply.send({
+        data: {
+          active_org_id: membership.org_id,
+          organization: {
+            id: membership.org_id,
+            name: membership.org_name,
+            slug: membership.org_slug,
+          },
+          role: membership.role ?? 'member',
+          is_default: membership.is_default,
+          cache_bust: Date.now().toString(),
         },
       });
     }

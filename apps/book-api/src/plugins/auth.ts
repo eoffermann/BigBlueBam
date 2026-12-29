@@ -1,4 +1,12 @@
 import fp from 'fastify-plugin';
+import {
+  type DeviceAuthErrorCode,
+  SESSION_EXPIRES_HEADER,
+  deviceAuthErrorBody,
+  deviceAuthThrottledBody,
+  isDeviceToken,
+} from '@bigbluebam/shared';
+import { authenticateDeviceToken, deviceAuthFailures } from '../lib/device-auth.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { and, eq } from 'drizzle-orm';
 import argon2 from 'argon2';
@@ -44,6 +52,10 @@ export interface AuthUser {
 
 declare module 'fastify' {
   interface FastifyRequest {
+    /** Why a device (bbs_) token was refused; requireAuth reports it as the 401 code. */
+    deviceAuthError: DeviceAuthErrorCode | null;
+    /** Expiry of the device session that authenticated this request. */
+    deviceExpiresAt: Date | null;
     user: AuthUser | null;
     sessionId: string | null;
   }
@@ -166,6 +178,13 @@ async function buildAuthUser(
 
 async function authPlugin(fastify: FastifyInstance) {
   fastify.decorateRequest('user', null);
+  fastify.decorateRequest('deviceAuthError', null);
+  fastify.decorateRequest('deviceExpiresAt', null);
+  fastify.addHook('onSend', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (request.deviceExpiresAt) {
+      reply.header(SESSION_EXPIRES_HEADER, request.deviceExpiresAt.toISOString());
+    }
+  });
   fastify.decorateRequest('sessionId', null);
 
   fastify.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -204,6 +223,26 @@ async function authPlugin(fastify: FastifyInstance) {
       const authHeader = request.headers.authorization;
       if (authHeader?.startsWith('Bearer ')) {
         const token = authHeader.slice(7);
+        // Device (mobile) token: resolved by hash, never falls through to the
+        // API-key path. A refused token records why, for requireAuth's 401.
+        if (isDeviceToken(token)) {
+          if (deviceAuthFailures.isBlocked(request.ip)) {
+            return reply.status(429).send(deviceAuthThrottledBody(request.id));
+          }
+          const device = await authenticateDeviceToken(token, (err) => {
+            request.log.warn({ err }, 'Failed to update device session');
+          });
+          if (!device.ok) {
+            deviceAuthFailures.recordFailure(request.ip);
+            request.deviceAuthError = device.code;
+            return;
+          }
+          // A device session acts as the user without platform SuperUser powers.
+          request.user = await buildAuthUser({ ...device.user, is_superuser: false }, null, request);
+          request.sessionId = device.sessionId;
+          request.deviceExpiresAt = device.expiresAt;
+          return;
+        }
         const prefix = token.slice(0, 8);
 
         const candidates = await db
@@ -264,6 +303,9 @@ export default fp(authPlugin, {
 });
 
 export async function requireAuth(request: FastifyRequest, reply: FastifyReply) {
+  if (!request.user && request.deviceAuthError) {
+    return reply.status(401).send(deviceAuthErrorBody(request.deviceAuthError, request.id));
+  }
   if (!request.user) {
     return reply.status(401).send({
       error: {
@@ -278,6 +320,9 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply) 
 export function requireScope(minScope: string) {
   const SCOPE_HIERARCHY = ['read', 'read_write', 'admin'] as const;
   return async function checkScope(request: FastifyRequest, reply: FastifyReply) {
+    if (!request.user && request.deviceAuthError) {
+      return reply.status(401).send(deviceAuthErrorBody(request.deviceAuthError, request.id));
+    }
     if (!request.user) {
       return reply.status(401).send({
         error: {

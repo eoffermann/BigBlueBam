@@ -6,6 +6,8 @@ import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
+import { createHash } from 'node:crypto';
+import { SESSION_EXPIRES_HEADER, rateLimitKeyFor } from '@bigbluebam/shared';
 import { env } from './env.js';
 import { db, connection } from './db/index.js';
 import { createErrorHandler } from '@bigbluebam/logging';
@@ -134,6 +136,7 @@ fastify.setNotFoundHandler((request, reply) => {
 await fastify.register(cors, {
   origin: env.CORS_ORIGIN.split(','),
   credentials: true,
+  exposedHeaders: [SESSION_EXPIRES_HEADER],
 });
 
 await fastify.register(cookie, {
@@ -169,6 +172,11 @@ if (permissiveRateLimit) {
 await fastify.register(rateLimit, {
   max: effectiveRateLimitMax,
   timeWindow: env.RATE_LIMIT_WINDOW_MS,
+  // Device-token requests are counted per token, not per (Cloudflare edge) IP.
+  keyGenerator: (req) =>
+    rateLimitKeyFor(req.headers.authorization, req.ip, (v) =>
+      createHash('sha256').update(v).digest('hex'),
+    ),
 });
 
 // BAM-026: Limit WebSocket message payload size. Subscribe/unsubscribe

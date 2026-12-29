@@ -8,6 +8,7 @@ import { sessions } from '../db/schema/sessions.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { setUserOrgRole } from './role-resolver.js';
 import { seedDefaultPriorities } from './priorities.service.js';
+import { type DeviceInfo, createDeviceSession } from './device-session.service.js';
 import { env } from '../env.js';
 import type { BootstrapInput, RegisterInput, UpdateProfileInput } from '@bigbluebam/shared';
 
@@ -219,6 +220,25 @@ export async function login(
   password: string,
   _totpCode?: string,
   meta?: SessionMetadata,
+): Promise<{ user: typeof users.$inferSelect; session: typeof sessions.$inferSelect }>;
+export async function login(
+  email: string,
+  password: string,
+  _totpCode: string | undefined,
+  meta: SessionMetadata | undefined,
+  device: DeviceInfo,
+): Promise<{ user: typeof users.$inferSelect; session: typeof sessions.$inferSelect; deviceToken: string }>;
+/**
+ * Verify credentials and open a session. With `device`, the session is a
+ * device (Bearer) session and the raw token is returned once as deviceToken;
+ * otherwise it is a web (cookie) session.
+ */
+export async function login(
+  email: string,
+  password: string,
+  _totpCode?: string,
+  meta?: SessionMetadata,
+  device?: DeviceInfo,
 ) {
   const [user] = await db
     .select()
@@ -281,7 +301,15 @@ export async function login(
     }
   }
 
-  const session = await createSession(user.id, meta);
+  let session: typeof sessions.$inferSelect;
+  let deviceToken: string | undefined;
+  if (device) {
+    const created = await createDeviceSession(user.id, device, meta);
+    session = created.session;
+    deviceToken = created.token;
+  } else {
+    session = await createSession(user.id, meta);
+  }
 
   // Update last_seen_at
   await db
@@ -289,7 +317,7 @@ export async function login(
     .set({ last_seen_at: new Date() })
     .where(eq(users.id, user.id));
 
-  return { user, session };
+  return deviceToken ? { user, session, deviceToken } : { user, session };
 }
 
 export async function logout(sessionId: string) {

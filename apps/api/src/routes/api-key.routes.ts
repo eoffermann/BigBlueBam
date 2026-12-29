@@ -5,7 +5,7 @@ import { randomBytes } from 'crypto';
 import argon2 from 'argon2';
 import { db } from '../db/index.js';
 import { apiKeys } from '../db/schema/api-keys.js';
-import { requireAuth } from '../plugins/auth.js';
+import { requireAuth, requireWebSession } from '../plugins/auth.js';
 import * as orgService from '../services/org.service.js';
 import { getOrgPermissions, isOrgPrivileged } from '../services/org-permissions.js';
 import { env } from '../env.js';
@@ -42,7 +42,7 @@ export default async function apiKeyRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/auth/api-keys',
-    { preHandler: [requireAuth, fastify.requireCan('bam.auth_api_key.create')] },
+    { preHandler: [requireAuth, requireWebSession, fastify.requireCan('bam.auth_api_key.create')] },
     async (request, reply) => {
       const schema = z.object({
         name: z.string().max(255),
@@ -160,7 +160,7 @@ export default async function apiKeyRoutes(fastify: FastifyInstance) {
   // on the new key points at the predecessor so we can clean up later.
   fastify.post<{ Params: { id: string } }>(
     '/auth/api-keys/:id/rotate',
-    { preHandler: [requireAuth, fastify.requireCan('bam.auth_api_key.rotate')] },
+    { preHandler: [requireAuth, requireWebSession, fastify.requireCan('bam.auth_api_key.rotate')] },
     async (request, reply) => {
       const [existing] = await db
         .select()
