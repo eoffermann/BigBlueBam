@@ -98,7 +98,7 @@ cli create-api-key --email <email> --name <key-label> --scope <scope>
 
 ### `create-service-account`
 
-Create a locked, login-less user plus a `bbam_svc_`-prefixed API key for internal service-to-service calls. The intended use is anything that needs to call the internal MCP `/tools/call` route (apps/mcp-server) or anywhere a real human credential is wrong. Default scope is `admin`.
+Create a locked, login-less user plus a `bbam_svc_`-prefixed API key for an agent or integration that acts inside one org, anywhere a real human credential is wrong. The account is a member of only the org it is created in. The internal MCP `/tools/call` route does not use one: Bolt automation actions act as the automation owner with a per-execution credential. Default scope is `read_write`.
 
 ```
 cli create-service-account --name <account-name> (--org-slug <slug> | --org-id <uuid>) [--scope <scope>]
@@ -211,12 +211,16 @@ docker compose exec api node dist/cli.js create-api-key \
   --org-slug acme --expires-days 90
 ```
 
-### Stand up an MCP service account
+### Stand up a service account for an agent
 
 ```sh
 docker compose exec api node dist/cli.js create-service-account \
-  --name "mcp-internal" --org-slug acme
+  --name "triage-agent" --org-slug acme
 ```
+
+A service account acts inside the one org it was created in. Bolt automation
+actions do not need one: the worker gets a short-lived credential for each
+automation's owner, pinned to the automation's org.
 
 ## See also
 

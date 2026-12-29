@@ -78,6 +78,11 @@ const ORG_SCOPED_ENTITY_KEYS: Record<string, { table: string; orgColumn: string 
 
 /**
  * Validate that entity-reference parameters in actions belong to the given org.
+ * This is early feedback for the rule author, not the org boundary: it only
+ * sees literal ids under a few keys. The boundary is the run credential every
+ * action executes with (the automation owner, pinned to the automation org;
+ * see apps/api/src/services/bolt-run-credential.service.ts), which the api
+ * and every satellite enforce on each call.
  * For `strict` mode (new automations), throws on violation.
  * For `lenient` mode (updates to existing automations), logs a warning and
  * returns a flag so the caller can annotate the response.

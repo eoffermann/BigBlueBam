@@ -112,13 +112,14 @@ Do NOT infer it from docker-compose: the compose values had a latent Beacon bug
   `BEACON`, `BRIEF`, `BOLT`, `BEARING`, `BOARD`, `BOND`, `BLAST`, `BOOK`, `BENCH`,
   `BILL`, `BLANK`, `BLUEPRINT`, `BUREAU` → `http://<svc>.railway.internal:8080/v1`.
 
-## `MCP_INTERNAL_API_TOKEN`
-- **Code:** `apps/mcp-server/src/env.ts:52` + `routes/tools-call.ts` — gates the
-  internal `POST /tools/call` route; absent/short → 503. It must be a real
-  `bbam_svc_` service-account token (minted against the live api), so it cannot be
-  randomly generated.
-- **DECISION:** `user`-kind with a note to mint it post-deploy; surfaced, not
-  auto-generated.
+## `MCP_INTERNAL_API_TOKEN` (retired)
+- **Code:** no longer read. `apps/mcp-server/src/routes/tools-call.ts` acts with
+  the run credential the worker sends: a short-lived key for the automation
+  owner, pinned to the automation org, minted per execution by the api
+  (`POST /internal/bolt/run-credential`).
+- **DECISION:** removed from the mcp-server catalog and env-hints. A leftover
+  value on a live service is ignored; delete it, and deactivate the old
+  service account it belonged to (usually `svc:mcp-internal`).
 
 ---
 

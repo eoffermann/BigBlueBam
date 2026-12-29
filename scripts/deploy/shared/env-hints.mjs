@@ -230,17 +230,9 @@ export const ENV_HINTS = {
   // (apps/mcp-server/src/env.ts:8-12) and break the ingress healthcheck. It is
   // absent from the mcp-server catalog so it is never applied — kept out of the
   // hints too so it can't be reintroduced by accident.
-  // Bearer token for the internal POST /tools/call route (server-to-server
-  // tool invocation, e.g. bolt-api → mcp-server). It must be a real
-  // `bbam_svc_`-prefixed service-account token minted against the deployed
-  // api, so it cannot be auto-generated like a random secret — the deploy
-  // mints it once the api is live (see post-deploy step) and writes it here.
-  // Until set, /tools/call returns 503 and agent-to-agent tool calls are off.
-  MCP_INTERNAL_API_TOKEN: {
-    kind: 'user',
-    value: '<mint-after-api-is-up>',
-    note: 'docker compose / railway run: api node dist/cli.js create-service-account --name mcp-internal --org-slug <org>; paste the bbam_svc_ token here',
-  },
+  // MCP_INTERNAL_API_TOKEN is retired. The internal POST /tools/call route
+  // acts with a per-execution run credential for the automation owner that
+  // the worker gets from the api, so no shared service-account token is set.
 
   // ── Public URLs (point at your frontend service's Railway domain) ─
   // The bare public site root. Every backend's deep-link builder appends its
