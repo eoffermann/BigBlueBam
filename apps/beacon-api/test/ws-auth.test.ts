@@ -129,7 +129,9 @@ beforeEach(async () => {
   state.sessionOrg = null;
   state.memberships = baseMemberships();
   access.mockReset();
-  access.mockResolvedValue({ hasAccess: true, canEdit: true });
+  // The access check resolves an id or slug and returns the beacon's UUID;
+  // every test dials by UUID, so it is the requested id.
+  access.mockImplementation(async (ref: string) => ({ hasAccess: true, canEdit: true, beaconId: ref }));
   const { default: authPlugin } = await import('../src/plugins/auth.js');
   const { default: websocketHandler } = await import('../src/ws/handler.js');
   app = Fastify();
@@ -317,7 +319,7 @@ describe('Beacon /ws auth (#518)', () => {
     await until(() => access.mock.calls.length > 0, 'access check');
     a.ws.close(); // a close frame: the server's socket leaves OPEN at once
     await new Promise((r) => setTimeout(r, 50));
-    release({ hasAccess: true, canEdit: true });
+    release({ hasAccess: true, canEdit: true, beaconId: ROOM });
     await new Promise((r) => setTimeout(r, 50)); // A's setup finishes
     const loadsBefore = load.mock.calls.length;
     const b = await open(web, [], ROOM);
