@@ -88,6 +88,8 @@ export interface PolicyGate {
    * Redis PubSub listener when a policy row changes.
    */
   invalidate(agent_user_id: string): void;
+  /** Session logger, used by the register-tool wrapper for permission-check failures. */
+  log?: Pick<Logger, 'warn' | 'error'>;
 }
 
 // Module-level attachment: we key by McpServer identity so register-tool can
@@ -349,7 +351,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
     return { kind: c.kind, id: c.id };
   }
 
-  return { check, getCaller, invalidate };
+  return { check, getCaller, invalidate, log: opts.logger };
 }
 
 // ---------------------------------------------------------------------------
@@ -436,27 +438,75 @@ export function buildPermissionDenialResult(
 }
 
 /**
+ * Result builder for the case where the per-action permission check could
+ * not be completed while enforcement is 'on'. The tool is refused rather
+ * than run: an unanswered check is never treated as a grant.
+ */
+export function buildPermissionUnavailableResult(
+  toolName: string,
+  permissionId: string | null,
+): { content: { type: 'text'; text: string }[]; isError: true } {
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(
+          {
+            error: {
+              code: 'PERMISSION_CHECK_UNAVAILABLE',
+              permission_id: permissionId,
+              tool_name: toolName,
+              message: `The permission check for tool '${toolName}' could not be completed. Try again shortly.`,
+            },
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+    isError: true,
+  };
+}
+
+/** Why a resolver call produced no allow/deny answer. */
+export type ResolverUnavailableReason =
+  | 'missing_secret'
+  | 'secret_rejected'
+  | 'http_error'
+  | 'bad_response'
+  | 'unreachable';
+
+const RESOLVER_TIMEOUT_MS = 5000;
+
+/**
  * Synchronously consult the api's resolver for one (caller, permission)
- * pair. Returns the resolver's decision plus the permission_id it
- * checked (caller may want to log it). Returns `'unknown'` whenever the
- * call cannot be made (missing tool→permission mapping, missing internal
- * secret, network error, non-2xx); the wrapper treats `'unknown'` as
- * pass-through to preserve availability — only an explicit `'deny'` in
- * `enforce === 'on'` mode blocks invocation.
+ * pair. Returns the resolver's decision plus the permission_id it checked.
+ *
+ * - `'unmapped'`: the tool has no catalog permission, so there is no
+ *   per-action check to run (the REST endpoint it calls still applies its
+ *   own checks).
+ * - `'unavailable'`: the check could not be completed (missing internal
+ *   secret, rejected secret, network error, timeout, non-2xx, malformed
+ *   body). The wrapper refuses the tool in 'on' mode and logs and continues
+ *   in 'warn' mode.
  *
  * Reuses `/internal/permissions/dual-read` because the endpoint already
- * runs the resolver AND writes the divergence row. In Wave D Phase 2 this
- * call goes from fire-and-forget (Wave B telemetry) to synchronous so the
- * decision can gate the handler.
+ * runs the resolver AND writes the divergence row.
  */
 export async function checkPermissionViaResolver(
   toolName: string,
   callerId: string,
-): Promise<{ decision: 'allow' | 'deny' | 'unknown'; permissionId: string | null }> {
+): Promise<{
+  decision: 'allow' | 'deny' | 'unavailable' | 'unmapped';
+  permissionId: string | null;
+  reason?: ResolverUnavailableReason;
+  status?: number;
+  err?: unknown;
+}> {
   const permissionId = TOOL_TO_PERMISSION.get(toolName);
-  if (!permissionId) return { decision: 'unknown', permissionId: null };
+  if (!permissionId) return { decision: 'unmapped', permissionId: null };
   const internalSecret = process.env.INTERNAL_SERVICE_SECRET ?? process.env.INTERNAL_HELPDESK_SECRET;
-  if (!internalSecret) return { decision: 'unknown', permissionId };
+  if (!internalSecret) return { decision: 'unavailable', permissionId, reason: 'missing_secret' };
   const apiUrl = process.env.BBB_API_INTERNAL_URL ?? 'http://api:4000';
   try {
     const res = await fetch(`${apiUrl}/internal/permissions/dual-read`, {
@@ -472,16 +522,18 @@ export async function checkPermissionViaResolver(
         tool_name: toolName,
         scope: {},
       }),
+      signal: AbortSignal.timeout(RESOLVER_TIMEOUT_MS),
     });
-    if (!res.ok) return { decision: 'unknown', permissionId };
+    if (res.status === 401) {
+      return { decision: 'unavailable', permissionId, reason: 'secret_rejected', status: 401 };
+    }
+    if (!res.ok) return { decision: 'unavailable', permissionId, reason: 'http_error', status: res.status };
     const json = (await res.json()) as { data?: { decision?: string } };
     const d = json?.data?.decision;
     if (d === 'allow' || d === 'deny') return { decision: d, permissionId };
-    return { decision: 'unknown', permissionId };
-  } catch {
-    // Pass-through on network / parse errors. Resolver outages must not
-    // wedge tool invocations — only an explicit `deny` in 'on' mode blocks.
-    return { decision: 'unknown', permissionId };
+    return { decision: 'unavailable', permissionId, reason: 'bad_response', status: res.status };
+  } catch (err) {
+    return { decision: 'unavailable', permissionId, reason: 'unreachable', err };
   }
 }
 
@@ -511,13 +563,36 @@ export function registerTool<TInput extends ZodRawShape, TReturn extends ZodType
       // Wave D per-action check. Always-permitted core tools bypass.
       const enforce = (process.env.BBB_PERMISSIONS_ENFORCE ?? 'off') as 'off' | 'warn' | 'on';
       if (enforce !== 'off' && !ALWAYS_PERMITTED_TOOLS.has(opts.name)) {
-        const caller = await gate.getCaller();
-        if (caller.id) {
-          const { decision: resolverDecision, permissionId } =
-            await checkPermissionViaResolver(opts.name, caller.id);
-          if (enforce === 'on' && resolverDecision === 'deny' && permissionId) {
-            return buildPermissionDenialResult(opts.name, permissionId);
+        let result: Awaited<ReturnType<typeof checkPermissionViaResolver>> | null = null;
+        try {
+          const caller = await gate.getCaller();
+          if (caller.id) {
+            result = await checkPermissionViaResolver(opts.name, caller.id);
           }
+        } catch (err) {
+          result = {
+            decision: 'unavailable',
+            permissionId: TOOL_TO_PERMISSION.get(opts.name) ?? null,
+            reason: 'unreachable',
+            err,
+          };
+        }
+        if (result?.decision === 'unavailable') {
+          const logObj = {
+            event: 'permissions.check_unavailable',
+            tool_name: opts.name,
+            permission_id: result.permissionId,
+            reason: result.reason,
+            status: result.status,
+            err: result.err,
+          };
+          if (enforce === 'on') {
+            gate.log?.error(logObj, 'permissions: resolver did not answer; tool refused');
+            return buildPermissionUnavailableResult(opts.name, result.permissionId);
+          }
+          gate.log?.warn(logObj, 'permissions: resolver did not answer; continuing (warn mode)');
+        } else if (enforce === 'on' && result?.decision === 'deny' && result.permissionId) {
+          return buildPermissionDenialResult(opts.name, result.permissionId);
         }
       }
     }

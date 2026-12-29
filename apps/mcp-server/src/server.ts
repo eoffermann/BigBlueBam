@@ -11,6 +11,7 @@ import { AuditLogger } from './middleware/audit-logger.js';
 // §15 Wave 5 agent policies
 import { attachPolicyGate, createPolicyGate } from './lib/register-tool.js';
 import Redis from 'ioredis';
+import { checkResolverReachable, logResolverSelfCheck } from '@bigbluebam/permissions';
 import { registerProjectTools } from './tools/project-tools.js';
 import { registerBoardTools } from './tools/board-tools.js';
 import { registerTaskTools } from './tools/task-tools.js';
@@ -515,6 +516,22 @@ httpServer.listen(env.MCP_PORT, () => {
     { port: env.MCP_PORT, transport: env.MCP_TRANSPORT, authRequired: env.MCP_AUTH_REQUIRED },
     'BigBlueBam MCP server started',
   );
+
+  // Startup self-check: can the per-action permission check reach the api's
+  // resolver with this service's secret? Uses the same effective mode and
+  // secret lookup as the register-tool wrapper. Not awaited.
+  const permissionsMode = (process.env.BBB_PERMISSIONS_ENFORCE ?? 'off') as 'off' | 'warn' | 'on';
+  if (permissionsMode !== 'off') {
+    const apiInternalUrl = process.env.BBB_API_INTERNAL_URL ?? 'http://api:4000';
+    void checkResolverReachable({
+      apiInternalUrl,
+      internalSecret: process.env.INTERNAL_SERVICE_SECRET ?? process.env.INTERNAL_HELPDESK_SECRET ?? '',
+    })
+      .then((result) =>
+        logResolverSelfCheck(logger, result, { mode: permissionsMode, apiInternalUrl, service: 'mcp-server' }),
+      )
+      .catch((err) => logger.error({ err }, 'permissions: resolver self-check crashed'));
+  }
 });
 
 // Graceful shutdown

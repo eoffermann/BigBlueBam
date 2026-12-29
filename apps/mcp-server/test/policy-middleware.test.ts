@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import pino from 'pino';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
@@ -312,5 +312,120 @@ describe('register-tool PolicyGate wrapper', () => {
     });
     const result = await tools.get('banter_post_message')!({});
     expect(result.isError).toBe(true);
+  });
+});
+
+describe('register-tool per-action permission check', () => {
+  let server: McpServer;
+  let tools: Map<string, ToolHandler>;
+  let api: ApiClient;
+  let handlerRuns: number;
+  const savedEnv = {
+    mode: process.env.BBB_PERMISSIONS_ENFORCE,
+    secret: process.env.INTERNAL_SERVICE_SECRET,
+  };
+
+  function setup(mode: 'warn' | 'on', toolName = 'banter_post_message') {
+    process.env.BBB_PERMISSIONS_ENFORCE = mode;
+    const gate = createPolicyGate({ apiClient: api, logger, sessionId: `perm-${mode}` });
+    attachPolicyGate(server, gate);
+    registerTool(server, {
+      name: toolName,
+      description: 'test',
+      input: {},
+      returns: z.object({}).passthrough(),
+      handler: async () => {
+        handlerRuns += 1;
+        return { content: [{ type: 'text', text: JSON.stringify({ ran: true }) }] };
+      },
+    });
+    // Human caller: §15 accepts, then the per-action check runs.
+    mockMe(HUMAN_ID, 'human');
+    return tools.get(toolName)!;
+  }
+
+  function errorCode(result: { content: { text: string }[] }): string | undefined {
+    return (JSON.parse(result.content[0]!.text) as { error?: { code?: string } }).error?.code;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetch.mockReset();
+    const mock = createMockServer();
+    server = mock.server;
+    tools = mock.tools;
+    api = new ApiClient('http://localhost:4000', 'test-token', logger);
+    handlerRuns = 0;
+    process.env.INTERNAL_SERVICE_SECRET = 'x'.repeat(40);
+  });
+
+  afterEach(() => {
+    if (savedEnv.mode === undefined) delete process.env.BBB_PERMISSIONS_ENFORCE;
+    else process.env.BBB_PERMISSIONS_ENFORCE = savedEnv.mode;
+    if (savedEnv.secret === undefined) delete process.env.INTERNAL_SERVICE_SECRET;
+    else process.env.INTERNAL_SERVICE_SECRET = savedEnv.secret;
+  });
+
+  it('on: a resolver network error refuses the tool with PERMISSION_CHECK_UNAVAILABLE', async () => {
+    const handler = setup('on');
+    mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const result = await handler({});
+    expect(result.isError).toBe(true);
+    expect(errorCode(result)).toBe('PERMISSION_CHECK_UNAVAILABLE');
+    expect(handlerRuns).toBe(0);
+  });
+
+  it('on: a resolver 500 refuses the tool with PERMISSION_CHECK_UNAVAILABLE', async () => {
+    const handler = setup('on');
+    mockApiFail(500, { error: { code: 'INTERNAL' } });
+    const result = await handler({});
+    expect(errorCode(result)).toBe('PERMISSION_CHECK_UNAVAILABLE');
+    expect(handlerRuns).toBe(0);
+  });
+
+  it('on: a missing internal secret refuses the tool without calling the resolver', async () => {
+    delete process.env.INTERNAL_SERVICE_SECRET;
+    const savedHelpdesk = process.env.INTERNAL_HELPDESK_SECRET;
+    delete process.env.INTERNAL_HELPDESK_SECRET;
+    try {
+      const handler = setup('on');
+      const result = await handler({});
+      expect(errorCode(result)).toBe('PERMISSION_CHECK_UNAVAILABLE');
+      const urls = mockFetch.mock.calls.map((c) => c[0] as string);
+      expect(urls.some((u) => u.includes('/internal/permissions/dual-read'))).toBe(false);
+    } finally {
+      if (savedHelpdesk !== undefined) process.env.INTERNAL_HELPDESK_SECRET = savedHelpdesk;
+    }
+  });
+
+  it('on: an explicit deny refuses the tool with PERMISSION_DENIED', async () => {
+    const handler = setup('on');
+    mockCheckDecision({ decision: 'deny' });
+    const result = await handler({});
+    expect(errorCode(result)).toBe('PERMISSION_DENIED');
+    expect(handlerRuns).toBe(0);
+  });
+
+  it('on: an allow runs the tool', async () => {
+    const handler = setup('on');
+    mockCheckDecision({ decision: 'allow' });
+    const result = await handler({});
+    expect(result.isError).toBeUndefined();
+    expect(handlerRuns).toBe(1);
+  });
+
+  it('on: a tool with no catalog permission runs (nothing to check)', async () => {
+    const handler = setup('on', 'not_a_catalog_tool');
+    const result = await handler({});
+    expect(result.isError).toBeUndefined();
+    expect(handlerRuns).toBe(1);
+  });
+
+  it('warn: a resolver network error lets the tool run', async () => {
+    const handler = setup('warn');
+    mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const result = await handler({});
+    expect(result.isError).toBeUndefined();
+    expect(handlerRuns).toBe(1);
   });
 });
