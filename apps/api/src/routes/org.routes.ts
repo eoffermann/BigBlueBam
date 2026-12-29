@@ -1405,7 +1405,11 @@ export default async function orgRoutes(fastify: FastifyInstance) {
           data.role,
           data.display_name,
           data.project_ids,
-          { invitedBy: request.user!.id },
+          {
+            invitedBy: request.user!.id,
+            inviterRole: request.user!.role,
+            inviterIsSuperuser: request.user!.is_superuser,
+          },
         );
         const org = await orgService.getOrganizationCached(
           fastify.redis,
@@ -1435,6 +1439,16 @@ export default async function orgRoutes(fastify: FastifyInstance) {
               code: 'ALREADY_MEMBER',
               message: err.message,
               details: [],
+              request_id: request.id,
+            },
+          });
+        }
+        if (err instanceof orgService.InviteRoleNotAllowedError) {
+          return reply.status(403).send({
+            error: {
+              code: 'FORBIDDEN',
+              message: err.message,
+              details: [{ field: 'role', issue: 'above_inviter_role' }],
               request_id: request.id,
             },
           });
@@ -1544,7 +1558,11 @@ export default async function orgRoutes(fastify: FastifyInstance) {
             row.role,
             row.display_name,
             projectIds,
-            { invitedBy: request.user!.id },
+            {
+              invitedBy: request.user!.id,
+              inviterRole: request.user!.role,
+              inviterIsSuperuser: request.user!.is_superuser,
+            },
           );
           succeeded.push(await deliverInvite(request, result, { orgName, inviterName }));
         } catch (err: any) {
@@ -1562,6 +1580,10 @@ export default async function orgRoutes(fastify: FastifyInstance) {
               code: 'ALREADY_MEMBER',
               message: err.message,
             });
+            continue;
+          }
+          if (err instanceof orgService.InviteRoleNotAllowedError) {
+            failed.push({ email: row.email, code: 'ROLE_NOT_ALLOWED', message: err.message });
             continue;
           }
           if (err?.code === '23505') {

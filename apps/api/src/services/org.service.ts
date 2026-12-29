@@ -17,7 +17,7 @@ import { orgMemberInvitations } from '../db/schema/org-member-invitations.js';
 import { resolveUserOrgRole, setUserOrgRole, clearUserOrgRole } from './role-resolver.js';
 import { generatePassword } from './password-generator.service.js';
 import { checkAdminDeletionEligibility } from './user-deletion.service.js';
-import { checkRankAbove } from './role-rank.js';
+import { checkRankAbove, ROLE_HIERARCHY } from './role-rank.js';
 import { disableAccountValues } from './account-disable.js';
 
 /**
@@ -206,6 +206,28 @@ export class AlreadyMemberError extends Error {
 /** How long a pending invitation for an existing account stays open. */
 export const ORG_INVITATION_TTL_DAYS = 14;
 
+/** Raised when an inviter asks for a role above their own. Routes map it to 403. */
+export class InviteRoleNotAllowedError extends Error {
+  constructor(message = 'You cannot invite someone with a role above your own') {
+    super(message);
+    this.name = 'InviteRoleNotAllowedError';
+  }
+}
+
+/** The lower of two org roles (ROLE_HIERARCHY order). Unknown roles count
+ *  as the lowest. */
+function lowerRole(a: string, b: string): string {
+  const rank = (r: string) => ROLE_HIERARCHY.indexOf(r as (typeof ROLE_HIERARCHY)[number]);
+  return rank(a) <= rank(b) ? a : b;
+}
+
+/** An invited role may not exceed the inviter's own role in the org
+ *  (SuperUsers excepted). Checked when the invitation is sent and again
+ *  when it is accepted. */
+function inviteRoleAllowed(role: string, inviterRole: string, inviterIsSuperuser: boolean): boolean {
+  return inviterIsSuperuser || lowerRole(role, inviterRole) === role;
+}
+
 /** A brand-new account created by an invite (no account existed for the email). */
 export interface InvitedNewUser {
   id: string;
@@ -259,8 +281,20 @@ export async function inviteMember(
   role: string,
   displayName?: string,
   projectIds?: string[],
-  opts: { invitedBy?: string | null } = {},
+  opts: {
+    invitedBy?: string | null;
+    /** The inviter's role in `orgId`; the invited role may not exceed it. */
+    inviterRole?: string;
+    inviterIsSuperuser?: boolean;
+  } = {},
 ): Promise<InviteMemberResult> {
+  if (
+    opts.inviterRole !== undefined &&
+    !inviteRoleAllowed(role, opts.inviterRole, opts.inviterIsSuperuser ?? false)
+  ) {
+    throw new InviteRoleNotAllowedError();
+  }
+
   // users.email is UNIQUE, so the email is the global identity of an
   // account; multi-org belonging is expressed via organization_memberships.
   const normalizedEmail = email.toLowerCase().trim();
@@ -390,13 +424,16 @@ export class OrgInvitationNotFoundError extends Error {
   }
 }
 
-/** Load an open invitation addressed to `userId`, or throw. */
-async function loadOpenInvitationFor(
-  dbOrTx: Pick<typeof db, 'select'>,
-  invitationId: string,
-  userId: string,
-) {
-  const [inv] = await dbOrTx
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Load an open invitation addressed to `userId` from an org that still
+ * exists, or throw. Must run inside a transaction: the row is locked
+ * (FOR UPDATE) so two concurrent answers to the same invitation serialize,
+ * and the second one sees it already answered.
+ */
+async function loadOpenInvitationFor(tx: Tx, invitationId: string, userId: string) {
+  const [inv] = await tx
     .select()
     .from(orgMemberInvitations)
     .where(
@@ -405,7 +442,8 @@ async function loadOpenInvitationFor(
         eq(orgMemberInvitations.user_id, userId),
       ),
     )
-    .limit(1);
+    .limit(1)
+    .for('update');
   if (
     !inv ||
     inv.user_id !== userId ||
@@ -415,7 +453,45 @@ async function loadOpenInvitationFor(
   ) {
     throw new OrgInvitationNotFoundError();
   }
+  const [org] = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, inv.org_id), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!org) throw new OrgInvitationNotFoundError();
   return inv;
+}
+
+/**
+ * The role an accepted invitation grants: the invited role, capped at the
+ * inviter's CURRENT role in the org (a SuperUser inviter is not capped).
+ * An inviter who has left the org, or is unknown, caps it at 'member'.
+ */
+async function roleForAcceptedInvitation(
+  tx: Tx,
+  inv: { org_id: string; role: string; invited_by: string | null },
+): Promise<string> {
+  if (!inv.invited_by) return lowerRole(inv.role, 'member');
+  const [inviter] = await tx
+    .select({ is_superuser: users.is_superuser })
+    .from(users)
+    .where(eq(users.id, inv.invited_by))
+    .limit(1);
+  if (inviter?.is_superuser) return inv.role;
+  const [membership] = await tx
+    .select({ id: organizationMemberships.id })
+    .from(organizationMemberships)
+    .where(
+      and(
+        eq(organizationMemberships.user_id, inv.invited_by),
+        eq(organizationMemberships.org_id, inv.org_id),
+      ),
+    )
+    .limit(1);
+  const inviterRole = membership
+    ? ((await resolveUserOrgRole(inv.invited_by, inv.org_id, tx)) ?? 'member')
+    : 'member';
+  return lowerRole(inv.role, inviterRole);
 }
 
 /**
@@ -443,6 +519,7 @@ export async function acceptOrgInvitation(opts: {
       .limit(1);
 
     let projectsAdded: string[] = [];
+    const role = await roleForAcceptedInvitation(tx, inv);
     if (!existing) {
       await tx.insert(organizationMemberships).values({
         user_id: opts.userId,
@@ -450,7 +527,7 @@ export async function acceptOrgInvitation(opts: {
         is_default: false,
         invited_by: inv.invited_by ?? null,
       });
-      await setUserOrgRole(opts.userId, inv.org_id, inv.role, { grantedBy: inv.invited_by ?? null }, tx);
+      await setUserOrgRole(opts.userId, inv.org_id, role, { grantedBy: inv.invited_by ?? null }, tx);
       const projectIds = inv.project_ids ?? [];
       if (projectIds.length > 0) {
         const stale = new Set(await findCrossOrgProjects(inv.org_id, projectIds));
@@ -464,7 +541,7 @@ export async function acceptOrgInvitation(opts: {
       .set({ accepted_at: new Date() })
       .where(eq(orgMemberInvitations.id, inv.id));
 
-    return { org_id: inv.org_id, role: inv.role, projects_added: projectsAdded };
+    return { org_id: inv.org_id, role, projects_added: projectsAdded };
   });
 }
 
@@ -473,12 +550,14 @@ export async function declineOrgInvitation(opts: {
   invitationId: string;
   userId: string;
 }): Promise<{ id: string }> {
-  const inv = await loadOpenInvitationFor(db, opts.invitationId, opts.userId);
-  await db
-    .update(orgMemberInvitations)
-    .set({ declined_at: new Date() })
-    .where(eq(orgMemberInvitations.id, inv.id));
-  return { id: inv.id };
+  return await db.transaction(async (tx) => {
+    const inv = await loadOpenInvitationFor(tx, opts.invitationId, opts.userId);
+    await tx
+      .update(orgMemberInvitations)
+      .set({ declined_at: new Date() })
+      .where(eq(orgMemberInvitations.id, inv.id));
+    return { id: inv.id };
+  });
 }
 
 /** Open invitations addressed to `userId`, with the org and inviter names. */

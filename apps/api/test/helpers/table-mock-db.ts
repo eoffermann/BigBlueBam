@@ -16,6 +16,8 @@ export interface Call {
   where?: unknown;
   /** Every bound parameter value found in the WHERE clause. */
   params: unknown[];
+  /** Row-lock strength passed to .for(), e.g. 'update'. */
+  lock?: unknown;
 }
 
 type RowsFn = (call: Call) => unknown[];
@@ -118,6 +120,7 @@ function makeChain(call: Call, resolve: () => unknown[]): any {
       if (m === 'from') call.table = nameOf(arg);
       if (m === 'values') call.values = arg;
       if (m === 'set') call.set = arg as Record<string, unknown>;
+      if (m === 'for') call.lock = arg;
       if (m === 'where') {
         call.where = arg;
         collectParams(arg, call.params, new WeakSet(), 0);
