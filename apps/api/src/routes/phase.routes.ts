@@ -7,6 +7,7 @@ import { tasks } from '../db/schema/tasks.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
+import { findForeignTaskReferences } from '../services/task-references.service.js';
 
 export default async function phaseRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
@@ -97,8 +98,37 @@ export default async function phaseRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const migrateTo = request.query.migrate_to;
 
-      // If migrate_to provided, move tasks to that phase
+      // If migrate_to provided, move tasks to that phase. It must be a phase
+      // of the same project (the task reference rule).
       if (migrateTo) {
+        const phaseRows = (await db
+          .select({ id: phases.id, project_id: phases.project_id })
+          .from(phases)
+          .where(eq(phases.id, request.params.id))
+          .limit(1)) as Array<{ id: string; project_id: string }>;
+        const phase = phaseRows.find((p) => p.id === request.params.id);
+        if (!phase) {
+          return reply.status(404).send({
+            error: {
+              code: 'NOT_FOUND',
+              message: 'Phase not found',
+              details: [],
+              request_id: request.id,
+            },
+          });
+        }
+        const issues = await findForeignTaskReferences(phase.project_id, { phase_id: migrateTo });
+        if (issues.length > 0) {
+          return reply.status(400).send({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'migrate_to must be a phase of the same project',
+              details: issues.map((i) => ({ ...i, field: 'migrate_to' })),
+              request_id: request.id,
+            },
+          });
+        }
+
         await db
           .update(tasks)
           .set({

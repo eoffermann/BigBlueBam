@@ -13,6 +13,7 @@
 //   - template.routes (task template create and apply)
 //   - sprint.routes POST /sprints/:id/complete (carry-forward target sprint;
 //     the listed tasks must also be in the sprint's project)
+//   - phase.routes DELETE /phases/:id?migrate_to= (target phase)
 // Parent links are checked separately by the parent-link code.
 // ---------------------------------------------------------------------------
 

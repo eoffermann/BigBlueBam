@@ -88,6 +88,7 @@ async function buildApp(): Promise<FastifyInstance> {
     '../src/routes/task.routes.js',
     '../src/routes/template.routes.js',
     '../src/routes/sprint.routes.js',
+    '../src/routes/phase.routes.js',
   ]) {
     const mod = await import(path);
     await app.register(mod.default);
@@ -446,6 +447,26 @@ describe('POST /sprints/:id/complete', () => {
         },
       },
     });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(taskWrites().some((c) => c.op === 'update')).toBe(true);
+    await app.close();
+  });
+});
+
+describe('DELETE /phases/:id?migrate_to=', () => {
+  it('refuses to move the tasks into a phase of another project and deletes nothing', async () => {
+    const app = await buildApp();
+    const res = await app.inject({ method: 'DELETE', url: `/phases/${PHASE}?migrate_to=${FOREIGN_PHASE}` });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.details[0].field).toBe('migrate_to');
+    expect(taskWrites()).toHaveLength(0);
+    expect(writesTo('phases')).toHaveLength(0);
+    await app.close();
+  });
+
+  it('moves the tasks into another phase of the same project', async () => {
+    const app = await buildApp();
+    const res = await app.inject({ method: 'DELETE', url: `/phases/${PHASE}?migrate_to=${PHASE_2}` });
     expect(res.statusCode, res.body).toBe(200);
     expect(taskWrites().some((c) => c.op === 'update')).toBe(true);
     await app.close();
