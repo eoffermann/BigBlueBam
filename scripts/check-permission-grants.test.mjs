@@ -1,0 +1,177 @@
+// Tests for scripts/check-permission-grants.mjs and the migration replay
+// model behind it. Run: node --test scripts/check-permission-grants.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { checkPermissionGrants } from './check-permission-grants.mjs';
+import { GROUP_IDS, splitSql } from './lib/permission-grants-model.mjs';
+import { DELTA_FILE, renderMigration } from './build-permission-grants-delta.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('the committed tree passes', () => {
+  const { errors } = checkPermissionGrants(ROOT);
+  assert.deepEqual(errors, []);
+});
+
+test('without the built-in defaults migration the check fails on real gates', () => {
+  const { errors } = checkPermissionGrants(ROOT, { exclude: [DELTA_FILE] });
+  const text = errors.join('\n');
+  for (const id of ['bam.priority.create', 'bin.asset.create', 'bay.version_annotation.create', 'blip.entry.read']) {
+    assert.match(text, new RegExp(`${id.replace(/\./g, '\\.')}: not granted to Owner`), id);
+  }
+  // Admin loses bam.org.update without the correction, so it shows as owner-only.
+  assert.match(text, /bam\.org\.update: granted to Owner only/);
+});
+
+test('the committed migration matches the generator output', () => {
+  const { sql, problems } = renderMigration();
+  assert.equal(problems, undefined);
+  const committed = readFileSync(join(ROOT, 'infra', 'postgres', 'migrations', DELTA_FILE), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(committed, sql);
+});
+
+test('splitSql keeps strings and dollar-quoted bodies whole and drops comments', () => {
+  const stmts = splitSql("-- head; comment\nSELECT 'a;b'; DO $$ BEGIN PERFORM 1; END $$; /* x; */ SELECT 2;");
+  assert.deepEqual(stmts, ["SELECT 'a;b'", 'DO $$ BEGIN PERFORM 1; END $$', 'SELECT 2']);
+});
+
+// ─── Fixture repo ───────────────────────────────────────────────────
+
+function perm(id, extra = {}) {
+  const [app, resource, verb] = id.split('.');
+  return { id, app, resource, verb, is_destructive: false, is_read: verb === 'list', requires_confirmation: false, requires_superuser: false, sources: [], ...extra };
+}
+
+function makeRepo({ permissions, migrations, gates, tools = [] }) {
+  const root = mkdtempSync(join(tmpdir(), 'perm-grants-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'permissions-action-manifest.json'), JSON.stringify({ permissions }));
+  mkdirSync(join(root, 'packages', 'permissions', 'src', 'generated'), { recursive: true });
+  const toolLines = tools.map(([t, p]) => `  ["${t}", "${p}"],`).join('\n');
+  writeFileSync(
+    join(root, 'packages', 'permissions', 'src', 'generated', 'permissions.ts'),
+    `export const TOOL_TO_PERMISSION: ReadonlyMap<string, string> = new Map([\n${toolLines}\n]);\n`,
+  );
+  mkdirSync(join(root, 'infra', 'postgres', 'migrations'), { recursive: true });
+  for (const [name, body] of Object.entries(migrations)) writeFileSync(join(root, 'infra', 'postgres', 'migrations', name), body);
+  mkdirSync(join(root, 'apps', 'demo-api', 'src', 'routes'), { recursive: true });
+  writeFileSync(join(root, 'apps', 'demo-api', 'src', 'routes', 'demo.routes.ts'), gates.map((g) => `fastify.requireCan('${g}');`).join('\n'));
+  return root;
+}
+
+const CATALOG_SQL = (ids) =>
+  `INSERT INTO permissions (id, app, resource, verb, description, is_destructive, requires_confirmation, is_read, requires_superuser) VALUES\n` +
+  ids.map((id) => `  ('${id}', 'x', 'y', 'z', 'd', false, false, false, false)`).join(',\n') +
+  `\nON CONFLICT (id) DO NOTHING;`;
+
+const GRANTS_SQL = (rows) =>
+  'INSERT INTO permission_group_defaults (group_id, permission_id, granted) VALUES\n' +
+  rows.map(([role, id, g]) => `  ('${GROUP_IDS[role]}', '${id}', ${g})`).join(',\n') +
+  '\nON CONFLICT (group_id, permission_id) DO NOTHING;';
+
+const ALL = (id, owner = true, admin = true, member = true, viewer = false, guest = false) => [
+  ['owner', id, owner], ['admin', id, admin], ['member', id, member], ['viewer', id, viewer], ['guest', id, guest],
+];
+
+test('a gate id missing from the catalog fails the check', () => {
+  const root = makeRepo({
+    permissions: [perm('bill.expense_reimburse.create')],
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['bill.expense_reimburse.create']),
+      '0501_b.sql': GRANTS_SQL(ALL('bill.expense_reimburse.create', true, true, false)),
+    },
+    gates: ['bill.expense.reimburse'],
+  });
+  try {
+    const { errors } = checkPermissionGrants(root);
+    assert.ok(errors.some((e) => e.startsWith('bill.expense.reimburse: not in the permission catalog')), errors.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a catalog delta without built-in defaults fails, and passes once granted', () => {
+  const base = {
+    permissions: [perm('demo.widget.create'), perm('demo.widget.list')],
+    gates: ['demo.widget.create'],
+    tools: [['demo_list_widgets', 'demo.widget.list']],
+  };
+  const bad = makeRepo({ ...base, migrations: { '0500_a.sql': CATALOG_SQL(['demo.widget.create', 'demo.widget.list']) } });
+  const good = makeRepo({
+    ...base,
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.create', 'demo.widget.list']),
+      '0501_b.sql': GRANTS_SQL([...ALL('demo.widget.create'), ...ALL('demo.widget.list', true, true, true, true)]),
+    },
+  });
+  try {
+    const badErrors = checkPermissionGrants(bad).errors.join('\n');
+    assert.match(badErrors, /demo\.widget\.create: not granted to Owner/);
+    assert.match(badErrors, /demo\.widget\.list: not granted to Owner .*mcp tool demo_list_widgets/);
+    assert.match(badErrors, /demo\.widget\.create: no built-in default for owner, admin, member, viewer, guest/);
+    assert.deepEqual(checkPermissionGrants(good).errors, []);
+  } finally {
+    rmSync(bad, { recursive: true, force: true });
+    rmSync(good, { recursive: true, force: true });
+  }
+});
+
+test('later DO UPDATE rows and UPDATE statements change the replayed grant', () => {
+  const root = makeRepo({
+    permissions: [perm('demo.widget.create')],
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.create']),
+      '0501_b.sql': GRANTS_SQL(ALL('demo.widget.create')),
+      '0502_c.sql': `UPDATE permission_group_defaults SET granted = false WHERE group_id = '${GROUP_IDS.owner}' AND permission_id IN ('demo.widget.create');`,
+    },
+    gates: ['demo.widget.create'],
+  });
+  try {
+    const { errors } = checkPermissionGrants(root);
+    assert.ok(errors.some((e) => e.startsWith('demo.widget.create: not granted to Owner')), errors.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an unrecognized write to permission_group_defaults is reported', () => {
+  const root = makeRepo({
+    permissions: [perm('demo.widget.create')],
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.create']),
+      '0501_b.sql': GRANTS_SQL(ALL('demo.widget.create')),
+      '0502_c.sql': 'INSERT INTO permission_group_defaults (group_id, permission_id, granted) SELECT id, \'demo.widget.create\', true FROM permission_groups;',
+    },
+    gates: ['demo.widget.create'],
+  });
+  try {
+    const { errors } = checkPermissionGrants(root);
+    assert.ok(errors.some((e) => e.includes('unrecognized_group_default_write')), errors.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an owner-only grant must be listed as deliberate', () => {
+  const root = makeRepo({
+    permissions: [perm('demo.widget.purge')],
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.purge']),
+      '0501_b.sql': GRANTS_SQL(ALL('demo.widget.purge', true, false, false)),
+    },
+    gates: ['demo.widget.purge'],
+  });
+  try {
+    const { errors, ownerOnly } = checkPermissionGrants(root);
+    assert.deepEqual(ownerOnly, ['demo.widget.purge']);
+    assert.ok(errors.some((e) => e.startsWith('demo.widget.purge: granted to Owner only')), errors.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
