@@ -64,6 +64,9 @@ export const sessions = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
     data: jsonb('data').default({}).notNull(),
+    // Set by Bam's /auth/switch-org. The column already exists (apps/api
+    // owns it); declared here so the auth plugin can read it.
+    active_org_id: uuid('active_org_id'),
   },
   (table) => [
     index('sessions_user_id_idx').on(table.user_id),

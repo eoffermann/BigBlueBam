@@ -4,9 +4,9 @@ import cookie from '@fastify/cookie';
 
 // Device (bbs_) Bearer tokens through bay-api's real auth plugin and its copy
 // of lib/device-auth.ts. bay stands in for the satellites whose auth plugin
-// is the same template (bin, blank, blip, blueprint, bench) and for those
-// whose buildAuthUser takes no session org: the org comes from X-Org-Id or
-// the default membership. Only the database is mocked.
+// is the same template (bin, blank, blip, blueprint, bench). The org comes
+// from X-Org-Id, then the device session's org, then the default membership
+// (#518). Only the database is mocked.
 
 const HOME_ORG = '11111111-1111-4111-8111-111111111111';
 const OTHER_ORG = '22222222-2222-4222-8222-222222222222';
@@ -93,15 +93,18 @@ describe('device token auth (bay-api template)', () => {
     expect(res.headers['x-session-expires-at']).toBeDefined();
   });
 
-  it('takes the org from X-Org-Id (this template ignores the session org)', async () => {
-    executeQueue.push([sessionRow()]);
+  it("takes the org from X-Org-Id, then the device session's org, then the default", async () => {
+    executeQueue.push([sessionRow({ active_org_id: null })]);
     const res = await app.inject({
       method: 'GET',
       url: '/whoami',
       headers: { ...bearer, 'x-org-id': OTHER_ORG },
     });
     expect(res.json().user.org_id).toBe(OTHER_ORG);
-    executeQueue.push([sessionRow()]);
+    executeQueue.push([sessionRow()]); // active_org_id: OTHER_ORG
+    const pinned = await app.inject({ method: 'GET', url: '/whoami', headers: bearer });
+    expect(pinned.json().user.org_id).toBe(OTHER_ORG);
+    executeQueue.push([sessionRow({ active_org_id: null })]);
     const dflt = await app.inject({ method: 'GET', url: '/whoami', headers: bearer });
     expect(dflt.json().user.org_id).toBe(HOME_ORG);
   });

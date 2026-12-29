@@ -78,16 +78,18 @@ interface BaseUserRow {
 /**
  * Resolves the active organization context for a user.
  *
- * Precedence:
- *   1. X-Org-Id request header (if user is a member of that org)
- *   2. The user's default membership (is_default=true)
- *   3. The user's first membership (by joined_at)
- *   4. Fallback to users.org_id if no memberships exist yet (pre-migration)
+ * Precedence (same as banter-api and apps/api):
+ *   1. X-Org-Id request header (if user is a member of that org; 403 if not)
+ *   2. sessions.active_org_id (set by Bam's /auth/switch-org)
+ *   3. The user's default membership (is_default=true)
+ *   4. The user's first membership (by joined_at)
+ *   5. Fallback to users.org_id if no memberships exist yet (pre-migration)
  */
 async function resolveOrgContext(
   userId: string,
   fallbackOrgId: string,
   requestedOrgId: string | undefined,
+  sessionActiveOrgId: string | null = null,
 ): Promise<{ memberships: OrgMembership[]; activeOrgId: string; activeRole: string }> {
   const rows = await db
     .select({
@@ -138,6 +140,13 @@ async function resolveOrgContext(
       );
     }
   }
+  // Then the org pinned on the session by Bam's /auth/switch-org (web
+  // cookie sessions and device sessions both store it in
+  // sessions.active_org_id). A session org the user is no longer a member
+  // of falls through to the default membership.
+  if (!active && sessionActiveOrgId) {
+    active = memberships.find((m) => m.org_id === sessionActiveOrgId);
+  }
   if (!active) {
     active = memberships.find((m) => m.is_default);
   }
@@ -167,12 +176,14 @@ async function buildAuthUser(
   row: BaseUserRow,
   apiKeyScope: string | null,
   request: FastifyRequest,
+  sessionActiveOrgId: string | null = null,
 ): Promise<AuthUser> {
   const requestedOrgId = getRequestedOrgId(request);
   const { memberships, activeOrgId, activeRole } = await resolveOrgContext(
     row.id,
     row.org_id,
     requestedOrgId,
+    sessionActiveOrgId,
   );
 
   return {
@@ -239,7 +250,7 @@ async function authPlugin(fastify: FastifyInstance) {
 
       const row = result[0];
       if (row && new Date(row.session.expires_at) > new Date() && row.user.is_active) {
-        request.user = await buildAuthUser(row.user, null, request);
+        request.user = await buildAuthUser(row.user, null, request, row.session.active_org_id ?? null);
         request.sessionId = sessionId;
         return;
       }
@@ -264,7 +275,7 @@ async function authPlugin(fastify: FastifyInstance) {
           return;
         }
         // A device session acts as the user without platform SuperUser powers.
-        request.user = await buildAuthUser({ ...device.user, is_superuser: false }, null, request);
+        request.user = await buildAuthUser({ ...device.user, is_superuser: false }, null, request, device.activeOrgId);
         request.sessionId = device.sessionId;
         request.deviceExpiresAt = device.expiresAt;
         return;

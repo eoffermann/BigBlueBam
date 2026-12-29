@@ -79,6 +79,7 @@ async function resolveOrgContext(
   userId: string,
   fallbackOrgId: string,
   requestedOrgId: string | undefined,
+  sessionActiveOrgId: string | null = null,
 ): Promise<{ memberships: OrgMembership[]; activeOrgId: string; activeRole: string }> {
   const rows = await db
     .select({
@@ -127,6 +128,13 @@ async function resolveOrgContext(
       );
     }
   }
+  // Then the org pinned on the session by Bam's /auth/switch-org (web
+  // cookie sessions and device sessions both store it in
+  // sessions.active_org_id). A session org the user is no longer a member
+  // of falls through to the default membership.
+  if (!active && sessionActiveOrgId) {
+    active = memberships.find((m) => m.org_id === sessionActiveOrgId);
+  }
   if (!active) {
     active = memberships.find((m) => m.is_default);
   }
@@ -155,12 +163,14 @@ async function buildAuthUser(
   row: BaseUserRow,
   apiKeyScope: string | null,
   request: FastifyRequest,
+  sessionActiveOrgId: string | null = null,
 ): Promise<AuthUser> {
   const requestedOrgId = getRequestedOrgId(request);
   const { memberships, activeOrgId, activeRole } = await resolveOrgContext(
     row.id,
     row.org_id,
     requestedOrgId,
+    sessionActiveOrgId,
   );
 
   return {
@@ -227,7 +237,7 @@ async function authPlugin(fastify: FastifyInstance) {
 
         const row = result[0];
         if (row && new Date(row.session.expires_at) > new Date() && row.user.is_active) {
-          request.user = await buildAuthUser(row.user, null, request);
+          request.user = await buildAuthUser(row.user, null, request, row.session.active_org_id ?? null);
           request.sessionId = sessionId;
           return;
         }
@@ -252,7 +262,7 @@ async function authPlugin(fastify: FastifyInstance) {
             return;
           }
           // A device session acts as the user without platform SuperUser powers.
-          request.user = await buildAuthUser({ ...device.user, is_superuser: false }, null, request);
+          request.user = await buildAuthUser({ ...device.user, is_superuser: false }, null, request, device.activeOrgId);
           request.sessionId = device.sessionId;
           request.deviceExpiresAt = device.expiresAt;
           return;
