@@ -77,7 +77,7 @@ import { PeopleHereButton } from './people-here.js';
 import { VideoTilesWindow } from './video-tiles.js';
 import { AudioUnblockChip } from './audio-unblock-chip.js';
 import { URL_SURFACE_APP, deriveUrlSurfaceId } from '@bigbluebam/shared';
-import { crossAppNavigate } from './cross-app-navigate.js';
+import { crossAppNavigate, safeNavigateTarget } from './cross-app-navigate.js';
 import { formatLocationDisplay, humanizeLocationTitle, appDisplayName } from './format-location.js';
 import {
   installLocationLabelEventBridge,
@@ -134,7 +134,7 @@ export type { UseActiveCall } from './use-active-call.js';
 // themselves (e.g. tiled inside a custom dashboard).
 export { VideoTilesWindow } from './video-tiles.js';
 export { AudioUnblockChip } from './audio-unblock-chip.js';
-export { crossAppNavigate, firstPathSegment } from './cross-app-navigate.js';
+export { crossAppNavigate, firstPathSegment, safeNavigateTarget } from './cross-app-navigate.js';
 export { BureauAudioSink, isPlayableAudioSource } from './audio-sink.js';
 export {
   initSystemErrorReporter,
@@ -822,9 +822,9 @@ function BureauProvider({
 
   // ── Bring (follow-the-leader): WS handling + follower navigation ──
   // The leader's navigation arrives as bring_navigate; we route it through the
-  // same cross-app navigate() the summon/Hunt flows use. m.url is a full URL
-  // (describeLocation reports origin+path+search), which crossAppNavigate
-  // resolves against the current location.
+  // same cross-app navigate() the summon/Hunt flows use. bureau-api relays
+  // m.url as a same-origin suite path; safeNavigateTarget re-checks it here
+  // (older servers relayed the leader's full URL, which it also reduces).
   useEffect(() => {
     const offs: Array<() => void> = [];
     // ── Follower side ──
@@ -858,8 +858,12 @@ function BureauProvider({
           leaderName: m.leaderName,
           prompts: b.prompts.filter((p) => p.leaderId !== m.leaderId),
         }));
+        // Only a same-origin suite page; anything else is dropped. Checked
+        // here too because a host may wire BureauProvider's navigate
+        // directly rather than through crossAppNavigate.
+        const target = safeNavigateTarget(m.url);
         try {
-          navigate(m.url);
+          if (target) navigate(target);
         } catch {
           /* host adapter rejected the navigation */
         }
@@ -868,8 +872,9 @@ function BureauProvider({
     offs.push(
       client.on('bring_navigate', (m) => {
         if (bringRef.current.role !== 'following') return;
+        const target = safeNavigateTarget(m.url);
         try {
-          navigate(m.url);
+          if (target) navigate(target);
         } catch {
           /* ignore */
         }

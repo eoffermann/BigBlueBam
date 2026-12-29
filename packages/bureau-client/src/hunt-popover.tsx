@@ -15,6 +15,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { safeNavigateTarget } from './cross-app-navigate.js';
 
 export interface HuntPopoverProps {
   selfUserId: string | null;
@@ -91,15 +92,6 @@ const outcomeStyle = (outcome: HuntOutcome): CSSProperties => ({
 });
 
 const mutedStyle: CSSProperties = { opacity: 0.6, padding: '6px 6px' };
-
-function stripOrigin(url: string): string {
-  try {
-    const u = new URL(url, typeof window !== 'undefined' ? window.location.href : 'http://x/');
-    return u.pathname + u.search + u.hash;
-  } catch {
-    return url;
-  }
-}
 
 export function HuntPopover({
   selfUserId,
@@ -186,9 +178,11 @@ export function HuntPopover({
       const body = (await res.json()) as {
         data?: { located?: boolean; url?: string };
       };
-      if (body?.data?.located && body.data.url) {
+      // Only a same-origin suite page counts as a location to jump to.
+      const target = body?.data?.located ? safeNavigateTarget(body.data.url) : null;
+      if (target) {
         setOutcomes((prev) => ({ ...prev, [userId]: 'jumping' }));
-        navigate(stripOrigin(body.data.url));
+        navigate(target);
         onClose();
       } else {
         setOutcomes((prev) => ({ ...prev, [userId]: 'unlocatable' }));
