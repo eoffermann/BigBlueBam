@@ -14,6 +14,8 @@ import {
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireChannelMember } from '../middleware/channel-auth.js';
 import { broadcastToChannel } from '../services/realtime.js';
+import { loadReactionSummaries } from '../lib/message-reactions.js';
+import { shouldShowLinkPreview } from '../lib/link-preview-flag.js';
 import { extractMentions, resolveMentionsToUsers } from '../services/notification-queue.js';
 import {
   emitNotification,
@@ -269,6 +271,10 @@ export default async function messageRoutes(fastify: FastifyInstance) {
         }
       }
 
+      // Reactions for the page in one query. The list used to hardcode
+      // reactions: [], so reactions never rendered on re-render.
+      const reactionsByMessage = await loadReactionSummaries(pageMessageIds, user.id);
+
       const data = messages.map((row) => ({
         ...row.message,
         author_id: row.message.author_id,
@@ -280,7 +286,7 @@ export default async function messageRoutes(fastify: FastifyInstance) {
         is_edited: row.message.is_edited ?? false,
         thread_reply_count: row.message.reply_count ?? 0,
         thread_latest_reply_at: row.message.last_reply_at ?? null,
-        reactions: [],
+        reactions: reactionsByMessage.get(row.message.id) ?? [],
         attachments: attachmentsByMessage.get(row.message.id) ?? [],
       }));
 
@@ -537,6 +543,7 @@ export default async function messageRoutes(fastify: FastifyInstance) {
           content_format: body.content_format,
           metadata: body.metadata ?? {},
           edit_permission: body.edit_permission ?? 'own',
+          has_link_preview: await shouldShowLinkPreview(user.org_id, sanitizedContent),
         })
         .returning();
 
@@ -1152,6 +1159,7 @@ export default async function messageRoutes(fastify: FastifyInstance) {
           content_plain: contentPlain,
           is_edited: true,
           edited_at: new Date(),
+          has_link_preview: await shouldShowLinkPreview(user.org_id, sanitizedEditContent),
         })
         .where(eq(banterMessages.id, id))
         .returning();

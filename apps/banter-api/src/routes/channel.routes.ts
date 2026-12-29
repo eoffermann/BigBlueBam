@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { CHANNEL_NOTIFICATION_LEVELS } from '@bigbluebam/shared';
-import { eq, and, sql, desc, ne, isNull, inArray, or } from 'drizzle-orm';
+import { eq, and, sql, desc, ne, isNull, inArray, or, ilike } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   banterChannels,
@@ -782,6 +782,11 @@ export default async function channelRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       const user = request.user!;
+      // ?search= filters by name, display name or topic (case-insensitive).
+      // The browse page always sent it; the server used to ignore it.
+      const rawSearch = (request.query as { search?: unknown }).search;
+      const search = typeof rawSearch === 'string' ? rawSearch.trim().slice(0, 100) : '';
+      const pattern = `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
       const channels = await db
         .select()
@@ -791,6 +796,13 @@ export default async function channelRoutes(fastify: FastifyInstance) {
             eq(banterChannels.org_id, user.org_id),
             eq(banterChannels.type, 'public'),
             eq(banterChannels.is_archived, false),
+            search
+              ? or(
+                  ilike(banterChannels.name, pattern),
+                  ilike(banterChannels.display_name, pattern),
+                  ilike(banterChannels.topic, pattern),
+                )
+              : undefined,
           ),
         )
         .orderBy(banterChannels.name);

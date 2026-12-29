@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 
 export type MessageEditPermission = 'own' | 'thread_starter' | 'none';
@@ -162,6 +162,30 @@ export function usePinMessage() {
       queryClient.invalidateQueries({ queryKey: ['messages', variables.channelId] });
       queryClient.invalidateQueries({ queryKey: ['pins', variables.channelId] });
     },
+  });
+}
+
+/** A pinned message as GET /v1/channels/:id/pins returns it. */
+export interface PinnedMessage {
+  id: string;
+  channel_id: string;
+  message_id: string;
+  created_at: string;
+  message: {
+    id: string;
+    content: string;
+    created_at: string;
+    author: { id: string; display_name: string; avatar_url: string | null };
+  };
+}
+
+/** The channel's pinned messages, oldest pin first. */
+export function usePinnedMessages(channelId: string, enabled = true) {
+  return useQuery({
+    queryKey: ['pins', channelId],
+    queryFn: () =>
+      api.get<{ data: PinnedMessage[] }>(`/channels/${channelId}/pins`).then((r) => r.data),
+    enabled: !!channelId && enabled,
   });
 }
 

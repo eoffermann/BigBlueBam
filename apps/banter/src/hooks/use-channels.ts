@@ -134,8 +134,15 @@ export function useChannelMembers(channelId: string) {
 export function useCreateChannel() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: { name: string; topic?: string; description?: string; is_private?: boolean }) =>
-      api.post<{ data: Channel }>('/channels', data).then((r) => r.data),
+    // The server reads `type: 'public' | 'private'`; it ignores `is_private`,
+    // so map it here or every channel is created public.
+    mutationFn: ({
+      is_private,
+      ...data
+    }: { name: string; topic?: string; description?: string; is_private?: boolean }) =>
+      api
+        .post<{ data: Channel }>('/channels', { ...data, type: is_private ? 'private' : 'public' })
+        .then((r) => r.data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
     },

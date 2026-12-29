@@ -25,7 +25,6 @@ function eventChannelId(payload: unknown): string | undefined {
 export function useRealtimeChannel(channelId: string) {
   const queryClient = useQueryClient();
   const activeChannelId = useChannelStore((s) => s.activeChannelId);
-  const setUnreadCount = useChannelStore((s) => s.setUnreadCount);
 
   useEffect(() => {
     if (!channelId) return;
@@ -65,21 +64,20 @@ export function useRealtimeChannel(channelId: string) {
       }
     });
 
-    const unsubReaction = ws.on('reaction.toggled', (event) => {
+    // The server emits reaction.added / reaction.removed (reaction.routes.ts);
+    // the old 'reaction.toggled' listener never fired.
+    const onReaction = (event: { payload: unknown }) => {
       if (isForThisChannel(event)) {
         queryClient.invalidateQueries({ queryKey: ['messages', channelId] });
+        queryClient.invalidateQueries({ queryKey: ['threads'] });
       }
-    });
-
-    const unsubUnread = ws.on('unread.updated', (event) => {
-      const payload = event.payload as {
-        unread_messages?: number;
-        unread_mentions?: number;
-      } | null;
-      if (isForThisChannel(event) && payload && typeof payload.unread_messages === 'number') {
-        setUnreadCount(channelId, payload.unread_messages, payload.unread_mentions ?? 0);
-      }
-    });
+    };
+    const unsubReactionAdded = ws.on('reaction.added', onReaction);
+    const unsubReactionRemoved = ws.on('reaction.removed', onReaction);
+    const unsubReaction = () => {
+      unsubReactionAdded();
+      unsubReactionRemoved();
+    };
 
     // Call events — invalidate messages to show system call event messages
     const unsubCallStarted = ws.on('call.started', (event) => {
@@ -108,13 +106,12 @@ export function useRealtimeChannel(channelId: string) {
       unsubEdit();
       unsubDelete();
       unsubReaction();
-      unsubUnread();
       unsubCallStarted();
       unsubCallEnded();
       unsubCallJoin();
       unsubCallLeave();
     };
-  }, [channelId, activeChannelId, queryClient, setUnreadCount]);
+  }, [channelId, activeChannelId, queryClient]);
 }
 
 /**
