@@ -13,18 +13,21 @@ const SECRET = 's'.repeat(40);
 const { mockDb, whereArgs, queue, recordDivergence } = vi.hoisted(() => {
   const queue: unknown[][] = [];
   const whereArgs: unknown[] = [];
+  const where = (cond: unknown) => {
+    whereArgs.push(cond);
+    const rows = queue.shift() ?? [];
+    const p = Promise.resolve(rows);
+    return {
+      limit: () => p,
+      then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => p.then(res, rej),
+    };
+  };
   const mockDb = {
     select: (..._cols: unknown[]) => ({
       from: (_table: unknown) => ({
-        where: (cond: unknown) => {
-          whereArgs.push(cond);
-          const rows = queue.shift() ?? [];
-          const p = Promise.resolve(rows);
-          return {
-            limit: () => p,
-            then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => p.then(res, rej),
-          };
-        },
+        where,
+        // The project-admin lookup joins projects.
+        innerJoin: () => ({ where }),
       }),
     }),
   };
@@ -62,8 +65,12 @@ function queueContext(opts: {
   allowedTools?: string[];
 }) {
   const kind = opts.kind ?? 'human';
+  // Query order in buildContextForUser: user, memberships, account
+  // overrides, project-admin roles, group defaults, then the agent policy.
   queue.push([{ id: USER, is_superuser: false, kind }]);
   queue.push([{ group_id: MEMBER_GROUP, scope_type: 'org', scope_id: ORG, detached_at: null }]);
+  queue.push([]); // account overrides
+  queue.push([]); // project-admin roles
   queue.push(
     Object.entries(opts.grants).map(([permission_id, granted]) => ({
       group_id: MEMBER_GROUP,
@@ -71,7 +78,6 @@ function queueContext(opts: {
       granted,
     })),
   );
-  queue.push([]); // account overrides
   if (kind !== 'human') {
     queue.push([{ enabled: true, allowed_tools: opts.allowedTools ?? ['*'] }]);
   }
@@ -181,11 +187,13 @@ describe('POST /internal/permissions/dual-read', () => {
         { group_id: VIEWER_GROUP, scope_type: 'org', scope_id: ORG, detached_at: null },
         { group_id: PROJECT_ADMIN_GROUP, scope_type: 'project', scope_id: PROJECT, detached_at: null },
       ]);
+      // Account overrides. No project-admin lookup follows: that runs only
+      // for live built-in Members of the org.
+      queue.push([]);
       queue.push([
         { group_id: VIEWER_GROUP, permission_id: 'bam.task.delete', granted: false },
         { group_id: PROJECT_ADMIN_GROUP, permission_id: 'bam.task.delete', granted: true },
       ]);
-      queue.push([]); // account overrides
     }
 
     const body = {
