@@ -341,7 +341,7 @@ Knowledge base: Beacon CRUD, upsert-by-slug, hybrid search, verification lifecyc
 | `beacon_list` | List Beacons with optional filters and pagination. |
 | `beacon_get` | Retrieve a single Beacon by ID or slug. |
 | `beacon_update` | Update a Beacon (creates a new version). Provide only the fields to change. |
-| `beacon_upsert_by_slug` | Idempotent create-or-update of a Beacon entry by slug. Natural key is the globally-unique slug. On update, bumps version and writes a beacon_versions snapshot. Returns { data, created, idempotency_key } — `created` is true on insert, false on update. |
+| `beacon_upsert_by_slug` | Idempotent create-or-update of a Beacon entry by slug within the organization of the caller. Natural key is (organization, slug): slugs are unique per org, and an entry with the same slug in another org is never touched. Updating an existing entry needs the same rights as beacon_update (403 if you can see the entry but may not edit it, 409 if the org already has an entry with that slug that you cannot see). On update, bumps version and writes a beacon_versions snapshot. Returns { data, created, idempotency_key }: created is true on insert, false on update. |
 | `beacon_retire` | Retire (soft-delete) a Beacon. |
 | `beacon_publish` | Transition a Beacon from Draft to Active. |
 | `beacon_verify` | Record a verification event on a Beacon (confirms content is still accurate). |

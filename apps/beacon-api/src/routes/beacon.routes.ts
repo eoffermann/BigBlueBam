@@ -58,10 +58,13 @@ const upsertEntrySchema = z.object({
 });
 
 export default async function beaconRoutes(fastify: FastifyInstance) {
-  // POST /entries/upsert — Idempotent create-or-update on slug
-  // (AGENTIC_TODO §14 Wave 4). Registered with the router's /v1 prefix in
-  // server.ts, so the external path is /v1/entries/upsert. Emits
-  // entry.upserted (source beacon) with `created: boolean`.
+  // POST /entries/upsert: idempotent create-or-update on slug inside the
+  // caller's org (AGENTIC_TODO §14 Wave 4). Registered with the router's /v1
+  // prefix in server.ts, so the external path is /v1/entries/upsert. Emits
+  // entry.upserted (source beacon) with `created: boolean`. Updating an
+  // existing entry needs the same read + edit rights as GET/PUT /beacons/:id:
+  // 403 when the caller can see it but not edit it, 409 when the org already
+  // has an entry with that slug the caller cannot see.
   fastify.post(
     '/entries/upsert',
     {
@@ -75,6 +78,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
           body,
           request.user!.id,
           request.user!.org_id,
+          { role: request.user!.role, is_superuser: request.user!.is_superuser },
         );
         // Fire-and-forget Bolt event. Enrichment matches beacon.created.
         buildBeaconEventPayload(result.data, request.user!.id, {

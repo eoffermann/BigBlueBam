@@ -187,7 +187,8 @@ export async function buildBeaconEventPayload(
       status: beacon.status,
       visibility: beacon.visibility,
       version: beacon.version,
-      url: beaconUrl(beacon.slug ?? beacon.id),
+      // UUID, not slug: slugs are unique only per org, see lib/urls.ts.
+      url: beaconUrl(beacon.id),
       tags,
       owner_id: beacon.owned_by,
       owner_name: ownerUser?.display_name ?? null,

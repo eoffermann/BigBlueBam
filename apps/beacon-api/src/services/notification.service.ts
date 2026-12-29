@@ -96,7 +96,10 @@ export async function notifyBeaconEvent(
 
   if (recipientIds.length === 0) return;
 
-  const deepLink = `/beacon/b/${beacon.slug}`;
+  // The SPA's detail route is /beacon/:idOrSlug. Use the UUID: slugs are
+  // unique only per org, so a slug link would open whichever beacon has that
+  // slug in the org that is active when the notification is clicked.
+  const deepLink = `/beacon/${beacon.id}`;
   const queue = getQueue(effectiveRedisUrl);
 
   for (const recipientId of recipientIds) {
