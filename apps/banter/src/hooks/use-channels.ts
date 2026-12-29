@@ -39,7 +39,13 @@ export interface Channel {
    *  current user). Resolved server-side from channel_memberships so
    *  both sides of the DM see the counterparty's name, not their own. */
   dm_other_participant?: DmOtherParticipant | null;
+  /** The caller's own membership settings (GET /v1/channels). */
+  is_muted?: boolean;
+  notifications?: ChannelNotificationLevel;
 }
+
+/** Per-channel notification level; 'default' follows the user's Banter preferences. */
+export type ChannelNotificationLevel = 'default' | 'all' | 'mentions' | 'none';
 
 /** The label to display for a channel in the sidebar / header.
  *  For DMs this resolves to the other participant's display name so

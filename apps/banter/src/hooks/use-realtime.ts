@@ -150,11 +150,18 @@ export function useRealtimeGlobal() {
       }
     });
 
+    // The user's own channel notification settings changed (here or on
+    // another device): refresh the channel list that carries them.
+    const unsubMembership = ws.on('channel.membership_updated', () => {
+      queryClient.invalidateQueries({ queryKey: ['channels'] });
+    });
+
     return () => {
       ws.leaveRoom('global');
       unsubChannels();
       unsubCreated();
       unsubReadSync();
+      unsubMembership();
     };
   }, [queryClient, setUnreadCount]);
 }
