@@ -247,7 +247,7 @@ describe('enforcement on: detached memberships', () => {
 
   function detachedStatus(role: Role, id: string): 'A' | 'D' {
     const ctx = contextFor(role, {
-      memberships: [{ group_id: groupIds[role], scope_type: 'org', scope_id: ORG_ID, detached_at: new Date('2026-01-01') }],
+      memberships: [{ group_id: groupIds[role], scope_type: 'org', scope_id: ORG_ID, detached_at: '2026-01-01T00:00:00.000Z' }],
       account_overrides: [...snapshots[role]].map(([permission_id, granted]) => ({
         scope_type: 'org' as const,
         scope_id: ORG_ID,
