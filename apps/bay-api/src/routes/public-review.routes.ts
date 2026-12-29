@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { userContentHeaders } from '@bigbluebam/shared';
 import * as reviewLinkService from '../services/review-link.service.js';
 import * as binMedia from '../lib/bin-media.js';
 import { NotFoundError, GoneError, ForbiddenError } from '../services/errors.js';
@@ -58,7 +59,9 @@ export default async function publicReviewRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // GET /public/review/:token/media?variant=proxy|poster — stream the bytes
+  // GET /public/review/:token/media?variant=proxy|poster — stream the bytes.
+  // Served with the shared userContentHeaders rule (inline only for images,
+  // PDF, audio and video; nosniff and a sandboxing CSP always).
   fastify.get<{ Params: { token: string }; Querystring: { variant?: string } }>(
     '/public/review/:token/media',
     { config: { rateLimit } },
@@ -84,18 +87,20 @@ export default async function publicReviewRoutes(fastify: FastifyInstance) {
           }
           const r = await binMedia.rangeBinMedia(binAssetId, variant, start, end);
           if (!r) throw new NotFoundError('Media not available');
-          reply.header('Content-Type', r.contentType);
+          reply.headers(userContentHeaders({ contentType: r.contentType }));
           reply.header('Content-Length', r.size);
           reply.header('Content-Range', `bytes ${start}-${end}/${total}`);
           reply.header('Accept-Ranges', 'bytes');
+          reply.header('Cache-Control', 'private, max-age=300');
           return reply.status(206).send(r.stream);
         }
 
         const r = await binMedia.streamBinMedia(binAssetId, variant);
         if (!r) throw new NotFoundError('Media not available');
-        reply.header('Content-Type', r.contentType);
+        reply.headers(userContentHeaders({ contentType: r.contentType }));
         reply.header('Content-Length', r.size);
         reply.header('Accept-Ranges', 'bytes');
+        reply.header('Cache-Control', 'private, max-age=300');
         return reply.send(r.stream);
       } catch (err) {
         return sendError(reply, request, err);

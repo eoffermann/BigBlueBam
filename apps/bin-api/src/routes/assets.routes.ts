@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import { z } from 'zod';
+import { userContentHeaders } from '@bigbluebam/shared';
 import { env } from '../env.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as assetService from '../services/asset.service.js';
@@ -285,6 +286,9 @@ export default async function assetRoutes(fastify: FastifyInstance) {
 
   // GET /assets/:id/raw — proxied serve (bytes through the service). The default
   // serve path used by the SPA; gated on scan_status like /download (§9.3).
+  // Headers come from the shared userContentHeaders rule: images, PDF, audio
+  // and video preview inline; document types (HTML, SVG, XML) and anything
+  // else download; always nosniff plus a sandboxing CSP.
   fastify.get<{ Params: { id: string }; Querystring: { variant?: string } }>(
     '/assets/:id/raw',
     { preHandler: [requireAuth] },
@@ -325,11 +329,10 @@ export default async function assetRoutes(fastify: FastifyInstance) {
             variant,
             serveOpts,
           );
-          reply.header('Content-Type', contentType);
+          reply.headers(userContentHeaders({ contentType, filename }));
           reply.header('Content-Length', size);
           reply.header('Content-Range', `bytes ${start}-${end}/${total}`);
           reply.header('Accept-Ranges', 'bytes');
-          reply.header('Content-Disposition', `inline; filename="${filename.replace(/"/g, '')}"`);
           reply.header('Cache-Control', 'private, max-age=300');
           return reply.status(206).send(stream);
         }
@@ -340,10 +343,9 @@ export default async function assetRoutes(fastify: FastifyInstance) {
           variant,
           serveOpts,
         );
-        reply.header('Content-Type', contentType);
+        reply.headers(userContentHeaders({ contentType, filename }));
         reply.header('Content-Length', size);
         reply.header('Accept-Ranges', 'bytes');
-        reply.header('Content-Disposition', `inline; filename="${filename.replace(/"/g, '')}"`);
         reply.header('Cache-Control', 'private, max-age=300');
         return reply.send(stream);
       } catch (err) {
