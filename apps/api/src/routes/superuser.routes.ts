@@ -982,9 +982,11 @@ export default async function superuserRoutes(fastify: FastifyInstance) {
     '/users/:id/sessions/:sessionId',
     { preHandler: [requireAuth, fastify.requireCan('bam.user_session.delete')] },
     async (request, reply) => {
-      const { id, sessionId } = request.params;
+      // `sessionId` is the opaque handle from the session list, never the
+      // session id itself (which is the cookie credential).
+      const { id, sessionId: handle } = request.params;
 
-      const found = await findUserSession(id, sessionId);
+      const found = await findUserSession(id, handle);
       if (!found) {
         return reply.status(404).send({
           error: {
@@ -996,7 +998,7 @@ export default async function superuserRoutes(fastify: FastifyInstance) {
         });
       }
 
-      await deleteSession(sessionId);
+      await deleteSession(found.id);
 
       await logSuperuserAction({
         superuserId: request.user!.id,
@@ -1005,7 +1007,7 @@ export default async function superuserRoutes(fastify: FastifyInstance) {
         targetId: id,
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'] as string | undefined,
-        details: { session_id: sessionId },
+        details: { session_fingerprint: handle.slice(0, 8) },
       });
 
       return reply.status(204).send();

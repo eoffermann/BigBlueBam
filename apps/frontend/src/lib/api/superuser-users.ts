@@ -70,7 +70,10 @@ export interface SuperuserUserDetail {
 }
 
 export interface SuperuserUserSession {
+  /** Opaque handle used to revoke; never the session id or cookie value. */
   id: string;
+  /** Short display form of the handle. */
+  fingerprint: string;
   created_at: string;
   expires_at: string;
   last_used_at: string | null;
