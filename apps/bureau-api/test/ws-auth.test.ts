@@ -31,6 +31,7 @@ const { state, createSession } = vi.hoisted(() => ({
   state: {
     executeQueue: [] as unknown[][],
     sessionOrg: null as string | null,
+    memberships: [] as { org_id: string; role: string; is_default: boolean; joined_at: Date }[],
   },
   createSession: vi.fn(async () => {}),
 }));
@@ -56,7 +57,7 @@ const STRANGER_ORG = '33333333-3333-4333-8333-333333333333';
 const USER_ID = '44444444-4444-4444-8444-444444444444';
 const TOKEN = `bbs_${'J'.repeat(43)}`;
 
-const memberships = [
+const baseMemberships = () => [
   { org_id: HOME_ORG, role: 'member', is_default: true, joined_at: new Date(2026, 0, 1) },
   { org_id: OTHER_ORG, role: 'member', is_default: false, joined_at: new Date(2026, 0, 2) },
 ];
@@ -81,7 +82,7 @@ function cookieRow() {
 // memberships for the org query (awaited off .where), and an empty result
 // for anything else ending in .limit.
 function chain(kind: 'session' | 'other') {
-  const c = Object.assign(Promise.resolve(memberships), {
+  const c = Object.assign(Promise.resolve(state.memberships), {
     from: () => c,
     innerJoin: () => c,
     leftJoin: () => c,
@@ -127,6 +128,7 @@ let app: FastifyInstance;
 beforeEach(async () => {
   state.executeQueue.length = 0;
   state.sessionOrg = null;
+  state.memberships = baseMemberships();
   createSession.mockClear();
   const { default: authPlugin } = await import('../src/plugins/auth.js');
   const { default: wsRoutes } = await import('../src/routes/ws.routes.js');
@@ -140,6 +142,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await app.close();
 });
 
@@ -232,5 +235,28 @@ describe('Bureau /bureau/ws auth (#518)', () => {
     await s.next('connected');
     state.executeQueue.push([], [{ expires_at: new Date(Date.now() + 3_600_000) }]); // recheck
     expect(await s.closed()).toEqual({ code: 4001, reason: 'SESSION_REVOKED' });
+  });
+
+  it('closes a device socket 4003 at the next recheck once its membership is removed', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    state.executeQueue.push([deviceRow({ active_org_id: OTHER_ORG })]); // upgrade
+    const s = await open(bearer);
+    await s.next('connected');
+    expect(sessionOrg()).toBe(OTHER_ORG);
+    state.memberships = state.memberships.filter((m) => m.org_id !== OTHER_ORG);
+    state.executeQueue.push([deviceRow({ active_org_id: OTHER_ORG })]); // recheck: session still valid
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await s.closed()).toEqual({ code: 4003, reason: 'NOT_A_MEMBER' });
+  });
+
+  it('closes a device socket 4003 ROLE_CHANGED at the next recheck once its role changes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    state.executeQueue.push([deviceRow({ active_org_id: OTHER_ORG })]); // upgrade
+    const s = await open(bearer);
+    await s.next('connected');
+    state.memberships = state.memberships.map((m) => (m.org_id === OTHER_ORG ? { ...m, role: 'viewer' } : m));
+    state.executeQueue.push([deviceRow({ active_org_id: OTHER_ORG })]); // recheck
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await s.closed()).toEqual({ code: 4003, reason: 'ROLE_CHANGED' });
   });
 });

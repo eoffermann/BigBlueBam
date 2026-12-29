@@ -2,15 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
 import Redis from 'ioredis';
 import { eq, and } from 'drizzle-orm';
-import {
-  DEVICE_SOCKET_RECHECK_MS,
-  WS_CLOSE,
-  WS_EARLY_FRAME_LIMIT,
-} from '@bigbluebam/shared';
+import { WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { boards, boardCollaborators, projectMembers } from '../db/schema/index.js';
-import { authenticateDeviceToken } from '../lib/device-auth.js';
-import { resolveSocketIdentity } from '../lib/socket-identity.js';
+import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
 import { env } from '../env.js';
 import { saveScene } from './persistence.js';
 import { BoardRedisState } from './redis-state.js';
@@ -318,13 +313,10 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         early.push(raw);
       }
     });
-    let recheck: ReturnType<typeof setInterval> | null = null;
-    const stopRecheck = () => {
-      if (recheck) clearInterval(recheck);
-      recheck = null;
-    };
-    socket.on('close', stopRecheck);
-    socket.on('error', stopRecheck);
+    // Set once the identity is known (startSocketRecheck); stopped on close.
+    let stopRecheck: () => void = () => {};
+    socket.on('close', () => stopRecheck());
+    socket.on('error', () => stopRecheck());
 
     // Cookie session or device (bbs_) token, with the REST org order:
     // X-Org-Id, then the session's active org (switch-org), then the default.
@@ -336,22 +328,13 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     // The client may have gone while auth ran; its close event has fired.
     if (socket.readyState !== socket.OPEN) return;
 
-    const { userId, orgId, displayName, deviceToken } = identity;
+    const { userId, orgId, displayName } = identity;
     const userRole = identity.role;
     const isSuperuser = identity.isSuperuser;
 
-    // A device-token socket re-validates its session, so a signed-out or
-    // revoked device loses its live sockets within DEVICE_SOCKET_RECHECK_MS.
-    if (deviceToken) {
-      recheck = setInterval(() => {
-        authenticateDeviceToken(deviceToken)
-          .then((r) => {
-            if (!r.ok) socket.close(WS_CLOSE.UNAUTHORIZED, r.code);
-          })
-          .catch((err) => fastify.log.warn({ err }, 'device socket recheck failed'));
-      }, DEVICE_SOCKET_RECHECK_MS);
-      recheck.unref?.();
-    }
+    // A device-token socket re-validates its session, membership and role
+    // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).
+    stopRecheck = startSocketRecheck(socket, request, identity, fastify.log);
 
     const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
     const roleIdx = ROLE_HIERARCHY.indexOf(userRole as (typeof ROLE_HIERARCHY)[number]);

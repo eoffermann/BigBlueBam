@@ -265,8 +265,11 @@ export class BureauWsClient {
       // (NOT_A_MEMBER) from the suite-wide WS_CLOSE codes, and the legacy
       // 4401 an older server sends. Reconnecting won't help on that path,
       // but the host app is the only one with credentials, so we surface
-      // the close to wildcard subscribers and stop retrying.
-      if (event.code === 4001 || event.code === 4003 || event.code === 4401) {
+      // the close to wildcard subscribers and stop retrying. 4003
+      // ROLE_CHANGED is the exception: the user is still a member, and
+      // reconnecting picks up the new rights.
+      const roleChanged = event.code === 4003 && event.reason === 'ROLE_CHANGED';
+      if (!roleChanged && (event.code === 4001 || event.code === 4003 || event.code === 4401)) {
         this.logger.warn('[bureau-client] auth failed; not reconnecting');
         const waiters = this.connectWaiters.splice(0);
         for (const w of waiters) {

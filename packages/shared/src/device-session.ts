@@ -179,6 +179,12 @@ export const WS_CLOSE = {
 } as const;
 export const WS_REASON_NOT_A_MEMBER = 'NOT_A_MEMBER';
 export const WS_REASON_UNAUTHORIZED = 'Unauthorized';
+/**
+ * 4003 reason when the user's role in the socket's org changed while it was
+ * open. Unlike NOT_A_MEMBER the user still belongs to the org: reconnecting
+ * picks up the new rights.
+ */
+export const WS_REASON_ROLE_CHANGED = 'ROLE_CHANGED';
 /** How often a socket opened with a device token re-validates it. */
 export const DEVICE_SOCKET_RECHECK_MS = 5 * 60 * 1000;
 /** Client frames held while a socket is still authenticating. */

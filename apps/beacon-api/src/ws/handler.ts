@@ -7,15 +7,10 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import Redis from 'ioredis';
 import { and, eq } from 'drizzle-orm';
-import {
-  DEVICE_SOCKET_RECHECK_MS,
-  WS_CLOSE,
-  WS_EARLY_FRAME_LIMIT,
-} from '@bigbluebam/shared';
+import { WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { beaconEntries } from '../db/schema/index.js';
-import { authenticateDeviceToken } from '../lib/device-auth.js';
-import { resolveSocketIdentity } from '../lib/socket-identity.js';
+import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
 import { env } from '../env.js';
 import {
   loadYjsState,
@@ -277,13 +272,10 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         early.push(raw);
       }
     });
-    let recheck: ReturnType<typeof setInterval> | null = null;
-    const stopRecheck = () => {
-      if (recheck) clearInterval(recheck);
-      recheck = null;
-    };
-    socket.on('close', stopRecheck);
-    socket.on('error', stopRecheck);
+    // Set once the identity is known (startSocketRecheck); stopped on close.
+    let stopRecheck: () => void = () => {};
+    socket.on('close', () => stopRecheck());
+    socket.on('error', () => stopRecheck());
 
     // Cookie session or device (bbs_) token, with the REST org order:
     // X-Org-Id, then the session's active org (switch-org), then the default.
@@ -295,20 +287,11 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     }
     // The client may have gone while auth ran; its close event has fired.
     if (socket.readyState !== socket.OPEN) return;
-    const { userId, orgId, displayName, deviceToken } = identity;
+    const { userId, orgId, displayName } = identity;
 
-    // A device-token socket re-validates its session, so a signed-out or
-    // revoked device loses its live sockets within DEVICE_SOCKET_RECHECK_MS.
-    if (deviceToken) {
-      recheck = setInterval(() => {
-        authenticateDeviceToken(deviceToken)
-          .then((r) => {
-            if (!r.ok) socket.close(WS_CLOSE.UNAUTHORIZED, r.code);
-          })
-          .catch((err) => fastify.log.warn({ err }, 'device socket recheck failed'));
-      }, DEVICE_SOCKET_RECHECK_MS);
-      recheck.unref?.();
-    }
+    // A device-token socket re-validates its session, membership and role
+    // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).
+    stopRecheck = startSocketRecheck(socket, request, identity, fastify.log);
 
     // Beacon id: y-websocket appends the room name to the PATH (/ws/<beaconId>)
     // — that is what the Beacon client actually dials. The ?doc= query form is
