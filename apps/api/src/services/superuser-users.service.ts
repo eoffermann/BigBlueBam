@@ -7,6 +7,7 @@ import { organizations } from '../db/schema/organizations.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { setUserOrgRole } from './role-resolver.js';
+import { invalidatePermissionsForUser } from './permissions.service.js';
 import { superuserAuditLog } from '../db/schema/superuser-audit-log.js';
 import { sessions } from '../db/schema/sessions.js';
 import { projects } from '../db/schema/projects.js';
@@ -389,6 +390,7 @@ export async function removeMembership(
         eq(organizationMemberships.org_id, orgId),
       ),
     );
+  await invalidatePermissionsForUser(userId, orgId);
 }
 
 export async function updateMembershipRole(

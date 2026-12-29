@@ -17,6 +17,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
 import { db as defaultDb } from '../db/index.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
+import { invalidatePermissionsAfterWrite } from './permissions.service.js';
 
 // Fixed UUIDs of the five built-in permission groups (seeded by migration
 // 0146). Used to translate a legacy role string into a group_id when
@@ -168,6 +169,9 @@ export async function setUserOrgRole(
         detached_by: null,
       },
     });
+  // A role change must be visible to the very next permission check, not
+  // after the 5-minute context cache expires.
+  await invalidatePermissionsAfterWrite(userId, orgId);
 }
 
 /**
@@ -189,6 +193,7 @@ export async function clearUserOrgRole(
         eq(accountGroupMemberships.scope_id, orgId),
       ),
     );
+  await invalidatePermissionsAfterWrite(userId, orgId);
 }
 
 /**

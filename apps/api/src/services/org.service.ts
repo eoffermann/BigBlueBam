@@ -14,6 +14,7 @@ import { apiKeys } from '../db/schema/api-keys.js';
 import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
+import { invalidatePermissionsForUser } from './permissions.service.js';
 import { generatePassword } from './password-generator.service.js';
 
 export async function getOrganization(orgId: string) {
@@ -603,6 +604,7 @@ export async function removeMember(
     )
     .returning();
 
+  if (deleted) await invalidatePermissionsForUser(userId, orgId);
   return deleted ?? null;
 }
 
