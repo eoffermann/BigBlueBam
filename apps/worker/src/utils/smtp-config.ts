@@ -6,10 +6,12 @@
 // 06-11 invitation-email "SMTP not configured" false negative.
 
 import { lookup } from 'node:dns/promises';
+import { UnrecoverableError } from 'bullmq';
 import { sql } from 'drizzle-orm';
+import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 import {
   SMTP_SETTING_KEYS,
-  checkOrgSmtpRelay,
+  resolveOrgSmtpConnection,
   clearSmtpConfigCache as _clearSmtpConfigCache,
   getSmtpConfig as _getSmtpConfig,
   getSmtpConfigForOrg as _getSmtpConfigForOrg,
@@ -103,22 +105,71 @@ function makeOrgLoader(db: { execute: (q: ReturnType<typeof sql>) => Promise<unk
   };
 }
 
+/** Relay context attached to org relay errors; recordWorkerError copies it into the system_errors payload. */
+interface OrgRelayContext {
+  org_id: string;
+  layer: 'org';
+  host: string;
+  port: number;
+  reason: string;
+}
+
 /**
  * Thrown when an org's own relay is not a permitted destination (not a
- * public mail server on a mail port). The job fails visibly instead of
- * sending, and instead of being counted as sent.
+ * public mail server on a mail port, or a name that resolves to a private
+ * address). The job fails visibly instead of sending, and instead of being
+ * counted as sent. It is an UnrecoverableError, so BullMQ does not retry it:
+ * the stored relay has to be changed first. The queue's failed listener
+ * writes a system_errors row with error_code ORG_SMTP_RELAY_REFUSED, which
+ * shows up in the SuperUser Console Log Analysis tab.
  */
-export class OrgSmtpRelayRefusedError extends Error {
+export class OrgSmtpRelayRefusedError extends UnrecoverableError {
+  readonly code = 'ORG_SMTP_RELAY_REFUSED';
+  readonly smtp_context: OrgRelayContext;
   constructor(
     readonly orgId: string,
     readonly reason: string,
+    relay: { host: string; port: number },
   ) {
     super(`Org SMTP relay refused for org ${orgId}: ${reason}`);
     this.name = 'OrgSmtpRelayRefusedError';
+    this.smtp_context = { org_id: orgId, layer: 'org', host: relay.host, port: relay.port, reason };
+  }
+}
+
+/**
+ * Thrown when an org's own relay host name does not resolve. The send does
+ * not go ahead (the mail library would otherwise resolve the name itself,
+ * and that address would not have been checked). Unlike a refusal this may
+ * be a transient DNS failure, so BullMQ may retry it.
+ */
+export class OrgSmtpRelayUnresolvedError extends Error {
+  readonly code = 'ORG_SMTP_RELAY_UNRESOLVED';
+  readonly smtp_context: OrgRelayContext;
+  constructor(
+    readonly orgId: string,
+    readonly reason: string,
+    relay: { host: string; port: number },
+  ) {
+    super(`Org SMTP relay host does not resolve for org ${orgId}: ${reason}`);
+    this.name = 'OrgSmtpRelayUnresolvedError';
+    this.smtp_context = { org_id: orgId, layer: 'org', host: relay.host, port: relay.port, reason };
   }
 }
 
 const lookupAllAddresses = (hostname: string) => lookup(hostname, { all: true, verbatim: true });
+
+/**
+ * Resolved config for an org-scoped send. `connectHost` is what the
+ * transport connects to: for the org layer it is the address that passed the
+ * org relay destination check, and `tlsServername` is the relay name its
+ * certificate is verified against. For the platform and env layers it is the
+ * configured host, used as-is.
+ */
+export type OrgSendSmtpConfig = ResolvedSmtpConfigWithLayer & {
+  connectHost: string;
+  tlsServername: string | undefined;
+};
 
 /**
  * Resolve the effective SMTP config for a specific org, layering the org's
@@ -130,17 +181,42 @@ const lookupAllAddresses = (hostname: string) => lookup(hostname, { all: true, v
  * An org relay carries only the org's own credentials (the shared resolver
  * never fills them from the platform layer), and it is checked against the
  * org relay destination policy on every call, so a stored host whose DNS now
- * points at a private address is refused with OrgSmtpRelayRefusedError.
+ * points at a private address is refused with OrgSmtpRelayRefusedError, and
+ * a host that does not resolve is refused with OrgSmtpRelayUnresolvedError.
+ * Build the transport with orgSendTransportOptions so it connects to the
+ * checked address.
  */
 export async function getSmtpConfigForOrg(
   db: { execute: (q: ReturnType<typeof sql>) => Promise<unknown> },
   orgId: string,
   env: Env,
-): Promise<ResolvedSmtpConfigWithLayer | null> {
+): Promise<OrgSendSmtpConfig | null> {
   const cfg = await _getSmtpConfigForOrg(orgId, makeOrgLoader(db), makeLoader(db), toSmtpEnv(env));
-  if (cfg && cfg.layer === 'org') {
-    const destination = await checkOrgSmtpRelay(cfg.host, cfg.port, lookupAllAddresses);
-    if (!destination.ok) throw new OrgSmtpRelayRefusedError(orgId, destination.reason);
+  if (!cfg) return null;
+  if (cfg.layer !== 'org') return { ...cfg, connectHost: cfg.host, tlsServername: undefined };
+  const target = await resolveOrgSmtpConnection(cfg.host, cfg.port, lookupAllAddresses);
+  if (!target.ok) {
+    const relay = { host: cfg.host, port: cfg.port };
+    if (target.code === 'dns') throw new OrgSmtpRelayUnresolvedError(orgId, target.reason, relay);
+    throw new OrgSmtpRelayRefusedError(orgId, target.reason, relay);
   }
-  return cfg;
+  return { ...cfg, connectHost: target.connectHost, tlsServername: target.tlsServername };
+}
+
+/** Cache key for a transport built from an org-scoped config; includes the connect address. */
+export function orgSendTransportKey(cfg: OrgSendSmtpConfig): string {
+  return [cfg.connectHost, cfg.tlsServername ?? '', cfg.host, cfg.port, cfg.user ?? '', cfg.pass ?? '', cfg.secure].join(
+    '|',
+  );
+}
+
+/** nodemailer transport options for an org-scoped config: connect to the checked address. */
+export function orgSendTransportOptions(cfg: OrgSendSmtpConfig): SMTPTransport.Options {
+  return {
+    host: cfg.connectHost,
+    port: cfg.port,
+    secure: cfg.secure,
+    auth: cfg.user && cfg.pass ? { user: cfg.user, pass: cfg.pass } : undefined,
+    ...(cfg.tlsServername ? { tls: { servername: cfg.tlsServername } } : {}),
+  };
 }
