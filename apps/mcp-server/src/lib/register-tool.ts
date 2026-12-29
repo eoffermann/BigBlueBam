@@ -609,9 +609,10 @@ export function buildPermissionCheckUnavailableResult(
  *   unmapped     the tool has no catalog permission id
  *   no_secret    INTERNAL_SERVICE_SECRET is not set on this server
  *   rejected     the api answered 401/403/404 (wrong secret or URL)
- *   unavailable  network error, 5xx, other non-2xx, or an unreadable body
+ *   rate_limited the api answered 429
+ *   unavailable  network error, timeout, 5xx, other non-2xx, or an unreadable body
  */
-export type UnknownDecisionReason = 'unmapped' | 'no_secret' | 'rejected' | 'unavailable';
+export type UnknownDecisionReason = 'unmapped' | 'no_secret' | 'rejected' | 'rate_limited' | 'unavailable';
 
 /**
  * Reasons that are configuration errors (logged as such). Under 'on' every
@@ -677,7 +678,11 @@ export async function checkPermissionViaResolver(
     });
     if (!res.ok) {
       const unknownReason: UnknownDecisionReason =
-        res.status === 401 || res.status === 403 || res.status === 404 ? 'rejected' : 'unavailable';
+        res.status === 401 || res.status === 403 || res.status === 404
+          ? 'rejected'
+          : res.status === 429
+            ? 'rate_limited'
+            : 'unavailable';
       return { decision: 'unknown', permissionId, unknownReason, status: res.status };
     }
     const json = (await res.json()) as { data?: { decision?: string } };

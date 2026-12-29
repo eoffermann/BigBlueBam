@@ -393,7 +393,7 @@ describe('register-tool per-action permission check', () => {
     expect(handlerRuns).toBe(0);
     mockApiFail(429, { error: { code: 'RATE_LIMITED' } });
     const direct = await checkPermissionViaResolver('banter_post_message', HUMAN_ID);
-    expect(direct).toMatchObject({ decision: 'unavailable', reason: 'rate_limited', status: 429 });
+    expect(direct).toMatchObject({ decision: 'unknown', unknownReason: 'rate_limited', status: 429 });
   });
 
   it('on: a missing internal secret refuses the tool without calling the resolver', async () => {

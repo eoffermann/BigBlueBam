@@ -297,7 +297,10 @@ describe('enforcement on: org scope reaches the resolver', () => {
   });
 });
 
-describe('enforcement on: Bolt service account through /tools/call', () => {
+// /tools/call acts with a per-execution run credential (Authorization:
+// Bearer) and refuses, before any tool code runs, a credential whose org at
+// the api is not X-Org-Id. The fixture tokens stand in for run credentials.
+describe('enforcement on: Bolt run credential through /tools/call', () => {
   function makeReq(body: unknown, headers: Record<string, string>) {
     const req = Readable.from([Buffer.from(JSON.stringify(body))]) as unknown as {
       headers: Record<string, string>;
@@ -339,13 +342,13 @@ describe('enforcement on: Bolt service account through /tools/call', () => {
       makeReq({ name: 'create_task', arguments: {} }, {
         'x-internal-secret': INTERNAL_SECRET,
         'x-org-id': orgHeader,
+        authorization: `Bearer ${token}`,
       }),
       res as unknown as ServerResponse,
       {
         logger,
         internalSecret: INTERNAL_SECRET,
         apiInternalUrl: API_URL,
-        mcpInternalApiToken: token,
         createMcpServer,
       },
     );
@@ -375,22 +378,23 @@ describe('enforcement on: Bolt service account through /tools/call', () => {
     expect(ran).toEqual([]);
   });
 
-  it("refuses a call whose X-Org-Id differs from the key's org, even with a role there", async () => {
-    // The downstream api runs the call in the key's org (OTHER_ORG), so a
-    // Member role in ORG must not authorize it.
+  it("refuses a call whose X-Org-Id differs from the credential's org, even with a role there", async () => {
+    // The downstream api runs the call in the credential's org (OTHER_ORG),
+    // so a Member role in ORG must not authorize it. The route refuses it
+    // before any tool or permission check runs.
     const { res, ran } = await callThroughRoute(ORG, 'tok-two-org-sa');
-    expect(res.statusCode).toBe(200);
-    expect(errorCode(JSON.parse(res.body))).toBe('ORG_SCOPE_MISMATCH');
+    expect(res.statusCode).toBe(403);
+    expect(JSON.parse(res.body).error.code).toBe('ORG_MISMATCH');
     expect(ran).toEqual([]);
     expect(resolverCalls).toHaveLength(0);
   });
 
-  it("in 'warn' mode an org mismatch is checked in the key's org and not blocked", async () => {
+  it("refuses an org mismatch in 'warn' mode too", async () => {
     process.env.BBB_PERMISSIONS_ENFORCE = 'warn';
     const { res, ran } = await callThroughRoute(ORG, 'tok-two-org-sa');
-    expect(JSON.parse(res.body).isError).toBeFalsy();
-    expect(ran).toEqual(['create_task']);
-    expect(resolverCalls[0]!.scope.org_id).toBe(OTHER_ORG);
+    expect(res.statusCode).toBe(403);
+    expect(JSON.parse(res.body).error.code).toBe('ORG_MISMATCH');
+    expect(ran).toEqual([]);
   });
 });
 
@@ -456,7 +460,21 @@ describe("enforcement on: calls the resolver cannot decide", () => {
     expect(lines).toContainEqual(expect.objectContaining({ level: 'error', reason: 'rejected' }));
   });
 
-  it('lets the tool run with a warning when the resolver is unreachable', async () => {
+  it('blocks the tool when the resolver is unreachable', async () => {
+    process.env.BBB_API_INTERNAL_URL = 'http://unreachable.test';
+    const unreachable = vi.fn(async (input: unknown, init?: RequestInit) => {
+      if (String(input).startsWith('http://unreachable.test')) throw new Error('connect ECONNREFUSED');
+      return fetchStub(input, init);
+    });
+    vi.stubGlobal('fetch', unreachable);
+    const { tools, ran, lines } = buildLoggedSession('tok-member', ['create_task']);
+    expect(errorCode(await tools.get('create_task')!({}))).toBe('PERMISSION_CHECK_UNAVAILABLE');
+    expect(ran).toEqual([]);
+    expect(lines).toContainEqual(expect.objectContaining({ level: 'error', reason: 'unavailable' }));
+  });
+
+  it("lets the tool run with a warning in 'warn' mode when the resolver is unreachable", async () => {
+    process.env.BBB_PERMISSIONS_ENFORCE = 'warn';
     process.env.BBB_API_INTERNAL_URL = 'http://unreachable.test';
     const unreachable = vi.fn(async (input: unknown, init?: RequestInit) => {
       if (String(input).startsWith('http://unreachable.test')) throw new Error('connect ECONNREFUSED');
