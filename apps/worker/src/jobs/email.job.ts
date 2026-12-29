@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
+import { smtpOrgIdForEmailJob } from '@bigbluebam/smtp-resolver';
 import type { Env } from '../env.js';
 import { getDb } from '../utils/db.js';
 import {
@@ -54,7 +55,12 @@ export async function processEmailJob(
   env: Env,
   logger: Logger,
 ): Promise<void> {
-  const { to, subject, html, text, org_id } = job.data;
+  const { to, subject, html, text } = job.data;
+  // Account-security jobs (password reset, onboarding, email verification,
+  // email change notice) always use the platform relay, even when a
+  // producer attached an org: an org's own relay must never carry mail that
+  // controls an account which may also belong to other orgs.
+  const org_id = smtpOrgIdForEmailJob(job.name, job.data.org_id);
 
   logger.info({ jobId: job.id, to, subject, org_id }, 'Processing email job');
 

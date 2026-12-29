@@ -5,8 +5,10 @@ import {
   getSmtpConfig,
   getSmtpConfigForOrg,
   isSmtpConfigured,
+  PLATFORM_RELAY_ONLY_EMAIL_JOBS,
   resolveSmtpFromSettings,
   resolveSmtpHierarchy,
+  smtpOrgIdForEmailJob,
 } from './index.js';
 
 const EMPTY_ENV = {};
@@ -314,5 +316,22 @@ describe('getSmtpConfigForOrg + per-org cache', () => {
       { SMTP_HOST: 'env-relay' },
     );
     expect(r).toMatchObject({ host: 'env-relay', layer: 'env' });
+  });
+});
+
+describe('smtpOrgIdForEmailJob', () => {
+  it('sends account-security mail through the platform relay only', () => {
+    for (const job of PLATFORM_RELAY_ONLY_EMAIL_JOBS) {
+      expect(smtpOrgIdForEmailJob(job, 'org-1')).toBeUndefined();
+    }
+    expect(PLATFORM_RELAY_ONLY_EMAIL_JOBS).toEqual(
+      expect.arrayContaining(['password-reset', 'member-onboarding', 'email-verification']),
+    );
+  });
+
+  it('keeps the org relay for ordinary org mail', () => {
+    expect(smtpOrgIdForEmailJob('member-invitation', 'org-1')).toBe('org-1');
+    expect(smtpOrgIdForEmailJob('guest-invitation', 'org-1')).toBe('org-1');
+    expect(smtpOrgIdForEmailJob('member-invitation', undefined)).toBeUndefined();
   });
 });
