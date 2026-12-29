@@ -8,7 +8,7 @@ import * as orgService from '../services/org.service.js';
 import * as passwordResetService from '../services/password-reset.service.js';
 import { checkOrgPermission, isOrgPrivileged } from '../services/org-permissions.js';
 import { resolveOrgUserRoles } from '../services/role-resolver.js';
-import { requireAuth, requireScope } from '../plugins/auth.js';
+import { requireAuth, requireScope, requireWebSession } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import {
   sendMemberInvitationEmail,
@@ -1101,7 +1101,14 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { userId: string } }>(
     '/org/members/:userId/api-keys',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_api_key.create'), requireScope('admin')] },
+    {
+      preHandler: [
+        requireAuth,
+        requireWebSession,
+        fastify.requireCan('bam.org_member_api_key.create'),
+        requireScope('admin'),
+      ],
+    },
     async (request, reply) => {
       const schema = z.object({
         name: z.string().min(1).max(255),
@@ -1602,7 +1609,12 @@ export default async function orgRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { userId: string } }>(
     '/org/members/:userId/reset-password',
     {
-      preHandler: [requireAuth, fastify.requireCan('bam.org_member_reset_password.create'), requireScope('admin')],
+      preHandler: [
+        requireAuth,
+        requireWebSession,
+        fastify.requireCan('bam.org_member_reset_password.create'),
+        requireScope('admin'),
+      ],
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
     },
     async (request, reply) => {

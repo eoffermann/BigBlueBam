@@ -193,14 +193,20 @@ export async function invalidatePermissionsForUser(userId: string, orgId?: strin
   if (!cache) return;
   const keys: string[] = [
     CACHE_KEYS.context(userId, orgId ?? 'global'),
-    matrixCacheKey(userId, orgId ?? 'global'),
+    matrixCacheKey(userId, orgId ?? 'global', 'su'),
+    matrixCacheKey(userId, orgId ?? 'global', 'std'),
   ];
   await cache.del(keys).catch(() => {});
 }
 
-/** Cache key for the materialized per-(user, org) permission matrix. */
-function matrixCacheKey(userId: string, orgId: string): string {
-  return `perms:matrix:${userId}:${orgId}`;
+/**
+ * Cache key for the materialized per-(user, org) permission matrix. The
+ * variant is the request's EFFECTIVE SuperUser flag: the same account gets a
+ * different matrix on a web session ('su') than on a device session, where
+ * SuperUser powers are stripped ('std'), so the two must not share an entry.
+ */
+export function matrixCacheKey(userId: string, orgId: string, variant: 'su' | 'std'): string {
+  return `perms:matrix:${userId}:${orgId}:${variant}`;
 }
 
 /**
@@ -224,11 +230,12 @@ export async function computePermissionMatrix(
   const user = (request as unknown as { user?: {
     id: string;
     active_org_id?: string;
+    is_superuser?: boolean;
   } }).user;
   if (!user) return null;
 
   const orgId = user.active_org_id ?? '';
-  const cacheKey = matrixCacheKey(user.id, orgId || 'global');
+  const cacheKey = matrixCacheKey(user.id, orgId || 'global', user.is_superuser ? 'su' : 'std');
 
   if (cache) {
     const cached = await cache.get(cacheKey);

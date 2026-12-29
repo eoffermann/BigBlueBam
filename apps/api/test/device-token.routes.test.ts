@@ -87,7 +87,8 @@ vi.mock('../src/services/auth.service.js', () => ({
     email: 'u@example.com',
     display_name: 'U',
     avatar_url: null,
-    is_superuser: false,
+    // A SuperUser in the DB: the device payload must still report false.
+    is_superuser: true,
     kind: 'human',
     timezone: 'UTC',
     notification_prefs: {},
@@ -216,6 +217,8 @@ describe('POST /auth/token', () => {
     expect(data.device_id).toBe(DEVICE_ID);
     expect(data.user.id).toBe(USER_ID);
     expect(data.user.permissions).toEqual({ 'bam.task.read': true });
+    // The effective flag of the device session, not the DB column.
+    expect(data.user.is_superuser).toBe(false);
     expect(data.orgs[0]).toMatchObject({ org_id: OTHER_ORG, slug: 'other', role: 'member' });
     expect(data.active_org_id).toBe(HOME_ORG);
     expect(res.headers['set-cookie']).toBeUndefined();
