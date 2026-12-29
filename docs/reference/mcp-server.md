@@ -555,7 +555,7 @@ Ticket operations, public/admin settings, upsert-by-email for support contacts.
 | `helpdesk_search_tickets` | Fuzzy search helpdesk tickets by subject and body within the caller's org. Returns up to 20 matches as a compact projection ({ id, number, subject, status, priority, requester_email, requester_name, assignee_id, assignee_name }), ordered by most recently updated. Optional filters narrow by status and by the linked task's assignee_id. Intended as a resolver for natural-language ticket lookups where only a fragment of the subject/body is known. |
 | `reply_to_ticket` | Send a message on a helpdesk ticket (public reply or internal note) |
 | `update_ticket_status` | Update the status of a helpdesk ticket |
-| `helpdesk_get_public_settings` | Get public helpdesk settings (no auth required). Returns email verification requirement, categories, and welcome message. |
+| `helpdesk_get_public_settings` | Get the public helpdesk settings of an organization (no auth required). Returns email verification requirement, categories, and welcome message. |
 | `helpdesk_get_settings` | Get full helpdesk configuration. Requires admin authentication — the caller's API key must belong to an org admin or owner. |
 | `helpdesk_update_settings` | Update helpdesk settings. Requires admin authentication. |
 | `helpdesk_set_default_project` | Set the default project for incoming helpdesk tickets for a specific organization. Identifies the org by slug (e.g. "mage-inc") and the project by slug (e.g. "support-backlog"). Future tickets submitted at /helpdesk/<org-slug>/ (no project segment) will land in this project. Per-project portal URLs (/helpdesk/<org-slug>/<project-slug>/) override this default. Requires admin authentication. |

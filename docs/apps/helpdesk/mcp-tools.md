@@ -4,7 +4,7 @@
 | Tool | Description | Parameters |
 |------|-------------|------------|
 | `get_ticket` | Get detailed information about a helpdesk ticket including messages | `ticket_id` |
-| `helpdesk_get_public_settings` | Get public helpdesk settings (no auth required). Returns email verification requirement, categories, and welcome message. | none |
+| `helpdesk_get_public_settings` | Get the public helpdesk settings of an organization (no auth required). Returns email verification requirement, categories, and welcome message. | `org_slug` |
 | `helpdesk_get_settings` | Get full helpdesk configuration. Requires admin authentication — the caller\ | none |
 | `helpdesk_get_ticket_by_number` | Resolve a helpdesk ticket by its human-readable ticket number (e.g. 1234 or #1234). Leading  | `number` |
 | `helpdesk_search_tickets` | Fuzzy search helpdesk tickets by subject and body within the caller\ | `query`, `status`, `assignee_id` |

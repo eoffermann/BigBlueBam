@@ -1713,7 +1713,7 @@ the upstream registers, so external path = `/helpdesk/api/` + the part after `/h
 | `GET /helpdesk/api/agents/tickets/search` | `helpdesk_search_tickets` | Fuzzy ticket search (agent, org-scoped) | — |
 | `GET /helpdesk/api/admin/projects` | — _(skip: admin project resolver (used internally))_ | List the org's projects for the default-project picker (org owners/admins) | _(no UI caller)_ |
 | `GET /helpdesk/api/events` | — _(skip: SSE event stream — not an agent surface)_ | Replay event log across own tickets | `apps/helpdesk/src/hooks/use-tickets.ts` |
-| `GET /helpdesk/api/public-settings` | `helpdesk_get_public_settings` | Public helpdesk settings of the X-Org-Slug org; defaults when no org is named (no auth) | _(no UI caller)_ |
+| `GET /helpdesk/api/public-settings` | `helpdesk_get_public_settings` | Public helpdesk settings of the X-Org-Slug org (the tool's `org_slug`); defaults when no org is named (no auth) | _(no UI caller)_ |
 | `GET /helpdesk/api/public/orgs` | — _(skip: public portal discovery (resolver))_ | Public org-picker list | `apps/helpdesk/src/pages/org-picker.tsx` |
 | `GET /helpdesk/api/public/orgs/:slug` | — _(skip: public portal discovery (resolver))_ | Public org/portal discovery | `apps/helpdesk/src/stores/tenant.store.ts` |
 | `GET /helpdesk/api/settings` | `helpdesk_get_settings` · `helpdesk_set_default_project` | Full settings of the caller's org (org owners/admins) | `apps/frontend/src/pages/settings.tsx` |
