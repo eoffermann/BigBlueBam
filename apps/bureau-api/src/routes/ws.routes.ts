@@ -83,6 +83,8 @@ import {
   reportDenials,
 } from '../services/summon.service.js';
 import { scheduleKnockTimeout } from '../services/knock-queue.service.js';
+import { filterActiveOrgMembers } from '../services/org-membership.service.js';
+import { toSuiteNavPath } from '@bigbluebam/shared';
 import {
   startFollow,
   stopFollow,
@@ -1230,7 +1232,11 @@ export default async function wsRoutes(fastify: FastifyInstance) {
 
           // ──────────────────────────────────────────────
           case 'location_update': {
-            const url = typeof msg.url === 'string' ? msg.url : null;
+            // A location is only ever a suite page. It is stored as sent
+            // (presence matching compares the full URL) and relayed to
+            // Bring followers as its same-origin path.
+            const navPath = toSuiteNavPath(msg.url);
+            const url = navPath ? (msg.url as string) : null;
             const app = typeof msg.app === 'string' ? msg.app : null;
             const label = typeof msg.label === 'string' ? msg.label : undefined;
             const surfaceId =
@@ -1264,16 +1270,16 @@ export default async function wsRoutes(fastify: FastifyInstance) {
             // mid-tour (a cross-app reload) catches up to where the leader is
             // now rather than where the bring started.
             const bringFollowers = await getFollowers(fastify.redis, orgId, userId);
-            if (bringFollowers.length > 0) {
+            if (bringFollowers.length > 0 && navPath) {
               await setBringTarget(fastify.redis, orgId, userId, {
-                url,
+                url: navPath,
                 app,
                 label: label ?? undefined,
                 leaderName: displayName,
               });
               const navPayload = frame('bring_navigate', {
                 leaderId: userId,
-                url,
+                url: navPath,
                 app,
                 label: label ?? null,
               });
@@ -1416,8 +1422,8 @@ export default async function wsRoutes(fastify: FastifyInstance) {
           // join/stay decision), summon_grant_access (§4.4 follow-up
           // after the access report).
           case 'summon': {
-            const targetUrl =
-              typeof msg.targetUrl === 'string' ? msg.targetUrl : null;
+            // Recipients navigate here: only a same-origin suite path.
+            const targetUrl = toSuiteNavPath(msg.targetUrl);
             const targetApp = typeof msg.app === 'string' ? msg.app : null;
             const targetLabel =
               typeof msg.label === 'string' ? msg.label : undefined;
@@ -1688,17 +1694,26 @@ export default async function wsRoutes(fastify: FastifyInstance) {
           // fanned out from the leader's location_update above.
           // ──────────────────────────────────────────────
           case 'bring_start': {
-            const followerIds = Array.isArray(msg.followerIds)
+            const requestedIds = Array.isArray(msg.followerIds)
               ? (msg.followerIds.filter((x) => typeof x === 'string') as string[]).slice(0, 50)
               : [];
-            const url = typeof msg.url === 'string' ? msg.url : client.locationUrl;
+            // Followers navigate wherever the leader points, so the URL is
+            // only ever a same-origin suite path.
+            const url = toSuiteNavPath(typeof msg.url === 'string' ? msg.url : client.locationUrl);
             const app = typeof msg.app === 'string' ? msg.app : client.locationApp;
             const label =
               typeof msg.label === 'string' ? msg.label : client.locationLabel ?? undefined;
-            if (followerIds.length === 0 || !url || !app) {
+            if (requestedIds.length === 0 || !url || !app) {
               safeSend(socket, frame('bring_started', { granted: [], requested: [], following: 0 }));
               break;
             }
+            // Only members of the leader's org can be brought; everyone else
+            // is dropped silently (same rule as ring.routes.ts). This also
+            // makes the admin check below apply to an org both people share.
+            const followerIds = await filterActiveOrgMembers(
+              orgId,
+              requestedIds.filter((id) => id !== userId),
+            );
             // Consent model (§ Bring): a plain "Bring…" always *asks* — even for
             // an admin — exactly like Invite, so people can decline. Only the
             // right-click "force" path auto-grants, and only for an admin/owner/
