@@ -16,6 +16,25 @@
  * document types, before applying their own per-product allow-lists.
  */
 
+/**
+ * Split an object-store key into its path segments, or return null when it
+ * is not a plain relative key: empty, longer than 1024 characters, with a
+ * leading, trailing or doubled slash, a `.` or `..` segment, a backslash or
+ * a control character. Every check on a client-supplied or requested key
+ * (api /files, Bam task attachments, Banter message attachments, Blank
+ * submission files) starts from this.
+ */
+export function splitObjectKey(key: unknown): string[] | null {
+  if (typeof key !== 'string' || key.length === 0 || key.length > 1024) return null;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f || c === 0x5c) return null;
+  }
+  const parts = key.split('/');
+  if (parts.some((p) => p === '' || p === '.' || p === '..')) return null;
+  return parts;
+}
+
 const TOKEN = "[a-z0-9][a-z0-9!#$&^_.+-]*";
 const ESSENCE_RE = new RegExp(`^${TOKEN}/${TOKEN}$`);
 

@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { splitObjectKey } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 
 /**
@@ -60,17 +61,10 @@ function isUuid(v: string | undefined): v is string {
 
 /**
  * Split a key into path segments, or null when the key is not a plain
- * relative object path (empty segments, dot segments, backslashes, control
- * characters or a leading slash).
+ * relative object path. The rule is the shared splitObjectKey.
  */
 export function splitFileKey(key: string): string[] | null {
-  if (typeof key !== 'string' || key.length === 0 || key.length > 1024) return null;
-  if (/[\\\u0000-\u001f\u007f]/.test(key)) return null;
-  const parts = key.split('/');
-  for (const p of parts) {
-    if (p === '' || p === '.' || p === '..') return null;
-  }
-  return parts;
+  return splitObjectKey(key);
 }
 
 /** True when the caller belongs to the org (see the header comment). */

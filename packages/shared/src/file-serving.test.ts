@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  splitObjectKey,
   mimeEssence,
   isScriptCapableMime,
   isInlineSafeMime,
@@ -9,6 +10,32 @@ import {
   USER_CONTENT_CSP,
   USER_CONTENT_PDF_CSP,
 } from './file-serving.js';
+
+describe('splitObjectKey', () => {
+  it('splits a plain relative key into segments', () => {
+    expect(splitObjectKey('uploads/org/1-a.png')).toEqual(['uploads', 'org', '1-a.png']);
+  });
+
+  it('refuses keys that are not plain relative paths', () => {
+    for (const k of [
+      '',
+      '/uploads/a.png',
+      'uploads//a.png',
+      'uploads/a.png/',
+      'uploads/./a.png',
+      'uploads/../a.png',
+      'uploads\\a.png',
+      'uploads/a\u0000.png',
+      'uploads/a\n.png',
+      'uploads/a\u007f.png',
+      'x'.repeat(1025),
+      42,
+      null,
+    ]) {
+      expect(splitObjectKey(k)).toBeNull();
+    }
+  });
+});
 
 describe('mimeEssence', () => {
   it('lower-cases and strips parameters and surrounding spaces', () => {
