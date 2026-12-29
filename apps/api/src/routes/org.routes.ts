@@ -9,6 +9,7 @@ import * as passwordResetService from '../services/password-reset.service.js';
 import { checkOrgPermission, isOrgPrivileged } from '../services/org-permissions.js';
 import { resolveOrgUserRoles } from '../services/role-resolver.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
+import { requireOrgAdmin } from '../middleware/require-org-admin.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import {
   sendMemberInvitationEmail,
@@ -26,7 +27,7 @@ import {
   SMTP_SETTING_KEYS,
   checkOrgSmtpRelay,
   clearOrgSmtpConfigCache,
-  normalizeSmtpHost,
+  resolveOrgSmtpConnection,
   resolveSmtpHierarchy,
   type OrgSmtpOverride,
 } from '@bigbluebam/smtp-resolver';
@@ -118,7 +119,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.patch(
     '/org',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({
         name: z.string().max(255).optional(),
@@ -183,7 +184,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/org/smtp-settings',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
       if (!org) {
@@ -219,7 +220,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.put(
     '/org/smtp-settings',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({
         host: z.string().max(255),
@@ -309,7 +310,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/org/smtp-settings',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
       if (!org) {
@@ -339,7 +340,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
   // pass `{ to }` to also send a one-line test message.
   fastify.post(
     '/org/smtp-settings/test',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const bodySchema = z.object({ to: z.string().email().max(320).optional() });
       const parsed = bodySchema.safeParse(request.body ?? {});
@@ -399,23 +400,16 @@ export default async function orgRoutes(fastify: FastifyInstance) {
       let connectHost = cfg.host;
       let tlsServername: string | undefined;
       if (cfg.layer === 'org') {
-        const destination = await checkOrgSmtpRelay(cfg.host, cfg.port, lookupAllAddresses);
-        if (!destination.ok || destination.address === null) {
+        // Same connection target the worker uses for org-scoped sends.
+        const target = await resolveOrgSmtpConnection(cfg.host, cfg.port, lookupAllAddresses);
+        if (!target.ok) {
           return reply.send({
-            data: {
-              ok: false,
-              stage: 'config',
-              error_code: destination.ok ? 'dns' : 'destination',
-              error: destination.ok
-                ? `SMTP host "${cfg.host}" does not resolve. Check the host name.`
-                : destination.reason,
-              resolved,
-            },
+            data: { ok: false, stage: 'config', error_code: target.code, error: target.reason, resolved },
           });
         }
-        connectHost = destination.address;
+        connectHost = target.connectHost;
         // Keep certificate verification and SNI pinned to the relay name.
-        if (destination.address !== normalizeSmtpHost(cfg.host)) tlsServername = normalizeSmtpHost(cfg.host);
+        tlsServername = target.tlsServername;
       }
 
       const transport = nodemailer.createTransport({

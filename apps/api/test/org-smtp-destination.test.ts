@@ -2,17 +2,19 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vites
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 
 // An org SMTP relay override must point at a public mail host on a mail port
-// (25, 465, 587 or 2525). Saving refuses loopback, private, link-local and
-// container-internal destinations, and the relay test only connects to the
-// address it checked. The test reports a generic failure category and never
-// echoes what the remote server sent. The org relay only ever authenticates
-// with the org's own credentials, never with the platform relay's.
+// (25, 465, 587, 2465, 2525 or 2587). Saving refuses loopback, private,
+// link-local and container-internal destinations, and the relay test only
+// connects to the address it checked. The test reports a generic failure
+// category and never echoes what the remote server sent. The org relay only
+// ever authenticates with the org's own credentials, never with the platform
+// relay's. Only an org admin or owner (or a SuperUser) can read or change the
+// relay, or change the org settings.
 
 const ORG = '77777777-7777-4777-8777-777777777777';
-const BANNER = 'SSH-2.0-OpenSSH_9.6';
+const GREETING = 'unexpected-greeting-text-1234';
 
 const { updateOrganization, orgSettings, lookup, createTransport, transportBehaviour } = vi.hoisted(() => {
-  const transportBehaviour = { verify: 'ok' as 'ok' | 'banner-error' };
+  const transportBehaviour = { verify: 'ok' as 'ok' | 'greeting-error' };
   return {
     updateOrganization: vi.fn(async (_orgId: string, data: Record<string, unknown>) => ({
       id: '77777777-7777-4777-8777-777777777777',
@@ -26,6 +28,7 @@ const { updateOrganization, orgSettings, lookup, createTransport, transportBehav
         'smtp.org-relay.example': ['93.184.216.34'],
         'relay.points-inside.example': ['10.0.0.7'],
         'relay.mixed.example': ['93.184.216.34', '192.168.1.20'],
+        'smtp.dual-stack.example': ['2a00:1450:4001:80b::200e', '142.250.102.108'],
       };
       const addrs = table[hostname];
       if (!addrs) {
@@ -38,13 +41,13 @@ const { updateOrganization, orgSettings, lookup, createTransport, transportBehav
     transportBehaviour,
     createTransport: vi.fn((_opts: Record<string, unknown>) => ({
       verify: vi.fn(async () => {
-        if (transportBehaviour.verify === 'banner-error') {
-          const err = new Error(`Invalid greeting. response=${BANNER}: ${BANNER}`) as Error & {
+        if (transportBehaviour.verify === 'greeting-error') {
+          const err = new Error(`Invalid greeting. response=${GREETING}: ${GREETING}`) as Error & {
             code: string;
             response: string;
           };
           err.code = 'EPROTOCOL';
-          err.response = BANNER;
+          err.response = GREETING;
           throw err;
         }
         return true;
@@ -135,6 +138,8 @@ const relay = (host: string, port: number, extra: Record<string, unknown> = {}) 
   ...extra,
 });
 
+const caller = { role: 'owner', is_superuser: false };
+
 describe('org SMTP relay destination and credentials', () => {
   let app: FastifyInstance;
 
@@ -149,8 +154,8 @@ describe('org SMTP relay destination and credentials', () => {
         email: 'owner@org.example',
         org_id: ORG,
         active_org_id: ORG,
-        role: 'owner',
-        is_superuser: false,
+        role: caller.role,
+        is_superuser: caller.is_superuser,
         api_key_scope: null,
       };
     });
@@ -167,6 +172,55 @@ describe('org SMTP relay destination and credentials', () => {
     createTransport.mockClear();
     transportBehaviour.verify = 'ok';
     orgSettings.current = {};
+    caller.role = 'owner';
+    caller.is_superuser = false;
+  });
+
+  describe('org admin or owner only', () => {
+    const routes = [
+      { method: 'GET' as const, url: '/org/smtp-settings' },
+      { method: 'PUT' as const, url: '/org/smtp-settings', payload: relay('smtp.org-relay.example', 587) },
+      { method: 'DELETE' as const, url: '/org/smtp-settings' },
+      { method: 'POST' as const, url: '/org/smtp-settings/test', payload: {} },
+      { method: 'PATCH' as const, url: '/org', payload: { name: 'Renamed' } },
+    ];
+
+    for (const role of ['member', 'viewer', 'guest']) {
+      for (const r of routes) {
+        it(`answers 403 to a ${role} on ${r.method} ${r.url} and changes nothing`, async () => {
+          caller.role = role;
+          orgSettings.current = { smtp: relay('smtp.org-relay.example', 587, { password: 'org-pass' }) };
+          const res = await app.inject({ method: r.method, url: r.url, payload: r.payload });
+          expect(res.statusCode).toBe(403);
+          expect(res.json().error.code).toBe('FORBIDDEN');
+          expect(res.body).not.toContain('smtp.org-relay.example');
+          expect(updateOrganization).not.toHaveBeenCalled();
+          expect(createTransport).not.toHaveBeenCalled();
+        });
+      }
+    }
+
+    for (const role of ['admin', 'owner']) {
+      it(`lets an org ${role} read the relay settings`, async () => {
+        caller.role = role;
+        orgSettings.current = { smtp: relay('smtp.org-relay.example', 587) };
+        const res = await app.inject({ method: 'GET', url: '/org/smtp-settings' });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().data.host).toBe('smtp.org-relay.example');
+      });
+    }
+
+    it('lets a SuperUser change the relay of an org where they hold a lesser role', async () => {
+      caller.role = 'member';
+      caller.is_superuser = true;
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/org/smtp-settings',
+        payload: relay('smtp.org-relay.example', 587),
+      });
+      expect(res.statusCode).toBe(200);
+      expect(updateOrganization).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('PUT /org/smtp-settings', () => {
@@ -178,6 +232,8 @@ describe('org SMTP relay destination and credentials', () => {
       ['a private IPv4 address', '10.1.2.3', 587],
       ['a link-local address', '169.254.169.254', 25],
       ['an IPv6 loopback address', '::1', 587],
+      ['an uncompressed IPv6 loopback address', '0:0:0:0:0:0:0:1', 587],
+      ['an uncompressed IPv4-mapped private address', '0:0:0:0:0:ffff:a00:7', 25],
       ['an .internal name', 'mail.corp.internal', 587],
       ['a public host on a non-mail port', 'smtp.org-relay.example', 6379],
       ['a hostname that resolves to a private address', 'relay.points-inside.example', 587],
@@ -189,7 +245,7 @@ describe('org SMTP relay destination and credentials', () => {
       expect(updateOrganization).not.toHaveBeenCalled();
     });
 
-    it.each([25, 465, 587, 2525])('saves a public relay host on mail port %i', async (port) => {
+    it.each([25, 465, 587, 2465, 2525, 2587])('saves a public relay host on mail port %i', async (port) => {
       const res = await app.inject({
         method: 'PUT',
         url: '/org/smtp-settings',
@@ -212,12 +268,27 @@ describe('org SMTP relay destination and credentials', () => {
   });
 
   describe('POST /org/smtp-settings/test', () => {
-    it('does not connect to, or echo the banner of, an internal service', async () => {
+    it('refuses a non-mail destination and returns only a failure category', async () => {
       orgSettings.current = { smtp: relay('127.0.0.1', 22) };
       const res = await app.inject({ method: 'POST', url: '/org/smtp-settings/test', payload: {} });
-      expect(res.body).not.toContain(BANNER);
-      expect(res.json().data.ok).toBe(false);
+      expect(res.json().data).toMatchObject({ ok: false, error_code: 'destination' });
       expect(createTransport).not.toHaveBeenCalled();
+    });
+
+    it('does not connect when the stored relay name does not resolve', async () => {
+      orgSettings.current = { smtp: relay('smtp.not-yet-live.example', 587) };
+      const res = await app.inject({ method: 'POST', url: '/org/smtp-settings/test', payload: {} });
+      expect(res.json().data).toMatchObject({ ok: false, error_code: 'dns' });
+      expect(createTransport).not.toHaveBeenCalled();
+    });
+
+    it('connects to the IPv4 record of a dual-stack relay that answers AAAA first', async () => {
+      orgSettings.current = { smtp: relay('smtp.dual-stack.example', 587) };
+      const res = await app.inject({ method: 'POST', url: '/org/smtp-settings/test', payload: {} });
+      expect(res.json().data.ok).toBe(true);
+      const opts = createTransport.mock.calls[0]![0] as Record<string, unknown>;
+      expect(opts.host).toBe('142.250.102.108');
+      expect((opts.tls as Record<string, unknown>).servername).toBe('smtp.dual-stack.example');
     });
 
     it('does not connect when a stored hostname now resolves to a private address', async () => {
@@ -229,13 +300,13 @@ describe('org SMTP relay destination and credentials', () => {
 
     it('reports a generic failure category instead of the remote server text', async () => {
       orgSettings.current = { smtp: relay('smtp.org-relay.example', 587) };
-      transportBehaviour.verify = 'banner-error';
+      transportBehaviour.verify = 'greeting-error';
       const res = await app.inject({ method: 'POST', url: '/org/smtp-settings/test', payload: {} });
       expect(res.statusCode).toBe(200);
       const data = res.json().data;
       expect(data.ok).toBe(false);
       expect(typeof data.error).toBe('string');
-      expect(res.body).not.toContain(BANNER);
+      expect(res.body).not.toContain(GREETING);
       expect(res.body).not.toContain('Invalid greeting');
     });
 

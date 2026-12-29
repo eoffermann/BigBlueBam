@@ -499,9 +499,15 @@ tab, and scroll to the **Organization Email (SMTP)** card. Fill in the same
 fields and save; the card confirms whether the org is using its own relay or
 falling back to the platform relay. The relay password is masked on read, so
 leaving the dots in place keeps the stored password unchanged. The org relay
-must be a public mail server on port 25, 465, 587 or 2525; private, internal
-and local network addresses are refused (a relay inside your own network has
-to be set up as the platform relay by a SuperUser). The org relay signs in only
+must be a public mail server on port 25, 465, 587, 2465, 2525 or 2587; private,
+internal and local network addresses are refused (a relay inside your own
+network has to be set up as the platform relay by a SuperUser). The relay is
+checked again every time mail is sent: if it is refused or its name stops
+resolving, that org's mail is not sent, a Blast campaign being sent moves to
+**Paused**, and the SuperUser Console **Log Analysis** tab shows a worker error
+with the code `ORG_SMTP_RELAY_REFUSED` or `ORG_SMTP_RELAY_UNRESOLVED`. Only org
+admins and owners (and SuperUsers) can read or change the org relay. The org
+relay signs in only
 with the username and password entered on this card: if you leave them blank,
 it connects without signing in and never uses the platform relay's
 credentials. If **Test relay** fails, it reports the kind of failure (for
