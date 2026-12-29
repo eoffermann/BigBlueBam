@@ -6,7 +6,7 @@ import { escapeLike } from '../lib/escape-like.js';
 import { organizations } from '../db/schema/organizations.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
-import { setUserOrgRole } from './role-resolver.js';
+import { revokeOrgMembership, setUserOrgRole } from './role-resolver.js';
 import { invalidatePermissionsForUser } from './permissions.service.js';
 import { superuserAuditLog } from '../db/schema/superuser-audit-log.js';
 import { sessions } from '../db/schema/sessions.js';
@@ -376,20 +376,16 @@ export async function addMembership(
     });
     await setUserOrgRole(userId, orgId, role, {}, tx);
   });
+  await invalidatePermissionsForUser(userId, orgId);
 }
 
 export async function removeMembership(
   userId: string,
   orgId: string,
 ): Promise<void> {
-  await db
-    .delete(organizationMemberships)
-    .where(
-      and(
-        eq(organizationMemberships.user_id, userId),
-        eq(organizationMemberships.org_id, orgId),
-      ),
-    );
+  // Membership, org-scope role row and the sessions acting in this org go
+  // together, then the cached context is cleared once that has committed.
+  await db.transaction((tx) => revokeOrgMembership(userId, orgId, tx));
   await invalidatePermissionsForUser(userId, orgId);
 }
 
@@ -413,6 +409,7 @@ export async function updateMembershipRole(
         ),
       );
   });
+  await invalidatePermissionsForUser(userId, orgId);
 }
 
 export async function countUserMemberships(userId: string): Promise<number> {

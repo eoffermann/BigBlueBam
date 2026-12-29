@@ -17,6 +17,8 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
 import { db as defaultDb } from '../db/index.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
+import { organizationMemberships } from '../db/schema/organization-memberships.js';
+import { sessions } from '../db/schema/sessions.js';
 import { invalidatePermissionsAfterWrite } from './permissions.service.js';
 
 // Fixed UUIDs of the five built-in permission groups (seeded by migration
@@ -170,8 +172,9 @@ export async function setUserOrgRole(
       },
     });
   // A role change must be visible to the very next permission check, not
-  // after the 5-minute context cache expires.
-  await invalidatePermissionsAfterWrite(userId, orgId);
+  // after the 5-minute context cache expires. The org lookup runs on the
+  // caller's transaction when there is one.
+  await invalidatePermissionsAfterWrite(userId, orgId, dbInstance);
 }
 
 /**
@@ -193,7 +196,51 @@ export async function clearUserOrgRole(
         eq(accountGroupMemberships.scope_id, orgId),
       ),
     );
-  await invalidatePermissionsAfterWrite(userId, orgId);
+  await invalidatePermissionsAfterWrite(userId, orgId, dbInstance);
+}
+
+/**
+ * Remove a user from one org: the organization_memberships row, the
+ * org-scope group row that carries their role there, and the sessions
+ * that were acting in that org. When the user has no membership left
+ * anywhere, all of their sessions end, since none of them has an org to
+ * act in. Run inside the caller's transaction so the three deletes land
+ * together; call invalidatePermissionsForUser after it commits.
+ *
+ * Returns the deleted membership row, or null when there was none (in
+ * which case nothing else is touched).
+ */
+export async function revokeOrgMembership(
+  userId: string,
+  orgId: string,
+  tx: DbLike,
+): Promise<typeof organizationMemberships.$inferSelect | null> {
+  const [deleted] = await tx
+    .delete(organizationMemberships)
+    .where(
+      and(
+        eq(organizationMemberships.user_id, userId),
+        eq(organizationMemberships.org_id, orgId),
+      ),
+    )
+    .returning();
+  if (!deleted) return null;
+
+  await clearUserOrgRole(userId, orgId, tx);
+
+  const remaining = await tx
+    .select({ org_id: organizationMemberships.org_id })
+    .from(organizationMemberships)
+    .where(eq(organizationMemberships.user_id, userId))
+    .limit(1);
+  if (remaining.length === 0) {
+    await tx.delete(sessions).where(eq(sessions.user_id, userId));
+  } else {
+    await tx
+      .delete(sessions)
+      .where(and(eq(sessions.user_id, userId), eq(sessions.active_org_id, orgId)));
+  }
+  return deleted;
 }
 
 /**

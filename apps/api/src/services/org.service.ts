@@ -13,8 +13,8 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { apiKeys } from '../db/schema/api-keys.js';
 import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
-import { resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
-import { invalidatePermissionsForUser } from './permissions.service.js';
+import { resolveUserOrgRole, revokeOrgMembership, setUserOrgRole } from './role-resolver.js';
+import { invalidatePermissionsForUser, invalidatePermissionsForUsers } from './permissions.service.js';
 import { generatePassword } from './password-generator.service.js';
 
 export async function getOrganization(orgId: string) {
@@ -427,7 +427,7 @@ export async function updateMemberRole(
   // it's resolved from account_group_memberships → permission_groups.
   // We still lock the membership row and bump its version so the UI's
   // optimistic-concurrency gate keeps working unchanged.
-  return await db.transaction(async (tx) => {
+  const updated = await db.transaction(async (tx) => {
     await tx.execute(
       sql`SELECT 1 FROM organization_memberships WHERE user_id = ${userId} AND org_id = ${orgId} FOR UPDATE`,
     );
@@ -487,6 +487,10 @@ export async function updateMemberRole(
     if (!user) return null;
     return { ...user, role, membership_version: membership.version };
   });
+  // setUserOrgRole cleared the cache inside the transaction; clear it again
+  // now that the new role is committed.
+  if (updated) await invalidatePermissionsForUser(userId, orgId);
+  return updated;
 }
 
 /** Raised when the caller tries to reset a password for a user whose role
@@ -590,20 +594,14 @@ export async function removeMember(
     throw new InsufficientRankError(rank.reason);
   }
 
-  // Only remove the MEMBERSHIP row — the user identity lives globally and
-  // may still be a member of other orgs. Deleting the user row outright
-  // would have cascade-deleted their sessions, API keys, and every other
-  // org's membership of the same user.
-  const [deleted] = await db
-    .delete(organizationMemberships)
-    .where(
-      and(
-        eq(organizationMemberships.user_id, userId),
-        eq(organizationMemberships.org_id, orgId),
-      ),
-    )
-    .returning();
+  // Remove the membership, the org-scope group row that carries the role,
+  // and the sessions acting in this org. The user identity lives globally
+  // and may still be a member of other orgs, so the user row stays:
+  // deleting it would cascade to their sessions, API keys and every other
+  // org's membership.
+  const deleted = await db.transaction((tx) => revokeOrgMembership(userId, orgId, tx));
 
+  // After commit, so no request can re-cache the old role in between.
   if (deleted) await invalidatePermissionsForUser(userId, orgId);
   return deleted ?? null;
 }
@@ -870,7 +868,7 @@ export async function transferOwnership(opts: {
     );
   }
 
-  return await db.transaction(async (tx) => {
+  const transferred = await db.transaction(async (tx) => {
     // Lock both membership rows to serialize concurrent transfers.
     await tx.execute(
       sql`SELECT 1 FROM organization_memberships WHERE org_id = ${orgId} AND user_id IN (${callerUserId}, ${targetUserId}) FOR UPDATE`,
@@ -940,6 +938,9 @@ export async function transferOwnership(opts: {
       org_id: orgId,
     };
   });
+  // Both roles are committed now; clear the cached contexts again.
+  await invalidatePermissionsForUsers([callerUserId, targetUserId]);
+  return transferred;
 }
 
 /** Lists a user's project memberships within a single org. Returns null if

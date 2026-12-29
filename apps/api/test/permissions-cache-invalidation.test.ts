@@ -16,6 +16,7 @@ const { state } = vi.hoisted(() => ({
   state: {
     groupId: '',
     loads: 0,
+    poolExecutes: 0,
   },
 }));
 
@@ -71,7 +72,10 @@ vi.mock('../src/db/index.js', async () => {
     }),
   });
   // orgIdsForUser: the user belongs to one org.
-  const execute = async () => [{ org_id: '22222222-2222-4222-8222-222222222222' }];
+  const execute = async () => {
+    state.poolExecutes += 1;
+    return [{ org_id: '22222222-2222-4222-8222-222222222222' }];
+  };
   return { db: { select, insert, execute }, connection: { end: vi.fn() } };
 });
 
@@ -107,6 +111,29 @@ describe('permission context cache invalidation', () => {
     bindPermissionsCache(null);
     state.groupId = VIEWER;
     state.loads = 0;
+    state.poolExecutes = 0;
+  });
+
+  it('a role change inside a transaction looks up the orgs on that transaction, not the pool', async () => {
+    expect(await decision()).toBe('deny');
+    let txExecutes = 0;
+    const tx = {
+      insert: () => ({
+        values: (v: { group_id: string }) => ({
+          onConflictDoUpdate: async (cfg: { set: { group_id: string } }) => {
+            state.groupId = cfg.set.group_id ?? v.group_id;
+          },
+        }),
+      }),
+      execute: async () => {
+        txExecutes += 1;
+        return [{ org_id: ORG_ID }];
+      },
+    };
+    await setUserOrgRole(USER_ID, ORG_ID, 'member', {}, tx as never);
+    expect(txExecutes).toBe(1);
+    expect(state.poolExecutes).toBe(0);
+    expect(await decision()).toBe('allow');
   });
 
   afterEach(() => {
