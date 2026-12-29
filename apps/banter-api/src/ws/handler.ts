@@ -1,5 +1,13 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
+import {
+  DEVICE_SOCKET_RECHECK_MS,
+  WS_CLOSE,
+  WS_EARLY_FRAME_LIMIT,
+  WS_REASON_NOT_A_MEMBER,
+  WS_REASON_UNAUTHORIZED,
+} from '@bigbluebam/shared';
+import { authenticateDeviceToken } from '../lib/device-auth.js';
 import Redis from 'ioredis';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
@@ -49,58 +57,44 @@ export default async function websocketHandler(fastify: FastifyInstance) {
   });
 
   fastify.get('/ws', { websocket: true }, async (socket, request) => {
-    // Authenticate via session cookie
-    const sessionId = request.cookies?.session;
-    if (!sessionId) {
-      socket.close(4001, 'Authentication required');
-      return;
-    }
-
-    const result = await db
-      .select({
-        session: sessions,
-        user: {
-          id: users.id,
-          org_id: users.org_id,
-          email: users.email,
-          display_name: users.display_name,
-          is_active: users.is_active,
-          is_superuser: users.is_superuser,
-        },
-      })
-      .from(sessions)
-      .innerJoin(users, eq(sessions.user_id, users.id))
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
-
-    const row = result[0];
-    if (!row || new Date(row.session.expires_at) <= new Date() || !row.user.is_active) {
-      socket.close(4001, 'Invalid or expired session');
-      return;
-    }
-
-    const userId = row.user.id;
-
-    // Same org precedence as the REST auth plugin (X-Org-Id, then the
-    // session's active org from switch-org, then the default membership),
-    // so a multi-org user's socket matches the org the SPA is showing.
-    // users.org_id is only the fallback for users with no memberships.
-    let orgId: string;
-    try {
-      const ctx = await resolveOrgContext(
-        userId,
-        row.user.org_id,
-        getRequestedOrgId(request),
-        row.session.active_org_id ?? null,
-        row.user.is_superuser,
-      );
-      orgId = ctx.activeOrgId;
-    } catch (err) {
-      if (err instanceof OrgMembershipError) {
-        socket.close(4003, 'Not a member of the requested organization');
-        return;
+    // Frames can arrive while the async auth below runs. Hold them (bounded)
+    // and handle them in order once `connected` has been sent.
+    const early: (Buffer | string)[] = [];
+    let onFrame: ((raw: Buffer | string) => Promise<void>) | null = null;
+    socket.on('message', (raw: Buffer | string) => {
+      if (onFrame) {
+        void onFrame(raw);
+      } else if (early.length < WS_EARLY_FRAME_LIMIT) {
+        early.push(raw);
       }
-      throw err;
+    });
+    let recheck: ReturnType<typeof setInterval> | null = null;
+    const forget = () => {
+      clients.delete(socket);
+      if (recheck) clearInterval(recheck);
+      recheck = null;
+    };
+    socket.on('close', forget);
+    socket.on('error', forget);
+
+    const identity = await resolveSocketIdentity(request);
+    if (!identity.ok) {
+      socket.close(identity.code, identity.reason);
+      return;
+    }
+    const { userId, orgId, displayName, deviceToken } = identity;
+
+    // A device-token socket re-validates its session, so a signed-out or
+    // revoked device loses its live sockets within DEVICE_SOCKET_RECHECK_MS.
+    if (deviceToken) {
+      recheck = setInterval(() => {
+        authenticateDeviceToken(deviceToken)
+          .then((r) => {
+            if (!r.ok) socket.close(WS_CLOSE.UNAUTHORIZED, r.code);
+          })
+          .catch((err) => fastify.log.warn({ err }, 'device socket recheck failed'));
+      }, DEVICE_SOCKET_RECHECK_MS);
+      recheck.unref?.();
     }
 
     // Auto-subscribe to personal and org rooms
@@ -130,7 +124,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       }),
     );
 
-    socket.on('message', async (raw: Buffer | string) => {
+    const handleFrame = async (raw: Buffer | string) => {
       try {
         // Rate limit check
         const now = Date.now();
@@ -232,7 +226,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
                 data: {
                   channel_id: channelId,
                   user_id: userId,
-                  display_name: row.user.display_name,
+                  display_name: displayName,
                 },
                 timestamp: new Date().toISOString(),
               });
@@ -261,20 +255,99 @@ export default async function websocketHandler(fastify: FastifyInstance) {
             }
             break;
           }
+          case 'ping': {
+            socket.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
+            break;
+          }
           default:
             break;
         }
       } catch {
         fastify.log.warn('Invalid WebSocket message received');
       }
-    });
+    };
 
-    socket.on('close', () => {
-      clients.delete(socket);
-    });
-
-    socket.on('error', () => {
-      clients.delete(socket);
-    });
+    // Frames that arrived during auth, in order. Frames arriving meanwhile
+    // keep queuing until the queue is drained; only then go live.
+    while (early.length > 0) {
+      const raw = early.shift();
+      if (raw !== undefined) await handleFrame(raw);
+    }
+    onFrame = handleFrame;
   });
+}
+
+type SocketIdentity =
+  | { ok: true; userId: string; orgId: string; displayName: string; deviceToken: string | null }
+  | { ok: false; code: number; reason: string };
+
+/**
+ * Who is opening this socket. The auth plugin's preHandler has already run
+ * on the upgrade: it authenticated a device (bbs_) token, or recorded why it
+ * refused one (deviceAuthError, wsRefusal). A cookie session is resolved here
+ * with the same org precedence as REST: X-Org-Id, then the session's active
+ * org (switch-org), then the default membership.
+ */
+async function resolveSocketIdentity(request: FastifyRequest): Promise<SocketIdentity> {
+  if (request.wsRefusal) return { ok: false, ...request.wsRefusal };
+
+  if (request.user && request.deviceToken) {
+    return {
+      ok: true,
+      userId: request.user.id,
+      orgId: request.user.org_id,
+      displayName: request.user.display_name,
+      deviceToken: request.deviceToken,
+    };
+  }
+
+  const sessionId = request.cookies?.session;
+  if (!sessionId) {
+    if (request.deviceAuthError) {
+      return { ok: false, code: WS_CLOSE.UNAUTHORIZED, reason: request.deviceAuthError };
+    }
+    return { ok: false, code: WS_CLOSE.UNAUTHORIZED, reason: WS_REASON_UNAUTHORIZED };
+  }
+
+  const [row] = await db
+    .select({
+      session: sessions,
+      user: {
+        id: users.id,
+        org_id: users.org_id,
+        email: users.email,
+        display_name: users.display_name,
+        is_active: users.is_active,
+        is_superuser: users.is_superuser,
+      },
+    })
+    .from(sessions)
+    .innerJoin(users, eq(sessions.user_id, users.id))
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!row || new Date(row.session.expires_at) <= new Date() || !row.user.is_active) {
+    return { ok: false, code: WS_CLOSE.UNAUTHORIZED, reason: 'Invalid or expired session' };
+  }
+
+  try {
+    const ctx = await resolveOrgContext(
+      row.user.id,
+      row.user.org_id,
+      getRequestedOrgId(request),
+      row.session.active_org_id ?? null,
+      row.user.is_superuser,
+    );
+    return {
+      ok: true,
+      userId: row.user.id,
+      orgId: ctx.activeOrgId,
+      displayName: row.user.display_name,
+      deviceToken: null,
+    };
+  } catch (err) {
+    if (err instanceof OrgMembershipError) {
+      return { ok: false, code: WS_CLOSE.NOT_A_MEMBER, reason: WS_REASON_NOT_A_MEMBER };
+    }
+    throw err;
+  }
 }

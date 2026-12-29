@@ -15,6 +15,9 @@ import {
   type DeviceAuthErrorCode,
   DeviceAuthFailureLimiter,
   SESSION_EXPIRES_HEADER,
+  WS_CLOSE,
+  WS_REASON_NOT_A_MEMBER,
+  type WsRefusal,
   deviceAuthErrorBody,
   deviceAuthThrottledBody,
   isDeviceToken,
@@ -91,6 +94,8 @@ declare module 'fastify' {
     deviceSession: DeviceSessionContext | null;
     /** Why a bbs_ token was refused; requireAuth reports it as the 401 code. */
     deviceAuthError: DeviceAuthErrorCode | null;
+    /** On a WebSocket upgrade: a refusal for the socket handler to close with. */
+    wsRefusal: WsRefusal | null;
   }
 }
 
@@ -195,17 +200,16 @@ async function resolveOrgContext(
       );
     }
   }
-  if (!active) {
-    active = memberships.find((m) => m.is_default);
-  }
-  if (!active) {
-    active = memberships[0];
+  const chosen = active ?? memberships.find((m) => m.is_default) ?? memberships[0];
+  if (!chosen) {
+    // Unreachable: rows.length > 0 was checked above.
+    throw new OrgMembershipError('User has no active organization memberships');
   }
 
   return {
     memberships,
-    activeOrgId: active!.org_id,
-    activeRole: active!.role,
+    activeOrgId: chosen.org_id,
+    activeRole: chosen.role,
   };
 }
 
@@ -324,6 +328,7 @@ async function authPlugin(fastify: FastifyInstance) {
   fastify.decorateRequest('authMethod', null);
   fastify.decorateRequest('deviceSession', null);
   fastify.decorateRequest('deviceAuthError', null);
+  fastify.decorateRequest('wsRefusal', null);
 
   // P1-19: is_active is checked at this auth preHandler on every request
   // (the JOIN fetches users.is_active fresh each time). Long-running handlers
@@ -410,6 +415,12 @@ async function authPlugin(fastify: FastifyInstance) {
       // API-key path. A refused token records why, for requireAuth's 401.
       if (isDeviceToken(token)) {
         if (deviceAuthFailures.isBlocked(request.ip)) {
+          // On a WebSocket upgrade, leave the refusal to the socket handler so
+          // it closes with the contract code instead of failing the handshake.
+          if (request.ws) {
+            request.wsRefusal = { code: WS_CLOSE.RATE_LIMITED, reason: 'RATE_LIMITED' };
+            return;
+          }
           return reply.status(429).send(deviceAuthThrottledBody(request.id));
         }
         const result = await authenticateDeviceToken(token);
@@ -435,7 +446,8 @@ async function authPlugin(fastify: FastifyInstance) {
         const expiresAt = touchDeviceSession(session, (err) => {
           request.log.warn({ err }, 'Failed to update device session');
         });
-        request.deviceSession = { id: session.id, device_id: session.device_id!, expires_at: expiresAt };
+        // device_id is NOT NULL for device rows (sessions_device_fields_check).
+        request.deviceSession = { id: session.id, device_id: session.device_id ?? '', expires_at: expiresAt };
         const lastSeen = user.last_seen_at ? new Date(user.last_seen_at).getTime() : 0;
         if (Date.now() - lastSeen > 5 * 60_000) {
           db.update(users)
@@ -569,6 +581,10 @@ async function authPlugin(fastify: FastifyInstance) {
     }
     } catch (err) {
       if (err instanceof OrgMembershipError) {
+        if (request.ws) {
+          request.wsRefusal = { code: WS_CLOSE.NOT_A_MEMBER, reason: WS_REASON_NOT_A_MEMBER };
+          return;
+        }
         return reply.status(403).send({
           error: {
             code: 'FORBIDDEN',
