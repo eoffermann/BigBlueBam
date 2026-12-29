@@ -4,6 +4,7 @@ import {
   checkOrgSmtpDestination,
   checkOrgSmtpRelay,
   isPublicSmtpAddress,
+  resolveOrgSmtpConnection,
 } from './index.js';
 
 describe('org relay destination policy (synchronous part)', () => {
@@ -82,6 +83,41 @@ describe('org relay destination policy (synchronous part)', () => {
     expect(isPublicSmtpAddress('fd00::1')).toBe(false);
     expect(isPublicSmtpAddress('not-an-ip')).toBe(false);
   });
+
+  it('accepts the Amazon SES alternate ports', () => {
+    expect(ORG_SMTP_ALLOWED_PORTS).toEqual(expect.arrayContaining([2465, 2587]));
+    expect(checkOrgSmtpDestination('email-smtp.us-east-1.amazonaws.com', 2587)).toEqual({ ok: true });
+    expect(checkOrgSmtpDestination('email-smtp.us-east-1.amazonaws.com', 2465)).toEqual({ ok: true });
+  });
+
+  it.each([
+    '2a00:1450:4001:080b:0000:0000:0000:200e',
+    '2a00:1450:4001:80b:0:0:0:200e',
+    '2606:4700:0::6810:84e5',
+  ])('judges an uncompressed or zero-padded public IPv6 spelling as public: %s', (ip) => {
+    expect(isPublicSmtpAddress(ip)).toBe(true);
+  });
+
+  it.each([
+    ['::ffff:93.184.216.34', 'IPv4-mapped'],
+    ['0:0:0:0:0:ffff:5db8:d822', 'IPv4-mapped, uncompressed'],
+    ['::a00:1', 'IPv4-compatible'],
+    ['0064:ff9b:0000:0000:0000:0000:0a00:0001', 'NAT64, zero-padded'],
+    ['64:ff9b:1::a00:1', 'local-use NAT64'],
+    ['0100:0:0:0:0:0:0:1', 'discard-only'],
+    ['2001:0:4136:e378:8000:63bf:3fff:fdd2', 'Teredo'],
+    ['2001:db8::1', 'documentation'],
+    ['2001:0DB8:0:0:0:0:0:1', 'documentation, uncompressed upper case'],
+    ['3fff::1', 'documentation (3fff::/20)'],
+    ['2002:a00:1::1', '6to4'],
+    ['FE80:0:0:0:0:0:0:1', 'link-local, uncompressed'],
+    ['fd00:0000:0000:0000:0000:0000:0000:0001', 'unique local, zero-padded'],
+    ['1:2:3:4:5:6:7:8:9', 'too many groups'],
+    ['1::2::3', 'two compressions'],
+  ])('refuses %s (%s)', (ip) => {
+    expect(isPublicSmtpAddress(ip)).toBe(false);
+    expect(checkOrgSmtpDestination(ip, 587).ok).toBe(false);
+  });
 });
 
 describe('org relay destination policy (with DNS)', () => {
@@ -97,6 +133,22 @@ describe('org relay destination policy (with DNS)', () => {
     await expect(checkOrgSmtpRelay('smtp.example.com', 587, lookup)).resolves.toEqual({
       ok: true,
       address: '93.184.216.34',
+    });
+  });
+
+  it('prefers an IPv4 record when the name answers AAAA first', async () => {
+    const lookup = lookupOf({ 'smtp.example.com': ['2a00:1450:4001:80b::200e', '142.250.102.108'] });
+    await expect(checkOrgSmtpRelay('smtp.example.com', 587, lookup)).resolves.toEqual({
+      ok: true,
+      address: '142.250.102.108',
+    });
+  });
+
+  it('uses the first record when every record is IPv6', async () => {
+    const lookup = lookupOf({ 'smtp.example.com': ['2a00:1450:4001:80b::200e', '2a00:1450:4001:80b::200f'] });
+    await expect(checkOrgSmtpRelay('smtp.example.com', 587, lookup)).resolves.toEqual({
+      ok: true,
+      address: '2a00:1450:4001:80b::200e',
     });
   });
 
@@ -122,5 +174,47 @@ describe('org relay destination policy (with DNS)', () => {
     });
     expect((await checkOrgSmtpRelay('postgres', 5432, lookup)).ok).toBe(false);
     expect(lookup).not.toHaveBeenCalled();
+  });
+});
+
+describe('org relay connection target', () => {
+  const lookupOf = (table: Record<string, string[]>) =>
+    vi.fn(async (h: string) => {
+      const addrs = table[h];
+      if (!addrs) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
+      return addrs.map((address) => ({ address }));
+    });
+
+  it('connects to the checked address and verifies TLS against the relay name', async () => {
+    const lookup = lookupOf({ 'smtp.example.com': ['93.184.216.34'] });
+    await expect(resolveOrgSmtpConnection('SMTP.Example.com.', 587, lookup)).resolves.toEqual({
+      ok: true,
+      connectHost: '93.184.216.34',
+      tlsServername: 'smtp.example.com',
+    });
+  });
+
+  it('connects to an IP literal directly with no TLS name override', async () => {
+    const lookup = lookupOf({});
+    await expect(resolveOrgSmtpConnection('[2606:4700::6810:84e5]', 465, lookup)).resolves.toEqual({
+      ok: true,
+      connectHost: '2606:4700::6810:84e5',
+      tlsServername: undefined,
+    });
+  });
+
+  it('refuses a name that does not resolve instead of letting the mail library resolve it', async () => {
+    const r = await resolveOrgSmtpConnection('smtp.not-live.example', 587, lookupOf({}));
+    expect(r).toMatchObject({ ok: false, code: 'dns', field: 'host' });
+  });
+
+  it('refuses a name that resolves to a private address', async () => {
+    const r = await resolveOrgSmtpConnection('relay.example.com', 587, lookupOf({ 'relay.example.com': ['10.0.0.7'] }));
+    expect(r).toMatchObject({ ok: false, code: 'destination', field: 'host' });
+  });
+
+  it('refuses a non-mail port', async () => {
+    const r = await resolveOrgSmtpConnection('smtp.example.com', 22, lookupOf({ 'smtp.example.com': ['93.184.216.34'] }));
+    expect(r).toMatchObject({ ok: false, code: 'destination', field: 'port' });
   });
 });

@@ -365,8 +365,12 @@ export async function getSmtpConfigForOrg(
 // api's relay test connects, and again before the worker sends org mail, so a
 // stored hostname whose DNS later moves to a private address is still refused.
 
-/** Ports an org relay may use: SMTP, SMTPS, submission, and the common alternate. */
-export const ORG_SMTP_ALLOWED_PORTS: readonly number[] = [25, 465, 587, 2525];
+/**
+ * Ports an org relay may use: SMTP (25), SMTPS (465), submission (587), the
+ * common alternate (2525), and the alternate TLS and STARTTLS ports some
+ * hosted relays offer, such as Amazon SES (2465, 2587).
+ */
+export const ORG_SMTP_ALLOWED_PORTS: readonly number[] = [25, 465, 587, 2465, 2525, 2587];
 
 export type SmtpDestinationCheck = { ok: true } | { ok: false; field: 'host' | 'port'; reason: string };
 
@@ -420,41 +424,70 @@ function isBlockedIpv4(ip: string): boolean {
   return false;
 }
 
+/**
+ * Parse an IPv6 literal into its eight 16-bit groups, or null when it is not
+ * one. Every spelling of the same address (compressed, uncompressed,
+ * zero-padded, with an embedded dotted IPv4 tail) parses to the same groups,
+ * so the classification below works on the number, never on the text.
+ */
+function parseIpv6(value: string): number[] | null {
+  if (!value.includes(':') || !/^[0-9a-f:.]+$/i.test(value)) return null;
+  let s = value.toLowerCase();
+  const v4Tail = s.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Tail) {
+    const v4 = ipv4ToInt(v4Tail[2] ?? '');
+    if (v4 === null) return null;
+    // An embedded IPv4 address occupies the last two groups.
+    s = `${v4Tail[1] ?? ''}${Math.floor(v4 / 0x10000).toString(16)}:${(v4 % 0x10000).toString(16)}`;
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const groupsOf = (part: string | undefined): string[] | null => {
+    if (!part) return [];
+    const parts = part.split(':');
+    return parts.every((g) => /^[0-9a-f]{1,4}$/.test(g)) ? parts : null;
+  };
+  const head = groupsOf(halves[0]);
+  const tail = halves.length === 2 ? groupsOf(halves[1]) : [];
+  if (!head || !tail) return null;
+  let all: string[];
+  if (halves.length === 2) {
+    const missing = 8 - head.length - tail.length;
+    if (missing < 1) return null;
+    all = [...head, ...Array<string>(missing).fill('0'), ...tail];
+  } else {
+    all = head;
+  }
+  if (all.length !== 8) return null;
+  return all.map((g) => Number.parseInt(g, 16));
+}
+
+/**
+ * True unless the address is ordinary global unicast. Only 2000::/3 is
+ * accepted, which on its own excludes ::, ::1, IPv4-mapped (::ffff:0:0/96)
+ * and IPv4-compatible (::/96) forms, NAT64 (64:ff9b::/96, 64:ff9b:1::/48),
+ * discard-only (100::/64), unique local (fc00::/7), link-local (fe80::/10),
+ * site-local (fec0::/10) and multicast (ff00::/8). Inside 2000::/3 the
+ * special-purpose ranges are refused too: 2001::/23 (IETF protocol
+ * assignments, including Teredo), 2001:db8::/32 and 3fff::/20 (documentation)
+ * and 2002::/16 (6to4, which embeds an IPv4 address). An org that needs an
+ * IPv4 relay enters the IPv4 address itself.
+ */
 function isBlockedIpv6(ip: string): boolean {
-  const lower = ip.toLowerCase();
-  // IPv4-mapped / IPv4-compatible forms: judge the embedded IPv4 address.
-  const dotted = lower.match(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (dotted) return true; // never a legitimate relay address; also covers ::ffff:a.b.c.d
-  if (lower === '::' || lower === '::1') return true;
-  if (lower.startsWith('::ffff:')) return true; // IPv4-mapped in hex form
-  const first = lower.split(':')[0] ?? '';
-  const head = first.length === 0 ? 0 : Number.parseInt(first, 16);
-  if (Number.isNaN(head)) return true;
-  if ((head & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
-  if ((head & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((head & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
-  if ((head & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-  if (lower.startsWith('2001:db8:') || lower.startsWith('2001:0db8:')) return true; // documentation
-  if (lower.startsWith('64:ff9b:')) return true; // NAT64, embeds an IPv4 address
-  if (lower.startsWith('100::') || lower.startsWith('100:0:0:0:')) return true; // discard-only
-  if (first.length === 0) return true; // any other "::x" compressed-leading form
+  const g = parseIpv6(ip);
+  if (!g) return true;
+  const g0 = g[0] ?? 0;
+  const g1 = g[1] ?? 0;
+  if ((g0 & 0xe000) !== 0x2000) return true; // outside 2000::/3 global unicast
+  if (g0 === 0x2001 && g1 < 0x0200) return true; // 2001::/23 IETF protocol assignments
+  if (g0 === 0x2001 && g1 === 0x0db8) return true; // 2001:db8::/32 documentation
+  if (g0 === 0x2002) return true; // 2002::/16 6to4
+  if (g0 === 0x3fff && g1 < 0x1000) return true; // 3fff::/20 documentation
   return false;
 }
 
 function isIpv6Literal(value: string): boolean {
-  if (!value.includes(':') || !/^[0-9a-f:.]+$/i.test(value)) return false;
-  let s = value;
-  const v4Tail = s.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
-  if (v4Tail) {
-    if (ipv4ToInt(v4Tail[2] ?? '') === null) return false;
-    s = `${v4Tail[1] ?? ''}0:0`; // an embedded IPv4 address occupies two groups
-  }
-  const halves = s.split('::');
-  if (halves.length > 2) return false;
-  const groups = (part: string | undefined) => (part ? part.split(':') : []);
-  const all = [...groups(halves[0]), ...(halves.length === 2 ? groups(halves[1]) : [])];
-  if (all.some((g) => !/^[0-9a-f]{1,4}$/i.test(g))) return false;
-  return halves.length === 2 ? all.length < 8 : all.length === 8;
+  return parseIpv6(value) !== null;
 }
 
 function ipFamily(value: string): 4 | 6 | 0 {
@@ -522,10 +555,13 @@ export function checkOrgSmtpDestination(host: string, port: number): SmtpDestina
 
 /**
  * Full org relay check: the synchronous policy plus DNS. Every address the
- * host resolves to must be public. `address` is the first resolved address,
- * which callers that open a connection should connect to (so the address
- * that was checked is the one that is used); it is null when the host does
- * not resolve, which a caller that needs to connect must treat as a failure.
+ * host resolves to must be public. `address` is the address callers that
+ * open a connection should connect to (so the address that was checked is
+ * the one that is used): the first IPv4 record when there is one, because a
+ * container without IPv6 cannot reach an AAAA-first dual-stack relay, and
+ * otherwise the first record. It is null when the host does not resolve,
+ * which a caller that needs to connect must treat as a failure (see
+ * resolveOrgSmtpConnection).
  */
 export async function checkOrgSmtpRelay(
   host: string,
@@ -554,5 +590,36 @@ export async function checkOrgSmtpRelay(
       };
     }
   }
-  return { ok: true, address: first.address };
+  const firstV4 = records.find((r) => ipFamily(r.address) === 4);
+  return { ok: true, address: (firstV4 ?? first).address };
+}
+
+/**
+ * Where to open an org relay connection: the checked address, plus the relay
+ * name to verify its TLS certificate against when the relay was given as a
+ * hostname. Every consumer that connects to an org relay (the api relay test
+ * and the worker's org-scoped sends) builds its transport from this, so the
+ * address that was checked is the address that is used and no second DNS
+ * resolution happens inside the mail library.
+ */
+export type OrgSmtpConnection =
+  | { ok: true; connectHost: string; tlsServername: string | undefined }
+  | { ok: false; code: 'destination' | 'dns'; field: 'host' | 'port'; reason: string };
+
+export async function resolveOrgSmtpConnection(
+  host: string,
+  port: number,
+  lookup: SmtpHostLookup,
+): Promise<OrgSmtpConnection> {
+  const check = await checkOrgSmtpRelay(host, port, lookup);
+  if (!check.ok) return { ok: false, code: 'destination', field: check.field, reason: check.reason };
+  const name = normalizeSmtpHost(host);
+  if (check.address === null) {
+    return { ok: false, code: 'dns', field: 'host', reason: `SMTP host "${name}" does not resolve. Check the host name.` };
+  }
+  return {
+    ok: true,
+    connectHost: check.address,
+    tlsServername: check.address === name ? undefined : name,
+  };
 }
