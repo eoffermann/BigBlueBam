@@ -5,9 +5,11 @@
 // deliver email — drift between them was the root cause of the 2026-
 // 06-11 invitation-email "SMTP not configured" false negative.
 
+import { lookup } from 'node:dns/promises';
 import { sql } from 'drizzle-orm';
 import {
   SMTP_SETTING_KEYS,
+  checkOrgSmtpRelay,
   clearSmtpConfigCache as _clearSmtpConfigCache,
   getSmtpConfig as _getSmtpConfig,
   getSmtpConfigForOrg as _getSmtpConfigForOrg,
@@ -102,16 +104,43 @@ function makeOrgLoader(db: { execute: (q: ReturnType<typeof sql>) => Promise<unk
 }
 
 /**
+ * Thrown when an org's own relay is not a permitted destination (not a
+ * public mail server on a mail port). The job fails visibly instead of
+ * sending, and instead of being counted as sent.
+ */
+export class OrgSmtpRelayRefusedError extends Error {
+  constructor(
+    readonly orgId: string,
+    readonly reason: string,
+  ) {
+    super(`Org SMTP relay refused for org ${orgId}: ${reason}`);
+    this.name = 'OrgSmtpRelayRefusedError';
+  }
+}
+
+const lookupAllAddresses = (hostname: string) => lookup(hostname, { all: true, verbatim: true });
+
+/**
  * Resolve the effective SMTP config for a specific org, layering the org's
  * own override over the platform singleton over the env vars. This is the
  * entry point every org-scoped send path (Blast campaigns, org invitations)
  * should use so a tenant that configured its own relay gets it, and everyone
  * else falls back to the platform relay.
+ *
+ * An org relay carries only the org's own credentials (the shared resolver
+ * never fills them from the platform layer), and it is checked against the
+ * org relay destination policy on every call, so a stored host whose DNS now
+ * points at a private address is refused with OrgSmtpRelayRefusedError.
  */
 export async function getSmtpConfigForOrg(
   db: { execute: (q: ReturnType<typeof sql>) => Promise<unknown> },
   orgId: string,
   env: Env,
 ): Promise<ResolvedSmtpConfigWithLayer | null> {
-  return _getSmtpConfigForOrg(orgId, makeOrgLoader(db), makeLoader(db), toSmtpEnv(env));
+  const cfg = await _getSmtpConfigForOrg(orgId, makeOrgLoader(db), makeLoader(db), toSmtpEnv(env));
+  if (cfg && cfg.layer === 'org') {
+    const destination = await checkOrgSmtpRelay(cfg.host, cfg.port, lookupAllAddresses);
+    if (!destination.ok) throw new OrgSmtpRelayRefusedError(orgId, destination.reason);
+  }
+  return cfg;
 }
