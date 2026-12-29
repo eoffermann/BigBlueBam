@@ -23,11 +23,17 @@ export interface BoltExecutionStep {
   id: string;
   step_index: number;
   mcp_tool: string;
-  parameters_resolved: Record<string, unknown>;
+  /** null when detail_hidden is true. */
+  parameters_resolved: Record<string, unknown> | null;
   status: 'success' | 'failed' | 'skipped';
   response: unknown;
   error_message: string | null;
   duration_ms: number | null;
+  /**
+   * True when the viewer may not see this step's parameters and response
+   * (only the automation owner, the person it runs as, and org admins can).
+   */
+  detail_hidden?: boolean;
 }
 
 export interface BoltExecutionDetail extends BoltExecution {
