@@ -40,7 +40,15 @@ export function LoginPage({ onNavigate }: LoginPageProps) {
         </div>
 
         <div className="bg-white dark:bg-zinc-900 rounded-xl shadow-sm border border-zinc-200 dark:border-zinc-800 p-6">
-          <LoginForm onSuccess={() => onNavigate('/')} />
+          <LoginForm
+            onSuccess={() =>
+              // Arriving from an invitation email: return to the invitations
+              // page so the invitee can accept right after signing in.
+              onNavigate(
+                /\/invitations\/?$/.test(window.location.pathname) ? '/invitations' : '/',
+              )
+            }
+          />
           <div className="mt-4 text-right">
             <button
               onClick={() => onNavigate('/password-reset')}

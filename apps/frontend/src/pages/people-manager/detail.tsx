@@ -688,9 +688,9 @@ function MembershipsTab({
 /**
  * Add an EXISTING person to an organization the operator administers (plan §7).
  *
- * Reuses the invite/attach flow (`inviteBulkToOrg` → `/org/members/invite/bulk`
- * with `X-Org-Id`): inviting an already-existing account's email attaches it to
- * the org (the server just announces the new access rather than onboarding).
+ * Reuses the invite flow (`inviteBulkToOrg` → `/org/members/invite/bulk` with
+ * `X-Org-Id`): inviting an already-existing account's email sends that person
+ * an invitation; they join the org only when they accept it while signed in.
  * The org list is the operator's admin/owner orgs (`listMyAdminOrgs`) minus the
  * orgs this person already belongs to in the operator's visible scope. Role at
  * attach is member/admin (the invite flow's range); finer roles are set from
@@ -772,7 +772,7 @@ function AddOrgMembershipDialog({
       description={
         isSuperuser
           ? 'Add this person to any organization. They keep their existing account; only the new org membership is added.'
-          : 'Add this person to an organization you administer. They keep their existing account; only the new org membership is added.'
+          : 'Invite this person to an organization you administer. They keep their existing account and join the organization once they accept the invitation.'
       }
     >
       {isLoading ? (

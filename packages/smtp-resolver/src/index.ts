@@ -351,3 +351,38 @@ export async function getSmtpConfigForOrg(
   orgCache.set(orgId, { value: resolved, expiresAt: now + CACHE_TTL_MS });
   return resolved;
 }
+
+// ─── Account-security mail ────────────────────────────────────────────
+
+/**
+ * Email job names (the BullMQ job name on the shared `email` queue) whose
+ * message carries a credential or changes how an account is reached:
+ * password-reset links, onboarding (set-your-password) links, email
+ * verification links and the email-change notice. These ALWAYS go through
+ * the platform relay. An org's own SMTP override is run by that org, and an
+ * account can belong to several orgs, so mail that controls the account must
+ * not pass through a relay any one org operates.
+ *
+ * The api uses this list when it enqueues and the worker re-applies it when
+ * it picks the relay, so a producer that forgets cannot route such mail
+ * through an org relay.
+ */
+export const PLATFORM_RELAY_ONLY_EMAIL_JOBS: readonly string[] = Object.freeze([
+  'password-reset',
+  'member-onboarding',
+  'email-verification',
+  'email-change-notice',
+]);
+
+/**
+ * The org whose SMTP override may carry an email job: `orgId` for ordinary
+ * org mail, undefined (platform relay) for the account-security jobs above.
+ */
+export function smtpOrgIdForEmailJob(
+  jobName: string | null | undefined,
+  orgId: string | null | undefined,
+): string | undefined {
+  if (!orgId) return undefined;
+  if (jobName && PLATFORM_RELAY_ONLY_EMAIL_JOBS.includes(jobName)) return undefined;
+  return orgId;
+}

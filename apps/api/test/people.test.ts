@@ -311,6 +311,81 @@ describe('listScopedPeople — capability flags', () => {
   });
 });
 
+describe('listScopedPeople: caps for actions on the global account', () => {
+  const caller = {
+    id: CALLER,
+    isSuperuser: false,
+    orgMemberships: [
+      { org_id: ORG_A, role: 'admin' },
+      { org_id: ORG_B, role: 'admin' },
+    ],
+  };
+  const people: FixturePerson[] = [
+    { id: CALLER, email: 'caller@x.com', display_name: 'Caller', orgs: { [ORG_A]: 'admin', [ORG_B]: 'admin' } },
+    // In A only: the caller has authority over the whole account.
+    { id: ALICE, email: 'alice@x.com', display_name: 'Alice', orgs: { [ORG_A]: 'member' } },
+    // Also in C, which the caller does not administer.
+    { id: CAROL, email: 'carol@x.com', display_name: 'Carol', orgs: { [ORG_A]: 'member', [ORG_C]: 'member' } },
+    // Member of A but owner of B, where the caller is only an admin.
+    { id: DAVE, email: 'dave@x.com', display_name: 'Dave', orgs: { [ORG_A]: 'member', [ORG_B]: 'owner' } },
+  ];
+
+  it('reset_password and disable stay on for a member of only the caller-administered orgs', async () => {
+    const result = await listScopedPeople(caller, {}, buildDataAccess(people));
+    const caps = result.data.find((p) => p.user.id === ALICE)!.memberships[0]!.caps;
+    expect(caps.reset_password).toBe(true);
+    expect(caps.disable).toBe(true);
+    expect(caps.delete_account).toBe(true);
+  });
+
+  it('are off for someone who also belongs to an org the caller does not administer', async () => {
+    const result = await listScopedPeople(caller, {}, buildDataAccess(people));
+    const caps = result.data.find((p) => p.user.id === CAROL)!.memberships[0]!.caps;
+    expect(caps.reset_password).toBe(false);
+    expect(caps.disable).toBe(false);
+    // Org-local actions are unaffected.
+    expect(caps.manage_role).toBe(true);
+    expect(caps.remove).toBe(true);
+  });
+
+  it('are off for someone who outranks the caller in another of their orgs', async () => {
+    const result = await listScopedPeople(caller, {}, buildDataAccess(people));
+    const dave = result.data.find((p) => p.user.id === DAVE)!;
+    for (const m of dave.memberships) {
+      expect(m.caps.reset_password).toBe(false);
+      expect(m.caps.disable).toBe(false);
+      expect(m.caps.delete_account).toBe(false);
+    }
+  });
+
+  it('manage_keys follows authority over the whole account', async () => {
+    const result = await listScopedPeople(caller, {}, buildDataAccess(people));
+    const alice = result.data.find((p) => p.user.id === ALICE)!.memberships[0]!.caps;
+    expect(alice.manage_keys).toBe(true);
+    const carol = result.data.find((p) => p.user.id === CAROL)!.memberships[0]!.caps;
+    expect(carol.manage_keys).toBe(false);
+    // Org-local project management is unaffected.
+    expect(carol.manage_projects).toBe(true);
+  });
+
+  it('a SuperUser caller keeps reset_password, disable and manage_keys on another SuperUser, but not delete_account', async () => {
+    const fixture: FixturePerson[] = [
+      { id: SU, email: 'su@x.com', display_name: 'Su', is_superuser: true, orgs: { [ORG_A]: 'member' } },
+      { id: DAVE, email: 'dave@x.com', display_name: 'Dave', is_superuser: true, orgs: { [ORG_A]: 'member' } },
+    ];
+    const result = await listScopedPeople(
+      { id: SU, isSuperuser: true, orgMemberships: [] },
+      {},
+      buildDataAccess(fixture),
+    );
+    const caps = result.data.find((p) => p.user.id === DAVE)!.memberships[0]!.caps;
+    expect(caps.reset_password).toBe(true);
+    expect(caps.disable).toBe(true);
+    expect(caps.manage_keys).toBe(true);
+    expect(caps.delete_account).toBe(false);
+  });
+});
+
 // ─── (c) delete_account ───────────────────────────────────────────────────────
 
 describe('listScopedPeople — delete_account eligibility', () => {

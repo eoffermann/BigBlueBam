@@ -95,6 +95,11 @@ function apiCall(method, path, body) {
       userIds.push(res.data.id);
       await apiCall('POST', '/projects/' + PROJECT_ID + '/members', { user_id: res.data.id, role: 'member' });
       console.log('  + ' + u.display_name + ' (added to project)');
+    } else if (res.data && res.data.pending) {
+      // The email already has an account elsewhere: it was sent an
+      // invitation and joins (and can be added to the project) only after
+      // accepting it.
+      console.log('  ~ ' + u.display_name + ': existing account, invitation sent; not added until accepted');
     } else {
       console.log('  ! Failed: ' + u.display_name + ' - ' + JSON.stringify(res).slice(0, 100));
     }

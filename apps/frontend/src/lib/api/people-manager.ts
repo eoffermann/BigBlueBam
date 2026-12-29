@@ -253,9 +253,14 @@ export interface BulkInviteRow {
 }
 
 export interface BulkInviteSucceeded {
-  id: string;
+  /** Set for a newly created account only. */
+  id?: string;
+  /** Set when the email already had an account: it was sent an invitation
+   *  and joins the org only when it accepts (`pending: true`). */
+  invitation_id?: string;
+  pending: boolean;
   email: string;
-  display_name: string;
+  display_name?: string;
   was_existing: boolean;
   email_sent: boolean;
   projects_added: string[];

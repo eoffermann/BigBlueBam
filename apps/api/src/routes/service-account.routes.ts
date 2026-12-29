@@ -11,6 +11,7 @@ import { organizationMemberships } from '../db/schema/organization-memberships.j
 import { requireAuth } from '../plugins/auth.js';
 import { getOrgPermissions, isOrgPrivileged } from '../services/org-permissions.js';
 import { setUserOrgRole } from '../services/role-resolver.js';
+import { disableAccountValues } from '../services/account-disable.js';
 import * as orgService from '../services/org.service.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import { env } from '../env.js';
@@ -503,7 +504,12 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
       await db.transaction(async (tx) => {
         await tx
           .update(users)
-          .set({ disabled_at: now, disabled_by: caller.id, is_active: false })
+          .set(
+            disableAccountValues({
+              callerUserId: caller.id,
+              callerIsSuperuser: caller.is_superuser,
+            }),
+          )
           .where(eq(users.id, svc.id));
 
         await tx

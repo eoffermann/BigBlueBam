@@ -7,6 +7,7 @@ import { escapeLike } from '../lib/escape-like.js';
 import { organizations } from '../db/schema/organizations.js';
 import { users } from '../db/schema/users.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
+import { accountGroupMemberships } from '../db/schema/permissions.js';
 import { superuserAuditLog } from '../db/schema/superuser-audit-log.js';
 import { notifications } from '../db/schema/notifications.js';
 import { impersonationSessions } from '../db/schema/impersonation-sessions.js';
@@ -234,6 +235,15 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         await tx
           .delete(organizationMemberships)
           .where(eq(organizationMemberships.org_id, id));
+        // Org-scope role rows go with the memberships.
+        await tx
+          .delete(accountGroupMemberships)
+          .where(
+            and(
+              eq(accountGroupMemberships.scope_type, 'org'),
+              eq(accountGroupMemberships.scope_id, id),
+            ),
+          );
 
         await tx
           .update(organizations)

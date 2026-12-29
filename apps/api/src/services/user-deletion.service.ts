@@ -48,6 +48,8 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { passwordResetTokens } from '../db/schema/password-reset-tokens.js';
 import { notifications } from '../db/schema/notifications.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
+import { resolveUserOrgRoles } from './role-resolver.js';
+import { outranksInEveryOrg } from './role-rank.js';
 
 export class CannotDeleteSelfError extends Error {
   constructor() {
@@ -85,10 +87,21 @@ export class UserNotFoundError extends Error {
 
 /**
  * Returns the set of org_ids where the given user holds owner OR admin
- * via their account_group_memberships row at org scope. Used by the
- * eligibility check below.
+ * via their account_group_memberships row at org scope AND is still a
+ * member (organization_memberships row). A role row without a membership
+ * carries no authority: older removal paths deleted only the membership and
+ * left the role row behind. Used by the eligibility check below.
  */
 export async function listOrgsAdministeredBy(userId: string): Promise<string[]> {
+  const [roleRows, memberOrgs] = await Promise.all([
+    listOrgsWithAdminRoleRow(userId),
+    listOrgsUserBelongsTo(userId),
+  ]);
+  const member = new Set(memberOrgs);
+  return roleRows.filter((orgId) => member.has(orgId));
+}
+
+async function listOrgsWithAdminRoleRow(userId: string): Promise<string[]> {
   const rows = await db
     .select({ org_id: accountGroupMemberships.scope_id })
     .from(accountGroupMemberships)
@@ -122,11 +135,22 @@ export interface DeletionEligibility {
     | 'self'
     | 'is_superuser'
     | 'not_admin_everywhere'
+    | 'insufficient_rank'
     | 'target_not_found';
   target_orgs: string[];
   caller_admin_orgs: string[];
 }
 
+/**
+ * Whether the caller holds authority over the target's whole account.
+ * Used for account deletion and, through org.service's
+ * checkGlobalAccountAuthority, for every other action on a member's global
+ * account (password, email, active flag, sessions, API keys):
+ *  - never on oneself, never on a SuperUser;
+ *  - a SuperUser caller is eligible for anyone else;
+ *  - otherwise the caller must be admin/owner in EVERY org the target
+ *    belongs to and outrank the target in each of them.
+ */
 export async function checkAdminDeletionEligibility(
   callerUserId: string,
   callerIsSuperuser: boolean,
@@ -176,9 +200,31 @@ export async function checkAdminDeletionEligibility(
   ]);
   const adminSet = new Set(callerAdminOrgs);
   const allCovered = targetOrgs.every((orgId) => adminSet.has(orgId));
+  if (targetOrgs.length === 0 || !allCovered) {
+    return {
+      eligible: false,
+      reason: 'not_admin_everywhere',
+      target_orgs: targetOrgs,
+      caller_admin_orgs: callerAdminOrgs,
+    };
+  }
+  // Admin everywhere is necessary but not sufficient: the caller must also
+  // outrank the target in each of the target's orgs (an admin of org B must
+  // not act on the account of org B's owner).
+  const [callerRoles, targetRoles] = await Promise.all([
+    resolveUserOrgRoles(callerUserId),
+    resolveUserOrgRoles(targetUserId),
+  ]);
+  if (!outranksInEveryOrg(targetOrgs, callerRoles, targetRoles)) {
+    return {
+      eligible: false,
+      reason: 'insufficient_rank',
+      target_orgs: targetOrgs,
+      caller_admin_orgs: callerAdminOrgs,
+    };
+  }
   return {
-    eligible: targetOrgs.length > 0 && allCovered,
-    reason: allCovered ? undefined : 'not_admin_everywhere',
+    eligible: true,
     target_orgs: targetOrgs,
     caller_admin_orgs: callerAdminOrgs,
   };

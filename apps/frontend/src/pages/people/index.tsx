@@ -177,16 +177,22 @@ export function PeoplePage({ onNavigate }: PeoplePageProps) {
       // B3 Frndo Launch: surface email-delivery status so the admin knows
       // whether the invitee actually got an onboarding email or whether
       // they need to hand off credentials manually.
-      const base = res.data.was_existing
-        ? `Added ${vars.email} to this organization.`
+      // An email that already has an account gets a pending invitation:
+      // that person joins only after accepting it while signed in.
+      const base = res.data.pending
+        ? `${vars.email} already has a BigBlueBam account. They have been invited and will join this organization once they accept.`
         : `User created for ${vars.email}.`;
       const emailSuffix = res.data.email_sent
         ? ' Invitation email sent.'
-        : ' SMTP not configured — share access manually (use "Send password reset link" or "Reset password").';
+        : res.data.pending
+          ? ' SMTP not configured: ask them to open Organization invitations (/b3/invitations) after signing in.'
+          : ' SMTP not configured: share access manually (use "Send password reset link" or "Reset password").';
       const projectCount = vars.project_ids?.length ?? 0;
       const projectSuffix =
         projectCount > 0
-          ? ` Added to ${projectCount} project${projectCount === 1 ? '' : 's'}.`
+          ? res.data.pending
+            ? ` They will be added to ${projectCount} project${projectCount === 1 ? '' : 's'} on acceptance.`
+            : ` Added to ${projectCount} project${projectCount === 1 ? '' : 's'}.`
           : '';
       setInviteSuccess(base + projectSuffix + emailSuffix);
       setInviteEmail('');

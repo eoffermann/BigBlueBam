@@ -28,6 +28,7 @@ import { PersonDetailPage } from '@/pages/people/detail';
 import { PeopleManagerPage } from '@/pages/people-manager';
 import { PeopleManagerDetailPage } from '@/pages/people-manager/detail';
 import { GuestAcceptPage } from '@/pages/guest-accept';
+import { OrgInvitationsPage } from '@/pages/org-invitations';
 import { PasswordChangePage } from '@/pages/password-change';
 import { PasswordResetPage } from '@/pages/password-reset';
 import { VerifyEmailPage } from '@/pages/verify-email';
@@ -65,6 +66,7 @@ type Route =
   | { page: 'people-manager' }
   | { page: 'people-manager-detail'; userId: string }
   | { page: 'guest-accept'; token: string }
+  | { page: 'org-invitations' }
   | { page: 'task-ref'; ref: string }
   | { page: 'task-id'; taskId: string }
   | { page: 'helpdesk-queue' }
@@ -159,6 +161,7 @@ export function parseRoute(path: string): Route {
     return { page: 'person-detail', userId: personDetailMatch[1]! };
   }
   if (p === '/people' || p === '/people/') return { page: 'people' };
+  if (p === '/invitations' || p === '/invitations/') return { page: 'org-invitations' };
   if (p === '/helpdesk-queue') return { page: 'helpdesk-queue' };
   if (p === '/help') return { page: 'help' };
   if (p === '/register') return { page: 'register' };
@@ -411,6 +414,8 @@ export function App() {
       return <PeopleManagerPage onNavigate={navigate} />;
     case 'people-manager-detail':
       return <PeopleManagerDetailPage userId={route.userId} onNavigate={navigate} />;
+    case 'org-invitations':
+      return <OrgInvitationsPage onNavigate={navigate} />;
     case 'helpdesk-queue':
       return <HelpdeskAgentQueuePage onNavigate={navigate} />;
     case 'task-ref':

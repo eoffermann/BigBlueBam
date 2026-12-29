@@ -259,11 +259,12 @@ export function InviteDialog({ open, onOpenChange }: InviteDialogProps) {
           default_project_ids: Array.from(sel.projectIds),
         });
         for (const s of res.succeeded) {
-          invitedIds.add(s.id);
+          // Pending invitations have no member yet to set up channels for.
+          if (s.id && !s.pending) invitedIds.add(s.id);
           rows.push({
             orgName,
             email: s.email,
-            status: s.was_existing ? 'existing' : 'created',
+            status: s.pending ? 'existing' : 'created',
             emailSent: s.email_sent,
             projectsAdded: s.projects_added.length,
             projectsSkipped: s.projects_skipped.length,
@@ -334,7 +335,9 @@ export function InviteDialog({ open, onOpenChange }: InviteDialogProps) {
                         </span>
                       ) : (
                         <span className="text-green-700 dark:text-green-300">
-                          {r.status === 'existing' ? 'Added (existing user)' : 'Created'}
+                          {r.status === 'existing'
+                            ? 'Invited (existing account, joins when they accept)'
+                            : 'Created'}
                           {r.emailSent ? ' · email sent' : ' · no email (share manually)'}
                           {typeof r.projectsAdded === 'number' && r.projectsAdded > 0
                             ? ` · ${r.projectsAdded} project${r.projectsAdded === 1 ? '' : 's'}`
