@@ -106,7 +106,7 @@ describe('addServiceAccountToProjects', () => {
     expect(result).toEqual({ orgId: ORG, added: [P1], alreadyMember: [P2], outsideOrg: [] });
     const insert = writesTo('project_memberships');
     expect(insert).toHaveLength(1);
-    expect(insert[0]!.values).toEqual([{ project_id: P1, user_id: SVC, role: 'member' }]);
+    expect(insert[0]?.values).toEqual([{ project_id: P1, user_id: SVC, role: 'member' }]);
   });
 
   it('never joins a project in another org', async () => {
