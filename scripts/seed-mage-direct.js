@@ -362,6 +362,9 @@ const customerFollowUps = [
             console.log(`    Warning: could not add ${eng.display_name} to project: ${e.message}`);
           }
           console.log(`  + ${eng.display_name} (${userId})`);
+        } else if (invRes.body?.data?.pending) {
+          // Existing account: invited, joins only after accepting.
+          console.log(`  ~ ${eng.display_name}: existing account, invitation sent; not added until accepted`);
         } else {
           console.log(`  ~ ${eng.display_name}: ${JSON.stringify(invRes.body?.error?.message || invRes.body).slice(0, 120)}`);
         }

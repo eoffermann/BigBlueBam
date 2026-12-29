@@ -138,6 +138,11 @@ function agentReply(ticketId, body, cookie) {
       engineerIds.push(res.data.id);
       await apiCall('POST', `/projects/${PROJECT_ID}/members`, { user_id: res.data.id, role: 'member' });
       console.log('  + ' + e.display_name);
+    } else if (res.data?.pending) {
+      // Existing account: invited, joins only after accepting.
+      console.log('  ~ ' + e.display_name + ': existing account, invitation sent; not added until accepted');
+    } else {
+      console.log('  ! Failed: ' + e.display_name + ' - ' + JSON.stringify(res).slice(0, 100));
     }
   }
 
