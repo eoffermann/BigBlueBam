@@ -117,9 +117,10 @@ Examples:
   cli create-api-key --email alice@co.com --name "ci-bot" --scope read_write \\
       --org-slug acme --project-id <uuid> --expires-days 90
 
-  # Create a locked service account for internal service-to-service calls
-  # (e.g. mcp-server's /tools/call route). Prints the bbam_svc_ token ONCE.
-  cli create-service-account --name "mcp-internal" --org-slug acme
+  # Create a locked service account (an agent identity that acts inside one
+  # org). Prints the bbam_svc_ token ONCE. Bolt automation actions do not use
+  # one: they act as the automation owner with a per-execution credential.
+  cli create-service-account --name "triage-agent" --org-slug acme
 
   # Mint a per-agent helpdesk API key for a Bam employee (printed ONCE)
   cli create-helpdesk-agent-key --email agent@co.com --name "agent-mbp" \\
@@ -588,8 +589,6 @@ async function createServiceAccount(flags: Record<string, string>) {
     console.log('');
     console.log('  [Store this token NOW, it will not be shown again]');
     console.log(`  Token:      ${fullToken}`);
-    console.log('');
-    console.log('  Set MCP_INTERNAL_API_TOKEN to this value on mcp-server.');
   } finally {
     await client.end();
   }
