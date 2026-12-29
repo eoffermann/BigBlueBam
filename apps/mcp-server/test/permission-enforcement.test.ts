@@ -16,6 +16,7 @@ import {
   createPolicyGate,
   projectIdFromArgs,
   registerTool,
+  resetUnmappedToolWarnings,
 } from '../src/lib/register-tool.js';
 import { handleToolsCall, type ToolsCallDeps } from '../src/routes/tools-call.js';
 import { loadEnv, readPermissionsApiUrl, readPermissionsEnforceMode } from '../src/env.js';
@@ -45,6 +46,7 @@ const MEMBER_ID = 'a0000000-0000-4000-8000-000000000001';
 const VIEWER_ID = 'a0000000-0000-4000-8000-000000000002';
 const BOLT_SA_ID = 'a0000000-0000-4000-8000-000000000003';
 const NARROW_AGENT_ID = 'a0000000-0000-4000-8000-000000000004';
+const TWO_ORG_SA_ID = 'a0000000-0000-4000-8000-000000000005';
 
 const MEMBER_GROUP = 'b0000000-0000-4000-8000-000000000001';
 const VIEWER_GROUP = 'b0000000-0000-4000-8000-000000000002';
@@ -87,10 +89,19 @@ const USERS: Record<string, FixtureUser> = {
     me_org: ORG,
     memberships: [orgMember(VIEWER_GROUP, ORG)],
   },
-  // The Bolt service account: its key reports one org through /auth/me,
-  // and its Member role is in the automation's org.
+  // The Bolt service account: its key is pinned to the automation's org
+  // (/auth/me reports ORG) and it holds Member there.
   [BOLT_SA_ID]: {
     token: 'tok-bolt-sa',
+    kind: 'service',
+    me_org: ORG,
+    memberships: [orgMember(MEMBER_GROUP, ORG)],
+    allowed_tools: ['*'],
+  },
+  // A service account whose key is pinned to OTHER_ORG but which also holds
+  // Member in ORG. Calls for ORG would run in OTHER_ORG downstream.
+  [TWO_ORG_SA_ID]: {
+    token: 'tok-two-org-sa',
     kind: 'service',
     me_org: OTHER_ORG,
     memberships: [orgMember(MEMBER_GROUP, ORG)],
@@ -309,7 +320,7 @@ describe('enforcement on: Bolt service account through /tools/call', () => {
     };
   }
 
-  async function callThroughRoute(orgHeader: string) {
+  async function callThroughRoute(orgHeader: string, token = 'tok-bolt-sa') {
     const ran: string[] = [];
     // Mirrors server.ts: the ephemeral server's gate gets the route's org.
     const createMcpServer: ToolsCallDeps['createMcpServer'] = (apiClient, sessionId, context) => {
@@ -334,7 +345,7 @@ describe('enforcement on: Bolt service account through /tools/call', () => {
         logger,
         internalSecret: INTERNAL_SECRET,
         apiInternalUrl: API_URL,
-        mcpInternalApiToken: 'tok-bolt-sa',
+        mcpInternalApiToken: token,
         createMcpServer,
       },
     );
@@ -355,10 +366,116 @@ describe('enforcement on: Bolt service account through /tools/call', () => {
   });
 
   it('denies when the service account has no role in the automation org', async () => {
-    const { res, ran } = await callThroughRoute(OTHER_ORG);
+    // The key's org is OTHER_ORG and so is X-Org-Id, but the account's only
+    // role is in ORG.
+    const { res, ran } = await callThroughRoute(OTHER_ORG, 'tok-two-org-sa');
     expect(res.statusCode).toBe(200);
     expect(errorCode(JSON.parse(res.body))).toBe('PERMISSION_DENIED');
+    expect(resolverCalls[0]!.scope.org_id).toBe(OTHER_ORG);
     expect(ran).toEqual([]);
+  });
+
+  it("refuses a call whose X-Org-Id differs from the key's org, even with a role there", async () => {
+    // The downstream api runs the call in the key's org (OTHER_ORG), so a
+    // Member role in ORG must not authorize it.
+    const { res, ran } = await callThroughRoute(ORG, 'tok-two-org-sa');
+    expect(res.statusCode).toBe(200);
+    expect(errorCode(JSON.parse(res.body))).toBe('ORG_SCOPE_MISMATCH');
+    expect(ran).toEqual([]);
+    expect(resolverCalls).toHaveLength(0);
+  });
+
+  it("in 'warn' mode an org mismatch is checked in the key's org and not blocked", async () => {
+    process.env.BBB_PERMISSIONS_ENFORCE = 'warn';
+    const { res, ran } = await callThroughRoute(ORG, 'tok-two-org-sa');
+    expect(JSON.parse(res.body).isError).toBeFalsy();
+    expect(ran).toEqual(['create_task']);
+    expect(resolverCalls[0]!.scope.org_id).toBe(OTHER_ORG);
+  });
+});
+
+describe("enforcement on: calls the resolver cannot decide", () => {
+  function captureLogger() {
+    const lines: { level: string; msg: string; reason?: string }[] = [];
+    const log = pino(
+      { level: 'warn' },
+      {
+        write(s: string) {
+          const o = JSON.parse(s) as { level: number; msg: string; reason?: string };
+          lines.push({ level: o.level >= 50 ? 'error' : 'warn', msg: o.msg, reason: o.reason });
+        },
+      },
+    );
+    return { log, lines };
+  }
+
+  function buildLoggedSession(token: string, names: string[]) {
+    const { server, tools } = createMockServer();
+    const ran: string[] = [];
+    const { log, lines } = captureLogger();
+    attachPolicyGate(
+      server,
+      createPolicyGate({ apiClient: new ApiClient(API_URL, token, logger), logger: log, sessionId: `l-${token}` }),
+    );
+    for (const name of names) {
+      registerTool(server, {
+        name,
+        description: `test ${name}`,
+        input: {},
+        returns: z.object({}).passthrough(),
+        handler: async () => {
+          ran.push(name);
+          return { content: [{ type: 'text', text: '{}' }] };
+        },
+      });
+    }
+    return { tools, ran, lines };
+  }
+
+  beforeEach(() => resetUnmappedToolWarnings());
+
+  it('blocks the tool when no internal secret is configured', async () => {
+    delete process.env.INTERNAL_SERVICE_SECRET;
+    const saved = process.env.INTERNAL_HELPDESK_SECRET;
+    delete process.env.INTERNAL_HELPDESK_SECRET;
+    try {
+      const { tools, ran, lines } = buildLoggedSession('tok-member', ['create_task']);
+      expect(errorCode(await tools.get('create_task')!({}))).toBe('PERMISSION_CHECK_UNAVAILABLE');
+      expect(ran).toEqual([]);
+      expect(lines).toContainEqual(expect.objectContaining({ level: 'error', reason: 'no_secret' }));
+    } finally {
+      if (saved !== undefined) process.env.INTERNAL_HELPDESK_SECRET = saved;
+    }
+  });
+
+  it('blocks the tool when the api refuses the internal secret', async () => {
+    process.env.INTERNAL_SERVICE_SECRET = 'w'.repeat(40);
+    const { tools, ran, lines } = buildLoggedSession('tok-member', ['create_task']);
+    expect(errorCode(await tools.get('create_task')!({}))).toBe('PERMISSION_CHECK_UNAVAILABLE');
+    expect(ran).toEqual([]);
+    expect(lines).toContainEqual(expect.objectContaining({ level: 'error', reason: 'rejected' }));
+  });
+
+  it('lets the tool run with a warning when the resolver is unreachable', async () => {
+    process.env.BBB_API_INTERNAL_URL = 'http://unreachable.test';
+    const unreachable = vi.fn(async (input: unknown, init?: RequestInit) => {
+      if (String(input).startsWith('http://unreachable.test')) throw new Error('connect ECONNREFUSED');
+      return fetchStub(input, init);
+    });
+    vi.stubGlobal('fetch', unreachable);
+    const { tools, ran, lines } = buildLoggedSession('tok-member', ['create_task']);
+    expect(errorCode(await tools.get('create_task')!({}))).toBeNull();
+    expect(ran).toEqual(['create_task']);
+    expect(lines).toContainEqual(expect.objectContaining({ level: 'warn', reason: 'unavailable' }));
+  });
+
+  it('lets an unmapped tool run and warns once per tool', async () => {
+    const { tools, ran, lines } = buildLoggedSession('tok-member', ['tool_without_catalog_entry']);
+    await tools.get('tool_without_catalog_entry')!({});
+    await tools.get('tool_without_catalog_entry')!({});
+    expect(ran).toEqual(['tool_without_catalog_entry', 'tool_without_catalog_entry']);
+    expect(lines.filter((l) => l.reason === 'unmapped')).toHaveLength(1);
+    expect(resolverCalls).toHaveLength(0);
   });
 });
 

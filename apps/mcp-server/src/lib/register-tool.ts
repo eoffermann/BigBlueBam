@@ -72,7 +72,19 @@ export type PolicyDenialReason = 'AGENT_DISABLED' | 'TOOL_NOT_ALLOWED';
 export interface CallerIdentity {
   kind: 'human' | 'agent' | 'service' | 'unknown';
   id: string | null;
+  /**
+   * The org the call runs in downstream: the caller's active org from
+   * /auth/me (for an API key, the org the key is pinned to). Falls back to
+   * the session's requested org only when /auth/me reports none.
+   */
   org_id: string | null;
+  /** The org the transport asked for (X-Org-Id on /tools/call), if any. */
+  requested_org_id?: string | null;
+  /**
+   * True when a requested org was supplied and differs from the org the
+   * call runs in. The per-action check refuses such calls under 'on'.
+   */
+  org_conflict?: boolean;
 }
 
 export interface PolicyDecision {
@@ -115,11 +127,14 @@ export interface PolicyGate {
    * humans the §15 check short-circuits to ALLOW without surfacing the id,
    * but per-action enforcement still needs it.
    *
-   * `org_id` is the org the call runs in: the session's org override when
-   * one was supplied (the internal /tools/call route passes the automation's
-   * org), otherwise the caller's active org from /auth/me.
+   * `org_id` is the org the call runs in: the caller's active org from
+   * /auth/me. When the session was given a requested org (the internal
+   * /tools/call route passes the automation's org) that differs from it,
+   * `org_conflict` is set.
    */
   getCaller(): Promise<CallerIdentity>;
+  /** Session logger, used by the per-action check to report problems. */
+  readonly logger?: Logger;
   /**
    * Drop the policy cache for the given agent_user_id. Invoked from the
    * Redis PubSub listener when a policy row changes.
@@ -166,10 +181,11 @@ interface CreatePolicyGateOptions {
   sessionId: string;
   ttlMs?: number;
   /**
-   * Org the session's calls run in, when the transport knows it better than
-   * /auth/me does. The internal /tools/call route sets this from X-Org-Id so
-   * a Bolt automation's tool calls are checked against the automation's org.
-   * Ignored unless it is a UUID.
+   * Org the transport says the session's calls are for. The internal
+   * /tools/call route sets this from X-Org-Id (a Bolt automation's org).
+   * The downstream api always runs the call in the org the bearer token is
+   * pinned to, so this must match /auth/me's org; a mismatch is reported as
+   * `org_conflict` and refused under 'on'. Ignored unless it is a UUID.
    */
   orgId?: string | null;
 }
@@ -236,11 +252,19 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
     }
   }
 
-  const orgOverride = asUuid(opts.orgId);
+  const requestedOrg = asUuid(opts.orgId);
 
-  /** The org the session's calls run in (override first, then /auth/me). */
+  /**
+   * The org the session's calls run in. The downstream api runs every call
+   * in the token's org (/auth/me), so that is the org to check; the
+   * requested org is only a fallback when /auth/me reports none.
+   */
   function effectiveOrg(caller: CachedCallerKind): string | null {
-    return orgOverride ?? caller.org_id;
+    return caller.org_id ?? requestedOrg;
+  }
+
+  function orgConflict(caller: CachedCallerKind): boolean {
+    return requestedOrg !== null && caller.org_id !== null && requestedOrg !== caller.org_id;
   }
 
   async function check(toolName: string): Promise<PolicyDecision> {
@@ -369,7 +393,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
     if (agentDecision.allowed && enforceMode !== 'off') return;
     const permissionId = TOOL_TO_PERMISSION.get(toolName);
     if (!permissionId) return; // unknown tool — skip silently
-    const internalSecret = process.env.INTERNAL_SERVICE_SECRET ?? process.env.INTERNAL_HELPDESK_SECRET;
+    const internalSecret = readInternalSecret();
     if (!internalSecret) return;
 
     void (async () => {
@@ -408,10 +432,17 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
   // §15 short-circuits to ALLOW without surfacing their id).
   async function getCaller(): Promise<CallerIdentity> {
     const c = await resolveCaller();
-    return { kind: c.kind, id: c.id, org_id: c.id ? effectiveOrg(c) : null };
+    if (!c.id) return { kind: c.kind, id: null, org_id: null };
+    return {
+      kind: c.kind,
+      id: c.id,
+      org_id: effectiveOrg(c),
+      requested_org_id: requestedOrg,
+      org_conflict: orgConflict(c),
+    };
   }
 
-  return { check, getCaller, invalidate };
+  return { check, getCaller, invalidate, logger: opts.logger };
 }
 
 // ---------------------------------------------------------------------------
@@ -498,13 +529,98 @@ export function buildPermissionDenialResult(
 }
 
 /**
+ * Built when a call asks to run in one org (X-Org-Id on /tools/call) while
+ * the bearer token runs it in another. Under 'on' the tool is not run.
+ */
+export function buildOrgScopeMismatchResult(
+  toolName: string,
+): { content: { type: 'text'; text: string }[]; isError: true } {
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(
+          {
+            error: {
+              code: 'ORG_SCOPE_MISMATCH',
+              tool_name: toolName,
+              message: `Tool '${toolName}' was requested for an org other than the one this service account's key belongs to, so it was not run. Use a key issued in the automation's org.`,
+            },
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+    isError: true,
+  };
+}
+
+/** Shared internal secret for the api's internal routes. Empty counts as unset. */
+function readInternalSecret(): string | undefined {
+  return process.env.INTERNAL_SERVICE_SECRET || process.env.INTERNAL_HELPDESK_SECRET || undefined;
+}
+
+/**
+ * Built when the per-action check cannot be made because of a configuration
+ * problem (no internal secret, or the api refused the internal call). Under
+ * 'on' this blocks the tool rather than letting it run unchecked.
+ */
+export function buildPermissionCheckUnavailableResult(
+  toolName: string,
+): { content: { type: 'text'; text: string }[]; isError: true } {
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(
+          {
+            error: {
+              code: 'PERMISSION_CHECK_UNAVAILABLE',
+              tool_name: toolName,
+              message: `The permission check for tool '${toolName}' could not be made, so the tool was not run. Contact a platform administrator.`,
+            },
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+    isError: true,
+  };
+}
+
+/**
+ * Why a resolver check produced no decision.
+ *   unmapped     the tool has no catalog permission id
+ *   no_secret    INTERNAL_SERVICE_SECRET is not set on this server
+ *   rejected     the api answered 401/403/404 (wrong secret or URL)
+ *   unavailable  network error, 5xx, other non-2xx, or an unreadable body
+ */
+export type UnknownDecisionReason = 'unmapped' | 'no_secret' | 'rejected' | 'unavailable';
+
+/** Reasons that are configuration errors; 'on' fails closed on these. */
+export const CONFIG_ERROR_REASONS: ReadonlySet<UnknownDecisionReason> = new Set([
+  'no_secret',
+  'rejected',
+]);
+
+export interface ResolverCheckResult {
+  decision: 'allow' | 'deny' | 'unknown';
+  permissionId: string | null;
+  /** Set when decision is 'unknown'. */
+  unknownReason?: UnknownDecisionReason;
+  /** HTTP status from the api, when one was received. */
+  status?: number;
+}
+
+/**
  * Synchronously consult the api's resolver for one (caller, permission)
  * pair. Returns the resolver's decision plus the permission_id it
- * checked (caller may want to log it). Returns `'unknown'` whenever the
- * call cannot be made (missing tool→permission mapping, missing internal
- * secret, network error, non-2xx); the wrapper treats `'unknown'` as
- * pass-through to preserve availability — only an explicit `'deny'` in
- * `enforce === 'on'` mode blocks invocation.
+ * checked. Returns `'unknown'` with an `unknownReason` whenever no decision
+ * could be obtained. The wrapper decides what to do with it: transient
+ * failures and unmapped tools pass through (with a warning under 'on'),
+ * configuration errors block under 'on'.
  *
  * Reuses `/internal/permissions/dual-read` because the endpoint already
  * runs the resolver AND writes the divergence row. In Wave D Phase 2 this
@@ -515,11 +631,11 @@ export async function checkPermissionViaResolver(
   toolName: string,
   callerId: string,
   scope: ResolverScope = { org_id: null, project_id: null },
-): Promise<{ decision: 'allow' | 'deny' | 'unknown'; permissionId: string | null }> {
+): Promise<ResolverCheckResult> {
   const permissionId = TOOL_TO_PERMISSION.get(toolName);
-  if (!permissionId) return { decision: 'unknown', permissionId: null };
-  const internalSecret = process.env.INTERNAL_SERVICE_SECRET ?? process.env.INTERNAL_HELPDESK_SECRET;
-  if (!internalSecret) return { decision: 'unknown', permissionId };
+  if (!permissionId) return { decision: 'unknown', permissionId: null, unknownReason: 'unmapped' };
+  const internalSecret = readInternalSecret();
+  if (!internalSecret) return { decision: 'unknown', permissionId, unknownReason: 'no_secret' };
   const apiUrl = readPermissionsApiUrl();
   try {
     const res = await fetch(`${apiUrl}/internal/permissions/dual-read`, {
@@ -539,16 +655,49 @@ export async function checkPermissionViaResolver(
         },
       }),
     });
-    if (!res.ok) return { decision: 'unknown', permissionId };
+    if (!res.ok) {
+      const unknownReason: UnknownDecisionReason =
+        res.status === 401 || res.status === 403 || res.status === 404 ? 'rejected' : 'unavailable';
+      return { decision: 'unknown', permissionId, unknownReason, status: res.status };
+    }
     const json = (await res.json()) as { data?: { decision?: string } };
     const d = json?.data?.decision;
     if (d === 'allow' || d === 'deny') return { decision: d, permissionId };
-    return { decision: 'unknown', permissionId };
+    return { decision: 'unknown', permissionId, unknownReason: 'unavailable', status: res.status };
   } catch {
-    // Pass-through on network / parse errors. Resolver outages must not
-    // wedge tool invocations — only an explicit `deny` in 'on' mode blocks.
-    return { decision: 'unknown', permissionId };
+    // Network / parse errors. A resolver outage must not wedge every tool,
+    // so these pass through; the wrapper logs them under 'on'.
+    return { decision: 'unknown', permissionId, unknownReason: 'unavailable' };
   }
+}
+
+// Unmapped tools are a static property of the build, so warn once per tool
+// per process instead of on every call.
+const warnedUnmappedTools = new Set<string>();
+
+/** Test hook: forget which unmapped tools have already been warned about. */
+export function resetUnmappedToolWarnings(): void {
+  warnedUnmappedTools.clear();
+}
+
+function reportUnknownDecision(
+  logger: Logger | undefined,
+  toolName: string,
+  result: ResolverCheckResult,
+  failClosed: boolean,
+): void {
+  if (!logger) return;
+  const reason = result.unknownReason ?? 'unavailable';
+  if (reason === 'unmapped') {
+    if (warnedUnmappedTools.has(toolName)) return;
+    warnedUnmappedTools.add(toolName);
+  }
+  const msg = failClosed
+    ? 'permission check could not be made (configuration error); tool blocked'
+    : 'permission check returned no decision; tool allowed without a per-action check';
+  const fields = { toolName, reason, status: result.status, permissionId: result.permissionId };
+  if (failClosed) logger.error(fields, msg);
+  else logger.warn(fields, msg);
 }
 
 export function registerTool<TInput extends ZodRawShape, TReturn extends ZodTypeAny>(
@@ -580,14 +729,30 @@ export function registerTool<TInput extends ZodRawShape, TReturn extends ZodType
       const enforce = readPermissionsEnforceMode();
       if (enforce !== 'off' && !ALWAYS_PERMITTED_TOOLS.has(opts.name)) {
         const caller = await gate.getCaller();
+        if (caller.org_conflict) {
+          // The session was told to run in one org, but the downstream api
+          // will run the call in the org the bearer token is pinned to.
+          // Checking one org and acting in another is never right.
+          gate.logger?.warn(
+            { toolName: opts.name, caller: caller.id, requested_org: caller.requested_org_id, token_org: caller.org_id },
+            'requested org differs from the org the token runs in',
+          );
+          if (enforce === 'on') return buildOrgScopeMismatchResult(opts.name);
+        }
         if (caller.id) {
-          const { decision: resolverDecision, permissionId } =
-            await checkPermissionViaResolver(opts.name, caller.id, {
-              org_id: caller.org_id,
-              project_id: projectIdFromArgs(args),
-            });
-          if (enforce === 'on' && resolverDecision === 'deny' && permissionId) {
-            return buildPermissionDenialResult(opts.name, permissionId);
+          const result = await checkPermissionViaResolver(opts.name, caller.id, {
+            org_id: caller.org_id,
+            project_id: projectIdFromArgs(args),
+          });
+          if (enforce === 'on') {
+            if (result.decision === 'deny' && result.permissionId) {
+              return buildPermissionDenialResult(opts.name, result.permissionId);
+            }
+            if (result.decision === 'unknown') {
+              const failClosed = CONFIG_ERROR_REASONS.has(result.unknownReason ?? 'unavailable');
+              reportUnknownDecision(gate.logger, opts.name, result, failClosed);
+              if (failClosed) return buildPermissionCheckUnavailableResult(opts.name);
+            }
           }
         }
       }
