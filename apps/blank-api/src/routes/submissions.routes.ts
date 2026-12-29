@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
+import { userContentHeaders } from '@bigbluebam/shared';
 import { requireAuth } from '../plugins/auth.js';
 import * as submissionService from '../services/submission.service.js';
 import { getFileStream } from '../lib/storage.js';
+import { isBlankUploadKey } from '../lib/upload-keys.js';
 
 interface ProcessedFileEntry {
   filename?: string;
@@ -62,7 +64,9 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
       const idx = Number.parseInt(request.params.idx, 10);
       const entry = Number.isInteger(idx) ? files[idx] : undefined;
 
-      if (!entry || !entry.storage_key) {
+      // Only stream objects stored under this org's Blank prefix, even for
+      // submissions recorded before descriptors were checked at submit time.
+      if (!entry || !entry.storage_key || !isBlankUploadKey(entry.storage_key, request.user!.org_id)) {
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
@@ -75,13 +79,16 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
 
       try {
         const { stream, contentType, size } = await getFileStream(entry.storage_key);
-        reply.header('Content-Type', entry.content_type ?? contentType);
-        reply.header('Content-Length', size);
-        reply.header(
-          'Content-Disposition',
-          `inline; filename="${(entry.filename ?? 'download').replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
+        // Shared user-content rule: inline only for images, PDF, audio and
+        // video; nosniff and a sandboxing CSP always.
+        reply.headers(
+          userContentHeaders({
+            contentType: entry.content_type ?? contentType,
+            filename: (entry.filename ?? 'download').replace(/[^a-zA-Z0-9._-]/g, '_'),
+          }),
         );
-        reply.header('Cache-Control', 'private, max-age=3600');
+        reply.header('Content-Length', size);
+        // Caching is decided by the server-wide onSend hook (no-store).
         return reply.send(stream);
       } catch {
         return reply.status(404).send({

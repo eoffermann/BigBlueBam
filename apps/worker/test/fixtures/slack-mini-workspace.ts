@@ -15,7 +15,14 @@ export interface MiniWorkspace {
   totalMessages: number;
 }
 
-export async function buildMiniWorkspaceZip(): Promise<MiniWorkspace> {
+export interface MiniWorkspaceOptions {
+  /** Replaces the two file refs on engineering's first message. */
+  engineeringFiles?: Array<Record<string, unknown>>;
+  /** Extra archive entries (path to text content), e.g. local file bytes. */
+  extraEntries?: Record<string, string>;
+}
+
+export async function buildMiniWorkspaceZip(opts: MiniWorkspaceOptions = {}): Promise<MiniWorkspace> {
   const users = [
     { id: 'U001', name: 'alice', real_name: 'Alice Admin', email: 'alice@acme.example' },
     { id: 'U002', name: 'bob',   real_name: 'Bob Builder', email: 'bob@acme.example' },
@@ -102,7 +109,7 @@ export async function buildMiniWorkspaceZip(): Promise<MiniWorkspace> {
 
       // Attach 2 files to 1st message of 'engineering' only.
       if (c.name === 'engineering' && i === 0) {
-        baseMsg.files = [
+        baseMsg.files = opts.engineeringFiles ?? [
           { id: 'F001', name: 'diagram.png', mimetype: 'image/png', size: 1024,
             url_private: 'https://files.slack.com/x.png' },
           { id: 'F002', name: 'notes.txt',   mimetype: 'text/plain', size: 256 },
@@ -120,6 +127,9 @@ export async function buildMiniWorkspaceZip(): Promise<MiniWorkspace> {
   // exercised. Slack corporate exports use "<channel>/files/<id>/<name>"
   // or "files/<id>".
   zip.file('engineering/files/F002/notes.txt', 'These are the notes.\n');
+  for (const [path, content] of Object.entries(opts.extraEntries ?? {})) {
+    zip.file(path, content);
+  }
 
   const buffer = await zip.generateAsync({ type: 'nodebuffer' });
 

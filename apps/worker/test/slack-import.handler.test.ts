@@ -15,6 +15,8 @@ vi.mock('../src/utils/db.js', () => ({
 
 import {
   processSlackImportJob,
+  slackImportFileMime,
+  slackImportStorageKey,
   type SlackImportJobData,
 } from '../src/jobs/slack-import.job.js';
 import { getDb } from '../src/utils/db.js';
@@ -217,9 +219,7 @@ describe('processSlackImportJob — happy path', () => {
     vi.clearAllMocks();
   });
 
-  it('runs every phase, inserts messages + channels + attachments + reactions + pins', async () => {
-    const fixture = await buildMiniWorkspaceZip();
-
+  async function runImport(fixture: Awaited<ReturnType<typeof buildMiniWorkspaceZip>>) {
     const importRow = {
       id: 'import-1',
       org_id: 'org-1',
@@ -293,6 +293,12 @@ describe('processSlackImportJob — happy path', () => {
       emailQueue: { add: vi.fn(async () => undefined) } as any,
       cancelChecker: async () => false,
     });
+    return { state, minio };
+  }
+
+  it('runs every phase, inserts messages + channels + attachments + reactions + pins', async () => {
+    const fixture = await buildMiniWorkspaceZip();
+    const { state, minio } = await runImport(fixture);
 
     // Channels
     expect(state.insertedChannels.length).toBe(3);
@@ -308,5 +314,47 @@ describe('processSlackImportJob — happy path', () => {
     expect(state.insertedPins.length).toBeGreaterThanOrEqual(1);
     // MinIO putObject was called for the local-file attachment (notes.txt).
     expect(minio.putObject).toHaveBeenCalled();
+  });
+
+  it('stores archive files under a plain key segment, as octet-stream unless the declared type is accepted', async () => {
+    const fixture = await buildMiniWorkspaceZip({
+      engineeringFiles: [
+        { id: 'F.HTML', name: 'page.html', mimetype: 'text/html', size: 10 },
+        { id: 'FSVG', name: 'logo.svg', mimetype: 'image/svg+xml', size: 10 },
+        { id: 'FPNG', name: 'shot.png', mimetype: 'Image/PNG', size: 10 },
+      ],
+      extraEntries: {
+        'engineering/files/F.HTML/page.html': '<p>hi</p>',
+        'engineering/files/FSVG/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+        'engineering/files/FPNG/shot.png': 'png',
+      },
+    });
+    const { minio } = await runImport(fixture);
+
+    const puts = (minio.putObject.mock.calls as unknown as Array<[string, string, Buffer, number, Record<string, string>]>)
+      .map(([, key, , , meta]) => ({ key, type: meta['Content-Type'] }));
+    expect(puts).toEqual(
+      expect.arrayContaining([
+        { key: 'attachments/org-1/slack-imports/import-1/F_HTML', type: 'application/octet-stream' },
+        { key: 'attachments/org-1/slack-imports/import-1/FSVG', type: 'application/octet-stream' },
+        { key: 'attachments/org-1/slack-imports/import-1/FPNG', type: 'image/png' },
+      ]),
+    );
+  });
+});
+
+describe('slack import file helpers', () => {
+  it('keeps a declared type only when it is one accepted media type', () => {
+    expect(slackImportFileMime('image/png')).toBe('image/png');
+    expect(slackImportFileMime('Text/Plain; charset=utf-8')).toBe('text/plain');
+    for (const t of ['text/html', 'image/svg+xml', 'application/xhtml+xml', 'image/png, image/png', '', undefined, 42]) {
+      expect(slackImportFileMime(t)).toBe('application/octet-stream');
+    }
+  });
+
+  it('builds the key under the org with the file id as one plain segment', () => {
+    expect(slackImportStorageKey('org-1', 'imp-1', 'F0123ABC')).toBe('attachments/org-1/slack-imports/imp-1/F0123ABC');
+    expect(slackImportStorageKey('org-1', 'imp-1', '../../x/y')).toBe('attachments/org-1/slack-imports/imp-1/______x_y');
+    expect(slackImportStorageKey('org-1', 'imp-1', '')).toBe('attachments/org-1/slack-imports/imp-1/_');
   });
 });

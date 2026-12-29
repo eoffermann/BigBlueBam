@@ -3,6 +3,7 @@ import { z } from 'zod';
 import multipart from '@fastify/multipart';
 import { randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
+import { normalizeUploadMime } from '@bigbluebam/shared';
 import * as formService from '../services/form.service.js';
 import * as submissionService from '../services/submission.service.js';
 import { processRoutingRules } from '../services/routing.service.js';
@@ -10,6 +11,7 @@ import { renderFormHtml } from '../lib/form-renderer.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { enrichSubmission, loadOrg } from '../lib/bolt-enrich.js';
 import { uploadFile, buildBlankStorageKey } from '../lib/storage.js';
+import { isBlankUploadKey } from '../lib/upload-keys.js';
 import { env } from '../env.js';
 
 // ---------------------------------------------------------------------------
@@ -47,11 +49,11 @@ const ALLOWED_MIME_EXACT = [
   'text/plain',
   'application/zip',
 ];
-const BLOCKED_MIME_TYPES = ['image/svg+xml'];
-
+// Document types a browser can run (SVG, HTML, XML) and malformed type
+// strings are refused by the shared normalizeUploadMime before the allow-list.
 function isAllowedMimeType(mimeType: string): boolean {
-  const mt = mimeType.split(';')[0]!.trim().toLowerCase();
-  if (BLOCKED_MIME_TYPES.includes(mt)) return false;
+  const mt = normalizeUploadMime(mimeType);
+  if (!mt) return false;
   if (ALLOWED_MIME_PREFIXES.some((prefix) => mt.startsWith(prefix))) return true;
   if (ALLOWED_MIME_EXACT.includes(mt)) return true;
   return false;
@@ -231,6 +233,19 @@ export default async function publicRoutes(fastify: FastifyInstance) {
         });
       }
 
+      // Attachment descriptors must name files uploaded to this form through
+      // POST /forms/:slug/upload (blank/<org>/<form>/...).
+      if ((body.attachments ?? []).some((a) => !isBlankUploadKey(a.storage_key, form.organization_id, form.id))) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Attachments must be files uploaded to this form',
+            details: [{ field: 'attachments', issue: 'invalid_storage_key' }],
+            request_id: request.id,
+          },
+        });
+      }
+
       // BLANK: enforce requires_login + allowed_domains on the submit path.
       const submitterEmail =
         request.user?.email ??
@@ -371,7 +386,7 @@ export default async function publicRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const declaredType = file.mimetype;
+      const declaredType = normalizeUploadMime(file.mimetype) ?? file.mimetype;
       if (!isAllowedMimeType(declaredType)) {
         return reply.status(400).send({
           error: {

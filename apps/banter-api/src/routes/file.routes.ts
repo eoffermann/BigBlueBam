@@ -3,7 +3,9 @@ import { z } from 'zod';
 import multipart from '@fastify/multipart';
 import { randomUUID } from 'node:crypto';
 import * as Minio from 'minio';
+import { normalizeUploadMime } from '@bigbluebam/shared';
 import { env } from '../env.js';
+import { buildBanterUploadKey } from '../lib/upload-keys.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { getBanterSettingsCached } from '../services/settings-cache.js';
 
@@ -18,7 +20,6 @@ async function getOrgMaxFileSizeBytes(orgId: string): Promise<number> {
   return mb * 1024 * 1024;
 }
 
-const BLOCKED_MIME_TYPES = ['image/svg+xml'];
 const ALLOWED_MIME_PREFIXES = ['image/', 'audio/', 'video/'];
 const ALLOWED_MIME_EXACT = [
   'application/pdf',
@@ -34,10 +35,14 @@ const ALLOWED_MIME_EXACT = [
   'application/gzip',
 ];
 
+// Document types a browser can run (SVG, HTML, XML) and malformed type
+// strings are refused by the shared normalizeUploadMime before the
+// allow-list.
 function isAllowedMimeType(mimeType: string): boolean {
-  if (BLOCKED_MIME_TYPES.includes(mimeType)) return false;
-  if (ALLOWED_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))) return true;
-  if (ALLOWED_MIME_EXACT.includes(mimeType)) return true;
+  const essence = normalizeUploadMime(mimeType);
+  if (!essence) return false;
+  if (ALLOWED_MIME_PREFIXES.some((prefix) => essence.startsWith(prefix))) return true;
+  if (ALLOWED_MIME_EXACT.includes(essence)) return true;
   return false;
 }
 
@@ -82,7 +87,7 @@ export default async function fileRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const contentType = file.mimetype;
+      const contentType = normalizeUploadMime(file.mimetype) ?? file.mimetype;
 
       if (!isAllowedMimeType(contentType)) {
         return reply.status(400).send({
@@ -109,9 +114,7 @@ export default async function fileRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const uuid = randomUUID();
-      const safeFilename = file.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const key = `banter/uploads/${uuid}-${safeFilename}`;
+      const key = buildBanterUploadKey(request.user!.org_id, randomUUID(), file.filename);
 
       const client = getMinioClient();
 
@@ -175,9 +178,7 @@ export default async function fileRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const uuid = randomUUID();
-      const safeFilename = body.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const key = `banter/uploads/${uuid}-${safeFilename}`;
+      const key = buildBanterUploadKey(request.user!.org_id, randomUUID(), body.filename);
 
       const client = getMinioClient();
 
