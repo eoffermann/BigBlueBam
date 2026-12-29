@@ -88,7 +88,7 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
           }),
         );
         reply.header('Content-Length', size);
-        reply.header('Cache-Control', 'private, max-age=3600');
+        // Caching is decided by the server-wide onSend hook (no-store).
         return reply.send(stream);
       } catch {
         return reply.status(404).send({

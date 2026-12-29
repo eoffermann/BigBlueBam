@@ -91,7 +91,7 @@ export default async function publicReviewRoutes(fastify: FastifyInstance) {
           reply.header('Content-Length', r.size);
           reply.header('Content-Range', `bytes ${start}-${end}/${total}`);
           reply.header('Accept-Ranges', 'bytes');
-          reply.header('Cache-Control', 'private, max-age=300');
+          // Caching is decided by the server-wide onSend hook (no-store).
           return reply.status(206).send(r.stream);
         }
 
@@ -100,7 +100,6 @@ export default async function publicReviewRoutes(fastify: FastifyInstance) {
         reply.headers(userContentHeaders({ contentType: r.contentType }));
         reply.header('Content-Length', r.size);
         reply.header('Accept-Ranges', 'bytes');
-        reply.header('Cache-Control', 'private, max-age=300');
         return reply.send(r.stream);
       } catch (err) {
         return sendError(reply, request, err);

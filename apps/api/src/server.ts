@@ -98,6 +98,7 @@ import superuserLogsRoutes from './routes/superuser-logs.routes.js';
 import superuserBackupsRoutes from './routes/superuser-backups.routes.js';
 import { sql } from 'drizzle-orm';
 import websocketHandlerPlugin from './plugins/websocket.js';
+import { securityHeadersOnSend } from './plugins/security-headers.js';
 
 const fastify = Fastify({
   trustProxy: true, // BAM-009: API runs behind nginx which sets X-Forwarded-For
@@ -186,11 +187,7 @@ await fastify.register(websocket, {
 });
 
 // BAM-007: Security headers on all responses
-fastify.addHook('onSend', async (_req, reply) => {
-  reply.header('X-Content-Type-Options', 'nosniff');
-  reply.header('X-Frame-Options', 'DENY');
-  reply.header('Cache-Control', 'no-store');
-});
+fastify.addHook('onSend', securityHeadersOnSend);
 
 // BAM-008: Only expose Swagger UI outside production
 if (env.NODE_ENV !== 'production') {

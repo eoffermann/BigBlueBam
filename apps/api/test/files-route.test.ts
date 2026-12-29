@@ -61,6 +61,7 @@ vi.mock('../src/plugins/auth.js', () => ({
 
 import uploadRoutes from '../src/routes/upload.routes.js';
 import { clearLegacyOwnerCache } from '../src/services/file-access.service.js';
+import { securityHeadersOnSend } from '../src/plugins/security-headers.js';
 
 function member(orgId: string, extra: Record<string, unknown> = {}) {
   return {
@@ -94,6 +95,8 @@ describe('GET /files/*', () => {
     app.addHook('preHandler', async (req) => {
       (req as unknown as { user: unknown }).user = currentUser.value;
     });
+    // The same onSend hook server.ts registers for every response.
+    app.addHook('onSend', securityHeadersOnSend);
     await app.register(uploadRoutes);
     await app.ready();
   });
@@ -156,12 +159,12 @@ describe('GET /files/*', () => {
       expect(String(res.headers['content-disposition'])).toMatch(/^attachment/);
     });
 
-    it('does not mark private content as publicly cacheable', async () => {
+    it('sends the server-wide security headers, so private content is never cached', async () => {
       const res = await app.inject({ method: 'GET', url: `/files/uploads/${ORG_A}/${UUID_1}-pic.png` });
       expect(res.statusCode).toBe(200);
-      const cache = String(res.headers['cache-control'] ?? '');
-      expect(cache).not.toMatch(/public/);
-      expect(cache).toMatch(/private/);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.headers['x-frame-options']).toBe('DENY');
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
     });
   });
 

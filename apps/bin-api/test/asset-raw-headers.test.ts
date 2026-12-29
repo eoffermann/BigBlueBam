@@ -120,7 +120,8 @@ describe('Bin GET /assets/:id/raw response headers', () => {
     expect(res.headers['content-type']).toBe('image/png');
     expect(String(res.headers['content-disposition'])).toMatch(/^inline; filename="photo.png"/);
     expect(res.headers['x-content-type-options']).toBe('nosniff');
-    expect(res.headers['cache-control']).toBe('private, max-age=300');
+    // Caching is left to the server-wide onSend hook (no-store).
+    expect(res.headers['cache-control']).toBeUndefined();
   });
 
   it('keeps seeking video inline with Range', async () => {
