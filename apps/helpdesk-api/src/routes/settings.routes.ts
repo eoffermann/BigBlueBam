@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { and, asc, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { helpdeskSettings } from '../db/schema/helpdesk-settings.js';
-import { organizations, projects } from '../db/schema/bbb-refs.js';
-import { verifyAgentApiKey } from '../lib/agent-auth.js';
+import { phases, projects } from '../db/schema/bbb-refs.js';
+import { helpdeskAdminOrgId, requireHelpdeskAdmin } from '../lib/helpdesk-admin-auth.js';
 
 const updateSettingsSchema = z.object({
   require_email_verification: z.boolean().optional(),
@@ -19,54 +19,79 @@ const updateSettingsSchema = z.object({
   notify_on_agent_reply: z.boolean().optional(),
 });
 
-import { sql } from 'drizzle-orm';
+type UpdateSettings = z.infer<typeof updateSettingsSchema>;
 
-/**
- * Require admin auth — accepts a Bam session cookie OR a per-agent
- * helpdesk API key (HB-28 + HB-49). The legacy shared `AGENT_API_KEY`
- * env var was removed here; agent-side callers must now present an
- * `hdag_*` token via X-Agent-Key, verified against
- * helpdesk_agent_api_keys (Argon2id-hashed, rotatable, per-agent).
- */
-async function requireAdminAuth(request: FastifyRequest, reply: FastifyReply) {
-  // Check Bam session cookie
-  const sessionCookie = request.cookies?.session;
-  if (sessionCookie) {
-    try {
-      const result = await db.execute(
-        sql`SELECT s.id FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ${sessionCookie} AND s.expires_at > now() LIMIT 1`
-      );
-      if (result && (Array.isArray(result) ? result.length > 0 : (result as any).rows?.length > 0)) {
-        return; // Authenticated via Bam session
-      }
-    } catch {
-      // Fall through
-    }
-  }
-
-  // Fall back to per-agent X-Agent-Key
-  const token = request.headers['x-agent-key'] as string | undefined;
-  const agentUserId = await verifyAgentApiKey(request, token);
-  if (agentUserId) return;
-
-  return reply.status(401).send({
+function validationError(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  details: Array<{ field: string; issue: string }>,
+) {
+  return reply.status(400).send({
     error: {
-      code: 'UNAUTHORIZED',
-      message: 'Authentication required',
-      details: [],
+      code: 'VALIDATION_ERROR',
+      message: 'Invalid helpdesk settings',
+      details,
       request_id: request.id,
     },
   });
 }
 
-export default async function settingsRoutes(fastify: FastifyInstance) {
-  // GET /helpdesk/public-settings — public, safe-to-expose fields only
-  // Used by the registration form and landing page; no auth required.
-  fastify.get('/helpdesk/public-settings', async (_request, reply) => {
-    const [settings] = await db
-      .select()
-      .from(helpdeskSettings)
+/**
+ * The default project and phase new tickets land in must belong to the org
+ * whose helpdesk is being configured, and the phase must belong to the
+ * default project when one is set. Returns the problems found (empty when
+ * the values are acceptable).
+ */
+async function checkDefaultsBelongToOrg(
+  orgId: string,
+  data: UpdateSettings,
+  existingProjectId: string | null,
+): Promise<Array<{ field: string; issue: string }>> {
+  const problems: Array<{ field: string; issue: string }> = [];
+
+  if (data.default_project_id) {
+    const [project] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, data.default_project_id), eq(projects.org_id, orgId)))
       .limit(1);
+    if (!project) {
+      problems.push({ field: 'default_project_id', issue: 'not a project in this organization' });
+    }
+  }
+
+  if (data.default_phase_id) {
+    const effectiveProjectId =
+      data.default_project_id !== undefined ? data.default_project_id : existingProjectId;
+    const [phase] = await db
+      .select({ project_id: phases.project_id, org_id: projects.org_id })
+      .from(phases)
+      .innerJoin(projects, eq(projects.id, phases.project_id))
+      .where(eq(phases.id, data.default_phase_id))
+      .limit(1);
+    if (!phase || phase.org_id !== orgId) {
+      problems.push({ field: 'default_phase_id', issue: 'not a phase in this organization' });
+    } else if (effectiveProjectId && phase.project_id !== effectiveProjectId) {
+      problems.push({ field: 'default_phase_id', issue: 'not a phase of the default project' });
+    }
+  }
+
+  return problems;
+}
+
+export default async function settingsRoutes(fastify: FastifyInstance) {
+  // GET /helpdesk/public-settings: public, safe-to-expose fields only.
+  // Used by the registration form and landing page; no auth required. The
+  // org comes from X-Org-Slug; with no org named the defaults are returned.
+  fastify.get('/helpdesk/public-settings', async (request, reply) => {
+    const orgId = request.tenantContext?.orgId ?? null;
+    const [settings] = orgId
+      ? await db
+          .select()
+          .from(helpdeskSettings)
+          .where(eq(helpdeskSettings.org_id, orgId))
+          .limit(1)
+      : [];
 
     if (!settings) {
       return reply.send({
@@ -87,29 +112,21 @@ export default async function settingsRoutes(fastify: FastifyInstance) {
     });
   });
 
-  // GET /helpdesk/settings — full config (requires admin auth)
-  // Exposes internal fields like default_project_id and allowed_email_domains
-  // that must not leak to unauthenticated callers (HB-13).
-  // D-010: when X-Org-Slug resolves to an orgId, scope to that org's
-  // settings row; fall back to LIMIT 1 only when the header is absent
-  // so legacy admin tools continue working.
-  fastify.get('/helpdesk/settings', { preHandler: [requireAdminAuth] }, async (request, reply) => {
-    const orgId = request.tenantContext.orgId;
-    const [settings] = orgId
-      ? await db
-          .select()
-          .from(helpdeskSettings)
-          .where(eq(helpdeskSettings.org_id, orgId))
-          .limit(1)
-      : await db
-          .select()
-          .from(helpdeskSettings)
-          .limit(1);
+  // GET /helpdesk/settings: full config for the caller's org. Owners and
+  // admins only (lib/helpdesk-admin-auth.ts decides which org that is).
+  fastify.get('/helpdesk/settings', { preHandler: [requireHelpdeskAdmin] }, async (request, reply) => {
+    const orgId = helpdeskAdminOrgId(request);
+    const [settings] = await db
+      .select()
+      .from(helpdeskSettings)
+      .where(eq(helpdeskSettings.org_id, orgId))
+      .limit(1);
 
     if (!settings) {
       // Return defaults if no settings exist
       return reply.send({
         data: {
+          org_id: orgId,
           require_email_verification: false,
           allowed_email_domains: [],
           default_project_id: null,
@@ -127,27 +144,36 @@ export default async function settingsRoutes(fastify: FastifyInstance) {
     return reply.send({ data: settings });
   });
 
-  // PATCH /helpdesk/settings — update config (requires admin auth)
-  // D-010: when X-Org-Slug resolves to an orgId, scope the update to
-  // that org; fall back to LIMIT 1 only for header-less legacy callers.
-  fastify.patch('/helpdesk/settings', { preHandler: [requireAdminAuth] }, async (request, reply) => {
-    const data = updateSettingsSchema.parse(request.body);
+  // PATCH /helpdesk/settings: update the caller's org config (owners and
+  // admins only). Creates the org's row on its first save.
+  fastify.patch('/helpdesk/settings', { preHandler: [requireHelpdeskAdmin] }, async (request, reply) => {
+    const parsed = updateSettingsSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return validationError(
+        request,
+        reply,
+        parsed.error.issues.map((i) => ({ field: i.path.join('.'), issue: i.message })),
+      );
+    }
+    const data = parsed.data;
+    const orgId = helpdeskAdminOrgId(request);
 
-    const orgId = request.tenantContext.orgId;
-    // Check if settings exist (org-scoped when we have the header).
-    const [existing] = orgId
-      ? await db
-          .select()
-          .from(helpdeskSettings)
-          .where(eq(helpdeskSettings.org_id, orgId))
-          .limit(1)
-      : await db
-          .select()
-          .from(helpdeskSettings)
-          .limit(1);
+    const [existing] = await db
+      .select()
+      .from(helpdeskSettings)
+      .where(eq(helpdeskSettings.org_id, orgId))
+      .limit(1);
+
+    const problems = await checkDefaultsBelongToOrg(
+      orgId,
+      data,
+      (existing?.default_project_id as string | null | undefined) ?? null,
+    );
+    if (problems.length > 0) {
+      return validationError(request, reply, problems);
+    }
 
     if (existing) {
-      // Update existing
       const updates: Record<string, unknown> = {};
       if (data.require_email_verification !== undefined) updates.require_email_verification = data.require_email_verification;
       if (data.allowed_email_domains !== undefined) updates.allowed_email_domains = data.allowed_email_domains;
@@ -167,42 +193,17 @@ export default async function settingsRoutes(fastify: FastifyInstance) {
       const [updated] = await db
         .update(helpdeskSettings)
         .set(updates)
-        .where(eq(helpdeskSettings.id, existing.id))
+        .where(and(eq(helpdeskSettings.id, existing.id), eq(helpdeskSettings.org_id, orgId)))
         .returning();
 
       return reply.send({ data: updated });
     }
 
-    // Create new. D-010: prefer the orgId from the tenant header so a
-    // fresh org's first settings PATCH does not accidentally land on
-    // whatever `SELECT organizations LIMIT 1` happens to return. Falls
-    // back to the legacy "first org" behavior only when the header is
-    // absent.
-    let createOrgId: string | null = orgId;
-    if (!createOrgId) {
-      const [org] = await db
-        .select({ id: organizations.id })
-        .from(organizations)
-        .limit(1);
-      createOrgId = org?.id ?? null;
-    }
-
-    if (!createOrgId) {
-      return reply.status(400).send({
-        error: {
-          code: 'NO_ORGANIZATION',
-          message: 'No organization found. Create an organization first.',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-
     const [created] = await db
       .insert(helpdeskSettings)
       .values({
-        org_id: createOrgId,
         ...data,
+        org_id: orgId,
         categories: data.categories ?? [],
         allowed_email_domains: data.allowed_email_domains ?? [],
       })
@@ -211,35 +212,14 @@ export default async function settingsRoutes(fastify: FastifyInstance) {
     return reply.status(201).send({ data: created });
   });
 
-  // GET /helpdesk/admin/projects: list the tenant org's projects with
-  // their uuids, for admin surfaces that need to populate a "default
-  // project" picker. Requires admin auth AND X-Org-Slug to pin the org.
-  // D-010: without X-Org-Slug we fall back to the PATCH /helpdesk/settings
-  // pattern of using the first org; that keeps legacy admin tools working
-  // but the SPA-integrated picker should always send the header.
+  // GET /helpdesk/admin/projects: list the caller's org projects with their
+  // uuids, for admin surfaces that populate a "default project" picker.
+  // Owners and admins only.
   fastify.get(
     '/helpdesk/admin/projects',
-    { preHandler: [requireAdminAuth] },
+    { preHandler: [requireHelpdeskAdmin] },
     async (request, reply) => {
-      let orgId: string | null = request.tenantContext.orgId;
-      if (!orgId) {
-        const [org] = await db
-          .select({ id: organizations.id })
-          .from(organizations)
-          .limit(1);
-        orgId = org?.id ?? null;
-      }
-      if (!orgId) {
-        return reply.status(400).send({
-          error: {
-            code: 'NO_ORGANIZATION',
-            message: 'No organization context available.',
-            details: [],
-            request_id: request.id,
-          },
-        });
-      }
-
+      const orgId = helpdeskAdminOrgId(request);
       const rows = await db
         .select({ id: projects.id, slug: projects.slug, name: projects.name })
         .from(projects)

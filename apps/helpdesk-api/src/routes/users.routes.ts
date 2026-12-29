@@ -6,53 +6,18 @@
 // auth.routes.ts (customer self-signup) and agent.routes.ts (ticket-scoped
 // operations) because upserts are an admin-surface concern (idempotent
 // reconciliation, never the interactive path) and carry a different auth
-// contract: they accept the per-agent X-Agent-Key or a Bam session cookie,
-// the same way settings.routes.ts does.
+// contract: the caller must be an owner or admin of the org, through a Bam
+// session or their per-agent X-Agent-Key (lib/helpdesk-admin-auth.ts).
 // ---------------------------------------------------------------------------
 
-import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { sql } from 'drizzle-orm';
-import { db } from '../db/index.js';
-import { verifyAgentApiKey } from '../lib/agent-auth.js';
+import { helpdeskAdminOrgId, requireHelpdeskAdmin } from '../lib/helpdesk-admin-auth.js';
 import {
   upsertHelpdeskUserByEmail,
   UserUpsertError,
 } from '../services/user-upsert.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
-
-/**
- * Require admin auth — accepts a Bam session cookie OR a per-agent
- * helpdesk API key. Mirrors settings.routes.ts's requireAdminAuth.
- */
-async function requireAdminAuth(request: FastifyRequest, reply: FastifyReply) {
-  const sessionCookie = request.cookies?.session;
-  if (sessionCookie) {
-    try {
-      const result = await db.execute(
-        sql`SELECT s.id FROM sessions s JOIN users u ON u.id = s.user_id
-            WHERE s.id = ${sessionCookie} AND s.expires_at > now() LIMIT 1`,
-      );
-      if (result && (Array.isArray(result) ? result.length > 0 : (result as any).rows?.length > 0)) {
-        return;
-      }
-    } catch {
-      // Fall through to X-Agent-Key.
-    }
-  }
-  const token = request.headers['x-agent-key'] as string | undefined;
-  const agentUserId = await verifyAgentApiKey(request, token);
-  if (agentUserId) return;
-
-  return reply.status(401).send({
-    error: {
-      code: 'UNAUTHORIZED',
-      message: 'Authentication required',
-      details: [],
-      request_id: request.id,
-    },
-  });
-}
 
 const upsertUserSchema = z.object({
   email: z.string().email().max(320),
@@ -71,25 +36,14 @@ export default async function helpdeskUsersRoutes(fastify: FastifyInstance) {
     '/v1/helpdesk-users/upsert',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAdminAuth],
+      preHandler: [requireHelpdeskAdmin],
     },
     async (request, reply) => {
       const body = upsertUserSchema.parse(request.body);
 
-      // Resolve org id from X-Org-Slug via the tenant middleware. Without
-      // a resolvable org we refuse to write: this upsert is a multi-tenant
-      // concern and every row MUST be tagged with a real org_id.
-      const orgId = request.tenantContext?.orgId;
-      if (!orgId) {
-        return reply.status(400).send({
-          error: {
-            code: 'ORG_REQUIRED',
-            message: 'X-Org-Slug header required to resolve org context',
-            details: [],
-            request_id: request.id,
-          },
-        });
-      }
+      // The org the caller administers (X-Org-Slug when sent, otherwise
+      // their active Bam org). Every row is tagged with it.
+      const orgId = helpdeskAdminOrgId(request);
 
       try {
         const result = await upsertHelpdeskUserByEmail(body, orgId);
