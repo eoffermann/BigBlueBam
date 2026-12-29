@@ -82,7 +82,7 @@ export interface PolicyGate {
    * humans the §15 check short-circuits to ALLOW without surfacing the id,
    * but per-action enforcement still needs it.
    */
-  getCaller(): Promise<{ kind: 'human' | 'agent' | 'service' | 'unknown'; id: string | null }>;
+  getCaller(): Promise<PolicyGateCaller>;
   /**
    * Drop the policy cache for the given agent_user_id. Invoked from the
    * Redis PubSub listener when a policy row changes.
@@ -115,7 +115,21 @@ const MAX_CACHE_TTL_MS = 30_000;
 interface CachedCallerKind {
   kind: 'human' | 'agent' | 'service' | 'unknown';
   id: string | null;
+  /** The caller's active org as the api resolved it for this token, or null. */
+  orgId: string | null;
   cachedAt: number;
+}
+
+/** Identity the per-action permission check runs against. */
+export interface PolicyGateCaller {
+  kind: 'human' | 'agent' | 'service' | 'unknown';
+  id: string | null;
+  /**
+   * The caller's active org (from /auth/me). Sent as the check's scope so
+   * the resolver reads the caller's org-scope group (Owner, Admin, Member,
+   * Viewer, Guest). Without it the resolver has no org grant to read.
+   */
+  org_id?: string | null;
 }
 
 interface CachedPolicyDecision {
@@ -160,13 +174,15 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
     // as 'unknown' and fail-closed in the gate check.
     try {
       const meRes = await opts.apiClient.get<{
-        data?: { id?: string; kind?: string };
+        data?: { id?: string; kind?: string; active_org_id?: string | null; org_id?: string | null };
       }>('/auth/me');
       const id = meRes.ok ? meRes.data?.data?.id ?? null : null;
       if (!id) {
-        callerCache = { kind: 'unknown', id: null, cachedAt: now };
+        callerCache = { kind: 'unknown', id: null, orgId: null, cachedAt: now };
         return callerCache;
       }
+      const rawOrg = meRes.data?.data?.active_org_id ?? meRes.data?.data?.org_id ?? null;
+      const orgId = typeof rawOrg === 'string' && rawOrg.length > 0 ? rawOrg : null;
       const rawKind = meRes.data?.data?.kind;
       const kind: CachedCallerKind['kind'] =
         rawKind === 'human' || rawKind === 'agent' || rawKind === 'service'
@@ -178,14 +194,14 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
           'PolicyGate: /auth/me returned no usable kind; upgrading api image should restore it',
         );
       }
-      callerCache = { kind, id, cachedAt: now };
+      callerCache = { kind, id, orgId, cachedAt: now };
       return callerCache;
     } catch (err) {
       opts.logger.warn(
         { err, sessionId: opts.sessionId },
         'PolicyGate: failed to resolve caller kind; treating as unknown',
       );
-      callerCache = { kind: 'unknown', id: null, cachedAt: now };
+      callerCache = { kind: 'unknown', id: null, orgId: null, cachedAt: now };
       return callerCache;
     }
   }
@@ -225,7 +241,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
     if (cached && now - cached.cachedAt < ttl) {
       // Wave B follow-up: dual-read on cache-hit path too. We already
       // know the decision, so this is just telemetry.
-      recordDualRead(toolName, cached.decision, caller.id);
+      recordDualRead(toolName, cached.decision, caller.id, caller.orgId);
       return cached.decision;
     }
 
@@ -247,7 +263,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
           contact: null,
         };
         decisionCache.set(toolName, { decision, cachedAt: now });
-        recordDualRead(toolName, decision, caller.id);
+        recordDualRead(toolName, decision, caller.id, caller.orgId);
         return decision;
       }
       const decision: PolicyDecision = res.data?.data ?? {
@@ -258,7 +274,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
         contact: null,
       };
       decisionCache.set(toolName, { decision, cachedAt: now });
-      recordDualRead(toolName, decision, caller.id);
+      recordDualRead(toolName, decision, caller.id, caller.orgId);
       return decision;
     } catch (err) {
       opts.logger.error(
@@ -297,7 +313,12 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
    * api 5xx) all fall back to "no telemetry row written," which is
    * acceptable: the legacy agent_policies decision is still authoritative.
    */
-  function recordDualRead(toolName: string, agentDecision: PolicyDecision, callerId: string | null): void {
+  function recordDualRead(
+    toolName: string,
+    agentDecision: PolicyDecision,
+    callerId: string | null,
+    callerOrgId: string | null,
+  ): void {
     if (!callerId) return;
     // Wave D Phase 2: when per-action enforcement is on/warn AND the policy
     // accepted, the wrapper will call checkPermissionViaResolver itself —
@@ -324,7 +345,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
           permission_id: permissionId,
           agent_policy_decision: agentDecision.allowed ? 'allow' : 'deny',
           tool_name: toolName,
-          scope: {},
+          scope: resolverScope(callerOrgId),
         };
         await fetch(`${apiUrl}/internal/permissions/dual-read`, {
           method: 'POST',
@@ -346,9 +367,9 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
   // Wave D: getCaller() exposes the resolved bearer-token identity so the
   // per-action resolver can run on every code path (including humans, who
   // §15 short-circuits to ALLOW without surfacing their id).
-  async function getCaller(): Promise<{ kind: 'human' | 'agent' | 'service' | 'unknown'; id: string | null }> {
+  async function getCaller(): Promise<PolicyGateCaller> {
     const c = await resolveCaller();
-    return { kind: c.kind, id: c.id };
+    return { kind: c.kind, id: c.id, org_id: c.orgId };
   }
 
   return { check, getCaller, invalidate, log: opts.logger };
@@ -480,6 +501,17 @@ export type ResolverUnavailableReason =
 const RESOLVER_TIMEOUT_MS = 5000;
 
 /**
+ * Scope for an MCP permission check: the caller's active org. The resolver
+ * grants through org-scope group memberships (Owner, Admin, Member, Viewer,
+ * Guest), so a check without the org finds no grant and denies every
+ * non-SuperUser. MCP tools carry no project scope at this layer; the REST
+ * endpoint each tool calls applies its own project-access checks.
+ */
+export function resolverScope(orgId: string | null | undefined): { org_id: string | null; project_id: null } {
+  return { org_id: orgId ?? null, project_id: null };
+}
+
+/**
  * Synchronously consult the api's resolver for one (caller, permission)
  * pair. Returns the resolver's decision plus the permission_id it checked.
  *
@@ -497,6 +529,7 @@ const RESOLVER_TIMEOUT_MS = 5000;
 export async function checkPermissionViaResolver(
   toolName: string,
   callerId: string,
+  callerOrgId: string | null = null,
 ): Promise<{
   decision: 'allow' | 'deny' | 'unavailable' | 'unmapped';
   permissionId: string | null;
@@ -521,7 +554,7 @@ export async function checkPermissionViaResolver(
         permission_id: permissionId,
         agent_policy_decision: 'allow', // §15 already accepted to reach here
         tool_name: toolName,
-        scope: {},
+        scope: resolverScope(callerOrgId),
       }),
       signal: AbortSignal.timeout(RESOLVER_TIMEOUT_MS),
     });
@@ -571,7 +604,7 @@ export function registerTool<TInput extends ZodRawShape, TReturn extends ZodType
         try {
           const caller = await gate.getCaller();
           if (caller.id) {
-            result = await checkPermissionViaResolver(opts.name, caller.id);
+            result = await checkPermissionViaResolver(opts.name, caller.id, caller.org_id ?? null);
           }
         } catch (err) {
           result = {

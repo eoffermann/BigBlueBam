@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import pino from 'pino';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { resolve, TOOL_TO_PERMISSION, type PermissionContext } from '@bigbluebam/permissions';
 import { ApiClient } from '../src/middleware/api-client.js';
 import {
   attachPolicyGate,
@@ -439,5 +440,110 @@ describe('register-tool per-action permission check', () => {
     const result = await handler({});
     expect(result.isError).toBeUndefined();
     expect(handlerRuns).toBe(1);
+  });
+});
+
+describe('register-tool per-action check sends the caller org as scope', () => {
+  // The resolver grants through org-scope group memberships, so the check
+  // must carry the caller's active org. These tests stand the api's
+  // dual-read endpoint up with the real resolver over a context where the
+  // caller is a Member (or Viewer) of ORG_ID only.
+  const ORG_ID = '77777777-7777-4777-8777-777777777777';
+  const MEMBER_GROUP = '33333333-3333-4333-8333-333333333333';
+  const TOOL = 'banter_post_message';
+  const PERMISSION = TOOL_TO_PERMISSION.get(TOOL)!;
+  const savedEnv = {
+    mode: process.env.BBB_PERMISSIONS_ENFORCE,
+    secret: process.env.INTERNAL_SERVICE_SECRET,
+  };
+  let server: McpServer;
+  let tools: Map<string, ToolHandler>;
+  let handlerRuns: number;
+  let dualReadBodies: Array<{ scope?: { org_id?: string | null } }>;
+
+  function contextFor(granted: boolean): PermissionContext {
+    return {
+      subject: { id: HUMAN_ID, is_superuser: false, kind: 'human', api_key_scope: null },
+      memberships: [{ group_id: MEMBER_GROUP, scope_type: 'org', scope_id: ORG_ID, detached_at: null }],
+      account_overrides: [],
+      group_defaults: new Map([[`${MEMBER_GROUP}:${PERMISSION}`, granted]]),
+    };
+  }
+
+  function setup(granted: boolean, meOrg: string | null = ORG_ID) {
+    process.env.BBB_PERMISSIONS_ENFORCE = 'on';
+    process.env.INTERNAL_SERVICE_SECRET = 'x'.repeat(40);
+    const mock = createMockServer();
+    server = mock.server;
+    tools = mock.tools;
+    handlerRuns = 0;
+    dualReadBodies = [];
+    const api = new ApiClient('http://localhost:4000', 'test-token', logger);
+    mockFetch.mockReset();
+    mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/auth/me')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: { id: HUMAN_ID, kind: 'human', active_org_id: meOrg, org_id: meOrg } }),
+        };
+      }
+      if (String(url).endsWith('/internal/permissions/dual-read')) {
+        const body = JSON.parse(String(init?.body)) as {
+          permission_id: string;
+          scope?: { org_id?: string | null; project_id?: string | null };
+        };
+        dualReadBodies.push(body);
+        const result = resolve(contextFor(granted), body.permission_id, {
+          org_id: body.scope?.org_id ?? null,
+          project_id: body.scope?.project_id ?? null,
+        });
+        return { ok: true, status: 200, json: async () => ({ data: { decision: result.decision } }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+    attachPolicyGate(server, createPolicyGate({ apiClient: api, logger, sessionId: 'perm-scope' }));
+    registerTool(server, {
+      name: TOOL,
+      description: 'test',
+      input: {},
+      returns: z.object({}).passthrough(),
+      handler: async () => {
+        handlerRuns += 1;
+        return { content: [{ type: 'text', text: JSON.stringify({ ran: true }) }] };
+      },
+    });
+    return tools.get(TOOL)!;
+  }
+
+  afterEach(() => {
+    mockFetch.mockReset();
+    if (savedEnv.mode === undefined) delete process.env.BBB_PERMISSIONS_ENFORCE;
+    else process.env.BBB_PERMISSIONS_ENFORCE = savedEnv.mode;
+    if (savedEnv.secret === undefined) delete process.env.INTERNAL_SERVICE_SECRET;
+    else process.env.INTERNAL_SERVICE_SECRET = savedEnv.secret;
+  });
+
+  it('on: an org Member is allowed a mapped tool their group grants', async () => {
+    const handler = setup(true);
+    const result = await handler({});
+    expect(result.isError).toBeUndefined();
+    expect(handlerRuns).toBe(1);
+    expect(dualReadBodies[0]?.scope?.org_id).toBe(ORG_ID);
+  });
+
+  it('on: a caller whose org group does not grant the tool is still denied', async () => {
+    const handler = setup(false);
+    const result = await handler({});
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0]!.text).error.code).toBe('PERMISSION_DENIED');
+    expect(handlerRuns).toBe(0);
+  });
+
+  it('on: a caller with no active org gets no org grant', async () => {
+    const handler = setup(true, null);
+    const result = await handler({});
+    expect(JSON.parse(result.content[0]!.text).error.code).toBe('PERMISSION_DENIED');
+    expect(dualReadBodies[0]?.scope?.org_id).toBeNull();
   });
 });
