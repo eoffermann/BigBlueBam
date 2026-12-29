@@ -17,14 +17,24 @@ const { sendMail, getSmtpConfig, getSmtpConfigForOrg } = vi.hoisted(() => {
   return {
     sendMail: vi.fn().mockResolvedValue({ messageId: 'm-1' }),
     getSmtpConfig: vi.fn(async () => relay('platform-relay')),
-    getSmtpConfigForOrg: vi.fn(async () => ({ ...relay('org-relay'), layer: 'org' })),
+    getSmtpConfigForOrg: vi.fn(async () => ({
+      ...relay('org-relay'),
+      layer: 'org',
+      connectHost: '203.0.113.10',
+      tlsServername: 'org-relay',
+    })),
   };
 });
 vi.mock('nodemailer', () => ({
   default: { createTransport: vi.fn(() => ({ sendMail })) },
 }));
 vi.mock('../src/utils/db.js', () => ({ getDb: vi.fn(() => ({ execute: vi.fn() })) }));
-vi.mock('../src/utils/smtp-config.js', () => ({ getSmtpConfig, getSmtpConfigForOrg }));
+// Only the two resolvers are replaced; the transport helpers stay real.
+vi.mock('../src/utils/smtp-config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/utils/smtp-config.js')>()),
+  getSmtpConfig,
+  getSmtpConfigForOrg,
+}));
 
 import { processEmailJob, type EmailJobData } from '../src/jobs/email.job.js';
 
