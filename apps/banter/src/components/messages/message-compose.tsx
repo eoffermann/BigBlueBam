@@ -11,6 +11,7 @@ import {
 import { usePostMessage } from '@/hooks/use-messages';
 import { useChannelMembers, type ChannelMember } from '@/hooks/use-channels';
 import { useSendTyping } from '@/hooks/use-typing';
+import { isSendKey, useClientPreferences } from '@/hooks/use-preferences';
 import { useChannelStore } from '@/stores/channel.store';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -51,6 +52,7 @@ export function MessageCompose({ channelId, channelName }: MessageComposeProps) 
   const clearDraft = useChannelStore((s) => s.clearDraft);
 
   const [content, setContent] = useState(draftMessages[channelId] ?? '');
+  const { enter_sends_message: enterSendsMessage } = useClientPreferences();
   const [showEmoji, setShowEmoji] = useState(false);
   const [showMentions, setShowMentions] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
@@ -107,7 +109,7 @@ export function MessageCompose({ channelId, channelName }: MessageComposeProps) 
   }, [content, channelId, attachments, postMessage, clearDraft]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (isSendKey(e, enterSendsMessage)) {
       e.preventDefault();
       handleSubmit();
     }

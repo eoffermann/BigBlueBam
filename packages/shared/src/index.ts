@@ -23,3 +23,7 @@ export * from './device-session.js';
 export * from './api-key-holder.js';
 // User-supplied file bytes: upload type validation and safe serving headers.
 export * from './file-serving.js';
+// Banter per-channel notification levels (mute, level, effective rule).
+export * from './banter-notification-level.js';
+// Banter presence: effective status rule shared by banter-api and the worker.
+export * from './banter-presence.js';

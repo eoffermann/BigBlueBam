@@ -9,12 +9,7 @@ import {
   banterSettings,
 } from '../db/schema/index.js';
 import { broadcastToChannel } from '../services/realtime.js';
-import {
-  broadcastPresenceChange,
-  enterCall,
-  getUserOrgId,
-  leaveCall,
-} from '../services/presence.service.js';
+import { enterCall, leaveCall } from '../services/presence.service.js';
 import {
   extractUserIdFromLiveKitIdentity,
   parseAppRoomName,
@@ -290,9 +285,8 @@ async function handleParticipantJoined(event: LiveKitWebhookEvent) {
   // Flip the user's presence to in_call and broadcast (fire-and-forget).
   (async () => {
     try {
-      const row = await enterCall(participantIdentity, call.channel_id);
-      const orgId = await getUserOrgId(participantIdentity);
-      if (orgId) broadcastPresenceChange(orgId, row);
+      // enterCall broadcasts presence.changed to the user's orgs itself.
+      await enterCall(participantIdentity, call.channel_id);
     } catch {
       // Non-critical: presence is best-effort
     }
@@ -349,9 +343,8 @@ async function handleParticipantLeft(
     // Demote presence from in_call back to online (fire-and-forget).
     (async () => {
       try {
-        const row = await leaveCall(participantIdentity);
-        const orgId = await getUserOrgId(participantIdentity);
-        if (orgId) broadcastPresenceChange(orgId, row);
+        // leaveCall broadcasts presence.changed to the user's orgs itself.
+        await leaveCall(participantIdentity);
       } catch {
         // Non-critical: presence is best-effort
       }

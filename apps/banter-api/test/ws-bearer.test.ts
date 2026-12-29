@@ -22,6 +22,17 @@ vi.mock('@bigbluebam/shared', async (orig) => ({
   ...(await orig<typeof import('@bigbluebam/shared')>()),
   DEVICE_SOCKET_RECHECK_MS: 60,
 }));
+const { presence } = vi.hoisted(() => ({
+  presence: {
+    touchActivity: vi.fn(async () => undefined),
+    setExplicitPresence: vi.fn(async (user_id: string, b: { status?: string }) => ({ user_id, status: b.status })),
+    getPresenceView: vi.fn(async (user_id: string) => ({ user_id, status: 'online' })),
+    getPresenceViews: vi.fn(async () => new Map()),
+    listChannelPresence: vi.fn(async () => []),
+    sharingOrgWith: vi.fn(async () => []),
+  },
+}));
+vi.mock('../src/services/presence.service.js', () => presence);
 
 const HOME_ORG = '11111111-1111-4111-8111-111111111111';
 const OTHER_ORG = '22222222-2222-4222-8222-222222222222';
@@ -107,6 +118,7 @@ let app: FastifyInstance;
 beforeEach(async () => {
   executeQueue.length = 0;
   selectDelayMs.current = 0;
+  for (const f of Object.values(presence)) f.mockClear();
   const { default: authPlugin } = await import('../src/plugins/auth.js');
   const { default: websocketHandler } = await import('../src/ws/handler.js');
   app = Fastify();
@@ -211,6 +223,40 @@ describe('Banter /ws with Bearer device tokens', () => {
     expect(sub.data?.room).toBe(`banter:channel:${CHANNEL_ID}`);
     const types = s.frames.map((f) => f.type);
     expect(types.indexOf('connected')).toBeLessThan(types.indexOf('subscribed'));
+    s.ws.terminate();
+  });
+
+  it('closes 4029 when more frames arrive during auth than the early queue holds', async () => {
+    selectDelayMs.current = 300; // slow session lookup
+    const flood = Array.from({ length: 101 }, () => ({ type: 'ping' }));
+    const s = await open({ cookie: 'session=web' }, flood);
+    expect(await s.closed()).toEqual({ code: 4029, reason: 'Rate limit exceeded' });
+  });
+
+  it('records activity on connect, and a status-less presence.update is a heartbeat', async () => {
+    executeQueue.push([deviceRow()]);
+    const s = await open(bearer);
+    await s.next('connected');
+    expect(presence.touchActivity).toHaveBeenCalledWith(USER_ID);
+    presence.touchActivity.mockClear();
+    s.ws.send(JSON.stringify({ type: 'presence.update' }));
+    s.ws.send(JSON.stringify({ type: 'ping' }));
+    await s.next('pong'); // frames are handled in order
+    expect(presence.touchActivity).toHaveBeenCalledWith(USER_ID);
+    expect(presence.setExplicitPresence).not.toHaveBeenCalled();
+    s.ws.terminate();
+  });
+
+  it('a presence.update with a status sets it; a bad one gets an error frame', async () => {
+    executeQueue.push([deviceRow()]);
+    const s = await open(bearer);
+    await s.next('connected');
+    s.ws.send(JSON.stringify({ type: 'presence.update', status: 'dnd' }));
+    s.ws.send(JSON.stringify({ type: 'presence.update', status: 'busy' }));
+    const err = await s.next('error');
+    expect(err.data).toMatchObject({ code: 'VALIDATION_ERROR', frame: 'presence.update' });
+    expect(presence.setExplicitPresence).toHaveBeenCalledTimes(1);
+    expect(presence.setExplicitPresence).toHaveBeenCalledWith(USER_ID, { status: 'dnd' });
     s.ws.terminate();
   });
 

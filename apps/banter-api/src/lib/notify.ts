@@ -1,7 +1,7 @@
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import { bellAllows, effectiveChannelNotificationLevel } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
-import { users } from '../db/schema/index.js';
-import { eq } from 'drizzle-orm';
+import { banterChannelMemberships, banterUserPreferences, users } from '../db/schema/index.js';
 
 /**
  * Unified notifications emitter for Banter.
@@ -83,12 +83,58 @@ async function userWantsCategory(
 }
 
 /**
+ * Returns false when the recipient's effective level for the channel
+ * (mute, the membership's `notifications` level, or their global
+ * default_notification_level) suppresses this notification. Defaults to
+ * true when the recipient is not a member or a lookup fails.
+ */
+async function channelAllows(
+  user_id: string,
+  channel_id: unknown,
+  category: BanterNotificationCategory,
+): Promise<boolean> {
+  if (typeof channel_id !== 'string' || channel_id.length === 0) return true;
+  try {
+    const [membership] = await db
+      .select({
+        is_muted: banterChannelMemberships.is_muted,
+        notifications: banterChannelMemberships.notifications,
+      })
+      .from(banterChannelMemberships)
+      .where(
+        and(
+          eq(banterChannelMemberships.channel_id, channel_id),
+          eq(banterChannelMemberships.user_id, user_id),
+        ),
+      )
+      .limit(1);
+    if (!membership) return true;
+    const [prefs] = await db
+      .select({ default_notification_level: banterUserPreferences.default_notification_level })
+      .from(banterUserPreferences)
+      .where(eq(banterUserPreferences.user_id, user_id))
+      .limit(1);
+    const level = effectiveChannelNotificationLevel({
+      is_muted: membership.is_muted,
+      channel_level: membership.notifications,
+      user_default: prefs?.default_notification_level,
+    });
+    return bellAllows(category, level);
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Insert a notification row. Safe to call from inside request
  * handlers; never throws.
  */
 export async function emitNotification(opts: EmitNotificationOpts): Promise<void> {
   try {
     if (!(await userWantsCategory(opts.user_id, opts.category))) {
+      return;
+    }
+    if (!(await channelAllows(opts.user_id, opts.metadata?.channel_id, opts.category))) {
       return;
     }
 

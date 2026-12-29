@@ -18,7 +18,10 @@ export interface DmOtherParticipant {
   id: string;
   display_name: string;
   avatar_url: string | null;
-  presence: 'online' | 'idle' | 'offline';
+  presence: 'online' | 'idle' | 'in_call' | 'dnd' | 'offline';
+  last_seen_at?: string | null;
+  custom_status_text?: string | null;
+  custom_status_emoji?: string | null;
 }
 
 export interface Channel {
@@ -39,7 +42,13 @@ export interface Channel {
    *  current user). Resolved server-side from channel_memberships so
    *  both sides of the DM see the counterparty's name, not their own. */
   dm_other_participant?: DmOtherParticipant | null;
+  /** The caller's own membership settings (GET /v1/channels). */
+  is_muted?: boolean;
+  notifications?: ChannelNotificationLevel;
 }
+
+/** Per-channel notification level; 'default' follows the user's Banter preferences. */
+export type ChannelNotificationLevel = 'default' | 'all' | 'mentions' | 'none';
 
 /** The label to display for a channel in the sidebar / header.
  *  For DMs this resolves to the other participant's display name so
@@ -58,6 +67,9 @@ export interface ChannelMember {
   display_name: string;
   avatar_url: string | null;
   presence: string;
+  last_seen_at?: string | null;
+  custom_status_text?: string | null;
+  custom_status_emoji?: string | null;
   role: 'owner' | 'admin' | 'member';
 }
 
@@ -128,8 +140,15 @@ export function useChannelMembers(channelId: string) {
 export function useCreateChannel() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: { name: string; topic?: string; description?: string; is_private?: boolean }) =>
-      api.post<{ data: Channel }>('/channels', data).then((r) => r.data),
+    // The server reads `type: 'public' | 'private'`; it ignores `is_private`,
+    // so map it here or every channel is created public.
+    mutationFn: ({
+      is_private,
+      ...data
+    }: { name: string; topic?: string; description?: string; is_private?: boolean }) =>
+      api
+        .post<{ data: Channel }>('/channels', { ...data, type: is_private ? 'private' : 'public' })
+        .then((r) => r.data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
     },

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Sun, Moon, Monitor, Sparkles, ChevronRight } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { api } from '@/lib/api';
@@ -20,6 +21,7 @@ interface UserPreferences {
 }
 
 export function PreferencesPage({ onNavigate }: PreferencesPageProps) {
+  const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
   const [theme, setTheme] = useState(() => localStorage.getItem('bbam-theme') ?? 'system');
   const [prefs, setPrefs] = useState<UserPreferences>({
@@ -62,6 +64,8 @@ export function PreferencesPage({ onNavigate }: PreferencesPageProps) {
     setSaving(true);
     try {
       await api.patch('/me/preferences', prefs);
+      // The composer, typing indicator and message list read these.
+      await queryClient.invalidateQueries({ queryKey: ['preferences'] });
     } catch (err) {
       console.error('Failed to save preferences:', err);
     } finally {

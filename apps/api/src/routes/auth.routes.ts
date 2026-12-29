@@ -508,7 +508,10 @@ export default async function authRoutes(fastify: FastifyInstance) {
         role: request.user!.role,
         org_id: request.user!.org_id,
         active_org_id: request.user!.active_org_id,
-        is_superuser: user.is_superuser,
+        // The request's effective flag, not the DB column: a device session
+        // acts without platform SuperUser powers, so clients must not show
+        // SuperUser UI for it. Same value as the DB for web sessions.
+        is_superuser: request.user!.is_superuser,
         // Actor kind (users.kind — migration 0127 / AGENTIC_TODO §10). Present
         // so callers like the MCP PolicyGate don't need a second round-trip to
         // /users/:id to decide "is this a human (skip policy check) or an

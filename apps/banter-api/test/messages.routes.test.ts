@@ -106,6 +106,13 @@ function selWhere(rows: any[]) {
   const from = vi.fn().mockReturnValue({ where });
   mockDb.select.mockReturnValueOnce({ from });
 }
+// select().from().where().orderBy() -> rows  (awaited at orderBy)
+function selWhereOrder(rows: any[]) {
+  const orderBy = vi.fn().mockResolvedValue(rows);
+  const where = vi.fn().mockReturnValue({ orderBy });
+  const from = vi.fn().mockReturnValue({ where });
+  mockDb.select.mockReturnValueOnce({ from });
+}
 // select().from().innerJoin().where().limit().then() -> rows (edit/delete existing lookup)
 function selJoinLimit(rows: any[]) {
   const limit = vi.fn().mockResolvedValue(rows);
@@ -146,17 +153,26 @@ describe('GET /v1/channels/:id/messages — is_bookmarked / is_pinned mapping', 
     selWhere([{ message_id: M1 }]);                     // bookmarks for this user
     selWhere([{ message_id: M2 }]);                     // pins for this channel
     selWhere([]);                                       // attachments for the page
+    selWhereOrder([{ message_id: M1, user_id: 'someone', emoji: '👍' }]); // reactions for the page
 
     const app = await buildApp();
     const res = await app.inject({ method: 'GET', url: `/v1/channels/${CH}/messages`, headers: auth });
     expect(res.statusCode).toBe(200);
-    const data = JSON.parse(res.body).data as Array<{ id: string; is_bookmarked: boolean; is_pinned: boolean }>;
+    const data = JSON.parse(res.body).data as Array<{
+      id: string;
+      is_bookmarked: boolean;
+      is_pinned: boolean;
+      reactions: Array<{ emoji: string; count: number; me: boolean }>;
+    }>;
     const m1 = data.find((m) => m.id === M1)!;
     const m2 = data.find((m) => m.id === M2)!;
     expect(m1.is_bookmarked).toBe(true);
     expect(m1.is_pinned).toBe(false);
     expect(m2.is_bookmarked).toBe(false);
     expect(m2.is_pinned).toBe(true);
+    // Reactions come from the page query (they were hardcoded [] before).
+    expect(m1.reactions).toEqual([{ emoji: '👍', count: 1, users: ['someone'], me: false }]);
+    expect(m2.reactions).toEqual([]);
     await app.close();
   });
 });

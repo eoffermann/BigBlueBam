@@ -1,9 +1,9 @@
 {
   "counts": {
-    "total": 1404,
+    "total": 1406,
     "mcp_tools_scanned": 802,
-    "rest_routes_scanned": 891,
-    "read_permissions": 544,
+    "rest_routes_scanned": 893,
+    "read_permissions": 545,
     "destructive_permissions": 135
   },
   "permissions": [
@@ -6608,6 +6608,23 @@
       ]
     },
     {
+      "id": "banter.channel_me.update",
+      "app": "banter",
+      "resource": "channel_me",
+      "verb": "update",
+      "is_destructive": false,
+      "is_read": false,
+      "requires_confirmation": false,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "PATCH /v1/channels/:id/me",
+          "file": "channel.routes.ts"
+        }
+      ]
+    },
+    {
       "id": "banter.channel_member.create",
       "app": "banter",
       "resource": "channel_member",
@@ -8675,6 +8692,23 @@
           "source": "mcp",
           "ref": "banter_list_user_groups",
           "file": "banter-tools.ts"
+        }
+      ]
+    },
+    {
+      "id": "banter.user_presence.list",
+      "app": "banter",
+      "resource": "user_presence",
+      "verb": "list",
+      "is_destructive": false,
+      "is_read": true,
+      "requires_confirmation": false,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "GET /v1/users/presence",
+          "file": "presence.routes.ts"
         }
       ]
     },

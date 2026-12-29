@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { MessageSquare, Mail, Clock } from 'lucide-react';
-import { cn, generateAvatarInitials, presenceColor } from '@/lib/utils';
+import { cn, generateAvatarInitials, presenceColor, presenceLabel } from '@/lib/utils';
 
 interface UserProfilePopoverProps {
   userId: string;
@@ -67,7 +67,7 @@ export function UserProfilePopover({
               )}
               <div className="flex items-center gap-1 mt-1 text-xs text-zinc-500">
                 <Clock className="h-3 w-3" />
-                <span className="capitalize">{presence}</span>
+                <span>{presenceLabel(presence)}</span>
               </div>
             </div>
           </div>
