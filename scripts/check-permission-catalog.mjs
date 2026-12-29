@@ -13,6 +13,9 @@
 //   - A direct edit to docs/permissions-action-manifest.json /
 //     0145_permissions_seed_actions.sql / generated/permissions.ts that
 //     wasn't produced by the codegen.
+//   - A REST <-> MCP row changed in docs/reference/mcp-endpoint-mapping.md
+//     without re-running the codegen (REST_PERMISSION_TO_TOOLS is derived
+//     from it).
 //
 // Mirrors the pattern from scripts/check-bolt-catalog.mjs.
 

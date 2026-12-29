@@ -26,6 +26,7 @@ import {
   accountPermissions,
   agentPolicies,
   permissionGroupDefaults,
+  projects,
   users,
 } from '../db/schema/index.js';
 import { recordDivergence } from '../services/permissions-telemetry.service.js';
@@ -81,6 +82,23 @@ const dualReadBodySchema = z.object({
 });
 
 /**
+ * Keep a project in the scope only when it belongs to the scope's org. A
+ * project-scope membership on a project in another org must not decide a
+ * check for a call that runs in this org. With no org in the scope there is
+ * nothing to compare against, so the scope is returned unchanged.
+ */
+async function scopeWithinOrg(scope: PermissionScope): Promise<PermissionScope> {
+  if (!scope.project_id || !scope.org_id) return scope;
+  const [project] = await db
+    .select({ org_id: projects.org_id })
+    .from(projects)
+    .where(eq(projects.id, scope.project_id))
+    .limit(1);
+  if (project && project.org_id === scope.org_id) return scope;
+  return { ...scope, project_id: null };
+}
+
+/**
  * Builds a PermissionContext for a given user_id by querying the same
  * tables apps/api/src/services/permissions.service.ts does, but bypasses
  * its request-bound cache (this endpoint is called by service accounts
@@ -99,6 +117,9 @@ async function buildContextForUser(userId: string, scope: PermissionScope): Prom
     .limit(1);
   if (!user) return null;
 
+  // Built-in roles live on org-scope memberships, so the caller's org must
+  // be in the scope for any role-based grant to apply. With org_id null only
+  // global memberships (and project memberships) are loaded.
   const orgId = scope.org_id ?? null;
 
   const memberships = await db
@@ -216,8 +237,8 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
         });
       }
 
-      const { user_id, permission_id, agent_policy_decision, scope, request_id, tool_name } =
-        parsed.data;
+      const { user_id, permission_id, agent_policy_decision, request_id, tool_name } = parsed.data;
+      const scope = await scopeWithinOrg(parsed.data.scope);
       const ctx = await buildContextForUser(user_id, scope);
       if (!ctx) {
         return reply.status(404).send({
@@ -225,7 +246,9 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
         });
       }
 
-      const result = resolvePermission(ctx, permission_id, scope);
+      // tool_name lets the resolver match agent-policy allowed_tools against
+      // the MCP tool being invoked (they are tool-name globs).
+      const result = resolvePermission(ctx, permission_id, scope, { tool_name: tool_name ?? null });
 
       // Fire-and-forget telemetry — failures don't block the response.
       void recordDivergence({

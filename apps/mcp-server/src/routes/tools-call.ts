@@ -15,13 +15,15 @@
  *      person who last wrote the automation's actions, pinned to the
  *      automation org, with no more rights than that person has there.
  *
+<<<<<<< HEAD
  * Org binding: X-Org-Id (the automation org) is required. Before any tool
  * runs, the route asks the api who the credential is (GET /auth/me) and
  * refuses unless it resolves to the X-Org-Id org (and to X-Actor-Id when
  * that is sent). The per-request ApiClient then carries both the credential
  * and X-Org-Id, and every satellite client builds its headers from the same
  * ApiClient (outboundAuthHeaders), so the api and every satellite act in
- * the automation org and nowhere else.
+ * the automation org and nowhere else. X-Org-Id is also the org scope of
+ * the per-action permission check.
  *
  * Returns the raw MCP CallToolResult as JSON 200 (see @modelcontextprotocol/sdk).
  */
@@ -36,7 +38,16 @@ export interface ToolsCallDeps {
   logger: Logger;
   internalSecret: string;
   apiInternalUrl: string;
-  createMcpServer: (apiClient: ApiClient, sessionId: string) => McpServer;
+  /**
+   * Builds the ephemeral server for one call. `context.orgId` is the
+   * caller's X-Org-Id (the automation's org for Bolt); the per-action
+   * permission check uses it as the org scope.
+   */
+  createMcpServer: (
+    apiClient: ApiClient,
+    sessionId: string,
+    context?: { orgId: string | null },
+  ) => McpServer;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -233,7 +244,7 @@ export async function handleToolsCall(
     'handleToolsCall: invoking tool',
   );
 
-  const mcpServer = deps.createMcpServer(apiClient, sessionId);
+  const mcpServer = deps.createMcpServer(apiClient, sessionId, { orgId });
 
   // Microtask-ordering guard: the McpServer constructor installs the
   // wrapped tools/call handler inside a queueMicrotask callback (see the

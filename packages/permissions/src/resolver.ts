@@ -2,13 +2,19 @@
 // See docs/permissions-overhaul-plan.md "Resolution algorithm" for the
 // full prose specification.
 
-import { ALWAYS_PERMITTED, PERMISSIONS_BY_ID } from './generated/permissions.js';
+import {
+  ALWAYS_PERMITTED,
+  PERMISSIONS_BY_ID,
+  REST_PERMISSION_TO_TOOLS,
+  TOOL_TO_PERMISSION,
+} from './generated/permissions.js';
 import type {
   AccountGroupMembership,
   AccountPermissionRow,
   Decision,
   PermissionContext,
   PermissionScope,
+  ResolveOptions,
   ResolveResult,
   ScopeType,
 } from './types.js';
@@ -42,22 +48,100 @@ const FALLBACK_DESTRUCTIVE_VERBS: ReadonlySet<string> = new Set([
 const HELPDESK_NAMESPACE_PREFIX = 'helpdesk.';
 
 /**
- * Glob-prefix match used for agent_policies allowed_tools. Mirrors the
- * semantics in apps/api/src/services/agent-policy.service.ts so the
- * resolver decision stays consistent with the §15 outer gate.
+ * Glob-prefix match used for agent_policies allowed_tools. Same semantics
+ * as matchesAllowlist in apps/api/src/services/agent-policy.service.ts so
+ * the resolver decision stays consistent with the §15 outer gate:
+ *   '*'         matches everything
+ *   'banter.*'  matches 'banter', 'banter_<rest>' and 'banter.<rest>'
+ *   'banter_*'  matches 'banter' and 'banter_<rest>'
+ *   'create_*'  any other trailing '*' is a plain prefix match
+ *   otherwise   exact match
  */
-function matchesGlob(toolName: string, pattern: string): boolean {
+export function matchesAllowedToolPattern(pattern: string, name: string): boolean {
+  if (pattern === '*') return true;
+  if (pattern.endsWith('.*')) {
+    const prefix = pattern.slice(0, -2);
+    return name === prefix || name.startsWith(prefix + '_') || name.startsWith(prefix + '.');
+  }
+  if (pattern.endsWith('_*')) {
+    const prefix = pattern.slice(0, -2);
+    return name === prefix || name.startsWith(prefix + '_');
+  }
+  if (pattern.endsWith('*')) {
+    return name.startsWith(pattern.slice(0, -1));
+  }
+  return name === pattern;
+}
+
+/**
+ * Glob match of an allowed_tools pattern against a permission id, used only
+ * when no tool name is known. A '<prefix>.*' or '<prefix>_*' pattern covers
+ * '<prefix>', '<prefix>.<rest>' and '<prefix>_<rest>', so the documented
+ * 'banter_*' form keeps covering the banter.* permission ids that
+ * banter-api routes require.
+ */
+export function matchesAllowedPermissionPattern(pattern: string, permissionId: string): boolean {
   if (pattern === '*') return true;
   if (pattern.endsWith('.*') || pattern.endsWith('_*')) {
     const prefix = pattern.slice(0, -2);
-    return toolName === prefix
-        || toolName.startsWith(prefix + '.')
-        || toolName.startsWith(prefix + '_');
+    return (
+      permissionId === prefix ||
+      permissionId.startsWith(prefix + '.') ||
+      permissionId.startsWith(prefix + '_')
+    );
   }
   if (pattern.endsWith('*')) {
-    return toolName.startsWith(pattern.slice(0, -1));
+    return permissionId.startsWith(pattern.slice(0, -1));
   }
-  return toolName === pattern;
+  return permissionId === pattern;
+}
+
+// Permission id -> every MCP tool linked to it, built on first use: the
+// tools that map to the id themselves (reverse of TOOL_TO_PERMISSION) plus
+// the tools whose REST route requires it (REST_PERMISSION_TO_TOOLS).
+let permissionToTools: Map<string, string[]> | null = null;
+function toolsForPermission(permissionId: string): readonly string[] {
+  if (!permissionToTools) {
+    const sets = new Map<string, Set<string>>();
+    const add = (perm: string, tool: string) => {
+      const set = sets.get(perm);
+      if (set) set.add(tool);
+      else sets.set(perm, new Set([tool]));
+    };
+    for (const [tool, perm] of TOOL_TO_PERMISSION) add(perm, tool);
+    for (const [perm, tools] of REST_PERMISSION_TO_TOOLS) for (const tool of tools) add(perm, tool);
+    permissionToTools = new Map([...sets].map(([perm, set]) => [perm, [...set]]));
+  }
+  return permissionToTools.get(permissionId) ?? [];
+}
+
+/**
+ * Does the agent policy's allowed_tools list cover this action?
+ *
+ * allowed_tools holds MCP tool-name globs (the §15 contract). When the
+ * caller names the tool being invoked (the MCP path), the globs are matched
+ * against that tool name only, exactly as the §15 outer gate does.
+ *
+ * With no tool name (a REST request, including the REST call an MCP tool
+ * makes on the agent's behalf), the action is covered when a glob matches
+ * the permission id itself, or matches any MCP tool linked to the
+ * permission: one that maps to it, or one whose REST route requires it. So
+ * a policy that allows 'create_task' also covers POST /projects/:id/tasks.
+ * The tool name is never read from the request, so a direct REST caller
+ * cannot widen its own coverage.
+ */
+function agentPolicyCovers(
+  allowedTools: readonly string[],
+  permissionId: string,
+  toolName: string | null | undefined,
+): boolean {
+  if (toolName) {
+    return allowedTools.some((p) => matchesAllowedToolPattern(p, toolName));
+  }
+  const tools = toolsForPermission(permissionId);
+  return allowedTools.some(
+    (p) => matchesAllowedPermissionPattern(p, permissionId) || tools.some((t) => matchesAllowedToolPattern(p, t)),
+  );
 }
 
 function isReadVerb(permissionId: string): boolean {
@@ -167,6 +251,7 @@ export function resolve(
   ctx: PermissionContext,
   permissionId: string,
   scope: PermissionScope,
+  options: ResolveOptions = {},
 ): ResolveResult {
   // 1. SuperUser short-circuit.
   if (ctx.subject.is_superuser) {
@@ -215,8 +300,7 @@ export function resolve(
     if (!policy || !policy.enabled) {
       return { decision: 'deny', reason: 'agent_disabled' };
     }
-    const allowed = policy.allowed_tools.some((p) => matchesGlob(permissionId, p));
-    if (!allowed) {
+    if (!agentPolicyCovers(policy.allowed_tools, permissionId, options.tool_name)) {
       return { decision: 'deny', reason: 'agent_tool_not_allowed' };
     }
   }
@@ -247,6 +331,7 @@ export function can(
   ctx: PermissionContext,
   permissionId: string,
   scope: PermissionScope,
+  options: ResolveOptions = {},
 ): boolean {
-  return resolve(ctx, permissionId, scope).decision === 'allow';
+  return resolve(ctx, permissionId, scope, options).decision === 'allow';
 }

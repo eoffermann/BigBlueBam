@@ -1,5 +1,27 @@
 import { z } from 'zod';
 
+/**
+ * BBB_PERMISSIONS_ENFORCE schema, shared by loadEnv() and
+ * readPermissionsEnforceMode() so both apply the same documented default.
+ * Surrounding whitespace and case are ignored, and an empty string (what
+ * docker-compose passes for an unset `${VAR:-}` reference) means "unset".
+ */
+const permissionsEnforceSchema = z.preprocess(
+  (v) => {
+    if (typeof v !== 'string') return v;
+    const t = v.trim().toLowerCase();
+    return t.length === 0 ? undefined : t;
+  },
+  z.enum(['off', 'warn', 'on']).default('warn'),
+);
+
+export type PermissionsEnforceMode = 'off' | 'warn' | 'on';
+
+const optionalUrlSchema = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim().length === 0 ? undefined : v),
+  z.string().url().optional(),
+);
+
 // Railway (and most managed PaaS providers) inject `PORT` and require the
 // service to bind to it for healthchecks and the public proxy to work. Prefer
 // PORT when set, fall back to the historical MCP_PORT (used by docker-compose),
@@ -39,7 +61,11 @@ const envSchema = z.object({
   // resolver, deny tool invocation on resolver-deny. The ALWAYS_PERMITTED
   // core tools (get_server_info, get_me, agent_heartbeat) bypass this in
   // all three modes — same shape as the §15 agent_policies gate.
-  BBB_PERMISSIONS_ENFORCE: z.enum(['off', 'warn', 'on']).default('warn'),
+  BBB_PERMISSIONS_ENFORCE: permissionsEnforceSchema,
+  // Base URL of the api for POST /internal/permissions/dual-read. Optional:
+  // when unset the resolver calls go to API_INTERNAL_URL, which every
+  // deployment already sets for the tool calls themselves.
+  BBB_API_INTERNAL_URL: optionalUrlSchema,
   // Wave 0.2: shared secret for the internal POST /tools/call HTTP route.
   // Must match INTERNAL_SERVICE_SECRET on the calling services (bolt-api,
   // worker, api). Absent, empty, or short means /tools/call returns 503.
@@ -54,6 +80,30 @@ const envSchema = z.object({
 });
 
 export type Env = z.infer<typeof envSchema>;
+
+/**
+ * Current per-action enforcement mode, read through the same schema as
+ * loadEnv() (default 'warn'). Read per call so tests and a restarted
+ * process see the live value. loadEnv() rejects an invalid value at
+ * startup; should one appear later anyway, the documented default applies.
+ */
+export function readPermissionsEnforceMode(
+  source: NodeJS.ProcessEnv = process.env,
+): PermissionsEnforceMode {
+  const parsed = permissionsEnforceSchema.safeParse(source.BBB_PERMISSIONS_ENFORCE);
+  return parsed.success ? parsed.data : 'warn';
+}
+
+/**
+ * Base URL for the api's internal permissions endpoint: BBB_API_INTERNAL_URL
+ * when set, otherwise API_INTERNAL_URL (the same api the tools call), then
+ * the docker-compose service name.
+ */
+export function readPermissionsApiUrl(source: NodeJS.ProcessEnv = process.env): string {
+  const pick = (v: string | undefined) => (v && v.trim().length > 0 ? v.trim() : undefined);
+  const url = pick(source.BBB_API_INTERNAL_URL) ?? pick(source.API_INTERNAL_URL) ?? 'http://api:4000';
+  return url.replace(/\/$/, '');
+}
 
 export function loadEnv(): Env {
   const result = envSchema.safeParse(process.env);
