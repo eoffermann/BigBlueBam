@@ -1,19 +1,22 @@
 /**
  * Internal run-credential exchange for Bolt automation actions.
  *
- *   POST   /internal/bolt/run-credential          { automation_id, org_id }
+ *   POST   /internal/bolt/run-credential   { automation_id, org_id, execution_id }
  *   DELETE /internal/bolt/run-credential/:key_id
  *
  * The worker calls POST once per execution, before it runs the automation's
  * MCP-tool actions, and sends the returned token to mcp-server /tools/call
  * as the identity the tools act as. The token is a short-lived key for the
- * automation owner pinned to the automation org (see
- * services/bolt-run-credential.service.ts for every rule). DELETE revokes it
- * when the execution ends.
+ * person who last wrote the automation's actions, pinned to the automation
+ * org, and it is issued only while execution_id is a running execution of
+ * that automation (see services/bolt-run-credential.service.ts for every
+ * rule). DELETE revokes it when the execution ends.
  *
  * Authenticated by INTERNAL_SERVICE_SECRET (X-Internal-Service-Secret or
  * X-Internal-Secret). Unlike some older internal routes this one refuses to
- * serve at all when the secret is not configured.
+ * serve at all when the secret is not configured. It is meant for the
+ * worker on the internal network only; the public nginx confs answer 404 for
+ * /b3/api/internal/bolt/.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
@@ -66,6 +69,7 @@ async function requireConfiguredInternalSecret(request: FastifyRequest, reply: F
 const mintBody = z.object({
   automation_id: z.string().uuid(),
   org_id: z.string().uuid(),
+  execution_id: z.string().uuid(),
 });
 
 const revokeParams = z.object({
@@ -82,19 +86,19 @@ export default async function internalBoltRunCredentialRoutes(fastify: FastifyIn
         return reply.status(400).send({
           error: {
             code: 'VALIDATION_ERROR',
-            message: 'automation_id and org_id must be UUIDs',
+            message: 'automation_id, org_id and execution_id must be UUIDs',
             details: parsed.error.issues.map((i) => ({ field: i.path.join('.'), issue: i.message })),
             request_id: request.id,
           },
         });
       }
-      const { automation_id, org_id } = parsed.data;
+      const { automation_id, org_id, execution_id } = parsed.data;
 
-      const facts = await loadRunIdentityFacts(automation_id);
-      const decision = decideRunIdentity(org_id, facts);
+      const facts = await loadRunIdentityFacts(automation_id, execution_id);
+      const decision = decideRunIdentity({ orgId: org_id, executionId: execution_id }, facts);
       if (!decision.ok) {
         request.log.warn(
-          { automation_id, org_id, code: decision.code },
+          { automation_id, org_id, execution_id, code: decision.code },
           'bolt run credential refused',
         );
         return reply.status(decision.status).send({
@@ -108,8 +112,18 @@ export default async function internalBoltRunCredentialRoutes(fastify: FastifyIn
       }
 
       const minted = await mintRunCredential(decision);
+      // user_id is who the actions act as (the last author of the actions);
+      // owner_id is the automation creator. Both go in the log.
       request.log.info(
-        { automation_id, org_id, user_id: decision.userId, key_id: minted.keyId, scope: decision.scope },
+        {
+          automation_id,
+          org_id,
+          execution_id,
+          user_id: decision.userId,
+          owner_id: decision.ownerId,
+          key_id: minted.keyId,
+          scope: decision.scope,
+        },
         'bolt run credential minted',
       );
       return reply.status(201).send({

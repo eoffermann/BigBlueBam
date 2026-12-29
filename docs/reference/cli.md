@@ -98,7 +98,7 @@ cli create-api-key --email <email> --name <key-label> --scope <scope>
 
 ### `create-service-account`
 
-Create a locked, login-less user plus a `bbam_svc_`-prefixed API key for an agent or integration that acts inside one org, anywhere a real human credential is wrong. The account is a member of only the org it is created in. The internal MCP `/tools/call` route does not use one: Bolt automation actions act as the automation owner with a per-execution credential. Default scope is `read_write`.
+Create a locked, login-less user plus a `bbam_svc_`-prefixed API key for an agent or integration that acts inside one org, anywhere a real human credential is wrong. The account is a member of only the org it is created in. The internal MCP `/tools/call` route does not use one: Bolt automation actions act as the person who last wrote them, with a per-execution credential. Default scope is `read_write`.
 
 ```
 cli create-service-account --name <account-name> (--org-slug <slug> | --org-id <uuid>) [--scope <scope>]

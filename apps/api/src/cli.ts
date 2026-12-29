@@ -119,7 +119,8 @@ Examples:
 
   # Create a locked service account (an agent identity that acts inside one
   # org). Prints the bbam_svc_ token ONCE. Bolt automation actions do not use
-  # one: they act as the automation owner with a per-execution credential.
+  # one: they act as the person who last wrote them, with a per-execution
+  # credential.
   cli create-service-account --name "triage-agent" --org-slug acme
 
   # Mint a per-agent helpdesk API key for a Bam employee (printed ONCE)

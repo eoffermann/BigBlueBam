@@ -250,9 +250,10 @@ function resolveParameters(
 // ---------------------------------------------------------------------------
 
 /**
- * A short-lived key for the automation owner, pinned to the automation org,
- * minted by the api (POST /internal/bolt/run-credential). Every MCP tool call
- * of one execution is made with it; it is revoked when the execution ends.
+ * A short-lived key for the person who last wrote the automation's actions,
+ * pinned to the automation org, minted by the api (POST
+ * /internal/bolt/run-credential) for one running execution. Every MCP tool
+ * call of that execution is made with it; it is revoked when it ends.
  */
 export interface RunCredential {
   token: string;
@@ -271,6 +272,7 @@ async function mintRunCredential(
   apiUrl: string,
   automationId: string,
   orgId: string,
+  executionId: string,
 ): Promise<RunCredentialResult> {
   try {
     const res = await fetch(`${apiUrl}/internal/bolt/run-credential`, {
@@ -279,7 +281,12 @@ async function mintRunCredential(
         'Content-Type': 'application/json',
         'X-Internal-Service-Secret': process.env.INTERNAL_SERVICE_SECRET ?? '',
       },
-      body: JSON.stringify({ automation_id: automationId, org_id: orgId }),
+      // The api issues a credential only while this execution is running.
+      body: JSON.stringify({
+        automation_id: automationId,
+        org_id: orgId,
+        execution_id: executionId,
+      }),
       signal: AbortSignal.timeout(15_000),
     });
     const body = (await res.json().catch(() => ({}))) as {
@@ -338,6 +345,7 @@ class RunCredentialHolder {
     private readonly apiUrl: string,
     private readonly automationId: string,
     private readonly orgId: string,
+    private readonly executionId: string,
     private readonly logger: Logger,
   ) {}
 
@@ -349,7 +357,12 @@ class RunCredentialHolder {
       return { ok: true, credential: this.credential };
     }
     const previous = this.credential;
-    const result = await mintRunCredential(this.apiUrl, this.automationId, this.orgId);
+    const result = await mintRunCredential(
+      this.apiUrl,
+      this.automationId,
+      this.orgId,
+      this.executionId,
+    );
     if (result.ok) {
       this.credential = result.credential;
       if (previous) await revokeRunCredential(this.apiUrl, previous.keyId, this.logger);
@@ -584,9 +597,16 @@ export async function processBoltExecuteJob(
   // The row value is authoritative; job payload is a convenience copy.
   const templateStrict = automation.template_strict === true || job.data.template_strict === true;
 
-  // Who the actions act as: the automation owner, in the automation org,
-  // through a short-lived credential from the api. No credential, no actions.
-  const runCredential = new RunCredentialHolder(apiUrl, automation.id, automation.org_id, logger);
+  // Who the actions act as: the person who last wrote them, in the
+  // automation org, through a short-lived credential the api issues for this
+  // running execution. No credential, no actions.
+  const runCredential = new RunCredentialHolder(
+    apiUrl,
+    automation.id,
+    automation.org_id,
+    execution_id,
+    logger,
+  );
   const firstCredential = await runCredential.current();
   if (!firstCredential.ok) {
     const message = `Automation actions did not run: ${firstCredential.error}`;

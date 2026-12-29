@@ -1873,7 +1873,7 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | `POST /internal/helpdesk/tasks/:id/reopen` | — _(skip: internal service-to-service route)_ | Internal: reopen ticket's task to first non-terminal phase | — |
 | `POST /internal/llm/chat` | — _(skip: internal service-to-service route)_ | Internal: proxy chat completion through stored provider keys | — |
 | `POST /internal/permissions/dual-read` | — _(skip: internal service-to-service route)_ | Internal: MCP permission dual-read + divergence telemetry | — |
-| `POST /internal/bolt/run-credential` | — _(skip: internal service-to-service route)_ | Internal: mint the short-lived run credential a Bolt automation's MCP actions act with (owner, pinned to the automation org); called by the worker | — |
+| `POST /internal/bolt/run-credential` | — _(skip: internal service-to-service route)_ | Internal: mint the short-lived run credential a Bolt automation's MCP actions act with (the person who last wrote the actions, pinned to the automation org), only for a running execution; called by the worker; the public nginx answers 404 | — |
 | `DELETE /internal/bolt/run-credential/:key_id` | — _(skip: internal service-to-service route)_ | Internal: revoke a Bolt run credential when the execution ends | — |
 | `GET /public/config` | `get_public_config` | Public runtime flags (signup/bootstrap) | `apps/frontend/src` (usePublicConfig) |
 | `POST /public/beta-signup` | `submit_beta_signup` | Public beta "notify me" form submission | — |

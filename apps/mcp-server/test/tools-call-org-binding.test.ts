@@ -1,12 +1,13 @@
 /**
  * The internal POST /tools/call route runs Bolt automation actions. Every
  * call must act in the automation's org, with a credential bound to that org
- * and to the automation owner, never with one shared service-account token.
+ * and to the person the automation acts as (whoever last wrote its actions),
+ * never with one shared service-account token.
  *
  * Contract:
  *   - X-Org-Id (the automation org) is required.
  *   - Authorization: Bearer <run credential> is required; the worker obtains
- *     it per execution from the api and it is pinned to (owner, org).
+ *     it per execution from the api and it is pinned to (that person, org).
  *   - Before any tool runs, the route confirms with the api that the
  *     credential resolves to the X-Org-Id org (and to X-Actor-Id when sent).
  *   - Every outbound call the tool makes carries that credential and

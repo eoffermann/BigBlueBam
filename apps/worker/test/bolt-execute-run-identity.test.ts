@@ -1,11 +1,12 @@
-// Bolt automation actions run as the automation owner, in the automation org.
+// Bolt automation actions run as the person who last wrote them, in the
+// automation org.
 //
 // processBoltExecuteJob must:
 //   - refuse a job whose org is not the automation's org (no tool runs);
-//   - get a run credential for the automation from the api before any tool
+//   - get a run credential for this execution from the api before any tool
 //     runs, and refuse to run tools when the api declines;
 //   - call mcp-server /tools/call with that credential, X-Org-Id set to the
-//     automation org and X-Actor-Id set to the owner;
+//     automation org and X-Actor-Id set to the user the api named;
 //   - revoke the credential when the execution ends.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -205,7 +206,13 @@ describe('Bolt execution acts as the automation owner in the automation org', ()
     await processBoltExecuteJob(job(ORG_A) as never, logger);
 
     expect(mintCalls()).toHaveLength(1);
-    expect(mintCalls()[0]!.body).toEqual({ automation_id: AUTOMATION, org_id: ORG_A });
+    // The credential is asked for this execution, so the api can check that
+    // it is running.
+    expect(mintCalls()[0]!.body).toEqual({
+      automation_id: AUTOMATION,
+      org_id: ORG_A,
+      execution_id: EXECUTION,
+    });
     expect(mintCalls()[0]!.headers['x-internal-service-secret']).toBe('i'.repeat(40));
 
     expect(toolCalls()).toHaveLength(1);
@@ -236,8 +243,9 @@ describe('Bolt execution acts as the automation owner in the automation org', ()
     mintResponses.push(() =>
       json(403, {
         error: {
-          code: 'OWNER_NOT_MEMBER',
-          message: 'The automation owner is no longer a member of its org, so its actions do not run',
+          code: 'RUN_AS_USER_NOT_MEMBER',
+          message:
+            'The person who last changed this automation is no longer a member of its org, so its actions do not run.',
         },
       }),
     );

@@ -12,8 +12,8 @@
  *   2. Authorization: Bearer <run credential> is the identity the tool acts
  *      as. The worker obtains it per execution from the api
  *      (POST /internal/bolt/run-credential): a short-lived key for the
- *      automation owner, pinned to the automation org, with no more rights
- *      than the owner has in that org.
+ *      person who last wrote the automation's actions, pinned to the
+ *      automation org, with no more rights than that person has there.
  *
  * Org binding: X-Org-Id (the automation org) is required. Before any tool
  * runs, the route asks the api who the credential is (GET /auth/me) and

@@ -231,8 +231,9 @@ export const ENV_HINTS = {
   // absent from the mcp-server catalog so it is never applied — kept out of the
   // hints too so it can't be reintroduced by accident.
   // MCP_INTERNAL_API_TOKEN is retired. The internal POST /tools/call route
-  // acts with a per-execution run credential for the automation owner that
-  // the worker gets from the api, so no shared service-account token is set.
+  // acts with a per-execution run credential for the person who last wrote
+  // the automation's actions, which the worker gets from the api, so no
+  // shared service-account token is set.
 
   // ── Public URLs (point at your frontend service's Railway domain) ─
   // The bare public site root. Every backend's deep-link builder appends its
