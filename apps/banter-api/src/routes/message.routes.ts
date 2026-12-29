@@ -771,8 +771,11 @@ export default async function messageRoutes(fastify: FastifyInstance) {
               });
             }
           }
-        } catch {
-          // Non-critical: don't let notification failures affect message delivery
+        } catch (err) {
+          // Non-critical: don't let notification failures affect message
+          // delivery, but say so (a silent catch here hid a broken mention
+          // query for months).
+          request.log.warn({ err }, 'banter: notification dispatch failed');
         }
       })();
 

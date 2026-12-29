@@ -113,12 +113,12 @@ function leafToSql(leaf: Leaf): SQL {
     case 'in': {
       const arr = (Array.isArray(v) ? v : [v]).map((x) => String(x));
       if (arr.length === 0) return sql`false`;
-      return sql`${ref} = ANY(${arr})`;
+      return sql`${ref} = ANY(${sql.param(arr)})`;
     }
     case 'not_in': {
       const arr = (Array.isArray(v) ? v : [v]).map((x) => String(x));
       if (arr.length === 0) return sql`true`;
-      return sql`(${ref} IS NULL OR ${ref} <> ALL(${arr}))`;
+      return sql`(${ref} IS NULL OR ${ref} <> ALL(${sql.param(arr)}))`;
     }
     case 'is_set':
       return sql`${ref} IS NOT NULL`;

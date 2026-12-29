@@ -233,12 +233,12 @@ export async function queryByEntity(
   const gate = visibilityGate(q.caller);
 
   const sinceClause = q.since
-    ? sql`AND v.created_at >= ${q.since}`
+    ? sql`AND v.created_at >= ${q.since.toISOString()}::timestamptz`
     : sql``;
 
   const parsedCursor = q.cursor ? parseCursor(q.cursor) : null;
   const cursorClause = parsedCursor
-    ? sql`AND (v.created_at, v.id) < (${parsedCursor.created_at}, ${parsedCursor.id}::uuid)`
+    ? sql`AND (v.created_at, v.id) < (${parsedCursor.created_at.toISOString()}::timestamptz, ${parsedCursor.id}::uuid)`
     : sql``;
 
   const rows = await db.execute(sql`
@@ -278,12 +278,12 @@ export async function queryByActor(
   const gate = visibilityGate(q.caller);
 
   const sinceClause = q.since
-    ? sql`AND v.created_at >= ${q.since}`
+    ? sql`AND v.created_at >= ${q.since.toISOString()}::timestamptz`
     : sql``;
 
   const parsedCursor = q.cursor ? parseCursor(q.cursor) : null;
   const cursorClause = parsedCursor
-    ? sql`AND (v.created_at, v.id) < (${parsedCursor.created_at}, ${parsedCursor.id}::uuid)`
+    ? sql`AND (v.created_at, v.id) < (${parsedCursor.created_at.toISOString()}::timestamptz, ${parsedCursor.id}::uuid)`
     : sql``;
 
   const rows = await db.execute(sql`

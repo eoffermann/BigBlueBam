@@ -48,3 +48,13 @@ jobs:
 
       - name: Run typecheck
         run: pnpm -r --parallel --if-present typecheck
+
+      - name: No Dates or bare arrays bound into raw sql`` templates
+        # postgres-js cannot serialize a Date passed as a raw sql`` parameter
+        # (ERR_INVALID_ARG_TYPE), and drizzle expands a bare array into
+        # ($1, $2), which breaks ANY()/ALL()/::type[] (use sql.param(arr)).
+        # Callers that swallow the error lose the write or the query silently.
+        # Needs the built packages above for types.
+        run: |
+          node scripts/check-sql-params.test.mjs
+          pnpm check:sql-params

@@ -254,7 +254,7 @@ export async function processBoltScheduleTick(logger: Logger): Promise<Scheduler
       await db.execute(sql`
         UPDATE bolt_schedules
         SET last_run_at = NOW(),
-            next_run_at = ${nextRun}
+            next_run_at = ${nextRun.toISOString()}::timestamptz
         WHERE id = ${row.schedule_id}
       `);
 

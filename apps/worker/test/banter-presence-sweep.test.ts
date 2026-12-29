@@ -87,12 +87,14 @@ describe('banter presence sweep', () => {
       chunks.flatMap((c) =>
         c && typeof c === 'object' && 'queryChunks' in c ? flat((c as { queryChunks: unknown[] }).queryChunks) : [c],
       );
-    const params = flat((q as { queryChunks: unknown[] }).queryChunks).filter(
-      (c) => c instanceof Date || typeof c === 'string',
-    );
+    const params = flat((q as { queryChunks: unknown[] }).queryChunks).filter((c) => typeof c === 'string');
+    // Bounds are bound as ISO strings (postgres-js cannot bind a raw Date).
+    expect(flat((q as { queryChunks: unknown[] }).queryChunks).some((c) => c instanceof Date)).toBe(false);
     // The window start is capped at now - 10 min, so the earliest bound is
     // now - 10 min - 30 min, never two hours back.
-    const dates = params.filter((p): p is Date => p instanceof Date).map((d) => d.getTime());
+    const dates = (params as string[])
+      .filter((p) => /^\d{4}-\d{2}-\d{2}T/.test(p))
+      .map((p) => new Date(p).getTime());
     expect(Math.min(...dates)).toBe(ago(40).getTime());
     expect(params).toEqual(expect.arrayContaining(['dnd', 'in_call', 'idle']));
   });

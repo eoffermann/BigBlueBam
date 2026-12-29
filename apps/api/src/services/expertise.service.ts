@@ -519,7 +519,7 @@ export async function expertiseForTopic(
   const userRows = await db
     .select({ id: users.id, email: users.email, display_name: users.display_name })
     .from(users)
-    .where(sql`${users.id} = ANY(${userIds}::uuid[])`);
+    .where(sql`${users.id} = ANY(${sql.param(userIds)}::uuid[])`);
   const userMeta = new Map(userRows.map((u) => [u.id, u]));
 
   // Preflight evidence per expert. Strip entities the asker cannot see;

@@ -382,8 +382,9 @@ export default async function threadRoutes(fastify: FastifyInstance) {
               },
             });
           }
-        } catch {
-          // Non-critical
+        } catch (err) {
+          // Non-critical, but logged.
+          request.log.warn({ err }, 'banter: thread notification dispatch failed');
         }
       })();
 
@@ -470,8 +471,9 @@ export default async function threadRoutes(fastify: FastifyInstance) {
               );
             }
           }
-        } catch {
-          // Fire-and-forget — never affect thread reply delivery
+        } catch (err) {
+          // Fire-and-forget: never affect thread reply delivery, but log it.
+          request.log.warn({ err }, 'banter: thread reply notification failed');
         }
       })();
 

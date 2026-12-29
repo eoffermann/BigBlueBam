@@ -159,7 +159,7 @@ export async function setScanOverride(
   const now = allow ? new Date() : null;
   const rows = await db.execute(sql`
     UPDATE bin_assets
-    SET scan_override_at = ${now},
+    SET scan_override_at = ${now ? now.toISOString() : null}::timestamptz,
         scan_overridden_by = ${allow ? userId : null},
         scan_override_reason = ${allow ? reason : null}
     WHERE id = ${assetId} AND org_id = ${orgId}

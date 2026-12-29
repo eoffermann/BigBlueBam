@@ -119,11 +119,11 @@ export async function countTasksByPhrase(
   // Project scoping: always join on projects for org membership; additional
   // project-id allowlist optional.
   const projectIdFilter = opts.projectIds && opts.projectIds.length > 0
-    ? sql`AND tasks.project_id = ANY(${opts.projectIds}::uuid[])`
+    ? sql`AND tasks.project_id = ANY(${sql.param(opts.projectIds)}::uuid[])`
     : sql``;
 
   const labelFilter = opts.labelIds && opts.labelIds.length > 0
-    ? sql`AND tasks.labels && ${opts.labelIds}::uuid[]`
+    ? sql`AND tasks.labels && ${sql.param(opts.labelIds)}::uuid[]`
     : sql``;
 
   const rows = await db.transaction(async (tx) => {
@@ -135,8 +135,8 @@ export async function countTasksByPhrase(
         JOIN projects ON projects.id = tasks.project_id
        WHERE projects.org_id = ${opts.orgId}::uuid
          AND ${matchExpr}
-         AND tasks.created_at >= ${opts.since}
-         AND tasks.created_at < ${until}
+         AND tasks.created_at >= ${opts.since.toISOString()}::timestamptz
+         AND tasks.created_at < ${until.toISOString()}::timestamptz
          ${projectIdFilter}
          ${labelFilter}
        GROUP BY bucket_start

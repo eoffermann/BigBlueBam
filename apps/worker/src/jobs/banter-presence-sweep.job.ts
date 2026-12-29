@@ -68,11 +68,11 @@ export async function processBanterPresenceSweepJob(
       LEFT JOIN banter_user_presence p ON p.user_id = u.id
       WHERE u.is_active = true
         AND (
-          (u.last_seen_at >  ${new Date(from.getTime() - PRESENCE_ONLINE_MS)}
-           AND u.last_seen_at <= ${new Date(now.getTime() - PRESENCE_ONLINE_MS)})
+          (u.last_seen_at >  ${new Date(from.getTime() - PRESENCE_ONLINE_MS).toISOString()}::timestamptz
+           AND u.last_seen_at <= ${new Date(now.getTime() - PRESENCE_ONLINE_MS).toISOString()}::timestamptz)
           OR
-          (u.last_seen_at >  ${new Date(from.getTime() - PRESENCE_IDLE_MS)}
-           AND u.last_seen_at <= ${new Date(now.getTime() - PRESENCE_IDLE_MS)})
+          (u.last_seen_at >  ${new Date(from.getTime() - PRESENCE_IDLE_MS).toISOString()}::timestamptz
+           AND u.last_seen_at <= ${new Date(now.getTime() - PRESENCE_IDLE_MS).toISOString()}::timestamptz)
         )
         AND (p.status IS NULL OR p.status NOT IN (${sql.join(
           STICKY_PRESENCE_STATUSES.map((s) => sql`${s}`),
