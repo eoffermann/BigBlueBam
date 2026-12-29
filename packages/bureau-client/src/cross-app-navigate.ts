@@ -31,10 +31,11 @@ export function firstPathSegment(pathname: string): string {
 
 /**
  * Reduce a server-relayed navigation URL to a same-origin path
- * (`/app/...?query#hash`), or null when it is not a page of this suite:
- * any non-http(s) scheme, protocol-relative or backslash forms, control
- * characters. An absolute http(s) URL keeps only its path, query and
- * fragment, so the result always stays on the current origin.
+ * (`/app/...?query#hash`), or null when it is not a page of one of this
+ * suite's apps: any non-http(s) scheme, protocol-relative or backslash
+ * forms, control characters, or a same-origin path outside the app mounts
+ * (see toSuiteNavPath). An absolute http(s) URL keeps only its path,
+ * query and fragment, so the result always stays on the current origin.
  */
 export function safeNavigateTarget(rawUrl: unknown): string | null {
   return toSuiteNavPath(rawUrl);
