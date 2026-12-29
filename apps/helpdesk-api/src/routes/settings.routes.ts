@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { helpdeskSettings } from '../db/schema/helpdesk-settings.js';
 import { phases, projects } from '../db/schema/bbb-refs.js';
 import { helpdeskAdminOrgId, requireHelpdeskAdmin } from '../lib/helpdesk-admin-auth.js';
+import { settingsDefaultsInOrg } from '../lib/helpdesk-defaults.js';
 
 const updateSettingsSchema = z.object({
   require_email_verification: z.boolean().optional(),
@@ -141,7 +142,10 @@ export default async function settingsRoutes(fastify: FastifyInstance) {
       });
     }
 
-    return reply.send({ data: settings });
+    // A stored default project/phase that is not in this org (or a phase
+    // outside the default project) reads as unset, so a form that saves the
+    // values it was shown stays valid.
+    return reply.send({ data: { ...settings, ...(await settingsDefaultsInOrg(settings)) } });
   });
 
   // PATCH /helpdesk/settings: update the caller's org config (owners and

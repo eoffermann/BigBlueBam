@@ -192,7 +192,10 @@ function resolver(call: DbCall): unknown {
     });
   }
   if (call.op === 'select' && call.table === 'phases') {
-    return PHASES.filter((ph) => text.includes(ph.id));
+    const namesProject = PROJECTS.some((p) => text.includes(p.id));
+    return PHASES.filter(
+      (ph) => text.includes(ph.id) && (!namesProject || text.includes(ph.project_id)),
+    );
   }
   if (call.op === 'select' && call.table === 'helpdesk_settings') {
     const scoped = settingsRows.filter((r) => text.includes(String(r.org_id)));
@@ -390,6 +393,39 @@ describe('helpdesk settings: only owners and admins of the org', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().data.org_id).toBe(ORG_B);
+  });
+
+  it('reading settings shows a stored default project and phase of the same org', async () => {
+    settingsRows = [{ ...SETTINGS_A, default_project_id: PROJECT_A, default_phase_id: PHASE_A }];
+    const res = await app.inject({
+      method: 'GET',
+      url: '/helpdesk/settings',
+      cookies: { session: 'sess-admin-a' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ default_project_id: PROJECT_A, default_phase_id: PHASE_A });
+  });
+
+  it('reading settings shows a stored default project of another org as unset', async () => {
+    settingsRows = [{ ...SETTINGS_A, default_project_id: PROJECT_B, default_phase_id: PHASE_B }];
+    const res = await app.inject({
+      method: 'GET',
+      url: '/helpdesk/settings',
+      cookies: { session: 'sess-admin-a' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ default_project_id: null, default_phase_id: null });
+  });
+
+  it('reading settings shows a stored default phase outside the default project as unset', async () => {
+    settingsRows = [{ ...SETTINGS_A, default_project_id: PROJECT_A, default_phase_id: PHASE_B }];
+    const res = await app.inject({
+      method: 'GET',
+      url: '/helpdesk/settings',
+      cookies: { session: 'sess-admin-a' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ default_project_id: PROJECT_A, default_phase_id: null });
   });
 
   it('default_project_id must be a project of the same org', async () => {

@@ -17,6 +17,7 @@ import { bbbClient } from '../lib/bbb-client.js';
 import { stripHtml } from '../lib/strip-html.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { resolveTicketOrgId } from '../lib/ticket-org.js';
+import { defaultProjectInSettingsOrg } from '../lib/helpdesk-defaults.js';
 import { projects } from '../db/schema/bbb-refs.js';
 import {
   broadcastTicketMessage,
@@ -236,8 +237,17 @@ export default async function ticketRoutes(fastify: FastifyInstance) {
       settings = rows[0];
     }
 
-    let projectId: string | null =
-      request.tenantContext.projectId ?? settings?.default_project_id ?? null;
+    // The stored default project counts only when it is a project of the
+    // settings row's own org (lib/helpdesk-defaults.ts); otherwise it is
+    // treated as unset and the fallback below re-points the row.
+    const settingsProjectId = await defaultProjectInSettingsOrg(settings);
+    if (settings?.default_project_id && !settingsProjectId) {
+      request.log.warn(
+        { orgId: settings.org_id, defaultProjectId: settings.default_project_id },
+        'helpdesk_settings.default_project_id is not a project of the settings org; ignoring it',
+      );
+    }
+    let projectId: string | null = request.tenantContext.projectId ?? settingsProjectId;
 
     // Oldest-project fallback with write-back, but only when we know the
     // owning org. If we somehow got this far without an org id (legacy
