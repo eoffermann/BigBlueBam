@@ -59,7 +59,7 @@ export default async function publicReviewRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // GET /public/review/:token/media?variant=proxy|poster — stream the bytes.
+  // GET /public/review/:token/media?variant=proxy|poster: stream the bytes.
   // Served with the shared userContentHeaders rule (inline only for images,
   // PDF, audio and video; nosniff and a sandboxing CSP always).
   fastify.get<{ Params: { token: string }; Querystring: { variant?: string } }>(

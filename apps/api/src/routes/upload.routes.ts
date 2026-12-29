@@ -187,7 +187,7 @@ export default async function uploadRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // GET /files/*  — proxy file downloads from MinIO (BAM-005: require auth).
+  // GET /files/*: proxy file downloads from MinIO (BAM-005: require auth).
   // The caller must be allowed to read the key (file-access.service.ts), and
   // the bytes go out with the shared user-content headers: inline only for
   // raster images, PDF, audio and video, always nosniff plus a sandboxing
