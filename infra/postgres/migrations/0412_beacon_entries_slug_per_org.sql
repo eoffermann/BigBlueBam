@@ -5,9 +5,18 @@
 --      (organization_id, slug), and every slug lookup in beacon-api now
 --      filters on the caller's org.
 --      Numbered 0412 to stay clear of unmerged branches that use 0228-0400.
--- Client impact: additive for readers. Two orgs may now hold the same slug;
---      existing rows are unchanged (they were globally unique, so they already
---      satisfy the per-org key).
+-- Client impact: NOT rollback-safe for beacon-api. Two orgs may now hold the
+--      same slug; existing rows are unchanged (they were globally unique, so
+--      they already satisfy the per-org key).
+--      Deploy order: run migrate before (or with) the beacon-api release that
+--      ships this file. That release names no ON CONFLICT target on beacon
+--      inserts, so it also works while 0412 is still pending; until 0412 runs,
+--      an upsert whose slug is held by another org gets 409 SLUG_UNAVAILABLE.
+--      Rollback: once 0412 has run, do NOT roll beacon-api back to a release
+--      older than this one. Older releases insert with ON CONFLICT (slug),
+--      which needs the global key this file drops, so every create through
+--      POST /v1/entries/upsert (MCP beacon_upsert_by_slug, the gilligan
+--      seeder) fails with 500. Roll forward instead.
 
 -- 1. Add the per-org unique index first, so the table is never without a
 --    uniqueness guarantee on slug.

@@ -6,11 +6,23 @@
 // so the natural key is (organization_id, slug) and a slug used by another
 // org is never seen, updated or returned here.
 //
-// The update path applies the same rules as GET + PUT /beacons/:id (see
-// lib/beacon-access.ts): the caller must be able to read the existing entry
-// and be allowed to edit it. When either check fails nothing is written and
-// no row is returned. Update bumps `version` to match `beacon_update` and
-// writes a new `beacon_versions` snapshot.
+// The update path needs read AND edit rights on the existing entry, using
+// the read rule of GET /beacons/:id and the edit rule of PUT /beacons/:id
+// (both in lib/beacon-access.ts). That is stricter than PUT alone, and the
+// status codes differ from PUT's in two cases:
+//   - An entry the caller cannot read gets 409 SLUG_UNAVAILABLE here, even
+//     when PUT would let the caller edit it (an org admin editing another
+//     member's Private entry by id).
+//   - An entry the caller can read but not edit gets 403 here; PUT answers
+//     404 when the caller fails its project gate.
+// When either check fails nothing is written and no row is returned. Update
+// bumps `version` to match `beacon_update` and writes a new
+// `beacon_versions` snapshot.
+//
+// Known residual, shared with POST /beacons: inside one org, 409 versus 201
+// tells the caller whether an entry they cannot read already uses the slug
+// (POST /beacons shows the same fact through its random suffix). Another
+// org's slugs are never visible.
 //
 // Response envelope: `{ data, created, idempotency_key }`. The idempotency
 // key is `slug:<slug>` so log lines for retried webhooks collate.
@@ -61,6 +73,9 @@ export interface EntryUpsertCaller {
 
 type BeaconRow = typeof beaconEntries.$inferSelect;
 
+/** One message for every 409, so the refusals cannot be told apart. */
+const SLUG_UNAVAILABLE_MESSAGE = 'This slug is already in use. Choose a different slug.';
+
 /**
  * Resolve the effective default_expiry_days for a new beacon. Inlined here
  * rather than imported from beacon.service.ts to keep the upsert path
@@ -97,7 +112,8 @@ async function findOrgEntry(slug: string, orgId: string): Promise<BeaconRow | un
  *
  * Status codes on refusal (no row is returned in either case):
  *   - 409 SLUG_UNAVAILABLE: the org already has an entry with this slug that
- *     the caller cannot see. Pick another slug.
+ *     the caller cannot see, or (only before migration 0412 has run) the
+ *     slug is held under the old global key. Pick another slug.
  *   - 403 FORBIDDEN: the caller can see the entry but may not edit it.
  */
 export async function upsertEntryBySlug(
@@ -143,6 +159,13 @@ export async function upsertEntryBySlug(
     // between our pre-check and this statement, ON CONFLICT DO NOTHING
     // returns no row and we fall through to the update path below, which
     // applies the normal read / edit checks to that row.
+    //
+    // The conflict clause names no target on purpose. A targeted
+    // ON CONFLICT (organization_id, slug) only parses once migration 0412 has
+    // created that key, so this code would fail every create if it went live
+    // before migrate finished. Untargeted, it works with either key: the
+    // per-org key after 0412, or the old global UNIQUE (slug) before it. The
+    // only unique keys on beacon_entries are the primary key and the slug key.
     const inserted = await db
       .insert(beaconEntries)
       .values({
@@ -161,9 +184,7 @@ export async function upsertEntryBySlug(
         expires_at: expiresAt,
         metadata: input.metadata ?? {},
       })
-      .onConflictDoNothing({
-        target: [beaconEntries.organization_id, beaconEntries.slug],
-      })
+      .onConflictDoNothing()
       .returning();
 
     const entry = inserted[0];
@@ -182,12 +203,17 @@ export async function upsertEntryBySlug(
 
     existing = await findOrgEntry(slug, orgId);
     if (!existing) {
-      throw new EntryUpsertError('INTERNAL', 'Upsert returned no row', 500);
+      // The insert hit a slug key but the caller's org has no entry with
+      // this slug. That happens only on a database where migration 0412 has
+      // not run yet, so slugs are still unique across all orgs. Nothing
+      // about the other row is returned.
+      throw new EntryUpsertError('SLUG_UNAVAILABLE', SLUG_UNAVAILABLE_MESSAGE, 409);
     }
   }
 
-  // Update path: the org already has an entry with this slug. Apply the same
-  // read and edit rules as GET / PUT /beacons/:id before touching it.
+  // Update path: the org already has an entry with this slug. The caller
+  // needs read AND edit rights on it (see the header for how this differs
+  // from PUT /beacons/:id) before anything is written.
   const access = await resolveBeaconAccess(existing, {
     userId,
     orgId,
@@ -195,11 +221,7 @@ export async function upsertEntryBySlug(
     isSuperuser: caller.is_superuser === true,
   });
   if (!access.canRead) {
-    throw new EntryUpsertError(
-      'SLUG_UNAVAILABLE',
-      'This slug is already in use in your organization. Choose a different slug.',
-      409,
-    );
+    throw new EntryUpsertError('SLUG_UNAVAILABLE', SLUG_UNAVAILABLE_MESSAGE, 409);
   }
   if (!access.canEdit) {
     throw new EntryUpsertError(
