@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
-import type { Job } from 'bullmq';
+import { UnrecoverableError, type Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { eq, and, or, sql, type SQL } from 'drizzle-orm';
 import { getDb } from '../utils/db.js';
@@ -205,37 +205,34 @@ export interface BlastSendJobData {
 // ---------------------------------------------------------------------------
 
 import {
+  OrgSmtpRelayRefusedError,
+  OrgSmtpRelayUnresolvedError,
   getSmtpConfigForOrg,
-  type ResolvedSmtpConfigWithLayer,
+  orgSendTransportKey,
+  orgSendTransportOptions,
+  type OrgSendSmtpConfig,
 } from '../utils/smtp-config.js';
 
 let cachedTransport: nodemailer.Transporter | null = null;
 let cachedFingerprint: string | null = null;
-
-function fingerprintConfig(cfg: ResolvedSmtpConfigWithLayer): string {
-  return [cfg.host, cfg.port, cfg.user ?? '', cfg.pass ?? '', cfg.secure].join('|');
-}
 
 /**
  * Resolve the transport for a Blast campaign, honoring a per-org SMTP
  * override first and falling back to the platform relay (then env vars).
  * The org id comes from the campaign's organization, so a tenant that wired
  * up its own relay sends through it; everyone else rides the platform relay.
+ * An org relay transport connects to the address that passed the org relay
+ * destination check (see orgSendTransportOptions).
  */
 async function resolveTransport(env: Env, orgId: string): Promise<{
   transport: nodemailer.Transporter | null;
-  cfg: ResolvedSmtpConfigWithLayer | null;
+  cfg: OrgSendSmtpConfig | null;
 }> {
   const cfg = await getSmtpConfigForOrg(getDb(), orgId, env);
   if (!cfg) return { transport: null, cfg: null };
-  const fp = fingerprintConfig(cfg);
+  const fp = orgSendTransportKey(cfg);
   if (cachedTransport && fp === cachedFingerprint) return { transport: cachedTransport, cfg };
-  cachedTransport = nodemailer.createTransport({
-    host: cfg.host,
-    port: cfg.port,
-    secure: cfg.secure,
-    auth: cfg.user && cfg.pass ? { user: cfg.user, pass: cfg.pass } : undefined,
-  });
+  cachedTransport = nodemailer.createTransport(orgSendTransportOptions(cfg));
   cachedFingerprint = fp;
   return { transport: cachedTransport, cfg };
 }
@@ -411,7 +408,34 @@ export async function processBlastSendJob(
     'Contacts loaded and filtered',
   );
 
-  const { transport, cfg: smtpCfg } = await resolveTransport(env, org_id);
+  let resolvedTransport: Awaited<ReturnType<typeof resolveTransport>>;
+  try {
+    resolvedTransport = await resolveTransport(env, org_id);
+  } catch (err) {
+    if (err instanceof OrgSmtpRelayRefusedError || err instanceof OrgSmtpRelayUnresolvedError) {
+      // The org's own relay cannot be used. Move the campaign out of
+      // 'sending' to 'paused' (the campaign status set has no 'failed'
+      // value) so the UI stops showing it as sending and an admin can fix
+      // the relay and cancel or recreate it. Then fail the job without a
+      // retry: a retry would find the campaign paused and do nothing. The
+      // queue's failed listener writes the system_errors row.
+      await db
+        .update(blastCampaigns)
+        .set({ status: 'paused', updated_at: new Date() })
+        .where(and(eq(blastCampaigns.id, campaign_id), eq(blastCampaigns.status, 'sending')));
+      logger.error(
+        { campaign_id, org_id, err_code: err.code, reason: err.reason },
+        'Blast campaign paused: the org SMTP relay cannot be used',
+      );
+      if (err instanceof OrgSmtpRelayRefusedError) throw err;
+      throw Object.assign(new UnrecoverableError(err.message), {
+        code: err.code,
+        smtp_context: err.smtp_context,
+      });
+    }
+    throw err;
+  }
+  const { transport, cfg: smtpCfg } = resolvedTransport;
   if (smtpCfg) {
     logger.info(
       { campaign_id, org_id, smtp_layer: smtpCfg.layer, smtp_host: smtpCfg.host },

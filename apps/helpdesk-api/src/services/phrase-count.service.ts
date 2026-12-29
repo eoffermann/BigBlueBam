@@ -26,6 +26,11 @@ import { db } from '../db/index.js';
 export type BucketGranularity = 'hour' | 'day' | 'week';
 
 export interface PhraseCountOptions {
+  /**
+   * Only tickets of this org count: the org of the ticket's project, or for
+   * a ticket with no project, the org of the customer who filed it.
+   */
+  orgId: string;
   phrase: string;
   buckets: BucketGranularity;
   since: Date;
@@ -80,6 +85,9 @@ function normalizeBucket(bucket: BucketGranularity): string {
 export async function countTicketsByPhrase(
   opts: PhraseCountOptions,
 ): Promise<PhraseCountResult> {
+  if (!opts.orgId) {
+    throw new PhraseCountError('ORG_REQUIRED', 'An organization is required');
+  }
   if (!opts.phrase || opts.phrase.trim().length === 0) {
     throw new PhraseCountError('INVALID_PHRASE', 'Phrase must be non-empty');
   }
@@ -117,7 +125,10 @@ export async function countTicketsByPhrase(
       SELECT ${bucketExpr} AS bucket_start,
              COUNT(*)::int AS count
         FROM tickets
-       WHERE tickets.search_vector @@ ${tsQuery}
+        LEFT JOIN projects ON projects.id = tickets.project_id
+        JOIN helpdesk_users ON helpdesk_users.id = tickets.helpdesk_user_id
+       WHERE COALESCE(projects.org_id, helpdesk_users.org_id) = ${opts.orgId}
+         AND tickets.search_vector @@ ${tsQuery}
          AND tickets.created_at >= ${opts.since.toISOString()}::timestamptz
          AND tickets.created_at < ${until.toISOString()}::timestamptz
          ${statusClause}

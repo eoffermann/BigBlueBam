@@ -307,7 +307,7 @@ describe('fanOutSummon — inline publishes to user channels', () => {
       orgId: 'org-1',
       summonerId: 'summ',
       summonerName: 'Sam',
-      targetUrl: 'https://example.com/x',
+      targetUrl: 'https://example.com/board/x',
       targetApp: 'board',
       recipients: [
         { userId: 'alice', name: 'Alice', outcome: 'pending' },

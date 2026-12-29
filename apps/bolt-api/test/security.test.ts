@@ -166,8 +166,101 @@ describe('cross-org execution access', () => {
       return chainable([{ org_id: ORG_ID }]); // automation belongs to ORG_ID
     });
 
-    const result = await getExecution('exec-1', ORG_ID_2);
+    const result = await getExecution('exec-1', ORG_ID_2, {
+      id: USER_ID,
+      role: 'admin',
+      is_superuser: false,
+    });
     expect(result).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Execution step detail
+// ---------------------------------------------------------------------------
+
+describe('execution step detail', () => {
+  const OWNER = '00000000-0000-0000-0000-000000000010';
+  const AUTHOR = '00000000-0000-0000-0000-000000000011';
+  const MEMBER = '00000000-0000-0000-0000-000000000012';
+  let svc: typeof import('../src/services/execution.service.js');
+
+  const step = {
+    id: 'step-1',
+    execution_id: 'exec-1',
+    action_id: 'act-1',
+    step_index: 0,
+    mcp_tool: 'bench_query_ad_hoc',
+    parameters_resolved: { data_source: 'bond', entity: 'contacts' },
+    status: 'success',
+    response: { content: [{ type: 'text', text: 'rows the member cannot read' }] },
+    error_message: null,
+    duration_ms: 120,
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.resetModules();
+    svc = await import('../src/services/execution.service.js');
+    let selectCount = 0;
+    mockSelect.mockImplementation(() => {
+      selectCount++;
+      if (selectCount === 1) {
+        return chainable([
+          { id: 'exec-1', automation_id: AUTOMATION_ID, status: 'success', started_at: new Date() },
+        ]);
+      }
+      if (selectCount === 2) {
+        return chainable([{ org_id: ORG_ID, created_by: OWNER, actions_updated_by: AUTHOR }]);
+      }
+      return chainable([step]);
+    });
+  });
+
+  it('hides step parameters and tool responses from an org member who neither owns nor wrote the automation', async () => {
+    const result = await svc.getExecution('exec-1', ORG_ID, {
+      id: MEMBER,
+      role: 'member',
+      is_superuser: false,
+    });
+    expect(result!.steps).toHaveLength(1);
+    const s = result!.steps[0]!;
+    expect(s.response).toBeNull();
+    expect(s.parameters_resolved).toBeNull();
+    expect(s.detail_hidden).toBe(true);
+    // The outline of the run stays visible.
+    expect(s.mcp_tool).toBe('bench_query_ad_hoc');
+    expect(s.status).toBe('success');
+    expect(JSON.stringify(result)).not.toContain('rows the member cannot read');
+  });
+
+  it.each([
+    ['the automation owner', { id: OWNER, role: 'member', is_superuser: false }],
+    ['the person its actions run as', { id: AUTHOR, role: 'member', is_superuser: false }],
+    ['an org admin', { id: MEMBER, role: 'admin', is_superuser: false }],
+    ['an org owner', { id: MEMBER, role: 'owner', is_superuser: false }],
+    ['a SuperUser', { id: MEMBER, role: 'member', is_superuser: true }],
+  ])('shows full step detail to %s', async (_label, viewer) => {
+    const result = await svc.getExecution('exec-1', ORG_ID, viewer);
+    const s = result!.steps[0]!;
+    expect(s.response).toEqual(step.response);
+    expect(s.parameters_resolved).toEqual(step.parameters_resolved);
+    expect(s.detail_hidden).toBe(false);
+  });
+
+  it('treats the creator as the author for automations saved before authors were recorded', () => {
+    expect(
+      svc.canSeeStepDetail(
+        { id: OWNER, role: 'viewer', is_superuser: false },
+        { created_by: OWNER, actions_updated_by: null },
+      ),
+    ).toBe(true);
+    expect(
+      svc.canSeeStepDetail(
+        { id: MEMBER, role: 'viewer', is_superuser: false },
+        { created_by: OWNER, actions_updated_by: null },
+      ),
+    ).toBe(false);
   });
 });
 

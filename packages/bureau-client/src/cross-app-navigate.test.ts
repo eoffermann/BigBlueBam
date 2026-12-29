@@ -46,11 +46,11 @@ describe('crossAppNavigate', () => {
     expect(host).not.toHaveBeenCalled();
   });
 
-  it('cross-origin URL → full URL load', () => {
+  it('absolute URL on another host stays on this origin (path only)', () => {
     const host = vi.fn();
     const assign = vi.fn();
-    crossAppNavigate(host, 'https://elsewhere.example/path', assign);
-    expect(assign).toHaveBeenCalledWith('https://elsewhere.example/path');
+    crossAppNavigate(host, 'https://elsewhere.example/b3/projects', assign);
+    expect(assign).toHaveBeenCalledWith('/b3/projects');
     expect(host).not.toHaveBeenCalled();
   });
 

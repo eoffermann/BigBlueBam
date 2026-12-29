@@ -8,8 +8,7 @@ import { commentRevisions } from '../db/schema/comment-revisions.js';
 import { tasks } from '../db/schema/tasks.js';
 import { users } from '../db/schema/users.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccessForEntity } from '../middleware/authorize.js';
-import * as projectService from '../services/project.service.js';
+import { canAccessProject, requireProjectAccessForEntity } from '../middleware/authorize.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { enrichTask, loadActor, loadOrg } from '../services/bolt-event-enricher.service.js';
 import { feedFaninForTask } from '../services/feed-queue.js';
@@ -137,21 +136,15 @@ export default async function commentRoutes(fastify: FastifyInstance) {
         });
       }
 
-      if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          task.project_id,
-          request.user!.id,
-        );
-        if (!membership) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Task not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
+      if (!(await canAccessProject(request.user!, task.project_id))) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Task not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       const [comment] = await db

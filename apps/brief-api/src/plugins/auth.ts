@@ -8,6 +8,7 @@ import {
   deviceAuthErrorBody,
   deviceAuthThrottledBody,
   isDeviceToken,
+  apiKeyHolder,
 } from '@bigbluebam/shared';
 import { authenticateDeviceToken, deviceAuthFailures } from '../lib/device-auth.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
@@ -317,7 +318,7 @@ async function authPlugin(fastify: FastifyInstance) {
           continue;
         }
         if (valid && candidate.user.is_active) {
-          request.user = await buildAuthUser(candidate.user, candidate.apiKey.scope, request);
+          request.user = await buildAuthUser(apiKeyHolder(candidate.user, candidate.apiKey), candidate.apiKey.scope, request);
           db.update(apiKeys)
             .set({ last_used_at: new Date() })
             .where(eq(apiKeys.id, candidate.apiKey.id))

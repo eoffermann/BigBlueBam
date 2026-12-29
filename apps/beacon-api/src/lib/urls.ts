@@ -13,8 +13,10 @@ function base(): string {
 }
 
 /**
- * Deep-link to a Beacon entry. Prefers slug (human-readable, stable across
- * edits) and falls back to UUID.
+ * Deep-link to a Beacon entry. Pass the beacon's UUID for links that leave
+ * the app (Bolt payloads, notifications): slugs are unique only inside one
+ * org (migration 0409), so a slug link resolves in whichever org is active
+ * when it is opened, while a UUID link always opens the same beacon.
  */
 export function beaconUrl(slugOrId: string): string {
   return `${base()}/${slugOrId}`;

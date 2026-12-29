@@ -5,8 +5,10 @@ import {
   getSmtpConfig,
   getSmtpConfigForOrg,
   isSmtpConfigured,
+  PLATFORM_RELAY_ONLY_EMAIL_JOBS,
   resolveSmtpFromSettings,
   resolveSmtpHierarchy,
+  smtpOrgIdForEmailJob,
 } from './index.js';
 
 const EMPTY_ENV = {};
@@ -242,9 +244,10 @@ describe('resolveSmtpHierarchy (org → platform → env)', () => {
     expect(r).toMatchObject({ host: 'env-relay', layer: 'env' });
   });
 
-  it('org host inherits platform from-address and user when org leaves them blank', () => {
-    // Realistic: the platform has a full relay (host+user+from); the org
-    // only redirects to its own host and inherits the rest.
+  it('org host inherits the platform from-address but not the platform credentials', () => {
+    // The platform has a full relay (host+user+from); the org points at its
+    // own host. The From address is inherited; the platform user/password
+    // belong to the platform host and are not.
     const r = resolveSmtpHierarchy(
       { host: 'mail.acme.test' },
       {
@@ -258,8 +261,8 @@ describe('resolveSmtpHierarchy (org → platform → env)', () => {
     expect(r).toMatchObject({
       host: 'mail.acme.test',
       from: 'noreply@platform.test',
-      user: 'platformuser',
-      pass: 'pw',
+      user: null,
+      pass: null,
       layer: 'org',
     });
   });
@@ -314,5 +317,22 @@ describe('getSmtpConfigForOrg + per-org cache', () => {
       { SMTP_HOST: 'env-relay' },
     );
     expect(r).toMatchObject({ host: 'env-relay', layer: 'env' });
+  });
+});
+
+describe('smtpOrgIdForEmailJob', () => {
+  it('sends account-security mail through the platform relay only', () => {
+    for (const job of PLATFORM_RELAY_ONLY_EMAIL_JOBS) {
+      expect(smtpOrgIdForEmailJob(job, 'org-1')).toBeUndefined();
+    }
+    expect(PLATFORM_RELAY_ONLY_EMAIL_JOBS).toEqual(
+      expect.arrayContaining(['password-reset', 'member-onboarding', 'email-verification']),
+    );
+  });
+
+  it('keeps the org relay for ordinary org mail', () => {
+    expect(smtpOrgIdForEmailJob('member-invitation', 'org-1')).toBe('org-1');
+    expect(smtpOrgIdForEmailJob('guest-invitation', 'org-1')).toBe('org-1');
+    expect(smtpOrgIdForEmailJob('member-invitation', undefined)).toBeUndefined();
   });
 });

@@ -291,6 +291,15 @@ export function PersonDetailPage({ userId, onNavigate }: PersonDetailPageProps) 
 
   const canAct = canActOn(currentUser, member);
   const isSelf = member.id === currentUser?.id;
+  // Password, email, active flag, sessions and API keys belong to the
+  // member's global account, so the server asks for authority over the whole
+  // account (checkGlobalAccountAuthority). The deletion-eligibility probe
+  // answers the same question for org admins; a SuperUser may act on any
+  // other account.
+  const canActOnAccount =
+    canAct &&
+    !isSelf &&
+    (!!currentUser?.is_superuser || !!deletionEligibility.data?.data.eligible);
 
   return (
     <AppLayout
@@ -340,12 +349,12 @@ export function PersonDetailPage({ userId, onNavigate }: PersonDetailPageProps) 
                 </button>
               }
             >
-              {canAct && (
+              {canActOnAccount && (
                 <DropdownMenuItem onSelect={() => setResetOpen(true)}>
                   <KeyRound className="h-4 w-4" /> Reset password
                 </DropdownMenuItem>
               )}
-              {canAct && (
+              {canActOnAccount && (
                 <DropdownMenuItem
                   onSelect={() => {
                     setEmailPending(null);
@@ -357,16 +366,12 @@ export function PersonDetailPage({ userId, onNavigate }: PersonDetailPageProps) 
                   <Mail className="h-4 w-4" /> Change email
                 </DropdownMenuItem>
               )}
-              {canAct && (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    /* stub */
-                  }}
-                >
+              {canActOnAccount && (
+                <DropdownMenuItem onSelect={() => setTab('access')}>
                   <Lock className="h-4 w-4" /> Force password change
                 </DropdownMenuItem>
               )}
-              {canAct && !isSelf && (
+              {canActOnAccount && (
                 <DropdownMenuItem onSelect={() => setActive.mutate(!member.is_active)}>
                   {member.is_active ? (
                     <>
@@ -409,7 +414,9 @@ export function PersonDetailPage({ userId, onNavigate }: PersonDetailPageProps) 
                           ? 'SuperUser accounts must be demoted first.'
                           : deletionEligibility.data?.data.reason === 'self'
                             ? 'Cannot delete your own account here.'
-                            : `You only administer ${deletionEligibility.data?.data.caller_admin_orgs.length ?? 0} of the ${deletionEligibility.data?.data.target_orgs.length ?? 0} org${
+                            : deletionEligibility.data?.data.reason === 'insufficient_rank'
+                              ? 'This person holds a role at or above yours in one of their organizations.'
+                              : `You only administer ${deletionEligibility.data?.data.caller_admin_orgs.length ?? 0} of the ${deletionEligibility.data?.data.target_orgs.length ?? 0} org${
                                 (deletionEligibility.data?.data.target_orgs.length ?? 0) === 1
                                   ? ''
                                   : 's'
@@ -586,7 +593,7 @@ export function PersonDetailPage({ userId, onNavigate }: PersonDetailPageProps) 
         {tab === 'access' && (canAct || isSelf) && (
           <AccessTab
             userId={userId}
-            canAct={canAct}
+            canActOnAccount={canActOnAccount}
             isSelf={isSelf}
             callerIsOwner={callerIsOwner}
             onOpenReset={() => setResetOpen(true)}
@@ -1195,22 +1202,22 @@ function AddProjectsDialog({ userId, onClose }: { userId: string; onClose: () =>
 
 function AccessTab({
   userId,
-  canAct,
+  canActOnAccount,
   isSelf,
   callerIsOwner,
   onOpenReset,
 }: {
   userId: string;
-  canAct: boolean;
+  canActOnAccount: boolean;
   isSelf: boolean;
   callerIsOwner: boolean;
   onOpenReset: () => void;
 }) {
   const queryClient = useQueryClient();
 
-  // Admin actions that require caller to OUTRANK target — not available when
-  // acting on self (canAct is false for self anyway; double-gate for clarity).
-  const adminActionsAllowed = canAct && !isSelf;
+  // Password, sessions and new API keys act on the member's global account:
+  // they need authority over the whole account, never on self.
+  const adminActionsAllowed = canActOnAccount && !isSelf;
 
   const [confirmForceChange, setConfirmForceChange] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
@@ -1335,9 +1342,11 @@ function AccessTab({
               Tokens for programmatic access. Shown once at creation.
             </p>
           </div>
-          <Button size="sm" onClick={() => setShowCreateKey(true)}>
-            <Plus className="h-4 w-4" /> Create API key
-          </Button>
+          {adminActionsAllowed && (
+            <Button size="sm" onClick={() => setShowCreateKey(true)}>
+              <Plus className="h-4 w-4" /> Create API key
+            </Button>
+          )}
         </div>
 
         {keysLoading ? (

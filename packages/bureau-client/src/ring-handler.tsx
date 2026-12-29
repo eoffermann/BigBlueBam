@@ -47,6 +47,7 @@ import { IncomingCallOverlay } from '@bigbluebam/ui/incoming-call-overlay';
 import type { BureauWsClient } from './ws-client.js';
 import type { RingIncomingEvent } from './types.js';
 import { getRingToneUrl } from './ring-tone.js';
+import { safeNavigateTarget } from './cross-app-navigate.js';
 
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -84,14 +85,6 @@ const DEFAULT_MAX_AUTO_DECLINE_MS = 60_000;
 
 // ─────────────────────────────────────────────────────────────────────────
 
-function stripOrigin(url: string): string {
-  try {
-    const u = new URL(url, typeof window !== 'undefined' ? window.location.href : 'http://x/');
-    return u.pathname + u.search + u.hash;
-  } catch {
-    return url;
-  }
-}
 
 /**
  * Best-effort canonical URL for a surface entity. The presence-and-immediate-
@@ -223,11 +216,12 @@ export function RingHandler({
     // Prefer the concrete URL carried on the ring (always present for
     // URL-derived surfaces, whose hashed ids can't be reversed into a
     // path); fall back to the per-app synthesizer for legacy senders.
-    const target = stripOrigin(
+    // Only a same-origin suite page; anything else is dropped.
+    const target = safeNavigateTarget(
       ring.surface_url ?? surfaceUrlFor(ring.surface_app, ring.surface_id),
     );
     try {
-      navigate(target);
+      if (target) navigate(target);
     } catch (err) {
       const wrapped = err instanceof Error ? err : new Error(String(err));
       onAcceptError?.(wrapped, ring);

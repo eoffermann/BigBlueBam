@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, desc, isNull, sql } from 'drizzle-orm';
+import { mimeEssence } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { binAssets, binAssetVersions } from '../db/schema/index.js';
 import { getMediaDriver, buildBinObjectKey } from '../lib/storage.js';
@@ -20,6 +21,16 @@ export class StorageError extends Error {
     super(message);
     this.name = 'StorageError';
   }
+}
+
+/**
+ * Bin is a DAM, so it stores any file type (SVG and HTML design assets
+ * included); serving makes those safe through the shared userContentHeaders
+ * rule. The declared type is still reduced to a single well-formed essence
+ * here so a malformed value never reaches storage metadata.
+ */
+export function storedContentType(raw: string | null | undefined): string {
+  return mimeEssence(raw) ?? 'application/octet-stream';
 }
 
 export interface CreateAssetInput {
@@ -92,7 +103,7 @@ export async function createAsset(input: CreateAssetInput, orgId: string, userId
       project_id: input.project_id ?? null,
       folder_id: input.folder_id ?? null,
       name: input.name,
-      content_type: input.content_type,
+      content_type: storedContentType(input.content_type),
       object_key: '',
       size: 0,
       scan_status: 'pending',
@@ -292,7 +303,7 @@ export async function presignVersionUpload(
   if (!driver.presignPut) {
     throw new StorageError('Active media provider does not support presigned uploads');
   }
-  const contentType = opts.content_type ?? asset.content_type ?? 'application/octet-stream';
+  const contentType = storedContentType(opts.content_type ?? asset.content_type);
   const filename = opts.filename ?? asset.name;
   const versionUuid = randomUUID();
   const objectKey = buildBinObjectKey(orgId, assetId, versionUuid, filename);
@@ -403,7 +414,7 @@ export async function uploadVersionBytes(
 ) {
   const asset = await getAsset(assetId, orgId);
   const driver = getMediaDriver();
-  const contentType = opts.content_type ?? asset.content_type ?? 'application/octet-stream';
+  const contentType = storedContentType(opts.content_type ?? asset.content_type);
   const filename = opts.filename ?? asset.name;
   const versionUuid = randomUUID();
   const objectKey = buildBinObjectKey(orgId, assetId, versionUuid, filename);

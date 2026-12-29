@@ -28,6 +28,8 @@ import sprintRoutes from './routes/sprint.routes.js';
 import taskRoutes from './routes/task.routes.js';
 import commentRoutes from './routes/comment.routes.js';
 import orgRoutes from './routes/org.routes.js';
+// Pending invitations for existing accounts (accepted by the invitee)
+import orgInvitationRoutes from './routes/org-invitation.routes.js';
 // People Manager v2 (M1): scoped, permission-graded, multi-org people list
 import peopleRoutes from './routes/people.routes.js';
 import launchpadRoutes from './routes/launchpad.routes.js';
@@ -92,12 +94,14 @@ import permissionsDivergencesRoutes from './routes/permissions-divergences.route
 import permissionsAdminRoutes from './routes/permissions-admin.routes.js';
 import internalPermissionsRoutes from './routes/internal-permissions.routes.js';
 import internalCanReadRoutes from './routes/internal-can-read.routes.js';
+import internalBoltRunCredentialRoutes from './routes/internal-bolt-run-credential.routes.js';
 import internalSystemErrorsRoutes from './routes/internal-system-errors.routes.js';
 import deploySettingsRoutes from './routes/deploy-settings.routes.js';
 import superuserLogsRoutes from './routes/superuser-logs.routes.js';
 import superuserBackupsRoutes from './routes/superuser-backups.routes.js';
 import { sql } from 'drizzle-orm';
 import websocketHandlerPlugin from './plugins/websocket.js';
+import { securityHeadersOnSend } from './plugins/security-headers.js';
 
 const fastify = Fastify({
   trustProxy: true, // BAM-009: API runs behind nginx which sets X-Forwarded-For
@@ -186,11 +190,7 @@ await fastify.register(websocket, {
 });
 
 // BAM-007: Security headers on all responses
-fastify.addHook('onSend', async (_req, reply) => {
-  reply.header('X-Content-Type-Options', 'nosniff');
-  reply.header('X-Frame-Options', 'DENY');
-  reply.header('Cache-Control', 'no-store');
-});
+fastify.addHook('onSend', securityHeadersOnSend);
 
 // BAM-008: Only expose Swagger UI outside production
 if (env.NODE_ENV !== 'production') {
@@ -257,6 +257,7 @@ await fastify.register(sprintRoutes);
 await fastify.register(taskRoutes);
 await fastify.register(commentRoutes);
 await fastify.register(orgRoutes);
+await fastify.register(orgInvitationRoutes);
 // People Manager v2 (M1): GET /people scoped multi-org people list
 await fastify.register(peopleRoutes);
 await fastify.register(launchpadRoutes);
@@ -322,6 +323,8 @@ await fastify.register(permissionsAdminRoutes);
 await fastify.register(internalPermissionsRoutes);
 // D-12: cross-app can-read preflight for the Bureau summon system.
 await fastify.register(internalCanReadRoutes);
+// Per-execution run credential for Bolt automation MCP actions (worker).
+await fastify.register(internalBoltRunCredentialRoutes);
 await fastify.register(internalSystemErrorsRoutes, { prefix: '/internal' });
 await fastify.register(deploySettingsRoutes);
 await fastify.register(superuserLogsRoutes);

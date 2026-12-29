@@ -433,7 +433,6 @@ export const APP_SERVICES = [
         'BOOK_API_URL', 'BENCH_API_URL', 'BILL_API_URL', 'BLANK_API_URL',
         'BLUEPRINT_API_URL', 'BUREAU_API_URL', 'BIN_API_URL', 'BAY_API_URL', 'BLIP_API_URL',
         'MCP_AUTH_REQUIRED', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET',
-        'MCP_INTERNAL_API_TOKEN',
       ],
     },
   },
@@ -454,11 +453,16 @@ export const APP_SERVICES = [
         'INTERNAL_SERVICE_SECRET',
         // The worker's bolt-execute job POSTs to mcp-server's internal
         // /tools/call to run MCP-tool actions (apps/worker/src/jobs/
-        // bolt-execute.job.ts:352 reads MCP_INTERNAL_URL, :267 sends the shared
+        // bolt-execute.job.ts reads MCP_INTERNAL_URL and sends the shared
         // INTERNAL_SERVICE_SECRET). Without MCP_INTERNAL_URL it falls back to
-        // http://mcp-server:3001 — wrong host AND port on Railway — so Bolt
+        // http://mcp-server:3001, wrong host AND port on Railway, so Bolt
         // automations with MCP-tool actions silently fail. env-hints computes it.
         'MCP_INTERNAL_URL',
+        // The same job first asks the api for the automation's run credential
+        // (POST /internal/bolt/run-credential), and the Banter feed fan-in job
+        // calls /internal/visibility/can-access. Both read API_INTERNAL_URL and
+        // fall back to http://api:4000, which is wrong on Railway.
+        'API_INTERNAL_URL',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         // worker reads EMAIL_FROM (apps/worker/src/env.ts:10) — the single
         // canonical SMTP from-address fallback (the shared @bigbluebam/smtp-

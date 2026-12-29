@@ -82,6 +82,11 @@ import {
   type BoltExecutionCleanupJobData,
 } from './jobs/bolt-execution-cleanup.job.js';
 import {
+  processPermissionsDivergenceRetentionJob,
+  PERMISSIONS_DIVERGENCE_RETENTION_QUEUE,
+  type PermissionsDivergenceRetentionJobData,
+} from './jobs/permissions-divergence-retention.job.js';
+import {
   processBondBulkScoreJob,
   type BondBulkScoreJobData,
 } from './jobs/bond-bulk-score.job.js';
@@ -1318,6 +1323,41 @@ boltExecutionCleanupQueue
   )
   .catch((err) => logger.error({ err }, 'Failed to register bolt-execution-cleanup scheduler'));
 
+// Permissions divergence-log retention (daily at 03:45 UTC). Deletes
+// permissions_divergence_log rows older than 14 days
+// (PERMISSIONS_DIVERGENCE_RETENTION_DAYS overrides).
+const permissionsDivergenceRetentionWorker = new Worker<PermissionsDivergenceRetentionJobData>(
+  PERMISSIONS_DIVERGENCE_RETENTION_QUEUE,
+  async (job: Job<PermissionsDivergenceRetentionJobData>) => {
+    await processPermissionsDivergenceRetentionJob(job, logger);
+  },
+  { ...connection, concurrency: 1 },
+);
+permissionsDivergenceRetentionWorker.on('completed', (job) => {
+  logger.info({ jobId: job.id, queue: PERMISSIONS_DIVERGENCE_RETENTION_QUEUE }, 'Job completed');
+});
+permissionsDivergenceRetentionWorker.on('failed', (job, err) => {
+  logger.error({ jobId: job?.id, queue: PERMISSIONS_DIVERGENCE_RETENTION_QUEUE, err }, 'Job failed');
+  void recordWorkerError({
+    queueName: PERMISSIONS_DIVERGENCE_RETENTION_QUEUE,
+    jobId: job?.id,
+    jobName: job?.name,
+    err: err as Error,
+  });
+});
+const permissionsDivergenceRetentionQueue = new Queue(PERMISSIONS_DIVERGENCE_RETENTION_QUEUE, {
+  connection: redis,
+});
+permissionsDivergenceRetentionQueue
+  .upsertJobScheduler(
+    'permissions-divergence-retention-daily',
+    { pattern: '45 3 * * *' }, // 3:45 AM daily
+    withRetention({ name: 'daily-retention', data: {} }),
+  )
+  .catch((err) =>
+    logger.error({ err }, 'Failed to register permissions-divergence-retention scheduler'),
+  );
+
 // Bond bulk lead-score recalculation worker (daily at 05:00 UTC).
 const bondBulkScoreWorker = new Worker<BondBulkScoreJobData>(
   'bond-bulk-score',
@@ -2164,6 +2204,7 @@ const workers = [
   helpdeskSlaMonitorWorker,
   boardThumbnailWorker,
   boltExecutionCleanupWorker,
+  permissionsDivergenceRetentionWorker,
   bondBulkScoreWorker,
   helpdeskEmailNotifyWorker,
   // §20 Wave 5 webhooks
@@ -2241,6 +2282,7 @@ logger.info(
       'helpdesk-sla-monitor',
       'board-thumbnail',
       'bolt-execution-cleanup',
+      PERMISSIONS_DIVERGENCE_RETENTION_QUEUE,
       'bond-bulk-score',
       'helpdesk-email-notify',
       // §20 Wave 5 webhooks

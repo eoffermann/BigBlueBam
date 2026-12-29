@@ -4,13 +4,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import pino from 'pino';
-import { loadEnv } from './env.js';
+import { loadEnv, readPermissionsApiUrl, readPermissionsEnforceMode } from './env.js';
 import { ApiClient } from './middleware/api-client.js';
 import { RateLimiter } from './middleware/rate-limiter.js';
 import { AuditLogger } from './middleware/audit-logger.js';
 // §15 Wave 5 agent policies
 import { attachPolicyGate, createPolicyGate } from './lib/register-tool.js';
 import Redis from 'ioredis';
+import { checkResolverReachable, logResolverSelfCheck } from '@bigbluebam/permissions';
 import { registerProjectTools } from './tools/project-tools.js';
 import { registerBoardTools } from './tools/board-tools.js';
 import { registerTaskTools } from './tools/task-tools.js';
@@ -171,7 +172,7 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
 function createMcpServer(
   apiClient: ApiClient,
   sessionId: string,
-  opts: { trackGate?: boolean } = { trackGate: true },
+  opts: { trackGate?: boolean; orgId?: string | null } = { trackGate: true },
 ): McpServer {
   const auditLogger = new AuditLogger(apiClient, logger);
 
@@ -186,7 +187,7 @@ function createMcpServer(
   // servers (spun up per /tools/call invocation) trackGate is left off so
   // we don't leak into the session map; the gate still works because it is
   // attached to the server via the WeakMap in register-tool.ts.
-  const gate = createPolicyGate({ apiClient, logger, sessionId });
+  const gate = createPolicyGate({ apiClient, logger, sessionId, orgId: opts.orgId ?? null });
   attachPolicyGate(server, gate);
   if (opts.trackGate !== false) {
     policyGates.set(sessionId, gate);
@@ -337,20 +338,19 @@ const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse
     return;
   }
 
-  // Internal POST /tools/call direct-invocation route (Wave 0.2).
-  // Shared-secret auth, bypasses the Streamable-HTTP session machinery so
-  // service-to-service callers (bolt-api, worker, api) can invoke MCP tools
-  // without establishing a real MCP session. See apps/mcp-server/src/routes/tools-call.ts.
+  // Internal POST /tools/call direct-invocation route (Wave 0.2), used by the
+  // worker's Bolt executor. Shared-secret auth plus a per-execution run
+  // credential bound to the automation org and owner; runs without the
+  // Streamable-HTTP session machinery. See apps/mcp-server/src/routes/tools-call.ts.
   if (url.pathname === '/tools/call' && req.method === 'POST') {
     await handleToolsCall(req, res, {
       logger,
       internalSecret: env.INTERNAL_SERVICE_SECRET ?? '',
       apiInternalUrl: env.API_INTERNAL_URL,
-      mcpInternalApiToken: env.MCP_INTERNAL_API_TOKEN ?? '',
       // §15 Wave 5: pass trackGate:false so ephemeral per-call servers don't
       // leak into the session-wide policyGates map.
-      createMcpServer: (apiClient, sid) =>
-        createMcpServer(apiClient, sid, { trackGate: false }),
+      createMcpServer: (apiClient, sid, context) =>
+        createMcpServer(apiClient, sid, { trackGate: false, orgId: context?.orgId ?? null }),
     });
     return;
   }
@@ -515,6 +515,22 @@ httpServer.listen(env.MCP_PORT, () => {
     { port: env.MCP_PORT, transport: env.MCP_TRANSPORT, authRequired: env.MCP_AUTH_REQUIRED },
     'BigBlueBam MCP server started',
   );
+
+  // Startup self-check: can the per-action permission check reach the api's
+  // resolver with this service's secret? Uses the same effective mode and
+  // secret lookup as the register-tool wrapper. Not awaited.
+  const permissionsMode = readPermissionsEnforceMode();
+  if (permissionsMode !== 'off') {
+    const apiInternalUrl = readPermissionsApiUrl();
+    void checkResolverReachable({
+      apiInternalUrl,
+      internalSecret: process.env.INTERNAL_SERVICE_SECRET || process.env.INTERNAL_HELPDESK_SECRET || '',
+    })
+      .then((result) =>
+        logResolverSelfCheck(logger, result, { mode: permissionsMode, apiInternalUrl, service: 'mcp-server' }),
+      )
+      .catch((err) => logger.error({ err }, 'permissions: resolver self-check crashed'));
+  }
 });
 
 // Graceful shutdown

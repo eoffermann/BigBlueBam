@@ -1,10 +1,10 @@
 {
   "counts": {
-    "total": 1401,
+    "total": 1406,
     "mcp_tools_scanned": 802,
-    "rest_routes_scanned": 888,
-    "read_permissions": 543,
-    "destructive_permissions": 134
+    "rest_routes_scanned": 893,
+    "read_permissions": 545,
+    "destructive_permissions": 135
   },
   "permissions": [
     {
@@ -1605,6 +1605,57 @@
       ]
     },
     {
+      "id": "bam.me_org_invitation_accept.create",
+      "app": "bam",
+      "resource": "me_org_invitation_accept",
+      "verb": "create",
+      "is_destructive": false,
+      "is_read": false,
+      "requires_confirmation": false,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "POST /me/org-invitations/:id/accept",
+          "file": "org-invitation.routes.ts"
+        }
+      ]
+    },
+    {
+      "id": "bam.me_org_invitation_decline.create",
+      "app": "bam",
+      "resource": "me_org_invitation_decline",
+      "verb": "create",
+      "is_destructive": false,
+      "is_read": false,
+      "requires_confirmation": false,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "POST /me/org-invitations/:id/decline",
+          "file": "org-invitation.routes.ts"
+        }
+      ]
+    },
+    {
+      "id": "bam.me_org_invitation.list",
+      "app": "bam",
+      "resource": "me_org_invitation",
+      "verb": "list",
+      "is_destructive": false,
+      "is_read": true,
+      "requires_confirmation": false,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "GET /me/org-invitations",
+          "file": "org-invitation.routes.ts"
+        }
+      ]
+    },
+    {
       "id": "bam.me_time_entry.list",
       "app": "bam",
       "resource": "me_time_entry",
@@ -1720,6 +1771,40 @@
           "source": "mcp",
           "ref": "bam_invite_member",
           "file": "member-tools.ts"
+        }
+      ]
+    },
+    {
+      "id": "bam.org_invitation.delete",
+      "app": "bam",
+      "resource": "org_invitation",
+      "verb": "delete",
+      "is_destructive": true,
+      "is_read": false,
+      "requires_confirmation": true,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "DELETE /org/invitations/:id",
+          "file": "org-invitation.routes.ts"
+        }
+      ]
+    },
+    {
+      "id": "bam.org_invitation.list",
+      "app": "bam",
+      "resource": "org_invitation",
+      "verb": "list",
+      "is_destructive": false,
+      "is_read": true,
+      "requires_confirmation": false,
+      "requires_superuser": false,
+      "sources": [
+        {
+          "source": "rest",
+          "ref": "GET /org/invitations",
+          "file": "org-invitation.routes.ts"
         }
       ]
     },
@@ -4561,7 +4646,7 @@
       "is_destructive": false,
       "is_read": false,
       "requires_confirmation": false,
-      "requires_superuser": false,
+      "requires_superuser": true,
       "sources": [
         {
           "source": "rest",
@@ -4578,7 +4663,7 @@
       "is_destructive": false,
       "is_read": false,
       "requires_confirmation": false,
-      "requires_superuser": false,
+      "requires_superuser": true,
       "sources": [
         {
           "source": "rest",
@@ -4595,7 +4680,7 @@
       "is_destructive": false,
       "is_read": true,
       "requires_confirmation": false,
-      "requires_superuser": false,
+      "requires_superuser": true,
       "sources": [
         {
           "source": "rest",
@@ -4612,7 +4697,7 @@
       "is_destructive": false,
       "is_read": true,
       "requires_confirmation": false,
-      "requires_superuser": false,
+      "requires_superuser": true,
       "sources": [
         {
           "source": "rest",
@@ -4629,7 +4714,7 @@
       "is_destructive": false,
       "is_read": false,
       "requires_confirmation": false,
-      "requires_superuser": false,
+      "requires_superuser": true,
       "sources": [
         {
           "source": "rest",

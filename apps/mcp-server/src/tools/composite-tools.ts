@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { registerTool } from '../lib/register-tool.js';
 
 /**
@@ -43,16 +44,8 @@ interface FetchResult<T = unknown> {
   data: T;
 }
 
-/** Pull the bearer token out of the ApiClient (same trick search-tools uses). */
-function bearerToken(api: ApiClient): string | undefined {
-  return (api as unknown as { token?: string }).token;
-}
-
 function authHeaders(api: ApiClient): Record<string, string> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const token = bearerToken(api);
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  return headers;
+  return { 'Content-Type': 'application/json', ...outboundAuthHeaders(api) };
 }
 
 /**

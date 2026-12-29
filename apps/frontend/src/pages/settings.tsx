@@ -11,8 +11,10 @@ import { useCan } from '@bigbluebam/ui/use-can';
 import { api, ApiError } from '@/lib/api';
 import { changePassword } from '@/lib/api/people';
 import { formatDate } from '@/lib/utils';
+import { canManageProject, projectWriteErrorMessage } from '@/lib/project-admin';
 import { SettingsLlmProviders } from '@/pages/settings-llm-providers';
 import { OrgSmtpSettingsForm } from '@/components/settings/org-smtp-settings-form';
+import { HelpdeskSettingsTab } from '@/components/settings/helpdesk-settings-tab';
 import { SlackImportCard } from '@/components/settings/slack-import-card';
 import { PriorityManager } from '@/components/settings/priority-manager';
 import { AvatarPicker } from '@/components/settings/avatar-picker';
@@ -81,15 +83,19 @@ interface WebhookData {
   updated_at: string;
 }
 
+// The API never returns the stored webhook URL, slash-command token or
+// signing secret; it reports whether each is set plus a short URL hint.
 interface SlackIntegrationData {
   id: string;
   project_id: string;
-  webhook_url: string;
+  has_webhook_url: boolean;
+  webhook_url_hint: string | null;
   notify_on_task_created: boolean;
   notify_on_task_completed: boolean;
   notify_on_sprint_started: boolean;
   notify_on_sprint_completed: boolean;
-  slash_command_token: string | null;
+  has_slash_command_token: boolean;
+  has_signing_secret: boolean;
   enabled: boolean;
   created_at: string;
   updated_at: string;
@@ -181,14 +187,23 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
 
   // Slack integration state (per project, editing one at a time)
   const [slackProjectId, setSlackProjectId] = useState<string>('');
+  // Webhook URL, token and signing secret fields hold only NEW values typed
+  // by the admin. Left blank, the stored value is kept.
   const [slackWebhookUrl, setSlackWebhookUrl] = useState('');
   const [slackToken, setSlackToken] = useState('');
+  const [slackClearToken, setSlackClearToken] = useState(false);
+  const [slackSigningSecret, setSlackSigningSecret] = useState('');
+  const [slackClearSigningSecret, setSlackClearSigningSecret] = useState(false);
   const [slackNotifyTaskCreated, setSlackNotifyTaskCreated] = useState(true);
   const [slackNotifyTaskCompleted, setSlackNotifyTaskCompleted] = useState(true);
   const [slackNotifySprintStarted, setSlackNotifySprintStarted] = useState(true);
   const [slackNotifySprintCompleted, setSlackNotifySprintCompleted] = useState(true);
   const [slackEnabled, setSlackEnabled] = useState(true);
   const [slackTestStatus, setSlackTestStatus] = useState<string | null>(null);
+  // Error text for failed integration writes (403 for non-admins, etc.).
+  const [webhookError, setWebhookError] = useState<string | null>(null);
+  const [slackError, setSlackError] = useState<string | null>(null);
+  const [ghError, setGhError] = useState<string | null>(null);
 
   // GitHub integration state (per project, editing one at a time)
   const [ghProjectId, setGhProjectId] = useState<string>('');
@@ -199,18 +214,6 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const [ghEnabled, setGhEnabled] = useState(true);
   const [ghRevealedSecret, setGhRevealedSecret] = useState<string | null>(null);
 
-  // Helpdesk tab state
-  const [helpdeskRequireVerification, setHelpdeskRequireVerification] = useState(false);
-  const [helpdeskAllowedDomains, setHelpdeskAllowedDomains] = useState('');
-  const [helpdeskDefaultProject, setHelpdeskDefaultProject] = useState('');
-  const [helpdeskDefaultPhase, setHelpdeskDefaultPhase] = useState('');
-  const [helpdeskWelcomeMessage, setHelpdeskWelcomeMessage] = useState('');
-  const [helpdeskCategories, setHelpdeskCategories] = useState('');
-  const [helpdeskNotifyOnStatus, setHelpdeskNotifyOnStatus] = useState(true);
-  const [helpdeskNotifyOnReply, setHelpdeskNotifyOnReply] = useState(true);
-  const [helpdeskSaving, setHelpdeskSaving] = useState(false);
-  const [helpdeskSaved, setHelpdeskSaved] = useState(false);
-
   // Fetch projects for integrations
   const { data: projectsRes } = useQuery({
     queryKey: ['projects'],
@@ -218,6 +221,13 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
     enabled: activeTab === 'integrations',
   });
   const projects = projectsRes?.data ?? [];
+  // Integration writes need the project admin role (the API answers 403
+  // otherwise); write controls are disabled for everyone else.
+  const canManage = (projectId: string) =>
+    canManageProject(
+      user,
+      projects.find((p) => p.id === projectId) as { membership_role?: string } | undefined,
+    );
 
   // Fetch API keys
   const { data: apiKeysRes } = useQuery({
@@ -317,6 +327,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const createWebhook = useMutation({
     mutationFn: ({ projectId, data }: { projectId: string; data: { url: string; events: string[]; secret: string } }) =>
       api.post(`/projects/${projectId}/webhooks`, data),
+    onMutate: () => setWebhookError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['all-webhooks'] });
       setShowAddWebhook(null);
@@ -324,123 +335,55 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
       setWebhookSecret('');
       setWebhookEvents([]);
     },
+    onError: (err) => setWebhookError(projectWriteErrorMessage(err)),
   });
-
-  // Fetch helpdesk settings
-  const { data: helpdeskSettingsRes } = useQuery({
-    queryKey: ['helpdesk-settings'],
-    queryFn: async () => {
-      const res = await fetch('/helpdesk-api/helpdesk/settings', { credentials: 'include' });
-      if (!res.ok) return null;
-      const json = await res.json();
-      return json.data ?? json;
-    },
-    enabled: activeTab === 'helpdesk',
-  });
-
-  // Fetch all projects for helpdesk default project picker
-  const { data: helpdeskProjectsRes } = useQuery({
-    queryKey: ['projects'],
-    queryFn: () => api.get<PaginatedResponse<Project>>('/projects'),
-    enabled: activeTab === 'helpdesk' || activeTab === 'integrations',
-  });
-  const helpdeskProjects = helpdeskProjectsRes?.data ?? [];
-
-  // Fetch phases for selected helpdesk default project
-  const { data: helpdeskPhasesRes } = useQuery({
-    queryKey: ['project-phases', helpdeskDefaultProject],
-    queryFn: () => api.get<{ data: { id: string; name: string }[] }>(`/projects/${helpdeskDefaultProject}/phases`),
-    enabled: !!helpdeskDefaultProject && activeTab === 'helpdesk',
-  });
-  const helpdeskPhases = helpdeskPhasesRes?.data ?? [];
-
-  // Load helpdesk settings into state when fetched
-  useEffect(() => {
-    if (helpdeskSettingsRes) {
-      setHelpdeskRequireVerification(helpdeskSettingsRes.require_email_verification ?? false);
-      setHelpdeskAllowedDomains((helpdeskSettingsRes.allowed_email_domains ?? []).join(', '));
-      setHelpdeskDefaultProject(helpdeskSettingsRes.default_project_id ?? '');
-      setHelpdeskDefaultPhase(helpdeskSettingsRes.default_phase_id ?? '');
-      setHelpdeskWelcomeMessage(helpdeskSettingsRes.welcome_message ?? '');
-      setHelpdeskCategories((helpdeskSettingsRes.ticket_categories ?? []).join('\n'));
-      setHelpdeskNotifyOnStatus(helpdeskSettingsRes.notify_client_on_status_change ?? true);
-      setHelpdeskNotifyOnReply(helpdeskSettingsRes.notify_client_on_agent_reply ?? true);
-    }
-  }, [helpdeskSettingsRes]);
-
-  const handleSaveHelpdeskSettings = async () => {
-    setHelpdeskSaving(true);
-    try {
-      const csrfMatch = typeof document !== 'undefined'
-        ? document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/)
-        : null;
-      const csrfHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (csrfMatch) csrfHeaders['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]!);
-      await fetch('/helpdesk-api/helpdesk/settings', {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: csrfHeaders,
-        body: JSON.stringify({
-          require_email_verification: helpdeskRequireVerification,
-          allowed_email_domains: helpdeskAllowedDomains.split(',').map((d) => d.trim()).filter(Boolean),
-          default_project_id: helpdeskDefaultProject || null,
-          default_phase_id: helpdeskDefaultPhase || null,
-          welcome_message: helpdeskWelcomeMessage,
-          ticket_categories: helpdeskCategories.split('\n').map((c) => c.trim()).filter(Boolean),
-          notify_client_on_status_change: helpdeskNotifyOnStatus,
-          notify_client_on_agent_reply: helpdeskNotifyOnReply,
-        }),
-      });
-      setHelpdeskSaved(true);
-      setTimeout(() => setHelpdeskSaved(false), 2000);
-      queryClient.invalidateQueries({ queryKey: ['helpdesk-settings'] });
-    } catch {
-      // error handling
-    } finally {
-      setHelpdeskSaving(false);
-    }
-  };
 
   // Delete webhook mutation
   const deleteWebhook = useMutation({
     mutationFn: (id: string) => api.delete(`/webhooks/${id}`),
+    onMutate: () => setWebhookError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['all-webhooks'] });
     },
+    onError: (err) => setWebhookError(projectWriteErrorMessage(err)),
   });
 
   // Update webhook mutation
   const updateWebhook = useMutation({
     mutationFn: ({ id, data }: { id: string; data: { url: string; events: string[] } }) =>
       api.patch(`/webhooks/${id}`, data),
+    onMutate: () => setWebhookError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['all-webhooks'] });
       setEditingWebhookId(null);
     },
+    onError: (err) => setWebhookError(projectWriteErrorMessage(err)),
   });
 
   // Slack integration: fetch current config for selected project
   const { data: slackIntegrationRes } = useQuery({
     queryKey: ['slack-integration', slackProjectId],
     queryFn: () => api.get<{ data: SlackIntegrationData | null }>(`/projects/${slackProjectId}/slack-integration`),
-    enabled: activeTab === 'integrations' && !!slackProjectId,
+    // The config is readable only by admins of the project (or org).
+    enabled: activeTab === 'integrations' && !!slackProjectId && canManage(slackProjectId),
   });
 
   // Load fetched slack config into form state when project changes
   useEffect(() => {
     if (!slackProjectId) return;
     const row = slackIntegrationRes?.data;
+    setSlackWebhookUrl('');
+    setSlackToken('');
+    setSlackClearToken(false);
+    setSlackSigningSecret('');
+    setSlackClearSigningSecret(false);
     if (row) {
-      setSlackWebhookUrl(row.webhook_url);
-      setSlackToken(row.slash_command_token ?? '');
       setSlackNotifyTaskCreated(row.notify_on_task_created);
       setSlackNotifyTaskCompleted(row.notify_on_task_completed);
       setSlackNotifySprintStarted(row.notify_on_sprint_started);
       setSlackNotifySprintCompleted(row.notify_on_sprint_completed);
       setSlackEnabled(row.enabled);
     } else {
-      setSlackWebhookUrl('');
-      setSlackToken('');
       setSlackNotifyTaskCreated(true);
       setSlackNotifyTaskCompleted(true);
       setSlackNotifySprintStarted(true);
@@ -454,25 +397,35 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const saveSlack = useMutation({
     mutationFn: () =>
       api.put(`/projects/${slackProjectId}/slack-integration`, {
-        webhook_url: slackWebhookUrl,
-        slash_command_token: slackToken || null,
+        // Omitted fields keep the stored value; null clears it.
+        webhook_url: slackWebhookUrl.trim() || undefined,
+        slash_command_token: slackToken.trim() ? slackToken.trim() : slackClearToken ? null : undefined,
+        signing_secret: slackSigningSecret.trim()
+          ? slackSigningSecret.trim()
+          : slackClearSigningSecret
+            ? null
+            : undefined,
         notify_on_task_created: slackNotifyTaskCreated,
         notify_on_task_completed: slackNotifyTaskCompleted,
         notify_on_sprint_started: slackNotifySprintStarted,
         notify_on_sprint_completed: slackNotifySprintCompleted,
         enabled: slackEnabled,
       }),
+    onMutate: () => setSlackError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['slack-integration', slackProjectId] });
     },
+    onError: (err) => setSlackError(projectWriteErrorMessage(err)),
   });
 
   // Delete Slack integration mutation
   const deleteSlack = useMutation({
     mutationFn: () => api.delete(`/projects/${slackProjectId}/slack-integration`),
+    onMutate: () => setSlackError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['slack-integration', slackProjectId] });
     },
+    onError: (err) => setSlackError(projectWriteErrorMessage(err)),
   });
 
   // Send test message mutation
@@ -481,8 +434,8 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
     onSuccess: (res) => {
       setSlackTestStatus(res.data.ok ? `OK (${res.data.status})` : `Failed (${res.data.status})`);
     },
-    onError: () => {
-      setSlackTestStatus('Failed — see server logs');
+    onError: (err) => {
+      setSlackTestStatus(projectWriteErrorMessage(err));
     },
   });
 
@@ -500,7 +453,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const { data: ghIntegrationRes } = useQuery({
     queryKey: ['github-integration', ghProjectId],
     queryFn: () => api.get<{ data: GithubIntegrationData | null }>(`/projects/${ghProjectId}/github-integration`),
-    enabled: activeTab === 'integrations' && !!ghProjectId,
+    enabled: activeTab === 'integrations' && !!ghProjectId && canManage(ghProjectId),
   });
   const { data: ghPhasesRes } = useQuery({
     queryKey: ['project-phases', ghProjectId],
@@ -541,18 +494,22 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
           regenerate_secret: opts.regenerate === true ? true : undefined,
         },
       ),
+    onMutate: () => setGhError(null),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['github-integration', ghProjectId] });
       if (res.data.webhook_secret) setGhRevealedSecret(res.data.webhook_secret);
     },
+    onError: (err) => setGhError(projectWriteErrorMessage(err)),
   });
 
   const deleteGithub = useMutation({
     mutationFn: () => api.delete(`/projects/${ghProjectId}/github-integration`),
+    onMutate: () => setGhError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['github-integration', ghProjectId] });
       setGhRevealedSecret(null);
     },
+    onError: (err) => setGhError(projectWriteErrorMessage(err)),
   });
 
   const handleCopyUrl = (url: string) => {
@@ -1573,8 +1530,12 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-1">Webhooks</h2>
                     <p className="text-sm text-zinc-500">
                       Receive HTTP POST notifications when events occur. Configure webhooks per project.
+                      Only project admins can add, change or remove a project's webhooks.
                     </p>
                   </div>
+                  {webhookError && (
+                    <p role="alert" className="text-sm text-red-600 dark:text-red-400">{webhookError}</p>
+                  )}
 
                   {projects.map((project) => {
                     const projectWebhooks = webhooksData?.[project.id] ?? [];
@@ -1586,13 +1547,15 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                             size="sm"
                             variant="secondary"
                             onClick={() => setShowAddWebhook(showAddWebhook === project.id ? null : project.id)}
+                            disabled={!canManage(project.id)}
+                            title={canManage(project.id) ? undefined : 'Only project admins can add webhooks'}
                           >
                             <Plus className="h-3.5 w-3.5" />
                             Add Webhook
                           </Button>
                         </div>
 
-                        {showAddWebhook === project.id && (
+                        {showAddWebhook === project.id && canManage(project.id) && (
                           <div className="p-4 rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800/50 space-y-3">
                             <Input
                               id={`webhook-url-${project.id}`}
@@ -1657,6 +1620,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                                       {wh.events.join(', ')} &middot; {wh.is_active ? 'Active' : 'Inactive'}
                                     </p>
                                   </div>
+                                  {canManage(project.id) && (
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
                                       onClick={() => {
@@ -1677,8 +1641,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                                       <Trash2 className="h-4 w-4" />
                                     </button>
                                   </div>
+                                  )}
                                 </div>
-                                {editingWebhookId === wh.id && (
+                                {editingWebhookId === wh.id && canManage(project.id) && (
                                   <div className="mt-2 p-4 rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800/50 space-y-3">
                                     <Input
                                       id={`edit-webhook-url-${wh.id}`}
@@ -1769,24 +1734,72 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     </select>
                   </div>
 
-                  {slackProjectId && (
+                  {slackProjectId && !canManage(slackProjectId) && (
+                    <p className="text-sm text-zinc-500">
+                      Only project admins can change this project's Slack integration.
+                    </p>
+                  )}
+
+                  {slackProjectId && canManage(slackProjectId) && (
                     <>
                       <Input
                         id="slack-webhook-url"
                         label="Incoming webhook URL"
                         type="password"
-                        placeholder="https://hooks.slack.com/services/T00/B00/XXX"
+                        placeholder={
+                          slackIntegrationRes?.data?.webhook_url_hint
+                            ? `Saved: ${slackIntegrationRes.data.webhook_url_hint} (leave blank to keep)`
+                            : 'https://hooks.slack.com/services/T00/B00/XXX'
+                        }
                         value={slackWebhookUrl}
                         onChange={(e) => setSlackWebhookUrl(e.target.value)}
                       />
                       <Input
                         id="slack-token"
-                        label="Slash command verification token (optional)"
+                        label="Slash command verification token (needed for /bbb)"
                         type="password"
-                        placeholder="Leave blank if not using /bbb"
+                        placeholder={
+                          slackIntegrationRes?.data?.has_slash_command_token
+                            ? 'Saved (leave blank to keep)'
+                            : 'Leave blank if not using /bbb'
+                        }
                         value={slackToken}
                         onChange={(e) => setSlackToken(e.target.value)}
                       />
+                      {slackIntegrationRes?.data?.has_slash_command_token && (
+                        <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                          <input
+                            type="checkbox"
+                            checked={slackClearToken}
+                            onChange={(e) => setSlackClearToken(e.target.checked)}
+                            className="rounded border-zinc-300 text-primary-600 focus:ring-primary-500"
+                          />
+                          Remove the saved token (turns off /bbb)
+                        </label>
+                      )}
+                      <Input
+                        id="slack-signing-secret"
+                        label="Slack app signing secret (recommended for /bbb)"
+                        type="password"
+                        placeholder={
+                          slackIntegrationRes?.data?.has_signing_secret
+                            ? 'Saved (leave blank to keep)'
+                            : 'Basic Information > App Credentials > Signing Secret'
+                        }
+                        value={slackSigningSecret}
+                        onChange={(e) => setSlackSigningSecret(e.target.value)}
+                      />
+                      {slackIntegrationRes?.data?.has_signing_secret && (
+                        <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                          <input
+                            type="checkbox"
+                            checked={slackClearSigningSecret}
+                            onChange={(e) => setSlackClearSigningSecret(e.target.checked)}
+                            className="rounded border-zinc-300 text-primary-600 focus:ring-primary-500"
+                          />
+                          Remove the saved signing secret
+                        </label>
+                      )}
 
                       <div className="space-y-2">
                         <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Notify on</label>
@@ -1822,7 +1835,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                           size="sm"
                           onClick={() => saveSlack.mutate()}
                           loading={saveSlack.isPending}
-                          disabled={!slackWebhookUrl.trim()}
+                          disabled={!slackWebhookUrl.trim() && !slackIntegrationRes?.data?.has_webhook_url}
                         >
                           Save
                         </Button>
@@ -1849,6 +1862,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                           <span className="text-xs text-zinc-500">Test: {slackTestStatus}</span>
                         )}
                       </div>
+                      {slackError && (
+                        <p role="alert" className="text-sm text-red-600 dark:text-red-400">{slackError}</p>
+                      )}
                     </>
                   )}
 
@@ -1860,6 +1876,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     <p>
                       <strong>Slash command:</strong> Apps → Create App → Slash Commands → add <code className="font-mono">/bbb</code>
                       {' '}with request URL <code className="font-mono">/b3/api/webhooks/slack/command</code>.
+                      {' '}Paste the app's verification token above; <code className="font-mono">/bbb</code> only answers
+                      requests that carry it, and only for tasks in the projects connected with that token. Adding the signing secret makes
+                      BigBlueBam also check Slack's request signature.
                     </p>
                   </div>
                 </div>
@@ -1883,7 +1902,13 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     onValueChange={setGhProjectId}
                   />
 
-                  {ghProjectId && (
+                  {ghProjectId && !canManage(ghProjectId) && (
+                    <p className="text-sm text-zinc-500">
+                      Only project admins can change this project's GitHub integration.
+                    </p>
+                  )}
+
+                  {ghProjectId && canManage(ghProjectId) && (
                     <div className="space-y-4 pt-2 border-t border-zinc-200 dark:border-zinc-700">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <Input
@@ -1963,6 +1988,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                           </>
                         )}
                       </div>
+                      {ghError && (
+                        <p role="alert" className="text-sm text-red-600 dark:text-red-400">{ghError}</p>
+                      )}
 
                       {ghRevealedSecret && (
                         <div className="p-4 rounded-lg border border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-950 space-y-3">
@@ -2199,123 +2227,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
               <SettingsLlmProviders />
             )}
             {activeTab === 'helpdesk' && (
-              <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-6">
-                <div>
-                  <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-1">Helpdesk Settings</h2>
-                  <p className="text-sm text-zinc-500">Configure the client-facing helpdesk portal.</p>
-                </div>
-
-                {/* Require email verification */}
-                <label className="flex items-center justify-between">
-                  <span className="text-sm text-zinc-700 dark:text-zinc-300">Require email verification for helpdesk signups</span>
-                  <input
-                    type="checkbox"
-                    checked={helpdeskRequireVerification}
-                    onChange={(e) => setHelpdeskRequireVerification(e.target.checked)}
-                    className="rounded border-zinc-300 text-primary-600 focus:ring-primary-500"
-                  />
-                </label>
-
-                {/* Allowed email domains */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Allowed email domains</label>
-                  <input
-                    type="text"
-                    placeholder="example.com, acme.org"
-                    value={helpdeskAllowedDomains}
-                    onChange={(e) => setHelpdeskAllowedDomains(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
-                  />
-                  <p className="text-xs text-zinc-400">Comma-separated. Leave blank to allow all domains.</p>
-                </div>
-
-                {/* Default project */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Default project for new tickets</label>
-                  <select
-                    value={helpdeskDefaultProject}
-                    onChange={(e) => {
-                      setHelpdeskDefaultProject(e.target.value);
-                      setHelpdeskDefaultPhase('');
-                    }}
-                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
-                  >
-                    <option value="">-- Select Project --</option>
-                    {helpdeskProjects.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Default phase */}
-                {helpdeskDefaultProject && (
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Default phase for new tickets</label>
-                    <select
-                      value={helpdeskDefaultPhase}
-                      onChange={(e) => setHelpdeskDefaultPhase(e.target.value)}
-                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
-                    >
-                      <option value="">-- Select Phase --</option>
-                      {helpdeskPhases.map((p) => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                {/* Welcome message */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Welcome message</label>
-                  <textarea
-                    placeholder="Welcome to our helpdesk! How can we help you today?"
-                    value={helpdeskWelcomeMessage}
-                    onChange={(e) => setHelpdeskWelcomeMessage(e.target.value)}
-                    rows={3}
-                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 dark:text-zinc-100 resize-y"
-                  />
-                  <p className="text-xs text-zinc-400">Shown on the helpdesk portal landing page.</p>
-                </div>
-
-                {/* Ticket categories */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Ticket categories</label>
-                  <textarea
-                    placeholder={"Bug Report\nFeature Request\nBilling\nGeneral Inquiry"}
-                    value={helpdeskCategories}
-                    onChange={(e) => setHelpdeskCategories(e.target.value)}
-                    rows={4}
-                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 dark:text-zinc-100 resize-y"
-                  />
-                  <p className="text-xs text-zinc-400">One category per line.</p>
-                </div>
-
-                {/* Notification toggles */}
-                <label className="flex items-center justify-between">
-                  <span className="text-sm text-zinc-700 dark:text-zinc-300">Notify client on status change</span>
-                  <input
-                    type="checkbox"
-                    checked={helpdeskNotifyOnStatus}
-                    onChange={(e) => setHelpdeskNotifyOnStatus(e.target.checked)}
-                    className="rounded border-zinc-300 text-primary-600 focus:ring-primary-500"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between">
-                  <span className="text-sm text-zinc-700 dark:text-zinc-300">Notify client on agent reply</span>
-                  <input
-                    type="checkbox"
-                    checked={helpdeskNotifyOnReply}
-                    onChange={(e) => setHelpdeskNotifyOnReply(e.target.checked)}
-                    className="rounded border-zinc-300 text-primary-600 focus:ring-primary-500"
-                  />
-                </label>
-
-                <div className="flex items-center gap-3">
-                  <Button onClick={handleSaveHelpdeskSettings} loading={helpdeskSaving}>Save Settings</Button>
-                  {helpdeskSaved && <span className="text-sm text-green-600">Saved!</span>}
-                </div>
-              </div>
+              <HelpdeskSettingsTab />
             )}
           </div>
         </div>

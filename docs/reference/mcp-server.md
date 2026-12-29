@@ -341,7 +341,7 @@ Knowledge base: Beacon CRUD, upsert-by-slug, hybrid search, verification lifecyc
 | `beacon_list` | List Beacons with optional filters and pagination. |
 | `beacon_get` | Retrieve a single Beacon by ID or slug. |
 | `beacon_update` | Update a Beacon (creates a new version). Provide only the fields to change. |
-| `beacon_upsert_by_slug` | Idempotent create-or-update of a Beacon entry by slug. Natural key is the globally-unique slug. On update, bumps version and writes a beacon_versions snapshot. Returns { data, created, idempotency_key } — `created` is true on insert, false on update. |
+| `beacon_upsert_by_slug` | Idempotent create-or-update of a Beacon entry by slug within the organization of the caller. Natural key is (organization, slug): slugs are unique per org, and an entry with the same slug in another org is never touched. Updating an existing entry needs the same rights as beacon_update (403 if you can see the entry but may not edit it, 409 if the org already has an entry with that slug that you cannot see). On update, bumps version and writes a beacon_versions snapshot. Returns { data, created, idempotency_key }: created is true on insert, false on update. |
 | `beacon_retire` | Retire (soft-delete) a Beacon. |
 | `beacon_publish` | Transition a Beacon from Draft to Active. |
 | `beacon_verify` | Record a verification event on a Beacon (confirms content is still accurate). |
@@ -555,7 +555,7 @@ Ticket operations, public/admin settings, upsert-by-email for support contacts.
 | `helpdesk_search_tickets` | Fuzzy search helpdesk tickets by subject and body within the caller's org. Returns up to 20 matches as a compact projection ({ id, number, subject, status, priority, requester_email, requester_name, assignee_id, assignee_name }), ordered by most recently updated. Optional filters narrow by status and by the linked task's assignee_id. Intended as a resolver for natural-language ticket lookups where only a fragment of the subject/body is known. |
 | `reply_to_ticket` | Send a message on a helpdesk ticket (public reply or internal note) |
 | `update_ticket_status` | Update the status of a helpdesk ticket |
-| `helpdesk_get_public_settings` | Get public helpdesk settings (no auth required). Returns email verification requirement, categories, and welcome message. |
+| `helpdesk_get_public_settings` | Get the public helpdesk settings of an organization (no auth required). Returns email verification requirement, categories, and welcome message. |
 | `helpdesk_get_settings` | Get full helpdesk configuration. Requires admin authentication — the caller's API key must belong to an org admin or owner. |
 | `helpdesk_update_settings` | Update helpdesk settings. Requires admin authentication. |
 | `helpdesk_set_default_project` | Set the default project for incoming helpdesk tickets for a specific organization. Identifies the org by slug (e.g. "mage-inc") and the project by slug (e.g. "support-backlog"). Future tickets submitted at /helpdesk/<org-slug>/ (no project segment) will land in this project. Per-project portal URLs (/helpdesk/<org-slug>/<project-slug>/) override this default. Requires admin authentication. |

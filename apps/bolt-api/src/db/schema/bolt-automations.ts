@@ -63,6 +63,10 @@ export const boltAutomations = pgTable(
       .notNull()
       .references(() => users.id),
     updated_by: uuid('updated_by').references(() => users.id),
+    // Who last wrote the trigger, conditions or actions. The actions run with
+    // this person's rights (migration 0408). Renaming, enabling or disabling
+    // does not change it.
+    actions_updated_by: uuid('actions_updated_by').references(() => users.id),
     created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updated_at: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },

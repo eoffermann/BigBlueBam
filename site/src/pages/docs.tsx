@@ -145,7 +145,7 @@ const bamTools: ToolProduct = {
         { name: 'get_ticket', description: 'Get detailed information about a helpdesk ticket including messages' },
         { name: 'reply_to_ticket', description: 'Send a message on a helpdesk ticket (public reply or internal note)' },
         { name: 'update_ticket_status', description: 'Update the status of a helpdesk ticket' },
-        { name: 'helpdesk_get_public_settings', description: 'Get public helpdesk settings (no auth required)' },
+        { name: 'helpdesk_get_public_settings', description: 'Get an organization\'s public helpdesk settings (no auth required)' },
         { name: 'helpdesk_get_settings', description: 'Get full helpdesk configuration (admin only)' },
         { name: 'helpdesk_update_settings', description: 'Update helpdesk settings (admin only)' },
       ],

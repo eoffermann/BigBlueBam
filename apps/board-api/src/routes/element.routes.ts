@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import crypto from 'node:crypto';
+import { userContentHeaders } from '@bigbluebam/shared';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireBoardAccess, requireBoardEditAccess } from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -345,36 +346,34 @@ export default async function elementRoutes(fastify: FastifyInstance) {
 
       const scene = await loadScene(board.id, request.user!.org_id);
 
+      // The export carries user-authored scene content, so it goes out under
+      // the shared user-content rule: PNG inline, SVG as a download (the
+      // toolbar fetches it into a blob either way), always nosniff and a
+      // sandboxing CSP.
+      const exportHeaders = (ext: 'png' | 'svg') =>
+        userContentHeaders({
+          contentType: ext === 'png' ? 'image/png' : 'image/svg+xml',
+          filename: `${board.name || 'board'}.${ext}`,
+        });
+
       if (!scene || !scene.elements || (scene.elements as unknown[]).length === 0) {
         const emptyScene: SceneData = { elements: [], appState: {}, files: {} };
         if (format === 'png') {
           const pngBuffer = await sceneToPng(emptyScene, board.name);
-          return reply
-            .header('Content-Type', 'image/png')
-            .header('Content-Disposition', `inline; filename="${board.name || 'board'}.png"`)
-            .send(pngBuffer);
+          return reply.headers(exportHeaders('png')).send(pngBuffer);
         }
         const emptySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><text x="400" y="300" text-anchor="middle" font-family="sans-serif" fill="#9ca3af">Empty board</text></svg>`;
-        return reply
-          .header('Content-Type', 'image/svg+xml')
-          .header('Content-Disposition', `inline; filename="${board.name || 'board'}.svg"`)
-          .send(emptySvg);
+        return reply.headers(exportHeaders('svg')).send(emptySvg);
       }
 
       const svg = sceneToSvg(scene, board.name);
 
       if (format === 'png') {
         const pngBuffer = await sceneToPng(scene, board.name);
-        return reply
-          .header('Content-Type', 'image/png')
-          .header('Content-Disposition', `inline; filename="${board.name || 'board'}.png"`)
-          .send(pngBuffer);
+        return reply.headers(exportHeaders('png')).send(pngBuffer);
       }
 
-      return reply
-        .header('Content-Type', 'image/svg+xml')
-        .header('Content-Disposition', `inline; filename="${board.name || 'board'}.svg"`)
-        .send(svg);
+      return reply.headers(exportHeaders('svg')).send(svg);
     },
   );
 }

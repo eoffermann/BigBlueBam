@@ -10,6 +10,7 @@ import {
   projects,
 } from '../db/schema/index.js';
 import { sanitizeHtml } from '../lib/sanitize.js';
+import { beaconRefCondition, resolveBeaconAccess, slugInOrg } from '../lib/beacon-access.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -39,26 +40,35 @@ export function slugify(title: string): string {
 }
 
 /**
- * Generate a unique slug for a beacon entry.
- * Uses base slug if available, otherwise appends a random 8-char hex suffix
- * for O(1) uniqueness without scanning existing slugs.
+ * Generate a slug for a beacon entry that is unique inside the org.
+ * Slugs are unique per organization (UNIQUE (organization_id, slug)), so only
+ * the org's own beacons are checked. Uses the base slug if available,
+ * otherwise appends a random 8-char hex suffix for O(1) uniqueness without
+ * scanning existing slugs.
  */
-async function uniqueSlug(title: string): Promise<string> {
+function suffixedSlug(title: string): string {
+  return `${slugify(title) || 'beacon'}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+async function uniqueSlug(title: string, orgId: string): Promise<string> {
   const base = slugify(title);
-  if (!base) return `beacon-${crypto.randomBytes(4).toString('hex')}`;
+  if (!base) return suffixedSlug(title);
 
   // Try the clean slug first
   const [existing] = await db
     .select({ slug: beaconEntries.slug })
     .from(beaconEntries)
-    .where(eq(beaconEntries.slug, base))
+    .where(slugInOrg(base, orgId))
     .limit(1);
 
   if (!existing) return base;
 
   // Append random suffix for guaranteed uniqueness
-  return `${base}-${crypto.randomBytes(4).toString('hex')}`;
+  return suffixedSlug(title);
 }
+
+/** Attempts at a fresh random-suffixed slug after an insert hits a slug key. */
+const SLUG_RETRY_LIMIT = 3;
 
 // ---------------------------------------------------------------------------
 // Expiry policy resolution
@@ -147,33 +157,47 @@ export async function createBeacon(
   userId: string,
   orgId: string,
 ) {
-  const slug = await uniqueSlug(data.title);
   const expiryDays = await resolveDefaultExpiryDays(orgId, data.project_id ?? null);
   const expiresAt = new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000);
 
-  const [beacon] = await db
-    .insert(beaconEntries)
-    .values({
-      slug,
-      title: data.title,
-      summary: data.summary ?? null,
-      body_markdown: data.body_markdown,
-      body_html: data.body_html ? sanitizeHtml(data.body_html) : null,
-      version: 1,
-      status: 'Draft',
-      visibility: data.visibility ?? 'Project',
-      created_by: userId,
-      owned_by: userId,
-      project_id: data.project_id ?? null,
-      organization_id: orgId,
-      expires_at: expiresAt,
-      metadata: data.metadata ?? {},
-    })
-    .returning();
+  // uniqueSlug's check and the insert are not atomic, and before migration
+  // 0409 has run slugs are still unique across all orgs, so the checked slug
+  // can still be taken. ON CONFLICT DO NOTHING names no target, so it works
+  // with either the per-org key or the old global key; it returns no row in
+  // that case and the insert is retried with a fresh random suffix.
+  const insertWithSlug = (slug: string) =>
+    db
+      .insert(beaconEntries)
+      .values({
+        slug,
+        title: data.title,
+        summary: data.summary ?? null,
+        body_markdown: data.body_markdown,
+        body_html: data.body_html ? sanitizeHtml(data.body_html) : null,
+        version: 1,
+        status: 'Draft',
+        visibility: data.visibility ?? 'Project',
+        created_by: userId,
+        owned_by: userId,
+        project_id: data.project_id ?? null,
+        organization_id: orgId,
+        expires_at: expiresAt,
+        metadata: data.metadata ?? {},
+      })
+      .onConflictDoNothing()
+      .returning();
+
+  let [beacon] = await insertWithSlug(await uniqueSlug(data.title, orgId));
+  for (let attempt = 0; !beacon && attempt < SLUG_RETRY_LIMIT; attempt++) {
+    [beacon] = await insertWithSlug(suffixedSlug(data.title));
+  }
+  if (!beacon) {
+    throw new BeaconError('INTERNAL', 'Could not pick a free slug for this beacon', 500);
+  }
 
   // Insert first version row
   await db.insert(beaconVersions).values({
-    beacon_id: beacon!.id,
+    beacon_id: beacon.id,
     version: 1,
     title: data.title,
     summary: data.summary ?? null,
@@ -182,42 +206,27 @@ export async function createBeacon(
     change_note: 'Initial version',
   });
 
-  return beacon!;
+  return beacon;
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export async function getBeacon(idOrSlug: string, userId: string, orgId: string) {
-  const isUuid = UUID_REGEX.test(idOrSlug);
-
-  const idCondition = isUuid
-    ? eq(beaconEntries.id, idOrSlug)
-    : eq(beaconEntries.slug, idOrSlug);
-
   const [beacon] = await db
     .select()
     .from(beaconEntries)
-    .where(and(idCondition, eq(beaconEntries.organization_id, orgId)))
+    .where(and(beaconRefCondition(idOrSlug, orgId), eq(beaconEntries.organization_id, orgId)))
     .limit(1);
 
   if (!beacon) return null;
 
-  // Visibility check: Private beacons only visible to owner/creator
-  if (beacon.visibility === 'Private') {
-    if (beacon.owned_by !== userId && beacon.created_by !== userId) {
-      return null;
-    }
-  }
-
-  // Visibility check: Project-scoped beacons require project membership
-  if (beacon.visibility === 'Project' && beacon.project_id) {
-    if (beacon.owned_by !== userId && beacon.created_by !== userId) {
-      const userProjects = await getUserProjectIds(userId);
-      if (!userProjects.has(beacon.project_id)) {
-        return null;
-      }
-    }
-  }
+  // Visibility: the read rule in lib/beacon-access.ts. Role does not affect
+  // read access, so it is left blank here.
+  const access = await resolveBeaconAccess(beacon, {
+    userId,
+    orgId,
+    role: '',
+    isSuperuser: false,
+  });
+  if (!access.canRead) return null;
 
   return beacon;
 }

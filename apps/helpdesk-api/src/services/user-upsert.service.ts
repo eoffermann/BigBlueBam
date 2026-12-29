@@ -3,8 +3,8 @@
 //
 // Idempotent create-or-update on (org_id, email). Natural key is backed by
 // the existing per-org unique index from migration 0110
-// (idx_helpdesk_users_org_id_email). Returns the full row plus a `created`
-// boolean and an `idempotency_key`.
+// (idx_helpdesk_users_org_id_email). Returns a fixed customer summary
+// (HelpdeskUserSummary) plus a `created` boolean and an `idempotency_key`.
 //
 // Security: the update path MUST NOT overwrite password. The insert path
 // hashes the supplied password with Argon2id; on update the `password`
@@ -39,8 +39,38 @@ export interface UserUpsertInput {
   is_active?: boolean;
 }
 
+/**
+ * The customer fields an upsert caller gets back: exactly these, on both
+ * the insert and the update path.
+ */
+export interface HelpdeskUserSummary {
+  id: string;
+  org_id: string | null;
+  email: string;
+  display_name: string;
+  email_verified: boolean;
+  is_active: boolean;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export function toHelpdeskUserSummary(
+  row: typeof helpdeskUsers.$inferSelect,
+): HelpdeskUserSummary {
+  return {
+    id: row.id,
+    org_id: row.org_id,
+    email: row.email,
+    display_name: row.display_name,
+    email_verified: row.email_verified,
+    is_active: row.is_active,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
 export interface UserUpsertResult {
-  data: typeof helpdeskUsers.$inferSelect;
+  data: HelpdeskUserSummary;
   created: boolean;
   idempotency_key: string;
 }
@@ -102,7 +132,7 @@ export async function upsertHelpdeskUserByEmail(
       .returning();
 
     return {
-      data: updated!,
+      data: toHelpdeskUserSummary(updated!),
       created: false,
       idempotency_key: `email:${normalizedEmail}`,
     };
@@ -148,7 +178,7 @@ export async function upsertHelpdeskUserByEmail(
   }
 
   return {
-    data: row.user as typeof helpdeskUsers.$inferSelect,
+    data: toHelpdeskUserSummary(row.user as typeof helpdeskUsers.$inferSelect),
     created: row.created === true,
     idempotency_key: `email:${normalizedEmail}`,
   };

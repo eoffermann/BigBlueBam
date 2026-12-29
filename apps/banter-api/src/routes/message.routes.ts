@@ -45,6 +45,7 @@ import {
 // Banter Feed fan-in (docs/plans/banter-feed-design-document.md §10)
 import { enqueueFeedFanin } from '../services/feed-queue.js';
 import { RELATIONSHIP_FLAGS, type FeedDirectRecipient } from '@bigbluebam/shared';
+import { isOwnBanterUploadKey } from '../lib/upload-keys.js';
 
 // Attachment descriptors handed back by POST /v1/files/upload. There is no
 // pre-message attachment id; the upload stores the object in MinIO and returns
@@ -311,6 +312,23 @@ export default async function messageRoutes(fastify: FastifyInstance) {
       const { id } = request.params as { id: string };
       const user = request.user!;
       const body = createMessageSchema.parse(request.body);
+
+      // Attachment keys must name objects this org uploaded through
+      // POST /v1/files/upload (banter/uploads/<org>/...), so a message can only
+      // reference the org's own files.
+      const foreignKey = (body.attachments ?? [])
+        .flatMap((a) => [a.key, a.thumbnail_key])
+        .find((k) => k !== undefined && !isOwnBanterUploadKey(user.org_id, k));
+      if (foreignKey !== undefined) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Attachment keys must come from POST /v1/files/upload for this organization',
+            details: [{ field: 'attachments', issue: 'invalid_key' }],
+            request_id: request.id,
+          },
+        });
+      }
 
       // Viewer role is read-only at the channel scope. Org-level admins /
       // owners / superusers are not affected (they bypass channel roles in

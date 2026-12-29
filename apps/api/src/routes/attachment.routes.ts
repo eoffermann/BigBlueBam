@@ -7,6 +7,7 @@ import { tasks } from '../db/schema/tasks.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireProjectAccessForEntity } from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
+import { isOwnUploadKey } from '../services/file-access.service.js';
 
 export default async function attachmentRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
@@ -21,6 +22,24 @@ export default async function attachmentRoutes(fastify: FastifyInstance) {
         thumbnail_key: z.string().optional(),
       });
       const data = schema.parse(request.body);
+
+      // The recorded key must name an object this org uploaded through
+      // POST /upload (uploads/<org>/...), so an attachment row can only ever
+      // point at the org's own files.
+      const orgId = request.user!.org_id;
+      const badKey = [data.storage_key, data.thumbnail_key].find(
+        (k) => k !== undefined && !isOwnUploadKey(orgId, k),
+      );
+      if (badKey !== undefined) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'storage_key must be a key returned by POST /upload for this organization',
+            details: [{ field: badKey === data.storage_key ? 'storage_key' : 'thumbnail_key', issue: 'invalid' }],
+            request_id: request.id,
+          },
+        });
+      }
 
       const [attachment] = await db
         .insert(attachments)

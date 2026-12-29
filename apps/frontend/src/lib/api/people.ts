@@ -18,6 +18,32 @@ export interface PersonListItem {
   version: number;
 }
 
+/**
+ * One invite outcome from POST /org/members/invite (and each `succeeded`
+ * row of the bulk variant).
+ *  - `pending: false`: no account existed; it was created and added (201).
+ *  - `pending: true`: the email already has an account. It was sent an
+ *    invitation and joins only when it accepts (202). Such rows carry
+ *    `invitation_id` instead of the account's `id` and profile.
+ */
+export interface InviteOutcome {
+  id?: string;
+  invitation_id?: string;
+  email: string;
+  display_name?: string;
+  avatar_url?: string | null;
+  role: string;
+  is_active?: boolean;
+  created_at?: string;
+  expires_at?: string;
+  was_existing: boolean;
+  pending: boolean;
+  email_sent: boolean;
+  projects_added: string[];
+  projects_skipped: string[];
+  projects_pending?: string[];
+}
+
 export interface PersonProjectEntry {
   project_id: string;
   name: string;
@@ -177,7 +203,12 @@ export const peopleApi = {
   deletionEligibility(userId: string): Promise<{
     data: {
       eligible: boolean;
-      reason?: 'self' | 'is_superuser' | 'not_admin_everywhere' | 'target_not_found';
+      reason?:
+        | 'self'
+        | 'is_superuser'
+        | 'not_admin_everywhere'
+        | 'insufficient_rank'
+        | 'target_not_found';
       target_orgs: string[];
       caller_admin_orgs: string[];
     };
@@ -196,18 +227,8 @@ export const peopleApi = {
     display_name?: string;
     role: string;
     project_ids?: string[];
-  }): Promise<{
-    data: PersonListItem & {
-      was_existing: boolean;
-      email_sent: boolean;
-    };
-  }> {
-    return api.post<{
-      data: PersonListItem & {
-        was_existing: boolean;
-        email_sent: boolean;
-      };
-    }>('/org/members/invite', body);
+  }): Promise<{ data: InviteOutcome }> {
+    return api.post<{ data: InviteOutcome }>('/org/members/invite', body);
   },
 
   bulkInviteMembers(
@@ -219,9 +240,7 @@ export const peopleApi = {
     }>,
   ): Promise<{
     data: {
-      succeeded: Array<
-        PersonListItem & { was_existing: boolean; email_sent: boolean }
-      >;
+      succeeded: InviteOutcome[];
       failed: Array<{ email: string; code: string; message: string }>;
       total_requested: number;
       total_succeeded: number;

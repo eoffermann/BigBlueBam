@@ -16,6 +16,7 @@ import { CommandPalette } from '@/components/common/command-palette';
 import { SuperuserContextBanner } from '@/components/superuser-context-banner';
 import { ImpersonationBanner } from '@bigbluebam/ui/impersonation-banner';
 import { OrgSwitcher } from '@/components/layout/org-switcher';
+import { PendingInvitationsChip } from '@/components/layout/pending-invitations-chip';
 import { useAuthStore } from '@/stores/auth.store';
 import { useCan } from '@bigbluebam/ui/use-can';
 import { useOrgSummary } from '@/hooks/use-org-summary';
@@ -197,6 +198,7 @@ export function AppLayout({ children, currentProjectId, breadcrumbs = [], onNavi
 
           <div className="flex items-center gap-4">
             <OrgSwitcher />
+            <PendingInvitationsChip onNavigate={onNavigate} />
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" aria-hidden="true" />
               <input

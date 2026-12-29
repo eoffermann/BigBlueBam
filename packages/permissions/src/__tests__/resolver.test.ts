@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolve, can } from '../resolver.js';
+import { resolve, can, matchesAllowedToolPattern } from '../resolver.js';
 import type { PermissionContext } from '../types.js';
 
 function makeCtx(overrides: Partial<PermissionContext> = {}): PermissionContext {
@@ -117,6 +117,66 @@ describe('resolver — agent policy gate', () => {
     const denied = resolve(ctx, 'bond.deal.create', { org_id: 'o1' });
     expect(denied.decision).toBe('deny');
     expect(denied.reason).toBe('agent_tool_not_allowed');
+  });
+
+  function agentCtx(allowed_tools: string[]): PermissionContext {
+    return makeCtx({
+      subject: { id: 'a1', is_superuser: false, kind: 'service', api_key_scope: null },
+      agent_policy: { enabled: true, allowed_tools },
+      memberships: [{ group_id: 'g1', scope_type: 'org', scope_id: 'o1', detached_at: null }],
+      group_defaults: new Map([
+        ['g1:bam.task.create', true],
+        ['g1:bam.task.delete', true],
+        ['g1:banter.message.post', true],
+      ]),
+    });
+  }
+
+  it('matches allowed_tools against the MCP tool name when one is given', () => {
+    const ctx = agentCtx(['create_task', 'banter_*']);
+    expect(
+      resolve(ctx, 'bam.task.create', { org_id: 'o1' }, { tool_name: 'create_task' }).decision,
+    ).toBe('allow');
+    expect(
+      resolve(ctx, 'banter.message.post', { org_id: 'o1' }, { tool_name: 'banter_post_message' }).decision,
+    ).toBe('allow');
+    const denied = resolve(ctx, 'bam.task.delete', { org_id: 'o1' }, { tool_name: 'delete_task' });
+    expect(denied.decision).toBe('deny');
+    expect(denied.reason).toBe('agent_tool_not_allowed');
+  });
+
+  it('does not let a permission-id glob cover a tool the list does not name', () => {
+    // The §15 gate matches tool names, so 'bam.*' covers bam_* tools only.
+    const ctx = agentCtx(['bam.*']);
+    const r = resolve(ctx, 'bam.task.create', { org_id: 'o1' }, { tool_name: 'create_task' });
+    expect(r.reason).toBe('agent_tool_not_allowed');
+  });
+
+  it('without a tool name, a tool-name glob covers the permissions its tools map to', () => {
+    const ctx = agentCtx(['create_task']);
+    expect(resolve(ctx, 'bam.task.create', { org_id: 'o1' }).decision).toBe('allow');
+    expect(resolve(ctx, 'bam.task.delete', { org_id: 'o1' }).reason).toBe('agent_tool_not_allowed');
+  });
+
+  it("the default ['*'] policy covers every tool", () => {
+    const ctx = agentCtx(['*']);
+    expect(
+      resolve(ctx, 'bam.task.delete', { org_id: 'o1' }, { tool_name: 'delete_task' }).decision,
+    ).toBe('allow');
+    expect(resolve(ctx, 'bam.task.delete', { org_id: 'o1' }).decision).toBe('allow');
+  });
+});
+
+describe('matchesAllowedToolPattern', () => {
+  it('follows the documented glob rules', () => {
+    expect(matchesAllowedToolPattern('*', 'anything')).toBe(true);
+    expect(matchesAllowedToolPattern('banter.*', 'banter_post_message')).toBe(true);
+    expect(matchesAllowedToolPattern('banter.*', 'banter')).toBe(true);
+    expect(matchesAllowedToolPattern('banter_*', 'banter_post_message')).toBe(true);
+    expect(matchesAllowedToolPattern('banter_*', 'banterx_post')).toBe(false);
+    expect(matchesAllowedToolPattern('create_*', 'create_task')).toBe(true);
+    expect(matchesAllowedToolPattern('get_task', 'get_task')).toBe(true);
+    expect(matchesAllowedToolPattern('get_task', 'get_tasks')).toBe(false);
   });
 });
 

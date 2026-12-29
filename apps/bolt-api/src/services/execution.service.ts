@@ -97,7 +97,33 @@ export async function listExecutions(filters: ListExecutionFilters) {
   };
 }
 
-export async function getExecution(id: string, orgId: string) {
+/** The signed-in user asking for an execution. */
+export interface ExecutionViewer {
+  id: string;
+  role: string;
+  is_superuser: boolean;
+}
+
+/**
+ * Who may see a step's resolved parameters and the full tool response.
+ * Actions run with the rights of the person who last wrote them, so their
+ * results can hold data other org members cannot read. Step detail is shown
+ * to the automation owner, the person the actions run as, org admins and
+ * owners, and SuperUsers. Everyone else in the org still sees each step's
+ * tool, status, error and duration.
+ */
+export function canSeeStepDetail(
+  viewer: ExecutionViewer,
+  automation: { created_by: string; actions_updated_by: string | null },
+): boolean {
+  if (viewer.is_superuser) return true;
+  if (viewer.role === 'admin' || viewer.role === 'owner') return true;
+  if (viewer.id === automation.created_by) return true;
+  return viewer.id === (automation.actions_updated_by ?? automation.created_by);
+}
+
+/** Load an execution and its parent automation, enforcing org isolation. */
+async function loadExecutionInOrg(id: string, orgId: string) {
   const [execution] = await db
     .select()
     .from(boltExecutions)
@@ -108,18 +134,37 @@ export async function getExecution(id: string, orgId: string) {
 
   // Verify org isolation via the parent automation
   const [automation] = await db
-    .select({ org_id: boltAutomations.org_id })
+    .select({
+      org_id: boltAutomations.org_id,
+      created_by: boltAutomations.created_by,
+      actions_updated_by: boltAutomations.actions_updated_by,
+    })
     .from(boltAutomations)
     .where(eq(boltAutomations.id, execution.automation_id))
     .limit(1);
 
   if (!automation || automation.org_id !== orgId) return null;
 
-  const steps = await db
+  return { execution, automation };
+}
+
+export async function getExecution(id: string, orgId: string, viewer: ExecutionViewer) {
+  const loaded = await loadExecutionInOrg(id, orgId);
+  if (!loaded) return null;
+  const { execution, automation } = loaded;
+
+  const rows = await db
     .select()
     .from(boltExecutionSteps)
     .where(eq(boltExecutionSteps.execution_id, id))
     .orderBy(asc(boltExecutionSteps.step_index));
+
+  const showDetail = canSeeStepDetail(viewer, automation);
+  const steps = rows.map((step) =>
+    showDetail
+      ? { ...step, detail_hidden: false }
+      : { ...step, parameters_resolved: null, response: null, detail_hidden: true },
+  );
 
   return { ...execution, steps };
 }
@@ -180,10 +225,11 @@ export async function listOrgExecutions(filters: ListOrgExecutionFilters) {
 }
 
 export async function retryExecution(executionId: string, orgId: string) {
-  const existing = await getExecution(executionId, orgId);
-  if (!existing) {
+  const loaded = await loadExecutionInOrg(executionId, orgId);
+  if (!loaded) {
     throw new ExecutionError('NOT_FOUND', 'Execution not found', 404);
   }
+  const existing = loaded.execution;
 
   if (existing.status !== 'failed' && existing.status !== 'partial') {
     throw new ExecutionError(

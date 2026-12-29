@@ -407,7 +407,7 @@
     {
       "anchor": "people-and-members",
       "title": "People and members",
-      "text": "Manage the people in your org and projects. To manage people, open /people (org admins and owners) for the people list and each person's detail page at /people/:userId. The detail page has tabs Overview, Projects, Access, and Activity. From Overview you edit identity (display name, timezone) and membership (role, default org). From Projects you add the user to projects with a role. From Access you manage API keys, sessions, and password resets. Platform SuperUsers use /superuser/people. To add a member to a project, use the project's member controls (project admin only) or add the user to projects from their Projects tab. Note that assignment is not gated on project membership: the task Assignee picker lists every org member, so you can assign a task to someone who is not yet a project member."
+      "text": "Manage the people in your org and projects. To manage people, open /people (org admins and owners) for the people list and each person's detail page at /people/:userId. The detail page has tabs Overview, Projects, Access, and Activity. From Overview you edit identity (display name, timezone) and membership (role, default org). From Projects you add the user to projects with a role. From Access you manage API keys, sessions, and password resets. Platform SuperUsers use /superuser/people. To invite someone to the org, use Invite on /people. If the email has no BigBlueBam account yet, the account is created and the person gets a \"set your password\" email. If the email already has an account, that person is sent an invitation instead and joins only after accepting it: they sign in and open /invitations (the header shows an invitations chip), then click Accept or Decline. The invite result reads \"invitation sent (joins when they accept)\" for those. Actions that change a person's whole account (reset password, send a reset link, change email, change display name or timezone, enable or disable, force a password change, sign out everywhere, create an API key for them) need authority over every org the person belongs to: you must be an admin or owner in each of their orgs and rank above them in each. Nobody but a SuperUser can change a SuperUser's account, and only a SuperUser can re-enable an account a SuperUser disabled. When someone leaves your team but also belongs to another org (for example their own personal org), use Remove from organization: it ends their access to your org without touching the rest of their account. To add a member to a project, use the project's member controls (project admin only) or add the user to projects from their Projects tab. Note that assignment is not gated on project membership: the task Assignee picker lists every org member, so you can assign a task to someone who is not yet a project member."
     },
     {
       "anchor": "my-work",
@@ -422,7 +422,7 @@
     {
       "anchor": "email-delivery-smtp",
       "title": "Email delivery (SMTP)",
-      "text": "BigBlueBam sends outbound mail (org invitations, password resets, system and reporting alerts, and Blast campaigns) through an SMTP relay. There are two levels of configuration, and the system always picks the most specific one that is set. The resolution order is: the org override first, then the platform relay, then the server's environment default. In plain terms: if your organization has set its own relay, your org's mail goes through it; if it has not, your org's mail falls back to the platform relay a SuperUser configured; and if neither is set, the system uses the SMTP values baked into the server's environment variables. This used to live under Account Settings Integrations; the platform relay has since moved to the SuperUser Console, and the per-org override now sits in its own card on the Integrations tab. Platform email (SMTP). The platform relay is the system-wide, fallback sender. It is what the platform uses for new-org-setup invitations, the password-reset fallback, and system and reporting alerts, and it is the relay any organization falls back to when it has not configured its own. Only a platform SuperUser can set it. To configure the platform relay, open the SuperUser Console at /superuser, click the Platform tab, and scroll to the Platform SMTP relay card. Fill in SMTP Host, SMTP Port (587 for STARTTLS, 465 for TLS-only), SMTP Username, SMTP Password, and From Address, set Use TLS (secure) for port 465, and save. Any field you leave blank falls back to the matching server environment variable (SMTPHOST, SMTPPORT, SMTPUSER, SMTPPASS, EMAILFROM). Use Test connection to verify login and TLS, or enter an address and click Send test email to confirm end-to-end delivery. Changes take effect within 30 seconds. Organization email (SMTP). An org admin or owner can give their organization its own relay, which overrides the platform relay for that org's outbound mail (Blast campaigns and member or guest invitations). Leaving it blank keeps the org on the platform relay. To configure the org override, open /settings, select the Integrations tab, and scroll to the Organization Email (SMTP) card. Fill in the same fields and save; the card confirms whether the org is using its own relay or falling back to the platform relay. The relay password is masked on read, so leaving the dots in place keeps the stored password unchanged. Test relay checks whichever relay will actually send (your org override if set, otherwise the platform fallback). To stop using the org relay, click Use platform relay, which clears the override. Changes take effect within 30 seconds."
+      "text": "BigBlueBam sends outbound mail (org invitations, password resets, system and reporting alerts, and Blast campaigns) through an SMTP relay. There are two levels of configuration, and the system always picks the most specific one that is set. The resolution order is: the org override first, then the platform relay, then the server's environment default. In plain terms: if your organization has set its own relay, your org's mail goes through it; if it has not, your org's mail falls back to the platform relay a SuperUser configured; and if neither is set, the system uses the SMTP values baked into the server's environment variables. This used to live under Account Settings Integrations; the platform relay has since moved to the SuperUser Console, and the per-org override now sits in its own card on the Integrations tab. Platform email (SMTP). The platform relay is the system-wide, fallback sender. It is what the platform uses for new-org-setup invitations, the password-reset fallback, and system and reporting alerts, and it is the relay any organization falls back to when it has not configured its own. Only a platform SuperUser can set it. To configure the platform relay, open the SuperUser Console at /superuser, click the Platform tab, and scroll to the Platform SMTP relay card. Fill in SMTP Host, SMTP Port (587 for STARTTLS, 465 for TLS-only), SMTP Username, SMTP Password, and From Address, set Use TLS (secure) for port 465, and save. Any field you leave blank falls back to the matching server environment variable (SMTPHOST, SMTPPORT, SMTPUSER, SMTPPASS, EMAILFROM). Use Test connection to verify login and TLS, or enter an address and click Send test email to confirm end-to-end delivery. Changes take effect within 30 seconds. Organization email (SMTP). An org admin or owner can give their organization its own relay, which overrides the platform relay for that org's outbound mail (Blast campaigns and member or guest invitations). Leaving it blank keeps the org on the platform relay. To configure the org override, open /settings, select the Integrations tab, and scroll to the Organization Email (SMTP) card. Fill in the same fields and save; the card confirms whether the org is using its own relay or falling back to the platform relay. The relay password is masked on read, so leaving the dots in place keeps the stored password unchanged. The org relay must be a public mail server on port 25, 465, 587, 2465, 2525 or 2587; private, internal and local network addresses are refused (a relay inside your own network has to be set up as the platform relay by a SuperUser). The relay is checked again every time mail is sent: if it is refused or its name stops resolving, that org's mail is not sent, a Blast campaign being sent moves to Paused, and the SuperUser Console Log Analysis tab shows a worker error with the code ORGSMTPRELAYREFUSED or ORGSMTPRELAYUNRESOLVED. Only org admins and owners (and SuperUsers) can read or change the org relay. The org relay signs in only with the username and password entered on this card: if you leave them blank, it connects without signing in and never uses the platform relay's credentials. If Test relay fails, it reports the kind of failure (for example sign-in rejected, timeout, or TLS mismatch). Test relay checks whichever relay will actually send (your org override if set, otherwise the platform fallback). To stop using the org relay, click Use platform relay, which clears the override. Changes take effect within 30 seconds."
     },
     {
       "anchor": "command-palette-and-keyboard-shortcuts",
@@ -528,12 +528,14 @@
   "labels": {
     "+ Add a parent task": "subtasks-and-parent-tasks",
     "+ Add another parent": "subtasks-and-parent-tasks",
+    "/invitations": "people-and-members",
     "/people": "people-and-members",
     "/people/:userId": "people-and-members",
     "/settings": "settings",
     "/superuser": "email-delivery-smtp",
     "/superuser/people": "people-and-members",
     "AI Providers": "settings",
+    "Accept": "people-and-members",
     "Access": "people-and-members",
     "Activity": "task-detail-drawer",
     "Agent policies and webhooks": "working-with-ai-agents",
@@ -566,6 +568,7 @@
     "Custom Fields": "kanban-board",
     "Custom field": "key-concepts",
     "Dashboard": "where-to-find-it",
+    "Decline": "people-and-members",
     "Delete Project": "kanban-board",
     "Delete Task": "task-detail-drawer",
     "Delete task": "kanban-board",
@@ -590,12 +593,14 @@
     "Import tasks": "kanban-board",
     "In Progress": "my-work",
     "Integrations": "settings",
+    "Invite": "people-and-members",
     "Keyboard Shortcuts": "command-palette-and-keyboard-shortcuts",
     "Label": "key-concepts",
     "Labels": "task-detail-drawer",
     "Launchpad": "settings",
     "Links": "task-links",
     "List": "alternate-views-list-timeline-calendar-workload",
+    "Log Analysis": "email-delivery-smtp",
     "Log Time": "time-tracking",
     "Manage Phases": "kanban-board",
     "Manage Priorities": "settings",
@@ -615,6 +620,7 @@
     "Overdue": "my-work",
     "Overview": "people-and-members",
     "Parent tasks": "subtasks-and-parent-tasks",
+    "Paused": "email-delivery-smtp",
     "Permissions": "settings",
     "Phase": "key-concepts",
     "Platform": "email-delivery-smtp",
@@ -623,6 +629,7 @@
     "Project": "key-concepts",
     "Project options": "kanban-board",
     "Projects": "where-to-find-it",
+    "Remove from organization": "people-and-members",
     "Reporter": "task-detail-drawer",
     "Reports": "working-with-ai-agents",
     "Retrospective Notes (optional)": "sprints",

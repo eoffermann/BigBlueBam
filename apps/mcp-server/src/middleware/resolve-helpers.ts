@@ -53,6 +53,8 @@ export interface SlugResolverClient {
  *   1. If the input is a UUID, return it unchanged (no HTTP calls).
  *   2. Try the `/beacons/by-slug/:slug` resolver — slugs are URL-safe and
  *      low-cardinality, so this is the common case for Phase C callers.
+ *      Slugs are unique per organization; beacon-api resolves the slug in
+ *      the caller's org and applies the normal read rules.
  *   3. Fall back to a title search via `/beacons?search=...&limit=2`. An
  *      exact case-insensitive title match wins; otherwise, if exactly one
  *      beacon is returned we treat it as the match (the search endpoint

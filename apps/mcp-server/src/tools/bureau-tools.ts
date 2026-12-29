@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 
 /**
  * Bureau MCP tools. Bureau is BigBlueBam's spatial-office product: floors,
@@ -35,10 +36,7 @@ function createBureauClient(bureauApiUrl: string, api: ApiClient) {
     // Forward the bearer token from the main API client. ApiClient holds the
     // token in a private field; the rest of the MCP tools cast through
     // `unknown` to read it, so this stays consistent across modules.
-    const token = (api as unknown as { token?: string }).token;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
+    Object.assign(headers, outboundAuthHeaders(api));
 
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
@@ -457,7 +455,7 @@ export function registerBureauTools(
       "Summon every eligible occupant of the caller's current Bureau room to a URL in another product (Board, Brief, Bond, etc.). The bureau-api runs cross-app access checks for each recipient against the target_url so denied users are NOT pinged with a dead-link; their ids land on the denied list so the summoner can offer §4.4 'grant access' as a follow-up via bureau_summon's denied_count. " +
       "HIGH IMPACT — this DMs every eligible co-occupant in real time. Requires confirm_action=true to actually summon. Call once with confirm_action: false (or omit) to preview, then call again with true. The caller MUST be in a Bureau room or the call fails with 400.",
     input: {
-      target_url: z.string().describe("Destination URL the summoned users will be jumped to (e.g. https://app/board/abc?lkRoom=board-room-xyz)"),
+      target_url: z.string().describe("Destination page the summoned users will be jumped to: a page of one of the suite's apps, as a root-relative path or a full URL on this deployment (e.g. /board/abc or https://suite.example/board/abc). Anything else is rejected with 400, and only the path, query and fragment are relayed."),
       target_app: z.string().min(1).max(24).describe("App slug — 'board' | 'brief' | 'bond' | 'banter' | etc. Used by the recipient client to choose the right dock and authorization preflight."),
       target_label: z.string().max(200).optional().describe('Human-friendly label shown in the incoming-summon toast (e.g. "Q3 Roadmap")'),
       lk_room_hint: z.string().max(96).optional().describe('Optional LiveKit room hint so the recipient can join the same room without a second negotiation hop'),

@@ -105,6 +105,11 @@ function helpdeskCall(method, path, body, cookie) {
       userIds.push(res.data.id);
       await apiCall('POST', `/projects/${PROJECT_ID}/members`, { user_id: res.data.id, role: m.role === 'admin' ? 'admin' : 'member' });
       console.log('  + ' + m.display_name);
+    } else if (res.data?.pending) {
+      // Existing account: invited, joins only after accepting.
+      console.log('  ~ ' + m.display_name + ': existing account, invitation sent; not added until accepted');
+    } else {
+      console.log('  ! Failed: ' + m.display_name + ' - ' + JSON.stringify(res).slice(0, 100));
     }
   }
 

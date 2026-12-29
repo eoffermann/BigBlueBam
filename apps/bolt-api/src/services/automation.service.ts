@@ -78,6 +78,12 @@ const ORG_SCOPED_ENTITY_KEYS: Record<string, { table: string; orgColumn: string 
 
 /**
  * Validate that entity-reference parameters in actions belong to the given org.
+ * This is early feedback for the rule author, not the org boundary: it only
+ * sees literal ids under a few keys. The boundary is the run credential every
+ * action executes with (the person who last wrote the actions, pinned to the
+ * automation org; see apps/api/src/services/bolt-run-credential.service.ts),
+ * which the api
+ * and every satellite enforce on each call.
  * For `strict` mode (new automations), throws on violation.
  * For `lenient` mode (updates to existing automations), logs a warning and
  * returns a flag so the caller can annotate the response.
@@ -322,6 +328,30 @@ export interface UpdateAutomationInput {
   cooldown_seconds?: number;
   conditions?: ConditionInput[];
   actions?: ActionInput[];
+}
+
+/**
+ * The fields that decide what an automation does and when: its trigger, the
+ * project whose events it hears, its conditions and its actions. A save that
+ * sends any of them makes the saver the author of what runs
+ * (bolt_automations.actions_updated_by), and the actions then run with the
+ * saver's rights. Name, description, enabled, rate limits and cooldown do
+ * not change what runs, so changing only those leaves the author as it was.
+ */
+export const DEFINITION_FIELDS = [
+  'trigger_source',
+  'trigger_event',
+  'trigger_filter',
+  'cron_expression',
+  'cron_timezone',
+  'project_id',
+  'conditions',
+  'actions',
+] as const satisfies ReadonlyArray<keyof UpdateAutomationInput>;
+
+/** True when an update writes any field that decides what the automation does. */
+export function changesDefinition(data: UpdateAutomationInput): boolean {
+  return DEFINITION_FIELDS.some((field) => data[field] !== undefined);
 }
 
 /** Synthesize a graph from the full automation result for read responses. */
@@ -575,6 +605,7 @@ export async function createAutomation(
         data_version: 1,
         created_by: userId,
         updated_by: userId,
+        actions_updated_by: userId,
       })
       .returning();
 
@@ -670,6 +701,8 @@ export async function updateAutomation(
       updated_at: new Date(),
       updated_by: userId,
     };
+    // Whoever writes the trigger, conditions or actions is who they run as.
+    if (changesDefinition(data)) updateValues.actions_updated_by = userId;
 
     if (data.name !== undefined) updateValues.name = data.name;
     if (data.description !== undefined) updateValues.description = data.description;
@@ -1208,6 +1241,8 @@ export async function restoreAutomationVersion(
       graph_mode: (snap.graph_mode as string) ?? null,
       data_version: (snap.data_version as number) ?? 1,
       updated_by: userId,
+      // A restore rewrites the trigger, so the restorer is who it runs as.
+      actions_updated_by: userId,
       updated_at: new Date(),
     })
     .where(

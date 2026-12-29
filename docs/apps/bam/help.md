@@ -420,6 +420,24 @@ edit identity (display name, timezone) and membership (role, default org). From
 API keys, sessions, and password resets. Platform SuperUsers use
 **/superuser/people**.
 
+To invite someone to the org, use **Invite** on **/people**. If the email has no
+BigBlueBam account yet, the account is created and the person gets a "set your
+password" email. If the email already has an account, that person is sent an
+invitation instead and joins only after accepting it: they sign in and open
+**/invitations** (the header shows an invitations chip), then click **Accept**
+or **Decline**. The invite result reads "invitation sent (joins when they
+accept)" for those.
+
+Actions that change a person's whole account (reset password, send a reset
+link, change email, change display name or timezone, enable or disable, force a
+password change, sign out everywhere, create an API key for them) need
+authority over every org the person belongs to: you must be an admin or owner
+in each of their orgs and rank above them in each. Nobody but a SuperUser can
+change a SuperUser's account, and only a SuperUser can re-enable an account a
+SuperUser disabled. When someone leaves your team but also belongs to another
+org (for example their own personal org), use **Remove from organization**: it
+ends their access to your org without touching the rest of their account.
+
 To add a member to a project, use the project's member controls (project admin
 only) or add the user to projects from their **Projects** tab. Note that
 assignment is not gated on project membership: the task **Assignee** picker lists
@@ -498,7 +516,20 @@ To configure the org override, open **/settings**, select the **Integrations**
 tab, and scroll to the **Organization Email (SMTP)** card. Fill in the same
 fields and save; the card confirms whether the org is using its own relay or
 falling back to the platform relay. The relay password is masked on read, so
-leaving the dots in place keeps the stored password unchanged. **Test relay**
+leaving the dots in place keeps the stored password unchanged. The org relay
+must be a public mail server on port 25, 465, 587, 2465, 2525 or 2587; private,
+internal and local network addresses are refused (a relay inside your own
+network has to be set up as the platform relay by a SuperUser). The relay is
+checked again every time mail is sent: if it is refused or its name stops
+resolving, that org's mail is not sent, a Blast campaign being sent moves to
+**Paused**, and the SuperUser Console **Log Analysis** tab shows a worker error
+with the code `ORG_SMTP_RELAY_REFUSED` or `ORG_SMTP_RELAY_UNRESOLVED`. Only org
+admins and owners (and SuperUsers) can read or change the org relay. The org
+relay signs in only
+with the username and password entered on this card: if you leave them blank,
+it connects without signing in and never uses the platform relay's
+credentials. If **Test relay** fails, it reports the kind of failure (for
+example sign-in rejected, timeout, or TLS mismatch). **Test relay**
 checks whichever relay will actually send (your org override if set, otherwise
 the platform fallback). To stop using the org relay, click **Use platform
 relay**, which clears the override. Changes take effect within 30 seconds.

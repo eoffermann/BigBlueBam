@@ -4,13 +4,16 @@ import { eq, sql, desc, ilike, and, isNull, gt } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../db/index.js';
 import { escapeLike } from '../lib/escape-like.js';
+import { mergeStoredOrgSecrets, redactOrgSettings, toPublicOrg } from '../lib/org-settings-secrets.js';
 import { organizations } from '../db/schema/organizations.js';
 import { users } from '../db/schema/users.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
+import { accountGroupMemberships } from '../db/schema/permissions.js';
 import { superuserAuditLog } from '../db/schema/superuser-audit-log.js';
 import { notifications } from '../db/schema/notifications.js';
 import { impersonationSessions } from '../db/schema/impersonation-sessions.js';
 import { resolveOrgUserRoles, resolveUserOrgRole } from '../services/role-resolver.js';
+import { invalidatePermissionsForUser } from '../services/permissions.service.js';
 import { seedDefaultPriorities } from '../services/priorities.service.js';
 import { requireAuth } from '../plugins/auth.js';
 import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
@@ -93,7 +96,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         .offset(offset);
 
       return reply.send({
-        data: orgs.map((r) => ({ ...r.org, member_count: r.member_count })),
+        data: orgs.map((r) => ({ ...toPublicOrg(r.org), member_count: r.member_count })),
       });
     },
   );
@@ -123,7 +126,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         org_slug: slug,
       }, org!.id);
 
-      return reply.status(201).send({ data: org });
+      return reply.status(201).send({ data: toPublicOrg(org!) });
     },
   );
 
@@ -152,7 +155,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         .where(eq(users.org_id, id));
 
       return reply.send({
-        data: { ...org, member_count: memberCount[0]?.count ?? 0 },
+        data: { ...toPublicOrg(org), member_count: memberCount[0]?.count ?? 0 },
       });
     },
   );
@@ -172,7 +175,16 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         updateData.slug = slugify(body.name);
       }
       if (body.plan !== undefined) updateData.plan = body.plan;
-      if (body.settings !== undefined) updateData.settings = body.settings;
+      if (body.settings !== undefined) {
+        // Clients only ever read redacted settings, so keep every stored
+        // secret the incoming copy left out instead of wiping it.
+        const [current] = await db
+          .select({ settings: organizations.settings })
+          .from(organizations)
+          .where(and(eq(organizations.id, id), isNull(organizations.deleted_at)))
+          .limit(1);
+        updateData.settings = mergeStoredOrgSecrets(body.settings, current?.settings);
+      }
 
       const [updated] = await db
         .update(organizations)
@@ -186,9 +198,12 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         });
       }
 
-      await logSuperuserAction(user.id, 'org.updated', request.ip, body, id);
+      // The audit row records which settings changed, never a secret value.
+      const auditDetails =
+        body.settings !== undefined ? { ...body, settings: redactOrgSettings(body.settings) } : body;
+      await logSuperuserAction(user.id, 'org.updated', request.ip, auditDetails, id);
 
-      return reply.send({ data: updated });
+      return reply.send({ data: toPublicOrg(updated) });
     },
   );
 
@@ -220,7 +235,19 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         });
       }
 
-      await db.transaction(async (tx) => {
+      const affectedUserIds = await db.transaction(async (tx) => {
+        // Everyone whose cached permission context could name this org.
+        const affected = await tx
+          .select({ user_id: organizationMemberships.user_id })
+          .from(organizationMemberships)
+          .where(eq(organizationMemberships.org_id, id));
+        const grouped = await tx
+          .select({ user_id: accountGroupMemberships.user_id })
+          .from(accountGroupMemberships)
+          .where(
+            and(eq(accountGroupMemberships.scope_type, 'org'), eq(accountGroupMemberships.scope_id, id)),
+          );
+
         // Revoke every session belonging to a member of this org so no one
         // stays logged into a context that's about to disappear.
         await tx.execute(
@@ -235,11 +262,29 @@ export default async function platformRoutes(fastify: FastifyInstance) {
           .delete(organizationMemberships)
           .where(eq(organizationMemberships.org_id, id));
 
+        // Drop the org-scope group rows that carried each member's role in
+        // this org, so no role survives the membership.
+        await tx
+          .delete(accountGroupMemberships)
+          .where(
+            and(eq(accountGroupMemberships.scope_type, 'org'), eq(accountGroupMemberships.scope_id, id)),
+          );
+
         await tx
           .update(organizations)
           .set({ deleted_at: new Date(), deleted_by: user.id, updated_at: new Date() })
           .where(eq(organizations.id, id));
+
+        return new Set([...affected, ...grouped].map((r) => r.user_id));
       });
+
+      // After commit: clear each affected user's cached permission context,
+      // including the entry for this org (no longer found by the lookup).
+      for (const uid of affectedUserIds) {
+        await invalidatePermissionsForUser(uid, id).catch((err: unknown) => {
+          request.log.warn({ err, user_id: uid }, 'org delete: permission cache invalidation failed');
+        });
+      }
 
       await logSuperuserAction(user.id, 'org.deleted', request.ip, {
         org_name: org.name,

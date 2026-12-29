@@ -37,6 +37,8 @@ import {
   __test__,
 } from '../src/services/phrase-count.service.js';
 
+const ORG_ID = '11111111-2222-4333-8444-555555555555';
+
 beforeEach(() => {
   mockTx.execute.mockReset();
   mockTransaction.mockClear();
@@ -65,6 +67,7 @@ describe('phrase-count.service', () => {
     it('rejects empty phrase', async () => {
       await expect(
         countTicketsByPhrase({
+          orgId: ORG_ID,
           phrase: '',
           buckets: 'day',
           since,
@@ -76,6 +79,7 @@ describe('phrase-count.service', () => {
     it('rejects whitespace-only phrase', async () => {
       await expect(
         countTicketsByPhrase({
+          orgId: ORG_ID,
           phrase: '   ',
           buckets: 'day',
           since,
@@ -87,6 +91,7 @@ describe('phrase-count.service', () => {
     it('rejects invalid since', async () => {
       await expect(
         countTicketsByPhrase({
+          orgId: ORG_ID,
           phrase: 'login',
           buckets: 'day',
           since: new Date('not-a-date'),
@@ -98,6 +103,7 @@ describe('phrase-count.service', () => {
     it('rejects until <= since', async () => {
       await expect(
         countTicketsByPhrase({
+          orgId: ORG_ID,
           phrase: 'login',
           buckets: 'day',
           since,
@@ -109,6 +115,7 @@ describe('phrase-count.service', () => {
     it('rejects invalid bucket', async () => {
       await expect(
         countTicketsByPhrase({
+          orgId: ORG_ID,
           phrase: 'login',
           buckets: 'minute' as never,
           since,
@@ -132,6 +139,7 @@ describe('phrase-count.service', () => {
           { bucket_start: new Date('2026-04-11T00:00:00Z'), count: 5 },
         ]);
       const res = await countTicketsByPhrase({
+        orgId: ORG_ID,
         phrase: 'login error',
         buckets: 'day',
         since,
@@ -152,6 +160,7 @@ describe('phrase-count.service', () => {
     it('empty result returns zero total and empty buckets', async () => {
       mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
       const res = await countTicketsByPhrase({
+        orgId: ORG_ID,
         phrase: 'xyz',
         buckets: 'hour',
         since,
@@ -165,6 +174,7 @@ describe('phrase-count.service', () => {
       mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
       const before = Date.now();
       const res = await countTicketsByPhrase({
+        orgId: ORG_ID,
         phrase: 'x',
         buckets: 'week',
         since,
@@ -176,6 +186,7 @@ describe('phrase-count.service', () => {
     it('applies statement_timeout inside the transaction', async () => {
       mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
       await countTicketsByPhrase({
+        orgId: ORG_ID,
         phrase: 'x',
         buckets: 'day',
         since,
@@ -196,11 +207,73 @@ describe('phrase-count.service', () => {
       expect(chunksText.toLowerCase()).toContain('statement_timeout');
     });
 
+    it('counts only tickets of the given org', async () => {
+      mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      await countTicketsByPhrase({
+        orgId: ORG_ID,
+        phrase: 'x',
+        buckets: 'day',
+        since,
+        until,
+      });
+      const countArg = mockTx.execute.mock.calls[1]![0] as { queryChunks?: unknown[] };
+      const chunks = countArg.queryChunks ?? [];
+      const text = chunks
+        .map((c) =>
+          typeof c === 'string'
+            ? c
+            : Array.isArray((c as { value?: unknown })?.value)
+              ? ((c as { value: string[] }).value).join(' ')
+              : '',
+        )
+        .join(' ');
+      expect(text).toContain('COALESCE(projects.org_id, helpdesk_users.org_id) =');
+      expect(chunks).toContain(ORG_ID);
+    });
+
+    it('also counts tickets with no project, through the customer org', async () => {
+      mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      await countTicketsByPhrase({
+        orgId: ORG_ID,
+        phrase: 'x',
+        buckets: 'day',
+        since,
+        until,
+      });
+      const countArg = mockTx.execute.mock.calls[1]![0] as { queryChunks?: unknown[] };
+      const text = (countArg.queryChunks ?? [])
+        .map((c) =>
+          typeof c === 'string'
+            ? c
+            : Array.isArray((c as { value?: unknown })?.value)
+              ? ((c as { value: string[] }).value).join(' ')
+              : '',
+        )
+        .join(' ')
+        .replace(/\s+/g, ' ');
+      expect(text).toContain('LEFT JOIN projects ON projects.id = tickets.project_id');
+      expect(text).toContain('JOIN helpdesk_users ON helpdesk_users.id = tickets.helpdesk_user_id');
+    });
+
+    it('refuses to count without an org', async () => {
+      await expect(
+        countTicketsByPhrase({
+          orgId: '',
+          phrase: 'x',
+          buckets: 'day',
+          since,
+          until,
+        }),
+      ).rejects.toThrow(/organization is required/);
+      expect(mockTransaction).not.toHaveBeenCalled();
+    });
+
     it('coerces numeric-string counts from the driver', async () => {
       mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([
         { bucket_start: '2026-04-10T00:00:00Z', count: '7' },
       ]);
       const res = await countTicketsByPhrase({
+        orgId: ORG_ID,
         phrase: 'x',
         buckets: 'day',
         since,

@@ -2,9 +2,11 @@ import type { FastifyInstance } from 'fastify';
 import multipart from '@fastify/multipart';
 import { randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
+import { normalizeUploadMime, userContentHeaders } from '@bigbluebam/shared';
 import { env } from '../env.js';
 import { uploadFile, getFileStream } from '../services/upload.service.js';
 import { updateProfile } from '../services/auth.service.js';
+import { canReadFileKey, buildUploadKey } from '../services/file-access.service.js';
 import { requireAuth } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
@@ -20,13 +22,13 @@ const ALLOWED_MIME_EXACT = [
   'text/plain',
 ];
 
-// BAM-006: SVG can contain embedded scripts — always block it.
-const BLOCKED_MIME_TYPES = ['image/svg+xml'];
-
+// BAM-006: document types a browser can run (SVG, HTML, XML) are refused by
+// normalizeUploadMime, which also refuses malformed type strings.
 function isAllowedMimeType(mimeType: string): boolean {
-  if (BLOCKED_MIME_TYPES.includes(mimeType)) return false;
-  if (ALLOWED_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))) return true;
-  if (ALLOWED_MIME_EXACT.includes(mimeType)) return true;
+  const essence = normalizeUploadMime(mimeType);
+  if (!essence) return false;
+  if (ALLOWED_MIME_PREFIXES.some((prefix) => essence.startsWith(prefix))) return true;
+  if (ALLOWED_MIME_EXACT.includes(essence)) return true;
   return false;
 }
 
@@ -55,7 +57,7 @@ export default async function uploadRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const contentType = file.mimetype;
+      const contentType = normalizeUploadMime(file.mimetype) ?? file.mimetype;
 
       if (!isAllowedMimeType(contentType)) {
         return reply.status(400).send({
@@ -99,7 +101,8 @@ export default async function uploadRoutes(fastify: FastifyInstance) {
 
       const uuid = randomUUID();
       const safeFilename = file.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const key = `uploads/${uuid}-${safeFilename}`;
+      // Keys carry the uploader's active org so GET /files/* can scope reads.
+      const key = buildUploadKey(request.user!.org_id, uuid, safeFilename);
 
       await uploadFile(env.S3_BUCKET, key, buffer, contentType);
 
@@ -184,7 +187,12 @@ export default async function uploadRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // GET /files/*  — proxy file downloads from MinIO (BAM-005: require auth)
+  // GET /files/*: proxy file downloads from MinIO (BAM-005: require auth).
+  // The caller must be allowed to read the key (file-access.service.ts), and
+  // the bytes go out with the shared user-content headers: inline only for
+  // raster images, PDF, audio and video, always nosniff plus a sandboxing
+  // CSP, and never publicly cacheable. A refused key is a 404, the same as a
+  // missing one.
   fastify.get(
     '/files/*',
     { preHandler: [requireAuth, shadowOnly('bam.file.list')] },
@@ -202,14 +210,8 @@ export default async function uploadRoutes(fastify: FastifyInstance) {
         });
       }
 
-      try {
-        const { stream, contentType, size } = await getFileStream(env.S3_BUCKET, key);
-        reply.header('Content-Type', contentType);
-        reply.header('Content-Length', size);
-        reply.header('Cache-Control', 'public, max-age=86400');
-        return reply.send(stream);
-      } catch {
-        return reply.status(404).send({
+      const notFound = () =>
+        reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
             message: 'File not found',
@@ -217,6 +219,20 @@ export default async function uploadRoutes(fastify: FastifyInstance) {
             request_id: request.id,
           },
         });
+
+      if (!(await canReadFileKey(request.user, key))) {
+        return notFound();
+      }
+
+      try {
+        const { stream, contentType, size } = await getFileStream(env.S3_BUCKET, key);
+        const filename = key.slice(key.lastIndexOf('/') + 1);
+        reply.headers(userContentHeaders({ contentType, filename }));
+        reply.header('Content-Length', size);
+        // Caching is decided by the server-wide onSend hook (no-store).
+        return reply.send(stream);
+      } catch {
+        return notFound();
       }
     },
   );

@@ -18,29 +18,28 @@ import {
   loadPermissionContext,
 } from '../services/permissions.service.js';
 import { recordDivergence } from '../services/permissions-telemetry.service.js';
+import { scopeFromRequestParts } from '../lib/permission-scope.js';
 
 /**
  * scopeLoader: pull project_id out of the request when it's available.
- * Routes that follow the standard Fastify param shape (`:projectId` or
- * `:project_id`) get auto-detected; legacy routes that derive the project
- * from a different param can override via request.permissionScopeOverride.
+ * `:projectId` / `:project_id` / `:projId` params are auto-detected, as is
+ * `:id` on /projects/:id and its sub-routes, and a project id that a
+ * preHandler listed before requireCan resolved from an entity (see
+ * lib/permission-scope.ts). Routes that derive the project some other way
+ * can set request.permissionScopeOverride.
  */
-function loadScopeFromRequest(request: FastifyRequest): PermissionScope {
+export function loadScopeFromRequest(request: FastifyRequest): PermissionScope {
   const user = (request as unknown as { user?: { active_org_id?: string } }).user;
   const params = (request as unknown as { params?: Record<string, string> }).params ?? {};
   const overrideRaw = (request as unknown as { permissionScopeOverride?: PermissionScope }).permissionScopeOverride;
   if (overrideRaw) return overrideRaw;
 
-  const projectId =
-    params['projectId'] ??
-    params['project_id'] ??
-    params['projId'] ??
-    null;
-
-  return {
-    org_id: user?.active_org_id ?? null,
-    project_id: projectId,
-  };
+  return scopeFromRequestParts({
+    orgId: user?.active_org_id ?? null,
+    routeUrl: (request.routeOptions as unknown as { url?: string } | undefined)?.url ?? null,
+    params,
+    resolvedProjectId: (request as unknown as { resolvedProjectId?: string }).resolvedProjectId ?? null,
+  });
 }
 
 export const permissionsApiPlugin = fp(
@@ -58,22 +57,29 @@ export const permissionsApiPlugin = fp(
       contextLoader: loadPermissionContext,
       scopeLoader: loadScopeFromRequest,
       reportDivergence: ({ permission_id, request, legacy, resolved }) => {
-        const user = (request as unknown as { user?: { id: string; active_org_id?: string } }).user;
-        const scope = loadScopeFromRequest(request);
-        // Fire-and-forget; failures swallowed inside recordDivergence.
-        void recordDivergence({
-          request_id: request.id,
-          user_id: user?.id ?? null,
-          org_id: user?.active_org_id ?? null,
-          permission_id,
-          scope_type: scope.project_id ? 'project' : scope.org_id ? 'org' : 'global',
-          scope_id: scope.project_id ?? scope.org_id ?? null,
-          legacy_decision: legacy ?? 'unknown',
-          resolved,
-          route_method: request.method,
-          route_path: (request.routeOptions as unknown as { url?: string })?.url ?? request.url,
-          logger: fastify.log,
-        });
+        // Fire-and-forget. recordDivergence never rejects, and anything
+        // that throws while building its arguments is logged here, so
+        // telemetry can never change the response.
+        try {
+          const user = (request as unknown as { user?: { id: string; active_org_id?: string } }).user;
+          const scope = loadScopeFromRequest(request);
+          void recordDivergence({
+            request_id: request.id,
+            user_id: user?.id ?? null,
+            org_id: user?.active_org_id ?? null,
+            permission_id,
+            scope_type: scope.project_id ? 'project' : scope.org_id ? 'org' : 'global',
+            scope_id: scope.project_id ?? scope.org_id ?? null,
+            legacy_decision: legacy ?? 'unknown',
+            resolved,
+            route_method: request.method,
+            route_path:
+              (request.routeOptions as unknown as { url?: string })?.url ?? request.url.split('?')[0] ?? null,
+            logger: fastify.log,
+          });
+        } catch (err) {
+          fastify.log.warn({ err, permission_id }, 'permissions-telemetry: could not record check (best-effort)');
+        }
       },
     });
     // Wave B follow-up: subscribe to Redis pubsub for cache invalidation.

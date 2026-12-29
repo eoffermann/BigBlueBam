@@ -34,6 +34,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { BureauWsClient } from './ws-client.js';
 import type { SummonIncomingEvent } from './types.js';
+import { safeNavigateTarget } from './cross-app-navigate.js';
 
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -53,17 +54,6 @@ interface QueuedSummon extends SummonIncomingEvent {
 }
 
 const TIMEOUT_MS = 30_000;
-
-function stripOrigin(url: string): string {
-  // The host adapter is also free to strip origin; we still do it as a
-  // defense-in-depth so absolute summon URLs work with HashRouter etc.
-  try {
-    const u = new URL(url, typeof window !== 'undefined' ? window.location.href : 'http://x/');
-    return u.pathname + u.search + u.hash;
-  } catch {
-    return url;
-  }
-}
 
 // ─────────────────────────────────────────────────────────────────────────
 // Inline styles — kept here so consumers don't need a Tailwind pipeline to
@@ -209,8 +199,10 @@ export function SummonHandler({
         // describeLocation() on its own; we no longer encode `?lkRoom=` into
         // the URL because the per-app audio routes that consumed it are
         // gone after Phase 2.
+        // Only a same-origin suite page; anything else is dropped.
+        const target = safeNavigateTarget(summon.targetUrl);
         try {
-          navigate(stripOrigin(summon.targetUrl));
+          if (target) navigate(target);
         } catch {
           // host adapter rejected the navigation; nothing we can do here
         }

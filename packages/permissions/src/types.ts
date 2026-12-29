@@ -72,6 +72,16 @@ export interface PermissionContext {
 
 export type Decision = 'allow' | 'deny';
 
+/** Optional extra inputs to `resolve()`. */
+export interface ResolveOptions {
+  /**
+   * The MCP tool being invoked, when the check comes from the MCP layer.
+   * Agent-policy `allowed_tools` globs are tool-name globs, so with a tool
+   * name present they are matched against it rather than the permission id.
+   */
+  readonly tool_name?: string | null;
+}
+
 export interface ResolveResult {
   readonly decision: Decision;
   /**

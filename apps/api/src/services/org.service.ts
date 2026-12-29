@@ -1,4 +1,4 @@
-import { eq, and, sql, inArray, desc, lt, or, isNull } from 'drizzle-orm';
+import { eq, and, sql, inArray, desc, lt, or, isNull, ne } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import argon2 from 'argon2';
 import type Redis from 'ioredis';
@@ -13,8 +13,53 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { apiKeys } from '../db/schema/api-keys.js';
 import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
-import { resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
+import { orgMemberInvitations } from '../db/schema/org-member-invitations.js';
+import { resolveUserOrgRole, revokeOrgMembership, setUserOrgRole } from './role-resolver.js';
+import { invalidatePermissionsForUser, invalidatePermissionsForUsers } from './permissions.service.js';
 import { generatePassword } from './password-generator.service.js';
+import { refreshPermissionContext } from './permission-context-refresh.js';
+import { checkAdminDeletionEligibility } from './user-deletion.service.js';
+import { checkRankAbove, ROLE_HIERARCHY } from './role-rank.js';
+import { disableAccountValues } from './account-disable.js';
+import { RUN_CREDENTIAL_KEY_NAME } from '../lib/run-credential-name.js';
+
+/**
+ * The columns of a users row that member-management responses may carry.
+ * password_hash, email_verification_token and pending_email are left out on
+ * purpose: the hash and token are credentials of the member's GLOBAL account
+ * (they guard every org the member belongs to), and an admin has no need for
+ * them. Every service function here that returns a users row goes through
+ * this projection.
+ */
+export const publicUserColumns = {
+  id: users.id,
+  org_id: users.org_id,
+  email: users.email,
+  display_name: users.display_name,
+  avatar_url: users.avatar_url,
+  timezone: users.timezone,
+  is_active: users.is_active,
+  is_superuser: users.is_superuser,
+  kind: users.kind,
+  email_verified: users.email_verified,
+  force_password_change: users.force_password_change,
+  last_seen_at: users.last_seen_at,
+  disabled_at: users.disabled_at,
+  created_at: users.created_at,
+  updated_at: users.updated_at,
+};
+
+type FullUserRow = typeof users.$inferSelect;
+export type PublicUser = Pick<FullUserRow, keyof typeof publicUserColumns>;
+
+/** Copy only the public columns of a users row (see publicUserColumns). */
+export function toPublicUser(row: Partial<FullUserRow> & Pick<FullUserRow, 'id'>): PublicUser {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(publicUserColumns)) {
+    if (key in row) out[key] = (row as Record<string, unknown>)[key];
+  }
+  return out as PublicUser;
+}
 
 export async function getOrganization(orgId: string) {
   const [org] = await db
@@ -161,17 +206,100 @@ export class AlreadyMemberError extends Error {
   }
 }
 
+/** How long a pending invitation for an existing account stays open. */
+export const ORG_INVITATION_TTL_DAYS = 14;
+
+/** Raised when an inviter asks for a role above their own. Routes map it to 403. */
+export class InviteRoleNotAllowedError extends Error {
+  constructor(message = 'You cannot invite someone with a role above your own') {
+    super(message);
+    this.name = 'InviteRoleNotAllowedError';
+  }
+}
+
+/** The lower of two org roles (ROLE_HIERARCHY order). Unknown roles count
+ *  as the lowest. */
+function lowerRole(a: string, b: string): string {
+  const rank = (r: string) => ROLE_HIERARCHY.indexOf(r as (typeof ROLE_HIERARCHY)[number]);
+  return rank(a) <= rank(b) ? a : b;
+}
+
+/** An invited role may not exceed the inviter's own role in the org
+ *  (SuperUsers excepted). Checked when the invitation is sent and again
+ *  when it is accepted. */
+function inviteRoleAllowed(role: string, inviterRole: string, inviterIsSuperuser: boolean): boolean {
+  return inviterIsSuperuser || lowerRole(role, inviterRole) === role;
+}
+
+/** A brand-new account created by an invite (no account existed for the email). */
+export interface InvitedNewUser {
+  id: string;
+  email: string;
+  display_name: string;
+  avatar_url: string | null;
+  role: string;
+  is_active: boolean;
+  created_at: Date;
+  /** True when the account has no password yet and needs an onboarding link. */
+  needs_onboarding: boolean;
+}
+
+/** A pending invitation recorded for an existing account. */
+export interface PendingOrgInvitation {
+  id: string;
+  org_id: string;
+  email: string;
+  role: string;
+  project_ids: string[];
+  expires_at: Date;
+}
+
+export type InviteMemberResult =
+  | {
+      kind: 'created';
+      user: InvitedNewUser;
+      projects_added: string[];
+      projects_skipped: string[];
+    }
+  | {
+      kind: 'pending';
+      invitation: PendingOrgInvitation;
+      /** For the invitation email only; never sent back to the inviter. */
+      invitee: { id: string; email: string; display_name: string };
+    };
+
+/**
+ * Invite an email address into `orgId`.
+ *
+ *  - No account for the email yet: the account and its first membership
+ *    are created right away (this org becomes its default org).
+ *  - The email already has an account: NO membership is written. A pending
+ *    invitation is recorded instead (or refreshed, if one exists) and the
+ *    invitee accepts it while signed in as themselves (acceptOrgInvitation).
+ *    An account must never be attached to an org without its own consent.
+ */
 export async function inviteMember(
   orgId: string,
   email: string,
   role: string,
   displayName?: string,
   projectIds?: string[],
-): Promise<{ user: { id: string; email: string; display_name: string; avatar_url: string | null; role: string; is_active: boolean; created_at: Date; password_hash: string | null }; was_existing: boolean; projects_added: string[]; projects_skipped: string[] }> {
-  // Look up an existing user by email first — they may already exist from
-  // a different org's invite. The users.email UNIQUE constraint makes email
-  // the global identity; multi-org belonging is expressed via
-  // organization_memberships rows.
+  opts: {
+    invitedBy?: string | null;
+    /** The inviter's role in `orgId`; the invited role may not exceed it. */
+    inviterRole?: string;
+    inviterIsSuperuser?: boolean;
+  } = {},
+): Promise<InviteMemberResult> {
+  if (
+    opts.inviterRole !== undefined &&
+    !inviteRoleAllowed(role, opts.inviterRole, opts.inviterIsSuperuser ?? false)
+  ) {
+    throw new InviteRoleNotAllowedError();
+  }
+
+  // users.email is UNIQUE, so the email is the global identity of an
+  // account; multi-org belonging is expressed via organization_memberships.
   const normalizedEmail = email.toLowerCase().trim();
 
   // Project assignments (B3 Frndo Launch). Filter out duplicates, validate
@@ -203,39 +331,47 @@ export async function inviteMember(
     if (existingMembership) {
       throw new AlreadyMemberError('User is already a member of this organization');
     }
-    // Add them as a member of this org. is_default stays false — their
-    // existing default org is preserved so their next login lands where
-    // they expect.
-    const existingProjectResult = await db.transaction(async (tx) => {
-      await tx.insert(organizationMemberships).values({
-        user_id: existingUser.id,
+    // Record (or refresh) a pending invitation. The membership, role and
+    // project memberships are only written when the invitee accepts.
+    const expiresAt = new Date(Date.now() + ORG_INVITATION_TTL_DAYS * 86_400_000);
+    const [invitation] = await db
+      .insert(orgMemberInvitations)
+      .values({
         org_id: orgId,
-        is_default: false,
-      });
-      // Wave E.F: role is stored in account_group_memberships, not on the
-      // membership row.
-      await setUserOrgRole(existingUser.id, orgId, role, {}, tx);
-      return await insertProjectMemberships(tx, existingUser.id, uniqueProjectIds);
-    });
-    const safeExisting = {
-      id: existingUser.id,
-      email: existingUser.email,
-      display_name: existingUser.display_name,
-      avatar_url: existingUser.avatar_url,
-      role,
-      is_active: existingUser.is_active,
-      created_at: existingUser.created_at,
-      // Surface password_hash status so the route can decide whether to
-      // mint an onboarding token (only for users who have no password yet,
-      // i.e. brand-new users joining their second org from the invite UI
-      // before they ever set a password).
-      password_hash: existingUser.password_hash,
-    };
+        user_id: existingUser.id,
+        role,
+        project_ids: uniqueProjectIds,
+        invited_by: opts.invitedBy ?? null,
+        expires_at: expiresAt,
+      })
+      .onConflictDoUpdate({
+        target: [orgMemberInvitations.org_id, orgMemberInvitations.user_id],
+        set: {
+          role,
+          project_ids: uniqueProjectIds,
+          invited_by: opts.invitedBy ?? null,
+          created_at: new Date(),
+          expires_at: expiresAt,
+          accepted_at: null,
+          declined_at: null,
+        },
+      })
+      .returning({ id: orgMemberInvitations.id });
     return {
-      user: safeExisting,
-      was_existing: true,
-      projects_added: existingProjectResult.added,
-      projects_skipped: existingProjectResult.skipped,
+      kind: 'pending',
+      invitation: {
+        id: invitation!.id,
+        org_id: orgId,
+        email: existingUser.email,
+        role,
+        project_ids: uniqueProjectIds,
+        expires_at: expiresAt,
+      },
+      invitee: {
+        id: existingUser.id,
+        email: existingUser.email,
+        display_name: existingUser.display_name,
+      },
     };
   }
 
@@ -263,7 +399,7 @@ export async function inviteMember(
 
     const projectResult = await insertProjectMemberships(tx, user!.id, uniqueProjectIds);
 
-    const safeUser = {
+    const safeUser: InvitedNewUser = {
       id: user!.id,
       email: user!.email,
       display_name: user!.display_name,
@@ -271,15 +407,228 @@ export async function inviteMember(
       role,
       is_active: user!.is_active,
       created_at: user!.created_at,
-      password_hash: user!.password_hash,
+      needs_onboarding: user!.password_hash == null,
     };
     return {
+      kind: 'created' as const,
       user: safeUser,
-      was_existing: false,
       projects_added: projectResult.added,
       projects_skipped: projectResult.skipped,
     };
   });
+}
+
+/** Raised when an invitation does not exist, is not addressed to the
+ *  caller, has expired, or was already answered. Routes map it to 404. */
+export class OrgInvitationNotFoundError extends Error {
+  constructor(message = 'Invitation not found or no longer open') {
+    super(message);
+    this.name = 'OrgInvitationNotFoundError';
+  }
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Load an open invitation addressed to `userId` from an org that still
+ * exists, or throw. Must run inside a transaction: the row is locked
+ * (FOR UPDATE) so two concurrent answers to the same invitation serialize,
+ * and the second one sees it already answered.
+ */
+async function loadOpenInvitationFor(tx: Tx, invitationId: string, userId: string) {
+  const [inv] = await tx
+    .select()
+    .from(orgMemberInvitations)
+    .where(
+      and(
+        eq(orgMemberInvitations.id, invitationId),
+        eq(orgMemberInvitations.user_id, userId),
+      ),
+    )
+    .limit(1)
+    .for('update');
+  if (
+    !inv ||
+    inv.user_id !== userId ||
+    inv.accepted_at ||
+    inv.declined_at ||
+    new Date(inv.expires_at).getTime() <= Date.now()
+  ) {
+    throw new OrgInvitationNotFoundError();
+  }
+  const [org] = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, inv.org_id), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!org) throw new OrgInvitationNotFoundError();
+  return inv;
+}
+
+/**
+ * The role an accepted invitation grants: the invited role, capped at the
+ * inviter's CURRENT role in the org (a SuperUser inviter is not capped).
+ * An inviter who has left the org, or is unknown, caps it at 'member'.
+ */
+async function roleForAcceptedInvitation(
+  tx: Tx,
+  inv: { org_id: string; role: string; invited_by: string | null },
+): Promise<string> {
+  if (!inv.invited_by) return lowerRole(inv.role, 'member');
+  const [inviter] = await tx
+    .select({ is_superuser: users.is_superuser })
+    .from(users)
+    .where(eq(users.id, inv.invited_by))
+    .limit(1);
+  if (inviter?.is_superuser) return inv.role;
+  const [membership] = await tx
+    .select({ id: organizationMemberships.id })
+    .from(organizationMemberships)
+    .where(
+      and(
+        eq(organizationMemberships.user_id, inv.invited_by),
+        eq(organizationMemberships.org_id, inv.org_id),
+      ),
+    )
+    .limit(1);
+  const inviterRole = membership
+    ? ((await resolveUserOrgRole(inv.invited_by, inv.org_id, tx)) ?? 'member')
+    : 'member';
+  return lowerRole(inv.role, inviterRole);
+}
+
+/**
+ * The invitee accepts a pending invitation. `userId` must be the signed-in
+ * invitee (the route passes request.user.id and refuses API keys and
+ * impersonation). Creates the membership with the invited role and adds
+ * the invited projects that still belong to the org.
+ */
+export async function acceptOrgInvitation(opts: {
+  invitationId: string;
+  userId: string;
+}): Promise<{ org_id: string; role: string; projects_added: string[] }> {
+  return await db.transaction(async (tx) => {
+    const inv = await loadOpenInvitationFor(tx, opts.invitationId, opts.userId);
+
+    const [existing] = await tx
+      .select({ id: organizationMemberships.id })
+      .from(organizationMemberships)
+      .where(
+        and(
+          eq(organizationMemberships.user_id, opts.userId),
+          eq(organizationMemberships.org_id, inv.org_id),
+        ),
+      )
+      .limit(1);
+
+    let projectsAdded: string[] = [];
+    const role = await roleForAcceptedInvitation(tx, inv);
+    if (!existing) {
+      await tx.insert(organizationMemberships).values({
+        user_id: opts.userId,
+        org_id: inv.org_id,
+        is_default: false,
+        invited_by: inv.invited_by ?? null,
+      });
+      await setUserOrgRole(opts.userId, inv.org_id, role, { grantedBy: inv.invited_by ?? null }, tx);
+      const projectIds = inv.project_ids ?? [];
+      if (projectIds.length > 0) {
+        const stale = new Set(await findCrossOrgProjects(inv.org_id, projectIds));
+        const valid = projectIds.filter((id) => !stale.has(id));
+        projectsAdded = (await insertProjectMemberships(tx, opts.userId, valid)).added;
+      }
+    }
+
+    await tx
+      .update(orgMemberInvitations)
+      .set({ accepted_at: new Date() })
+      .where(eq(orgMemberInvitations.id, inv.id));
+
+    return { org_id: inv.org_id, role, projects_added: projectsAdded };
+  });
+}
+
+/** The invitee declines a pending invitation. Writes no membership. */
+export async function declineOrgInvitation(opts: {
+  invitationId: string;
+  userId: string;
+}): Promise<{ id: string }> {
+  return await db.transaction(async (tx) => {
+    const inv = await loadOpenInvitationFor(tx, opts.invitationId, opts.userId);
+    await tx
+      .update(orgMemberInvitations)
+      .set({ declined_at: new Date() })
+      .where(eq(orgMemberInvitations.id, inv.id));
+    return { id: inv.id };
+  });
+}
+
+/** Open invitations addressed to `userId`, with the org and inviter names. */
+export async function listMyOrgInvitations(userId: string) {
+  const rows = await db
+    .select({
+      id: orgMemberInvitations.id,
+      org_id: orgMemberInvitations.org_id,
+      org_name: organizations.name,
+      org_slug: organizations.slug,
+      role: orgMemberInvitations.role,
+      invited_by_name: users.display_name,
+      created_at: orgMemberInvitations.created_at,
+      expires_at: orgMemberInvitations.expires_at,
+    })
+    .from(orgMemberInvitations)
+    .innerJoin(organizations, eq(organizations.id, orgMemberInvitations.org_id))
+    .leftJoin(users, eq(users.id, orgMemberInvitations.invited_by))
+    .where(
+      and(
+        eq(orgMemberInvitations.user_id, userId),
+        isNull(orgMemberInvitations.accepted_at),
+        isNull(orgMemberInvitations.declined_at),
+        sql`${orgMemberInvitations.expires_at} > now()`,
+        isNull(organizations.deleted_at),
+      ),
+    )
+    .orderBy(desc(orgMemberInvitations.created_at));
+  return rows;
+}
+
+/** Open invitations sent from `orgId` (for the org's admins). */
+export async function listPendingOrgInvitations(orgId: string) {
+  return await db
+    .select({
+      id: orgMemberInvitations.id,
+      email: users.email,
+      role: orgMemberInvitations.role,
+      invited_by: orgMemberInvitations.invited_by,
+      created_at: orgMemberInvitations.created_at,
+      expires_at: orgMemberInvitations.expires_at,
+    })
+    .from(orgMemberInvitations)
+    .innerJoin(users, eq(users.id, orgMemberInvitations.user_id))
+    .where(
+      and(
+        eq(orgMemberInvitations.org_id, orgId),
+        isNull(orgMemberInvitations.accepted_at),
+        isNull(orgMemberInvitations.declined_at),
+        sql`${orgMemberInvitations.expires_at} > now()`,
+      ),
+    )
+    .orderBy(desc(orgMemberInvitations.created_at));
+}
+
+/** An org admin withdraws an invitation the org sent. Returns false if not found. */
+export async function revokeOrgInvitation(orgId: string, invitationId: string): Promise<boolean> {
+  const deleted = await db
+    .delete(orgMemberInvitations)
+    .where(
+      and(
+        eq(orgMemberInvitations.id, invitationId),
+        eq(orgMemberInvitations.org_id, orgId),
+        isNull(orgMemberInvitations.accepted_at),
+      ),
+    )
+    .returning({ id: orgMemberInvitations.id });
+  return deleted.length > 0;
 }
 
 /**
@@ -329,8 +678,6 @@ async function insertProjectMemberships(
   };
 }
 
-const ROLE_HIERARCHY = ['guest', 'viewer', 'member', 'admin', 'owner'] as const;
-
 /** Raised when the caller's rank isn't strictly above the target's rank. */
 export class InsufficientRankError extends Error {
   constructor(message = 'You cannot act on a user at or above your own role') {
@@ -351,34 +698,8 @@ export class VersionConflictError extends Error {
   }
 }
 
-/**
- * Rank check: caller's level must be strictly ABOVE target's level, AND
- * caller must be at least admin. SuperUsers bypass the check entirely.
- */
-export function checkRankAbove(
-  callerRole: string,
-  targetRole: string,
-  callerIsSuperuser: boolean,
-): { allowed: boolean; reason?: string } {
-  if (callerIsSuperuser) return { allowed: true };
-
-  const callerLevel = ROLE_HIERARCHY.indexOf(callerRole as (typeof ROLE_HIERARCHY)[number]);
-  const targetLevel = ROLE_HIERARCHY.indexOf(targetRole as (typeof ROLE_HIERARCHY)[number]);
-
-  if (callerLevel < 0 || targetLevel < 0) {
-    return { allowed: false, reason: 'Unknown role' };
-  }
-  if (callerLevel < ROLE_HIERARCHY.indexOf('admin')) {
-    return { allowed: false, reason: 'Caller must be admin or owner' };
-  }
-  if (callerLevel <= targetLevel) {
-    return {
-      allowed: false,
-      reason: 'You cannot act on a user at or above your own role',
-    };
-  }
-  return { allowed: true };
-}
+// The rank rule lives in role-rank.ts; re-exported for existing callers.
+export { checkRankAbove } from './role-rank.js';
 
 /** Fetches a user's membership role for a given org, or null if not a member.
  *  Wave E.F: role is resolved from account_group_memberships → permission_groups. */
@@ -397,6 +718,124 @@ export async function getMembershipRole(orgId: string, userId: string): Promise<
     .limit(1);
   if (!m) return null;
   return await resolveUserOrgRole(userId, orgId);
+}
+
+export type GlobalAccountAuthority =
+  | { allowed: true; targetRole: string | null }
+  | {
+      allowed: false;
+      reason:
+        | 'self'
+        | 'target_not_found'
+        | 'is_superuser'
+        | 'insufficient_rank'
+        | 'not_admin_everywhere';
+      message: string;
+    };
+
+/**
+ * Authority over a member's GLOBAL account.
+ *
+ * Some member actions taken from one org's admin screens change state that
+ * is shared by every org the member belongs to: the password (reset and
+ * reset link), the email address, the active flag, force-password-change,
+ * the session list (sign out everywhere) and API keys minted for the
+ * member. Rank inside the caller's org is not enough for those. This is the
+ * one rule every such action uses:
+ *
+ *  - SuperUsers may act on any account.
+ *  - Otherwise the target must be a member of `orgId` that the caller
+ *    outranks there (checkRankAbove), and checkAdminDeletionEligibility
+ *    (the same rule account deletion uses) must pass: the target is not a
+ *    SuperUser, and the caller is admin/owner in EVERY org the target
+ *    belongs to and outranks the target in each of them.
+ *
+ * `targetRole` on success is the target's role in `orgId` (null for a
+ * SuperUser caller acting on a non-member).
+ */
+export async function checkGlobalAccountAuthority(opts: {
+  orgId: string;
+  targetUserId: string;
+  callerUserId: string;
+  callerRole: string;
+  callerIsSuperuser: boolean;
+}): Promise<GlobalAccountAuthority> {
+  const { orgId, targetUserId, callerUserId, callerRole, callerIsSuperuser } = opts;
+
+  if (targetUserId === callerUserId) {
+    return { allowed: false, reason: 'self', message: 'You cannot do this to your own account here' };
+  }
+
+  if (callerIsSuperuser) {
+    return { allowed: true, targetRole: await getMembershipRole(orgId, targetUserId) };
+  }
+
+  const targetRole = await getMembershipRole(orgId, targetUserId);
+  if (!targetRole) {
+    // Don't reveal whether the account exists outside the caller's org.
+    return { allowed: false, reason: 'target_not_found', message: 'Member not found' };
+  }
+
+  const rank = checkRankAbove(callerRole, targetRole, false);
+  if (!rank.allowed) {
+    return {
+      allowed: false,
+      reason: 'insufficient_rank',
+      message: rank.reason ?? 'You cannot act on a user at or above your own role',
+    };
+  }
+
+  const eligibility = await checkAdminDeletionEligibility(callerUserId, false, targetUserId);
+  if (!eligibility.eligible) {
+    switch (eligibility.reason) {
+      case 'target_not_found':
+        return { allowed: false, reason: 'target_not_found', message: 'Member not found' };
+      case 'is_superuser':
+        return {
+          allowed: false,
+          reason: 'is_superuser',
+          message: 'Only a SuperUser can change the account of a SuperUser',
+        };
+      case 'self':
+        return { allowed: false, reason: 'self', message: 'You cannot do this to your own account here' };
+      case 'insufficient_rank':
+        return {
+          allowed: false,
+          reason: 'insufficient_rank',
+          message:
+            'This person holds a role at or above yours in another of their organizations, so you cannot change their account. To end their access here, use Remove from organization.',
+        };
+      default:
+        return {
+          allowed: false,
+          reason: 'not_admin_everywhere',
+          message:
+            'This person also belongs to an organization you do not administer, so only an admin of every one of their organizations (or a SuperUser) can change their account. To end their access here, use Remove from organization.',
+        };
+    }
+  }
+
+  return { allowed: true, targetRole };
+}
+
+/**
+ * Throwing form of checkGlobalAccountAuthority for service functions that
+ * return null on "not a member" (route: 404) and throw InsufficientRankError
+ * on refusal (route: 403).
+ */
+async function requireGlobalAccountAuthority(opts: {
+  orgId: string;
+  targetUserId: string;
+  callerUserId: string;
+  callerRole: string;
+  callerIsSuperuser: boolean;
+}): Promise<{ ok: true } | { ok: false }> {
+  const a = await checkGlobalAccountAuthority(opts);
+  // These actions are reached from one org's member screens, so a target who
+  // is not a member of that org is "not found" for SuperUsers too.
+  if (a.allowed) return a.targetRole === null ? { ok: false } : { ok: true };
+  if (a.reason === 'target_not_found') return { ok: false };
+  throw new InsufficientRankError(a.message);
 }
 
 /** Validates that every project in `projectIds` belongs to `orgId`. Returns
@@ -421,12 +860,12 @@ export async function updateMemberRole(
   userId: string,
   role: string,
   opts: { callerRole: string; callerIsSuperuser: boolean; expectedVersion?: number },
-): Promise<(typeof users.$inferSelect & { membership_version: number; role: string }) | null> {
+): Promise<(PublicUser & { membership_version: number; role: string }) | null> {
   // Wave E.F: role is no longer a column on organization_memberships —
   // it's resolved from account_group_memberships → permission_groups.
   // We still lock the membership row and bump its version so the UI's
   // optimistic-concurrency gate keeps working unchanged.
-  return await db.transaction(async (tx) => {
+  const updated = await db.transaction(async (tx) => {
     await tx.execute(
       sql`SELECT 1 FROM organization_memberships WHERE user_id = ${userId} AND org_id = ${orgId} FOR UPDATE`,
     );
@@ -478,14 +917,18 @@ export async function updateMemberRole(
     await setUserOrgRole(userId, orgId, role, {}, tx);
 
     const [user] = await tx
-      .select()
+      .select(publicUserColumns)
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
 
     if (!user) return null;
-    return { ...user, role, membership_version: membership.version };
+    return { ...toPublicUser(user), role, membership_version: membership.version };
   });
+  // setUserOrgRole cleared the cache inside the transaction; clear it again
+  // now that the new role is committed.
+  if (updated) await invalidatePermissionsForUser(userId, orgId);
+  return updated;
 }
 
 /** Raised when the caller tries to reset a password for a user whose role
@@ -502,17 +945,46 @@ export class PasswordResetForbiddenError extends Error {
 }
 
 /**
+ * Raise PasswordResetForbiddenError unless the caller has authority over the
+ * target's global account (checkGlobalAccountAuthority). Shared by the
+ * direct reset and the emailed reset link.
+ */
+export async function assertCanResetMemberPassword(opts: {
+  orgId: string;
+  targetUserId: string;
+  callerUserId: string;
+  callerIsSuperuser: boolean;
+  callerRole: string;
+}): Promise<void> {
+  const a = await checkGlobalAccountAuthority(opts);
+  if (a.allowed) return;
+  if (a.reason === 'self') {
+    throw new PasswordResetForbiddenError(
+      'Use profile settings to change your own password',
+      'CANNOT_RESET_SELF',
+    );
+  }
+  if (a.reason === 'target_not_found') {
+    // Don't leak existence: the target is not a member of the caller's org.
+    throw new PasswordResetForbiddenError('Target user not found', 'TARGET_NOT_FOUND');
+  }
+  throw new PasswordResetForbiddenError(a.message, 'INSUFFICIENT_PERMISSIONS');
+}
+
+/**
  * Resets the password of another user. The caller must be either:
  *  - A SuperUser (may reset anyone, anywhere), or
- *  - An owner/admin of `orgId` whose role rank is STRICTLY above the
- *    target's membership role in that org (peers cannot reset each other).
+ *  - someone with authority over the target's whole account
+ *    (checkGlobalAccountAuthority): the password is global, so outranking
+ *    the target in this org alone is not enough.
  *
  * Caller may not reset their own password here — they should go through
  * the profile/settings flow instead.
  *
- * On success, returns the target user + the raw password (visible exactly
- * once to the admin for sharing). All of the target's active sessions are
- * invalidated so any stolen cookie becomes unusable after the reset.
+ * On success, returns the target user (public columns only) + the raw
+ * password (visible exactly once to the admin for sharing). All of the
+ * target's active sessions are invalidated so any stolen cookie becomes
+ * unusable after the reset.
  */
 export async function resetMemberPassword(opts: {
   orgId: string;
@@ -521,7 +993,7 @@ export async function resetMemberPassword(opts: {
   callerIsSuperuser: boolean;
   callerRole: string;
   newPassword: string | null;
-}): Promise<{ user: typeof users.$inferSelect; password: string }> {
+}): Promise<{ user: PublicUser; password: string }> {
   const { orgId, targetUserId, callerUserId, callerIsSuperuser, callerRole, newPassword } = opts;
 
   if (targetUserId === callerUserId) {
@@ -531,11 +1003,10 @@ export async function resetMemberPassword(opts: {
     );
   }
 
-  // Fetch target user. SuperUsers may reset anyone (regardless of membership
-  // in the current org); everyone else must target a member of the caller's
-  // active org, and we read that membership's role for the rank comparison.
+  // SuperUsers may reset anyone (regardless of membership in the current
+  // org); everyone else needs authority over the whole account.
   const [targetUser] = await db
-    .select()
+    .select(publicUserColumns)
     .from(users)
     .where(eq(users.id, targetUserId))
     .limit(1);
@@ -543,22 +1014,13 @@ export async function resetMemberPassword(opts: {
     throw new PasswordResetForbiddenError('Target user not found', 'TARGET_NOT_FOUND');
   }
 
-  if (!callerIsSuperuser) {
-    const targetRole = await getMembershipRole(orgId, targetUserId);
-
-    if (!targetRole) {
-      // Don't leak existence — target is not a member of YOUR org.
-      throw new PasswordResetForbiddenError('Target user not found', 'TARGET_NOT_FOUND');
-    }
-
-    const rank = checkRankAbove(callerRole, targetRole, callerIsSuperuser);
-    if (!rank.allowed) {
-      throw new PasswordResetForbiddenError(
-        rank.reason ?? 'You cannot reset the password of a user at or above your own role',
-        'INSUFFICIENT_PERMISSIONS',
-      );
-    }
-  }
+  await assertCanResetMemberPassword({
+    orgId,
+    targetUserId,
+    callerUserId,
+    callerIsSuperuser,
+    callerRole,
+  });
 
   const rawPassword = newPassword ?? (await generatePassword());
   const passwordHash = await argon2.hash(rawPassword);
@@ -573,7 +1035,7 @@ export async function resetMemberPassword(opts: {
     await tx.delete(sessions).where(eq(sessions.user_id, targetUserId));
   });
 
-  return { user: targetUser, password: rawPassword };
+  return { user: toPublicUser(targetUser), password: rawPassword };
 }
 
 export async function removeMember(
@@ -589,20 +1051,15 @@ export async function removeMember(
     throw new InsufficientRankError(rank.reason);
   }
 
-  // Only remove the MEMBERSHIP row — the user identity lives globally and
-  // may still be a member of other orgs. Deleting the user row outright
-  // would have cascade-deleted their sessions, API keys, and every other
-  // org's membership of the same user.
-  const [deleted] = await db
-    .delete(organizationMemberships)
-    .where(
-      and(
-        eq(organizationMemberships.user_id, userId),
-        eq(organizationMemberships.org_id, orgId),
-      ),
-    )
-    .returning();
+  // Remove the membership, the org-scope group row that carries the role,
+  // and the sessions acting in this org. The user identity lives globally
+  // and may still be a member of other orgs, so the user row stays:
+  // deleting it would cascade to their sessions, API keys and every other
+  // org's membership.
+  const deleted = await db.transaction((tx) => revokeOrgMembership(userId, orgId, tx));
 
+  // After commit, so no request can re-cache the old role in between.
+  if (deleted) await invalidatePermissionsForUser(userId, orgId);
   return deleted ?? null;
 }
 
@@ -701,22 +1158,18 @@ export async function getOrgMemberDetail(orgId: string, userId: string) {
   };
 }
 
-/** Updates display_name / timezone on the target user row. Rank check is
- *  expected to be enforced by the caller. Returns the updated user or null
- *  if target isn't a member of this org. */
+/** Updates display_name / timezone on the target user row. Both live on the
+ *  users row and show in every org the member belongs to, so changing them
+ *  needs authority over the whole account (checkGlobalAccountAuthority).
+ *  Returns the updated user or null if target isn't a member of this org. */
 export async function updateMemberProfile(
   orgId: string,
   userId: string,
   data: { display_name?: string; timezone?: string },
-  opts: { callerRole: string; callerIsSuperuser: boolean },
+  opts: GlobalAccountCaller,
 ) {
-  const targetRole = await getMembershipRole(orgId, userId);
-  if (!targetRole) return null;
-
-  const rank = checkRankAbove(opts.callerRole, targetRole, opts.callerIsSuperuser);
-  if (!rank.allowed) {
-    throw new InsufficientRankError(rank.reason);
-  }
+  const check = await requireGlobalAccountAuthority({ orgId, targetUserId: userId, ...opts });
+  if (!check.ok) return null;
 
   const updateValues: Record<string, unknown> = { updated_at: new Date() };
   if (data.display_name !== undefined) updateValues.display_name = data.display_name;
@@ -726,12 +1179,46 @@ export async function updateMemberProfile(
     .update(users)
     .set(updateValues)
     .where(eq(users.id, userId))
-    .returning();
+    .returning(publicUserColumns);
 
-  return updated ?? null;
+  return updated ? toPublicUser(updated) : null;
 }
 
-/** Toggle is_active for the target user. When disabling, all of the
+/**
+ * Throw SuperuserDisableLockedError when the target is currently disabled
+ * and the disable was set by a SuperUser. Only a SuperUser may lift it.
+ */
+export async function assertNotDisabledBySuperuser(targetUserId: string): Promise<void> {
+  const [target] = await db
+    .select({ is_active: users.is_active, disabled_by: users.disabled_by })
+    .from(users)
+    .where(eq(users.id, targetUserId))
+    .limit(1);
+  if (!target || target.is_active || !target.disabled_by) return;
+  const [disabler] = await db
+    .select({ is_superuser: users.is_superuser })
+    .from(users)
+    .where(eq(users.id, target.disabled_by))
+    .limit(1);
+  // A disabler row that no longer exists is treated as a SuperUser disable:
+  // without evidence that an org admin set it, an org admin may not lift it.
+  if (!disabler || disabler.is_superuser) {
+    throw new SuperuserDisableLockedError();
+  }
+}
+
+/** Raised when an org admin tries to lift a disable that a SuperUser set. */
+export class SuperuserDisableLockedError extends InsufficientRankError {
+  constructor() {
+    super('This account was disabled by a SuperUser; only a SuperUser can re-enable it');
+    this.name = 'SuperuserDisableLockedError';
+  }
+}
+
+/** Toggle is_active for the target user. users.is_active is GLOBAL (it
+ *  signs the member out of every org), so a non-SuperUser caller needs
+ *  authority over the whole account (checkGlobalAccountAuthority), and may
+ *  never lift a disable that a SuperUser set. When disabling, all of the
  *  target's sessions are invalidated. Returns status + whether the org
  *  now has zero active owners (for a UI banner). */
 export async function setMemberActive(
@@ -755,12 +1242,17 @@ export async function setMemberActive(
     throw new InsufficientRankError('You cannot change your own active status');
   }
 
-  const targetRole = await getMembershipRole(orgId, userId);
-  if (!targetRole) return null;
+  const authority = await requireGlobalAccountAuthority({
+    orgId,
+    targetUserId: userId,
+    callerUserId: opts.callerUserId,
+    callerRole: opts.callerRole,
+    callerIsSuperuser: opts.callerIsSuperuser,
+  });
+  if (!authority.ok) return null;
 
-  const rank = checkRankAbove(opts.callerRole, targetRole, opts.callerIsSuperuser);
-  if (!rank.allowed) {
-    throw new InsufficientRankError(rank.reason);
+  if (isActive && !opts.callerIsSuperuser) {
+    await assertNotDisabledBySuperuser(userId);
   }
 
   const result = await db.transaction(async (tx) => {
@@ -799,25 +1291,33 @@ export async function setMemberActive(
       )
       .returning({ version: organizationMemberships.version });
 
+    const activeColumns = {
+      id: users.id,
+      is_active: users.is_active,
+      disabled_at: users.disabled_at,
+    };
+
     if (isActive) {
       const [u] = await tx
         .update(users)
         .set({ is_active: true, disabled_at: null, disabled_by: null, updated_at: new Date() })
         .where(eq(users.id, userId))
-        .returning();
+        .returning(activeColumns);
       return u ? { user: u, version: bumped!.version } : null;
     }
 
+    // An account that is already off keeps its disable record, so a
+    // SuperUser's disable stays a SuperUser's disable (account-disable.ts).
     const [u] = await tx
       .update(users)
-      .set({
-        is_active: false,
-        disabled_at: new Date(),
-        disabled_by: opts.callerUserId,
-        updated_at: new Date(),
-      })
+      .set(
+        disableAccountValues({
+          callerUserId: opts.callerUserId,
+          callerIsSuperuser: opts.callerIsSuperuser,
+        }),
+      )
       .where(eq(users.id, userId))
-      .returning();
+      .returning(activeColumns);
     // Kill all sessions for the disabled user.
     await tx.delete(sessions).where(eq(sessions.user_id, userId));
     return u ? { user: u, version: bumped!.version } : null;
@@ -868,7 +1368,7 @@ export async function transferOwnership(opts: {
     );
   }
 
-  return await db.transaction(async (tx) => {
+  const transferred = await db.transaction(async (tx) => {
     // Lock both membership rows to serialize concurrent transfers.
     await tx.execute(
       sql`SELECT 1 FROM organization_memberships WHERE org_id = ${orgId} AND user_id IN (${callerUserId}, ${targetUserId}) FOR UPDATE`,
@@ -938,6 +1438,9 @@ export async function transferOwnership(opts: {
       org_id: orgId,
     };
   });
+  // Both roles are committed now; clear the cached contexts again.
+  await invalidatePermissionsForUsers([callerUserId, targetUserId]);
+  return transferred;
 }
 
 /** Lists a user's project memberships within a single org. Returns null if
@@ -1028,6 +1531,7 @@ export async function addMemberToProjects(
       .onConflictDoNothing({
         target: [projectMemberships.project_id, projectMemberships.user_id],
       });
+    if (toInsert.some((a) => a.role === 'admin')) await refreshPermissionContext(userId, orgId);
   }
 
   return {
@@ -1070,6 +1574,9 @@ export async function updateMemberProjectRole(
       role: projectMemberships.role,
     });
 
+  // Project admin roles feed the user's permission context.
+  if (updated) await refreshPermissionContext(userId, orgId);
+
   return updated ?? null;
 }
 
@@ -1090,13 +1597,21 @@ async function assertRankOverMember(
   return { ok: true, targetRole };
 }
 
-/** Flip users.force_password_change = true for the target. */
+/** Caller identity for actions on a member's global account. */
+export interface GlobalAccountCaller {
+  callerUserId: string;
+  callerRole: string;
+  callerIsSuperuser: boolean;
+}
+
+/** Flip users.force_password_change = true for the target. The flag is
+ *  global, so this needs authority over the whole account. */
 export async function forcePasswordChange(
   orgId: string,
   targetUserId: string,
-  opts: { callerRole: string; callerIsSuperuser: boolean },
+  opts: GlobalAccountCaller,
 ): Promise<{ user_id: string; force_password_change: true } | null> {
-  const check = await assertRankOverMember(orgId, targetUserId, opts);
+  const check = await requireGlobalAccountAuthority({ orgId, targetUserId, ...opts });
   if (!check.ok) return null;
 
   const [updated] = await db
@@ -1115,6 +1630,9 @@ export async function forcePasswordChange(
  * target's notification prefs are preserved (we drop only that one key). An
  * admin may reset themselves (innocuous) or any member they outrank.
  */
+// The first-run-tour flag stays on org rank alone: clearing it only shows the
+// member the welcome tour again on their next visit and changes no access,
+// credential or identity, so it is exempt from checkGlobalAccountAuthority.
 export async function resetMemberFtue(
   orgId: string,
   targetUserId: string,
@@ -1148,13 +1666,14 @@ export async function resetMemberFtue(
   return { user_id: updated.id, ftue_completed: false };
 }
 
-/** Delete every session owned by the target user. */
+/** Delete every session owned by the target user. Sessions are global
+ *  (they span every org), so this needs authority over the whole account. */
 export async function signOutMemberEverywhere(
   orgId: string,
   targetUserId: string,
-  opts: { callerRole: string; callerIsSuperuser: boolean },
+  opts: GlobalAccountCaller,
 ): Promise<{ revoked: number } | null> {
-  const check = await assertRankOverMember(orgId, targetUserId, opts);
+  const check = await requireGlobalAccountAuthority({ orgId, targetUserId, ...opts });
   if (!check.ok) return null;
 
   const deleted = await db
@@ -1198,13 +1717,24 @@ export async function listMemberApiKeys(
       last_used_at: apiKeys.last_used_at,
     })
     .from(apiKeys)
-    .where(and(eq(apiKeys.user_id, targetUserId), eq(apiKeys.org_id, orgId)))
+    // Bolt run credentials are short-lived system keys minted per automation
+    // run; they are not part of the member's own keys.
+    .where(
+      and(
+        eq(apiKeys.user_id, targetUserId),
+        eq(apiKeys.org_id, orgId),
+        ne(apiKeys.name, RUN_CREDENTIAL_KEY_NAME),
+      ),
+    )
     .orderBy(apiKeys.created_at);
 
   return rows;
 }
 
-/** Create an API key on behalf of the target user, scoped to the current org. */
+/** Create an API key on behalf of the target user, scoped to the current
+ *  org. A key authenticates AS the target (and a SuperUser's key is not
+ *  bound to one org), so minting one needs authority over the whole
+ *  account (checkGlobalAccountAuthority). */
 export async function createMemberApiKey(
   orgId: string,
   targetUserId: string,
@@ -1214,7 +1744,7 @@ export async function createMemberApiKey(
     project_ids?: string[];
     expires_days?: number;
   },
-  opts: { callerRole: string; callerIsSuperuser: boolean },
+  opts: GlobalAccountCaller,
 ): Promise<{
   id: string;
   name: string;
@@ -1225,7 +1755,7 @@ export async function createMemberApiKey(
   created_at: Date;
   token: string;
 } | null> {
-  const check = await assertRankOverMember(orgId, targetUserId, opts);
+  const check = await requireGlobalAccountAuthority({ orgId, targetUserId, ...opts });
   if (!check.ok) return null;
 
   if (data.project_ids && data.project_ids.length > 0) {
@@ -1253,6 +1783,9 @@ export async function createMemberApiKey(
       scope: data.scope,
       project_ids: data.project_ids ?? null,
       expires_at: expiresAt,
+      // The caller holds this token, so it acts as the target in this org
+      // only and never with SuperUser powers (apiKeyHolder).
+      minted_by: opts.callerUserId,
     })
     .returning();
 
@@ -1469,6 +2002,8 @@ export async function removeMemberFromProject(
       ),
     )
     .returning({ project_id: projectMemberships.project_id });
+
+  if (deleted) await refreshPermissionContext(userId, orgId);
 
   return deleted ? true : false;
 }

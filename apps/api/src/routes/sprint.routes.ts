@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { eq, and, sql, asc } from 'drizzle-orm';
+import { eq, and, sql, asc, inArray } from 'drizzle-orm';
 import { createSprintSchema, updateSprintSchema, completeSprintSchema } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { sprints } from '../db/schema/sprints.js';
@@ -13,6 +13,10 @@ import { publishBoltEvent } from '../lib/bolt-events.js';
 import { loadActor, loadOrg, loadProjectContext } from '../services/bolt-event-enricher.service.js';
 import { sprintUrl } from '../lib/urls.js';
 import { shadowOnly } from '../middleware/dual-read.js';
+import {
+  findForeignTaskReferences,
+  type TaskReferenceIssue,
+} from '../services/task-references.service.js';
 
 export default async function sprintRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
@@ -31,7 +35,7 @@ export default async function sprintRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/sprints',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_sprint.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_sprint.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = createSprintSchema.parse(request.body);
 
@@ -263,6 +267,37 @@ export default async function sprintRoutes(fastify: FastifyInstance) {
           return { error: 'INVALID_STATE' as const };
         }
 
+        // The listed tasks and the carry-forward target sprint must belong
+        // to this sprint's project (the task reference rule).
+        const issues: TaskReferenceIssue[] = [];
+        if (data.carry_forward.tasks.some((t) => t.action === 'carry_forward')) {
+          issues.push(
+            ...(await findForeignTaskReferences(sprint.project_id, {
+              sprint_id: data.carry_forward.target_sprint_id,
+            })).map((i) => ({ ...i, field: 'carry_forward.target_sprint_id' })),
+          );
+        }
+        const listedIds = [...new Set(data.carry_forward.tasks.map((t) => t.task_id))];
+        if (listedIds.length > 0) {
+          const listed = (await tx
+            .select({ id: tasks.id, project_id: tasks.project_id })
+            .from(tasks)
+            .where(inArray(tasks.id, listedIds))) as Array<{ id: string; project_id: string }>;
+          const inProject = new Set(
+            listed.filter((t) => t.project_id === sprint.project_id).map((t) => t.id),
+          );
+          const foreign = listedIds.filter((id) => !inProject.has(id));
+          if (foreign.length > 0) {
+            issues.push({
+              field: 'carry_forward.tasks',
+              issue: `tasks not part of this project: ${foreign.join(', ')}`,
+            });
+          }
+        }
+        if (issues.length > 0) {
+          return { error: 'VALIDATION_ERROR' as const, issues };
+        }
+
         // Process carry-forward tasks
         for (const item of data.carry_forward.tasks) {
           if (item.action === 'carry_forward') {
@@ -388,6 +423,17 @@ export default async function sprintRoutes(fastify: FastifyInstance) {
             code: 'NOT_FOUND',
             message: 'Sprint not found',
             details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      if (result.error === 'VALIDATION_ERROR') {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Sprint completion names tasks or a sprint outside this project',
+            details: result.issues,
             request_id: request.id,
           },
         });

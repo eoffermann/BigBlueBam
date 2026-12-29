@@ -16,6 +16,9 @@ export const slackIntegrations = pgTable(
     notify_on_sprint_started: boolean('notify_on_sprint_started').default(true).notNull(),
     notify_on_sprint_completed: boolean('notify_on_sprint_completed').default(true).notNull(),
     slash_command_token: text('slash_command_token'),
+    // Slack app signing secret. When set, slash-command requests must carry
+    // a valid X-Slack-Signature computed with it.
+    signing_secret: text('signing_secret'),
     enabled: boolean('enabled').default(true).notNull(),
     created_by: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

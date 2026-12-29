@@ -132,6 +132,42 @@ docker compose up -d --force-recreate
 
 This rebuilds all images and replaces all containers. Data volumes are untouched.
 
+### Upgrade notes: project access, task references and the Slack integration
+
+Read this before deploying the release that adds migration `0407_slack_integration_signing_secret.sql`.
+
+**Project routes act only for project members, service accounts included.** Every route under `/projects/:id` (task, phase, sprint, label, epic, custom field, view, template, webhook and import writes, among others) needs the caller to be a member of that project, in the caller's active org. SuperUsers pass. Service accounts get no org-wide exception.
+
+- Bolt automation actions act as the person who last wrote the automation's trigger, conditions or actions (see the Bolt section of the README), so they write only to projects where that person is a member. Before deploying, list the enabled automations whose actions name a project or task (for example `create_task`, `update_task`, `move_task`, `bulk_update_tasks`, `create_sprint`, `create_label`, `create_phase`, `create_custom_field`) and confirm the person each runs as belongs to those projects:
+
+  ```bash
+  docker compose exec -T postgres psql -U bigbluebam -d bigbluebam -c \
+    "SELECT a.org_id, a.name,
+            COALESCE((SELECT v.created_by FROM bolt_automation_versions v
+                       WHERE v.automation_id = a.id ORDER BY v.version DESC LIMIT 1),
+                     a.created_by) AS runs_as,
+            b.mcp_tool, b.parameters->>'project_id' AS project_id
+       FROM bolt_actions b JOIN bolt_automations a ON a.id = b.automation_id
+      WHERE a.enabled AND (b.parameters ? 'project_id' OR b.parameters ? 'task_id')
+      ORDER BY a.org_id, a.name;"
+  ```
+
+  Without a membership, the API answers `404 Project not found` and the Bolt execution log records a failed step. A project admin can add the person on the project's Members page.
+- Service accounts, including those created from Settings > Agents, follow the same rule: add them to the projects they work in with `cli add-service-account-to-projects --email <svc email> --all-projects` (idempotent; re-run after creating projects) or on the project's Members page.
+
+**Webhooks and integrations need the project admin role.** Creating, changing and removing project webhooks, and changing the Slack and GitHub integrations, answer `403` for project members without the admin role. The Settings page shows those controls only to project admins.
+
+**Task references must belong to the task's project.** Creating or updating a task (REST, bulk, upsert by external id, templates, imports) with a phase, task state, sprint, epic or label from another project, or an assignee who is not a member of the project's org, answers `400 VALIDATION_ERROR` and writes nothing. Imports treat such an assignee email as unresolved and leave the task unassigned.
+
+**Slack slash command (`/bbb`).**
+
+- `/bbb` answers only requests that carry the slash-command verification token of an **enabled** integration. An integration with a blank token no longer answers `/bbb`, and disabling an integration (unticking "Integration enabled") now turns off `/bbb` as well as notifications.
+- A request that cannot be verified gets a short ephemeral message in Slack pointing to Settings > Integrations > Slack; it never includes task data.
+- Add the Slack app signing secret (Slack app > Basic Information > App Credentials > Signing Secret) in Settings > Integrations > Slack so BigBlueBam also checks Slack's request signature.
+- The settings page and API no longer display the stored incoming webhook URL, verification token or signing secret; leave a field blank to keep the saved value.
+
+**Recommended after upgrading:** have each project admin regenerate the Slack incoming webhook URL and slash-command verification token in the Slack app and save the new values, add the signing secret, and use **Regenerate Secret** on each GitHub integration (then update the secret on the GitHub repository's webhook).
+
 ---
 
 ## Backups

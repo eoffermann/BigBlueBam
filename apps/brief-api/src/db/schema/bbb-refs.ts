@@ -88,6 +88,9 @@ export const apiKeys = pgTable(
     expires_at: timestamp('expires_at', { withTimezone: true }),
     created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     last_used_at: timestamp('last_used_at', { withTimezone: true }),
+    // Migration 0405: set when someone other than the key's user minted it;
+    // apiKeyHolder (@bigbluebam/shared) drops SuperUser powers for such keys.
+    minted_by: uuid('minted_by'),
   },
   (table) => [
     index('api_keys_user_id_idx').on(table.user_id),
@@ -174,7 +177,9 @@ export const beaconEntries = pgTable('beacon_entries', {
     .notNull()
     .references(() => organizations.id),
   title: varchar('title', { length: 512 }).notNull(),
-  slug: varchar('slug', { length: 256 }).unique().notNull(),
+  // Unique per organization, UNIQUE (organization_id, slug): see
+  // apps/beacon-api/src/db/schema/beacon-entries.ts (migration 0409).
+  slug: varchar('slug', { length: 256 }).notNull(),
   body_markdown: text('body_markdown').notNull(),
   body_html: text('body_html'),
   status: varchar('status', { length: 50 }).default('Draft').notNull(),

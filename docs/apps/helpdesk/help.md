@@ -270,7 +270,7 @@ Acting on tickets:
 
 Configuration and intake:
 
-- **helpdesk_get_public_settings** - read the public settings subset (email-verification requirement, categories, welcome message). No auth required.
+- **helpdesk_get_public_settings** - read an organization's public settings subset (email-verification requirement, categories, welcome message), given its org slug. No auth required.
 - **helpdesk_get_settings** - read the full org settings (admin).
 - **helpdesk_update_settings** - edit settings (admin).
 - **helpdesk_set_default_project** - set the project that incoming tickets create their Bam task in, by org slug and project slug (admin).

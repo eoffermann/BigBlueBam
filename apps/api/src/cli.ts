@@ -19,7 +19,12 @@ import { pgTable, uuid, varchar, text, timestamp } from 'drizzle-orm/pg-core';
 // (api keys, locked-account marker hashes) still use randomBytes directly
 // because they are not user-typed.
 import { generatePassword } from './services/password-generator.service.js';
+import { isRunCredentialKeyName } from './lib/run-credential-name.js';
 import { seedDefaultPriorities } from './services/priorities.service.js';
+import {
+  addServiceAccountToProjects,
+  type AddServiceAccountToProjectsResult,
+} from './services/service-account-projects.js';
 
 // Wave E.F: fixed UUIDs of the five built-in permission groups (seeded by
 // migration 0146). Used by cli.ts to upsert account_group_memberships
@@ -80,6 +85,9 @@ Commands:
   revoke-superuser   Remove SuperUser privileges from a user by email
   create-api-key     Issue an API key for a user (for agentic / programmatic access)
   create-service-account     Create a locked service-account user + bbam_svc_ API key
+                             (--all-projects also adds it to every project in the org)
+  add-service-account-to-projects  Add a service account to projects in its org
+                             (--all-projects, or --project-id <uuid>[,<uuid>...])
   create-helpdesk-agent-key  Issue a per-agent helpdesk API key (HB-28 + HB-49)
   revoke-api-key     Revoke a Bam API key by its key_prefix (hard delete)
   revoke-helpdesk-agent-key  Revoke a helpdesk agent API key by its key_prefix (soft by default)
@@ -117,9 +125,16 @@ Examples:
   cli create-api-key --email alice@co.com --name "ci-bot" --scope read_write \\
       --org-slug acme --project-id <uuid> --expires-days 90
 
-  # Create a locked service account for internal service-to-service calls
-  # (e.g. mcp-server's /tools/call route). Prints the bbam_svc_ token ONCE.
-  cli create-service-account --name "mcp-internal" --org-slug acme
+  # Create a locked service account (an agent identity that acts inside one
+  # org). Prints the bbam_svc_ token ONCE. Bolt automation actions do not use
+  # one: they act as the person who last wrote them, with a per-execution
+  # credential.
+  cli create-service-account --name "triage-agent" --org-slug acme --all-projects
+
+  # Project routes act for a service account only in projects it belongs to.
+  # Add it to the projects it works in (idempotent; re-run after creating
+  # projects):
+  cli add-service-account-to-projects --email svc+triage-agent-acme@system.local --all-projects
 
   # Mint a per-agent helpdesk API key for a Bam employee (printed ONCE)
   cli create-helpdesk-agent-key --email agent@co.com --name "agent-mbp" \\
@@ -144,7 +159,7 @@ Examples:
 
 function parseArgs(args: string[]): Record<string, string> {
   const result: Record<string, string> = {};
-  const booleanFlags = new Set(['superuser', 'hard', 'force']);
+  const booleanFlags = new Set(['superuser', 'hard', 'force', 'all-projects']);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg.startsWith('--')) {
@@ -368,6 +383,10 @@ async function createApiKey(flags: Record<string, string>) {
     console.error('Error: provide either --org-slug or --org-id (P2-8: API keys must be bound to one org)');
     process.exit(1);
   }
+  if (name && isRunCredentialKeyName(name)) {
+    console.error('Error: that key name is reserved for Bolt automation runs; choose another --name');
+    process.exit(1);
+  }
 
   const { db, client } = getDb();
   try {
@@ -588,8 +607,64 @@ async function createServiceAccount(flags: Record<string, string>) {
     console.log('');
     console.log('  [Store this token NOW, it will not be shown again]');
     console.log(`  Token:      ${fullToken}`);
-    console.log('');
-    console.log('  Set MCP_INTERNAL_API_TOKEN to this value on mcp-server.');
+
+    if (flags['all-projects'] === 'true') {
+      const result = await addServiceAccountToProjects(db, { userId: user!.id });
+      printProjectEnrollment(result);
+    } else {
+      console.log('');
+      console.log('  Project routes act for this account only in projects it belongs to.');
+      console.log('  Add it to every project in the org (re-run after creating projects):');
+      console.log(`    cli add-service-account-to-projects --email ${email} --all-projects`);
+    }
+  } finally {
+    await client.end();
+  }
+}
+
+function printProjectEnrollment(result: AddServiceAccountToProjectsResult) {
+  console.log('');
+  console.log(`  Projects joined now:     ${result.added.length}`);
+  console.log(`  Already a member of:     ${result.alreadyMember.length}`);
+  if (result.outsideOrg.length > 0) {
+    console.log(`  Skipped (not in the account's org or not found): ${result.outsideOrg.join(', ')}`);
+  }
+}
+
+/**
+ * Add a service account to projects in its org, as a project member, so
+ * project routes act for it there. Idempotent: re-run after creating
+ * projects.
+ */
+async function addServiceAccountToProjectsCli(flags: Record<string, string>) {
+  requireFlags(flags, ['email']);
+  const all = flags['all-projects'] === 'true';
+  const projectIds = (flags['project-id'] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (all === (projectIds.length > 0)) {
+    console.error('Error: provide exactly one of --all-projects or --project-id <uuid>[,<uuid>...]');
+    process.exit(1);
+  }
+
+  const { db, client } = getDb();
+  try {
+    const [user] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, flags.email!.toLowerCase().trim()))
+      .limit(1);
+    if (!user) {
+      console.error(`Error: no user with email ${flags.email}`);
+      process.exit(1);
+    }
+    const result = await addServiceAccountToProjects(db, {
+      userId: user.id,
+      projectIds: all ? undefined : projectIds,
+    });
+    console.log(`Service account ${flags.email} project memberships updated.`);
+    printProjectEnrollment(result);
   } finally {
     await client.end();
   }
@@ -880,6 +955,9 @@ async function main() {
         break;
       case 'create-service-account':
         await createServiceAccount(flags);
+        break;
+      case 'add-service-account-to-projects':
+        await addServiceAccountToProjectsCli(flags);
         break;
       case 'create-helpdesk-agent-key':
         await createHelpdeskAgentKey(flags);

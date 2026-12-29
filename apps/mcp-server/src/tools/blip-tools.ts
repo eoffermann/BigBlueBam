@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 
 /**
  * Blip MCP tools. Blip is BigBlueBam's telemetry / log-ingest product: tracked
@@ -24,8 +25,7 @@ function createBlipClient(blipApiUrl: string, api: ApiClient) {
   async function request(method: string, path: string, body?: unknown) {
     const url = `${baseUrl}${path}`;
     const headers: Record<string, string> = {};
-    const token = (api as unknown as { token?: string }).token;
-    if (token) headers.Authorization = `Bearer ${token}`;
+    Object.assign(headers, outboundAuthHeaders(api));
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';

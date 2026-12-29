@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { isUuid, resolveBeaconId } from '../middleware/resolve-helpers.js';
 import { registerTool } from '../lib/register-tool.js';
 
@@ -41,10 +42,7 @@ function createBeaconClient(beaconApiUrl: string, api: ApiClient) {
     const headers: Record<string, string> = {};
 
     // Forward the bearer token from the main API client
-    const token = (api as unknown as { token?: string }).token;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
+    Object.assign(headers, outboundAuthHeaders(api));
 
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
@@ -204,7 +202,7 @@ export function registerBeaconTools(server: McpServer, api: ApiClient, beaconApi
   // §14 Wave 4: idempotent create-or-update by slug.
   registerTool(server, {
     name: 'beacon_upsert_by_slug',
-    description: 'Idempotent create-or-update of a Beacon entry by slug. Natural key is the globally-unique slug. On update, bumps version and writes a beacon_versions snapshot. Returns { data, created, idempotency_key } — `created` is true on insert, false on update.',
+    description: 'Idempotent create-or-update of a Beacon entry by slug within the organization of the caller. Natural key is (organization, slug): slugs are unique per org, and an entry with the same slug in another org is never touched. Updating an existing entry needs the same rights as beacon_update (403 if you can see the entry but may not edit it, 409 if the org already has an entry with that slug that you cannot see). On update, bumps version and writes a beacon_versions snapshot. Returns { data, created, idempotency_key }: created is true on insert, false on update.',
     input: {
       slug: z.string().min(1).max(256).describe('Slug — idempotency key (must be a URL-safe string)'),
       title: z.string().min(1).max(512).describe('Entry title'),

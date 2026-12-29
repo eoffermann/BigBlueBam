@@ -13,6 +13,17 @@ import { permissionsDivergenceLog } from '../db/schema/index.js';
 import { requireAuth } from '../plugins/auth.js';
 import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
 
+/**
+ * Rows the dashboard counts as divergences:
+ *  - a known legacy decision that disagrees with the resolver
+ *    (satellite and MCP rows, is_divergent = true), or
+ *  - an api route row, where no legacy decision is recorded
+ *    (legacy_decision = 'unknown'), that the resolver denied. Under
+ *    enforcement 'on' each of these would be a 403, so they are what an
+ *    operator needs to see before turning enforcement on.
+ */
+const COUNTS_AS_DIVERGENCE = sql`(${permissionsDivergenceLog.is_divergent} OR (${permissionsDivergenceLog.legacy_decision} = 'unknown' AND ${permissionsDivergenceLog.resolved_decision} = 'deny'))`;
+
 export default async function permissionsDivergencesRoutes(fastify: FastifyInstance) {
   // Every route in this file is SuperUser-only. requireCan alone does not
   // block unless BBB_PERMISSIONS_ENFORCE=on, so enforce it here.
@@ -31,10 +42,11 @@ export default async function permissionsDivergencesRoutes(fastify: FastifyInsta
           route_method: permissionsDivergenceLog.route_method,
           route_path: permissionsDivergenceLog.route_path,
           observations: sql<number>`count(*)::int`,
-          divergences: sql<number>`count(*) FILTER (WHERE ${permissionsDivergenceLog.is_divergent})::int`,
+          divergences: sql<number>`count(*) FILTER (WHERE ${COUNTS_AS_DIVERGENCE})::int`,
+          denies: sql<number>`count(*) FILTER (WHERE ${permissionsDivergenceLog.resolved_decision} = 'deny')::int`,
           first_seen: sql<string>`min(${permissionsDivergenceLog.ts})::text`,
           last_seen: sql<string>`max(${permissionsDivergenceLog.ts})::text`,
-          sample_reason: sql<string>`(array_agg(${permissionsDivergenceLog.resolved_reason}) FILTER (WHERE ${permissionsDivergenceLog.is_divergent}))[1]`,
+          sample_reason: sql<string>`(array_agg(${permissionsDivergenceLog.resolved_reason}) FILTER (WHERE ${COUNTS_AS_DIVERGENCE}))[1]`,
         })
         .from(permissionsDivergenceLog)
         .groupBy(
@@ -42,7 +54,7 @@ export default async function permissionsDivergencesRoutes(fastify: FastifyInsta
           permissionsDivergenceLog.route_method,
           permissionsDivergenceLog.route_path,
         )
-        .orderBy(desc(sql`count(*) FILTER (WHERE ${permissionsDivergenceLog.is_divergent})`));
+        .orderBy(desc(sql`count(*) FILTER (WHERE ${COUNTS_AS_DIVERGENCE})`));
 
       return reply.send({ data: rows });
     },
@@ -67,7 +79,7 @@ export default async function permissionsDivergencesRoutes(fastify: FastifyInsta
       const onlyDivergent = request.query.only_divergent === 'true';
 
       const filters: ReturnType<typeof sql>[] = [];
-      if (onlyDivergent) filters.push(sql`${permissionsDivergenceLog.is_divergent}`);
+      if (onlyDivergent) filters.push(COUNTS_AS_DIVERGENCE);
       if (request.query.permission_id) {
         filters.push(sql`${permissionsDivergenceLog.permission_id} = ${request.query.permission_id}`);
       }

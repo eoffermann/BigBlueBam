@@ -1535,13 +1535,15 @@ Poll export job status. When complete, includes `download_url`.
 
 ### Webhook Endpoints
 
+Any project member can list webhooks. Creating, changing and removing a webhook needs the project admin role (403 otherwise).
+
 #### `GET /projects/:id/webhooks`
 
 List registered webhooks.
 
 #### `POST /projects/:id/webhooks`
 
-Register a new webhook.
+Register a new webhook. Project admin only.
 
 **Request:**
 ```json
@@ -1556,11 +1558,11 @@ Delivery: POST with JSON body, signed with `X-BigBlueBam-Signature: sha256=<hmac
 
 #### `PATCH /webhooks/:id`
 
-Update webhook URL, events, or secret.
+Update webhook URL, events, or secret. Project admin only.
 
 #### `DELETE /webhooks/:id`
 
-Remove webhook.
+Remove webhook. Project admin only.
 
 #### `GET /webhooks/:id/deliveries`
 

@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { isUuid } from '../middleware/resolve-helpers.js';
 import { handleScopeError } from '../middleware/scope-check.js';
 
@@ -27,10 +28,7 @@ export function registerHelpdeskTools(server: McpServer, api: ApiClient, helpdes
     const headers: Record<string, string> = {};
 
     // Forward the bearer token from the main API client
-    const token = (api as unknown as { token?: string }).token;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
+    Object.assign(headers, outboundAuthHeaders(api));
 
     if (extraHeaders) {
       for (const [k, v] of Object.entries(extraHeaders)) {
@@ -270,11 +268,15 @@ export function registerHelpdeskTools(server: McpServer, api: ApiClient, helpdes
 
   registerTool(server, {
     name: 'helpdesk_get_public_settings',
-    description: 'Get public helpdesk settings (no auth required). Returns email verification requirement, categories, and welcome message.',
-    input: {},
+    description: 'Get the public helpdesk settings of an organization (no auth required). Returns email verification requirement, categories, and welcome message.',
+    input: {
+      org_slug: z.string().min(1).max(128).describe('Organization slug (sent as X-Org-Slug header)'),
+    },
     returns: z.object({}).passthrough(),
-    handler: async () => {
-      const result = await helpdeskRequest('GET', '/helpdesk/public-settings');
+    handler: async ({ org_slug }) => {
+      const result = await helpdeskRequest('GET', '/helpdesk/public-settings', undefined, {
+        'X-Org-Slug': org_slug,
+      });
       return {
         content: [{ type: 'text' as const, text: JSON.stringify(result.data, null, 2) }],
         isError: !result.ok ? true : undefined,

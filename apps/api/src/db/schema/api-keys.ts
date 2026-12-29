@@ -33,6 +33,13 @@ export const apiKeys = pgTable(
       (): AnyPgColumn => apiKeys.id,
       { onDelete: 'set null' },
     ),
+    // Migration 0405: who minted the key when it was not the key's own user
+    // (an org admin through POST /org/members/:id/api-keys). Such a key acts
+    // as its user in api_keys.org_id only and never carries SuperUser
+    // powers (apiKeyHolder in @bigbluebam/shared). NULL for keys a user minted for
+    // themselves. Deliberately no foreign key: removing the minter's users
+    // row must not turn the key back into an unpinned one.
+    minted_by: uuid('minted_by'),
   },
   (table) => [
     index('api_keys_user_id_idx').on(table.user_id),

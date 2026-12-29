@@ -17,6 +17,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { registerTool } from '../lib/register-tool.js';
 
 const bucketEnum = z.enum(['hour', 'day', 'week']);
@@ -52,15 +53,8 @@ export interface PhraseCountToolUrls {
   apiUrl: string;
 }
 
-function bearerToken(api: ApiClient): string | undefined {
-  return (api as unknown as { token?: string }).token;
-}
-
 function headers(api: ApiClient): Record<string, string> {
-  const h: Record<string, string> = { 'Content-Type': 'application/json' };
-  const t = bearerToken(api);
-  if (t) h['Authorization'] = `Bearer ${t}`;
-  return h;
+  return { 'Content-Type': 'application/json', ...outboundAuthHeaders(api) };
 }
 
 function trim(url: string): string {

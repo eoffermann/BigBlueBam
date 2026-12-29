@@ -8294,9 +8294,17 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
   },
   {
     "mcp_tool": "helpdesk_get_public_settings",
-    "description": "Get public helpdesk settings (no auth required). Returns email verification requirement, categories, and welcome message.",
+    "description": "Get the public helpdesk settings of an organization (no auth required). Returns email verification requirement, categories, and welcome message.",
     "source": "helpdesk",
-    "parameters": []
+    "parameters": [
+      {
+        "name": "org_slug",
+        "type": "string",
+        "required": true,
+        "nullable": false,
+        "description": "Organization slug (sent as X-Org-Slug header)"
+      }
+    ]
   },
   {
     "mcp_tool": "helpdesk_get_settings",

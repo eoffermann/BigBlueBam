@@ -6,6 +6,7 @@ import * as orgService from '../services/org.service.js';
 import { checkOrgPermission, isOrgPrivileged } from '../services/org-permissions.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
+import { requireProjectAccess, requireProjectAdmin } from '../middleware/authorize.js';
 import { cacheGetOrSet, cacheInvalidate, CACHE_KEYS } from '../lib/cache.js';
 
 const USER_PROJECTS_TTL_SECONDS = 30;
@@ -95,7 +96,7 @@ export default async function projectRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id',
-    { preHandler: [requireAuth, shadowOnly('bam.project.get')] },
+    { preHandler: [requireAuth, requireProjectAccess(), shadowOnly('bam.project.get')] },
     async (request, reply) => {
       const project = await projectService.getProject(request.params.id);
       if (!project) {
@@ -109,49 +110,21 @@ export default async function projectRoutes(fastify: FastifyInstance) {
         });
       }
 
-      if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          request.params.id,
-          request.user!.id,
-        );
-        if (!membership) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Project not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      }
-
       return reply.send({ data: project });
     },
   );
 
   fastify.patch<{ Params: { id: string } }>(
     '/projects/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project.update'), requireScope('read_write')] },
+    {
+      preHandler: [
+        requireAuth,
+        requireProjectAdmin(),
+        fastify.requireCan('bam.project.update'),
+        requireScope('read_write'),
+      ],
+    },
     async (request, reply) => {
-      // Check admin role
-      if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          request.params.id,
-          request.user!.id,
-        );
-        if (!membership || membership.role !== 'admin') {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message: 'Project admin role required',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      }
-
       const data = updateProjectSchema.parse(request.body);
       const project = await projectService.updateProject(request.params.id, data);
       await invalidateProjectListsForProject(fastify.redis, request.params.id);
@@ -176,6 +149,7 @@ export default async function projectRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireProjectAdmin(),
         // Wave B dual-read sample (destructive verb, project scope).
         fastify.requireCan('bam.project.delete'),
         requireScope('read_write'),
@@ -183,21 +157,6 @@ export default async function projectRoutes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          request.params.id,
-          request.user!.id,
-        );
-        if (!membership || membership.role !== 'admin') {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message: 'Project admin role required',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-
         // Enforce org-level permission: members_can_delete_own_projects.
         // If the user is not an org admin/owner, they may only delete projects
         // they created, and only if the org permission allows it.
@@ -243,25 +202,8 @@ export default async function projectRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id/members',
-    { preHandler: [requireAuth, shadowOnly('bam.project_member.get')] },
+    { preHandler: [requireAuth, requireProjectAccess(), shadowOnly('bam.project_member.get')] },
     async (request, reply) => {
-      if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          request.params.id,
-          request.user!.id,
-        );
-        if (!membership) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Project not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      }
-
       const members = await projectService.getProjectMembers(request.params.id);
       return reply.send({ data: members });
     },
@@ -272,28 +214,12 @@ export default async function projectRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireProjectAdmin(),
         requireScope('read_write'),
         fastify.requireCan('bam.project_member.create'),
       ],
     },
     async (request, reply) => {
-      if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          request.params.id,
-          request.user!.id,
-        );
-        if (!membership || membership.role !== 'admin') {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message: 'Project admin role required',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      }
-
       const data = addProjectMemberSchema.parse(request.body);
       const newMembership = await projectService.addProjectMember(
         request.params.id,

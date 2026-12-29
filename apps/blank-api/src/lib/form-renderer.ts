@@ -6,6 +6,13 @@
  * fetch and displays the configured confirmation message on success.
  */
 
+import {
+  cssForStyleElement,
+  escapeHtml,
+  jsonForInlineScript,
+  safeHexColor,
+} from './html-safe.js';
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -56,9 +63,44 @@ interface FormData {
 // Public API
 // ---------------------------------------------------------------------------
 
-export function renderFormHtml(form: FormData): string {
-  const theme = form.theme_color ?? '#3b82f6';
+export interface RenderOptions {
+  /**
+   * Per-response CSP nonce. When set, every <script> element the renderer
+   * emits carries it, matching the policy from formPageCsp(nonce).
+   */
+  nonce?: string;
+}
+
+export const DEFAULT_THEME_COLOR = '#3b82f6';
+
+const CAPTCHA_ORIGIN = 'https://challenges.cloudflare.com';
+
+/**
+ * Content-Security-Policy for the public form page. Only scripts carrying
+ * the per-response nonce (the renderer's own inline script and the CAPTCHA
+ * loader) and the CAPTCHA provider may run; requests go to the same origin.
+ * Inline style attributes are part of the page markup, so styles stay
+ * 'unsafe-inline'. Images allow any source, since header images are
+ * owner-chosen URLs.
+ */
+export function formPageCsp(nonce: string): string {
+  return [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}' ${CAPTCHA_ORIGIN}`,
+    "style-src 'self' 'unsafe-inline'",
+    'img-src * data: blob:',
+    "connect-src 'self'",
+    `frame-src ${CAPTCHA_ORIGIN}`,
+    "form-action 'self'",
+    "base-uri 'none'",
+    "object-src 'none'",
+  ].join('; ');
+}
+
+export function renderFormHtml(form: FormData, opts: RenderOptions = {}): string {
+  const theme = safeHexColor(form.theme_color, DEFAULT_THEME_COLOR);
   const fields = maybeShuffleFields(form.fields, form.shuffle_fields);
+  const nonceAttr = opts.nonce ? ` nonce="${esc(opts.nonce)}"` : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -69,7 +111,7 @@ export function renderFormHtml(form: FormData): string {
 <style>
 ${BASE_CSS}
 :root { --theme: ${esc(theme)}; --theme-hover: ${adjustBrightness(theme, -15)}; }
-${form.custom_css ? sanitizeCss(form.custom_css) : ''}
+${form.custom_css ? cssForStyleElement(sanitizeCss(form.custom_css)) : ''}
 </style>
 </head>
 <body>
@@ -80,7 +122,7 @@ ${form.header_image_url ? `    <img class="blank-header-img" src="${esc(form.hea
 ${form.description ? `    <p class="blank-desc">${esc(form.description)}</p>` : ''}
     <form id="blankForm" novalidate>
 ${fields.map((f) => renderField(f)).join('\n')}
-${form.captcha_enabled ? renderCaptchaWidget() : ''}
+${form.captcha_enabled ? renderCaptchaWidget(nonceAttr) : ''}
       <button type="submit" class="blank-submit" id="submitBtn">Submit</button>
       <div id="formError" class="blank-error" style="display:none"></div>
     </form>
@@ -92,7 +134,7 @@ ${form.captcha_enabled ? renderCaptchaWidget() : ''}
     </div>
   </div>
 </div>
-<script>
+<script${nonceAttr}>
 ${clientScript(form)}
 </script>
 </body>
@@ -371,18 +413,18 @@ function renderScale(f: FormField): string {
   const maxLabel = f.scale_max_label ?? String(max);
   return `<div class="blank-scale-row">
           <span class="blank-scale-label">${esc(minLabel)}</span>
-          <input type="range" name="${name}" min="${min}" max="${max}" value="${midpoint}" oninput="document.getElementById('${name}_val').textContent=this.value">
+          <input type="range" name="${name}" min="${min}" max="${max}" value="${midpoint}" data-value-target="${name}_val">
           <span class="blank-scale-value" id="${name}_val">${midpoint}</span>
           <span class="blank-scale-label end">${esc(maxLabel)}</span>
         </div>`;
 }
 
-function renderCaptchaWidget(): string {
+function renderCaptchaWidget(nonceAttr: string): string {
   const siteKey = process.env.CAPTCHA_SITE_KEY ?? '';
   if (!siteKey) return '<!-- CAPTCHA enabled but no CAPTCHA_SITE_KEY configured -->';
   return `      <div class="blank-captcha">
         <div class="cf-turnstile" data-sitekey="${esc(siteKey)}"></div>
-        <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+        <script${nonceAttr} src="${CAPTCHA_ORIGIN}/turnstile/v0/api.js" async defer></script>
       </div>`;
 }
 
@@ -480,18 +522,29 @@ function clientScript(form: FormData): string {
 
   return `
 (function() {
-  var FIELDS = ${JSON.stringify(fieldDefs)};
-  var SLUG = ${JSON.stringify(form.slug)};
-  var CONFIRM_TYPE = ${JSON.stringify(confirmationType)};
-  var CONFIRM_MSG = ${JSON.stringify(confirmationMessage)};
-  var CONFIRM_URL = ${JSON.stringify(confirmationRedirect)};
-  var CAPTCHA = ${JSON.stringify(captchaEnabled)};
+  var FIELDS = ${jsonForInlineScript(fieldDefs)};
+  var SLUG = ${jsonForInlineScript(form.slug)};
+  var CONFIRM_TYPE = ${jsonForInlineScript(confirmationType)};
+  var CONFIRM_MSG = ${jsonForInlineScript(confirmationMessage)};
+  var CONFIRM_URL = ${jsonForInlineScript(confirmationRedirect)};
+  var CAPTCHA = ${jsonForInlineScript(captchaEnabled)};
 
   var form = document.getElementById('blankForm');
   var submitBtn = document.getElementById('submitBtn');
   var formError = document.getElementById('formError');
   var successDiv = document.getElementById('successMsg');
   var successText = document.getElementById('successText');
+
+  // Scale fields (.blank-scale-row): mirror the slider value into its label.
+  // Wired here rather than with an inline handler so the page needs no
+  // 'unsafe-inline' script permission.
+  var ranges = form.querySelectorAll('input[type="range"][data-value-target]');
+  for (var r = 0; r < ranges.length; r++) {
+    ranges[r].addEventListener('input', function(e) {
+      var out = document.getElementById(e.target.getAttribute('data-value-target'));
+      if (out) out.textContent = e.target.value;
+    });
+  }
 
   var EMAIL_RE = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
   var URL_RE = /^https?:\\/\\/.+/;
@@ -679,19 +732,14 @@ function clientScript(form: FormData): string {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function esc(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const esc = escapeHtml;
 
 /**
  * Basic CSS sanitization: strip anything that looks like a JS expression,
  * import, or url() with non-http schemes. The form's custom_css is already
- * stored sanitized, but we add a defense-in-depth layer here.
+ * stored sanitized, but we add a defense-in-depth layer here. The caller
+ * also passes the result through cssForStyleElement so it cannot end the
+ * <style> element.
  */
 function sanitizeCss(css: string): string {
   return css
@@ -705,9 +753,10 @@ function sanitizeCss(css: string): string {
  * Adjust a hex colour brightness by a percentage (-100 to 100).
  */
 function adjustBrightness(hex: string, percent: number): string {
-  const h = hex.replace('#', '');
-  const r = Math.max(0, Math.min(255, parseInt(h.substring(0, 2), 16) + Math.round(2.55 * percent)));
-  const g = Math.max(0, Math.min(255, parseInt(h.substring(2, 4), 16) + Math.round(2.55 * percent)));
-  const b = Math.max(0, Math.min(255, parseInt(h.substring(4, 6), 16) + Math.round(2.55 * percent)));
+  let h = hex.replace('#', '');
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const r = Math.max(0, Math.min(255, Number.parseInt(h.substring(0, 2), 16) + Math.round(2.55 * percent)));
+  const g = Math.max(0, Math.min(255, Number.parseInt(h.substring(2, 4), 16) + Math.round(2.55 * percent)));
+  const b = Math.max(0, Math.min(255, Number.parseInt(h.substring(4, 6), 16) + Math.round(2.55 * percent)));
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }

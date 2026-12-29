@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { systemSettings } from '../db/schema/system-settings.js';
 import { requireAuth } from '../plugins/auth.js';
+import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
 import { logSuperuserAction } from '../services/superuser-audit.service.js';
 import { isBootstrapRequired } from '../services/bootstrap-status.service.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -125,11 +126,13 @@ const REDIRECT_MAP: Record<RootRedirectValue, string | null> = {
   helpdesk: '/helpdesk/',
 };
 
-// Per-key value validators
+// Per-key value validators. THIS IS ALSO THE WRITE ALLOW-LIST.
 //
-// New keys can be added here freely — the PUT route applies the matching
-// validator if one exists, otherwise accepts the raw value. Keys without a
-// validator are still SuperUser-gated at the route level.
+// PUT /system-settings/:key only accepts keys that appear here, and every
+// value is checked by its validator before it is stored. A key that is not
+// listed is refused with 400, so adding a new platform setting means adding
+// its validator here first. Every route that reads or writes these keys is
+// SuperUser-only (see systemSettingsRoutes below).
 //
 // NOTE on SMTP: the password is stored plaintext in the system_settings
 // value column. For self-hosted BigBlueBam where the operator controls both
@@ -195,6 +198,12 @@ const KEY_VALIDATORS: Record<string, z.ZodType> = {
   'calling.livekit_api_secret': z.string().min(16).max(512),
   'calling.voice_agent_url': externalUrlSchema(2048),
   'calling.global_enabled': z.boolean(),
+  // Platform tier of the project -> org -> platform calling defaults, read by
+  // services/project-calling-settings.service.ts::getPlatformCallingTier.
+  // Same shapes as the per-project calling settings route.
+  'calling.allow_recording': z.boolean(),
+  'calling.allow_transcription': z.boolean(),
+  'calling.default_office_privacy': z.string().min(1).max(16),
 
   // ── AV / virus scanning (SuperUser only) ─────────────────────────────
   // Read by the worker's bin-av-scan job via apps/worker/src/utils/
@@ -332,7 +341,24 @@ function maskedValueFor(key: string, raw: unknown): unknown {
   return maskSecret(raw, last);
 }
 
+/**
+ * Every route in this file is platform-SuperUser-only except
+ * GET /root-redirect, which nginx and the marketing site call without a
+ * session. The SuperUser routes live in an encapsulated child plugin guarded
+ * by requirePlatformSuperuser, so the restriction holds whatever
+ * BBB_PERMISSIONS_ENFORCE says (requireCan only blocks when it is 'on'), and
+ * any route added to registerSuperuserSettingsRoutes later is covered too.
+ */
 export default async function systemSettingsRoutes(fastify: FastifyInstance) {
+  registerRootRedirectRoute(fastify);
+
+  await fastify.register(async (superuserOnly) => {
+    superuserOnly.addHook('preHandler', requirePlatformSuperuser);
+    registerSuperuserSettingsRoutes(superuserOnly);
+  });
+}
+
+function registerSuperuserSettingsRoutes(fastify: FastifyInstance) {
   // ─── GET /system-settings — list all settings (SuperUser only) ────────
   fastify.get(
     '/system-settings',
@@ -351,7 +377,7 @@ export default async function systemSettingsRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // ─── GET /system-settings/:key — read a single setting (authenticated) ─
+  // ─── GET /system-settings/:key: read a single setting (SuperUser only) ─
   fastify.get<{ Params: { key: string } }>(
     '/system-settings/:key',
     { preHandler: [requireAuth, shadowOnly('bam.system_setting.get')] },
@@ -404,24 +430,37 @@ export default async function systemSettingsRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // If there is a key-specific validator, apply it
-      const keyValidator = KEY_VALIDATORS[key];
-      if (keyValidator) {
-        const result = keyValidator.safeParse(bodyParsed.data.value);
-        if (!result.success) {
-          return reply.status(400).send({
-            error: {
-              code: 'VALIDATION_ERROR',
-              message: `Invalid value for setting '${key}'`,
-              details: result.error.errors.map((e) => ({
-                path: e.path.join('.'),
-                message: e.message,
-              })),
-              request_id: request.id,
-            },
-          });
-        }
+      // Only allow-listed keys are writable, and each value must pass its
+      // key's validator.
+      const keyValidator = Object.prototype.hasOwnProperty.call(KEY_VALIDATORS, key)
+        ? KEY_VALIDATORS[key]
+        : undefined;
+      if (!keyValidator) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `'${key}' is not a writable system setting`,
+            details: [{ field: 'key', issue: 'unknown_setting' }],
+            request_id: request.id,
+          },
+        });
       }
+      const result = keyValidator.safeParse(bodyParsed.data.value);
+      if (!result.success) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Invalid value for setting '${key}'`,
+            details: result.error.errors.map((e) => ({
+              path: e.path.join('.'),
+              message: e.message,
+            })),
+            request_id: request.id,
+          },
+        });
+      }
+      // Store the validated value (object validators drop unknown fields).
+      const value: unknown = result.data;
 
       const userId = request.user!.id;
       const now = new Date();
@@ -448,14 +487,14 @@ export default async function systemSettingsRoutes(fastify: FastifyInstance) {
         .insert(systemSettings)
         .values({
           key,
-          value: bodyParsed.data.value,
+          value,
           updated_by: userId,
           updated_at: now,
         })
         .onConflictDoUpdate({
           target: systemSettings.key,
           set: {
-            value: bodyParsed.data.value,
+            value,
             updated_by: userId,
             updated_at: now,
           },
@@ -465,8 +504,8 @@ export default async function systemSettingsRoutes(fastify: FastifyInstance) {
       // form so the audit trail proves a rotation happened without
       // leaking the new value back in plaintext.
       const auditValue = SECRET_KEYS.has(key)
-        ? maskedValueFor(key, bodyParsed.data.value)
-        : bodyParsed.data.value;
+        ? maskedValueFor(key, value)
+        : value;
       await logSuperuserAction({
         superuserId: userId,
         action: 'update_system_setting',
@@ -679,7 +718,9 @@ export default async function systemSettingsRoutes(fastify: FastifyInstance) {
       return { data: { policy, samples } };
     },
   );
+}
 
+function registerRootRedirectRoute(fastify: FastifyInstance) {
   // ─── GET /root-redirect — unauthenticated, for nginx/site redirect ────
   // Returns { redirect: "/helpdesk/" } or { redirect: null } (serve site).
   // When the install has not been bootstrapped yet, overrides any configured

@@ -1,15 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import multipart from '@fastify/multipart';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
+import { normalizeUploadMime } from '@bigbluebam/shared';
 import * as formService from '../services/form.service.js';
 import * as submissionService from '../services/submission.service.js';
 import { processRoutingRules } from '../services/routing.service.js';
-import { renderFormHtml } from '../lib/form-renderer.js';
+import { DEFAULT_THEME_COLOR, formPageCsp, renderFormHtml } from '../lib/form-renderer.js';
+import { escapeHtml, safeHexColor } from '../lib/html-safe.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { enrichSubmission, loadOrg } from '../lib/bolt-enrich.js';
 import { uploadFile, buildBlankStorageKey } from '../lib/storage.js';
+import { isBlankUploadKey } from '../lib/upload-keys.js';
 import { env } from '../env.js';
 
 // ---------------------------------------------------------------------------
@@ -47,11 +50,11 @@ const ALLOWED_MIME_EXACT = [
   'text/plain',
   'application/zip',
 ];
-const BLOCKED_MIME_TYPES = ['image/svg+xml'];
-
+// Document types a browser can run (SVG, HTML, XML) and malformed type
+// strings are refused by the shared normalizeUploadMime before the allow-list.
 function isAllowedMimeType(mimeType: string): boolean {
-  const mt = mimeType.split(';')[0]!.trim().toLowerCase();
-  if (BLOCKED_MIME_TYPES.includes(mt)) return false;
+  const mt = normalizeUploadMime(mimeType);
+  if (!mt) return false;
   if (ALLOWED_MIME_PREFIXES.some((prefix) => mt.startsWith(prefix))) return true;
   if (ALLOWED_MIME_EXACT.includes(mt)) return true;
   return false;
@@ -132,11 +135,16 @@ export default async function publicRoutes(fastify: FastifyInstance) {
       if (!form.accept_responses) {
         return reply
           .type('text/html')
-          .send(renderClosedFormHtml(form.name, form.theme_color ?? '#3b82f6'));
+          .header('Content-Security-Policy', CLOSED_PAGE_CSP)
+          .send(renderClosedFormHtml(form.name, form.theme_color));
       }
 
-      const html = renderFormHtml(form);
-      return reply.type('text/html').send(html);
+      const nonce = randomBytes(16).toString('base64');
+      const html = renderFormHtml(form, { nonce });
+      return reply
+        .type('text/html')
+        .header('Content-Security-Policy', formPageCsp(nonce))
+        .send(html);
     },
   );
 
@@ -226,6 +234,19 @@ export default async function publicRoutes(fastify: FastifyInstance) {
             code: 'FORM_CLOSED',
             message: 'This form is no longer accepting responses',
             details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      // Attachment descriptors must name files uploaded to this form through
+      // POST /forms/:slug/upload (blank/<org>/<form>/...).
+      if ((body.attachments ?? []).some((a) => !isBlankUploadKey(a.storage_key, form.organization_id, form.id))) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Attachments must be files uploaded to this form',
+            details: [{ field: 'attachments', issue: 'invalid_storage_key' }],
             request_id: request.id,
           },
         });
@@ -371,7 +392,7 @@ export default async function publicRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const declaredType = file.mimetype;
+      const declaredType = normalizeUploadMime(file.mimetype) ?? file.mimetype;
       if (!isAllowedMimeType(declaredType)) {
         return reply.status(400).send({
           error: {
@@ -439,7 +460,12 @@ export default async function publicRoutes(fastify: FastifyInstance) {
 // Minimal closed-form page
 // ---------------------------------------------------------------------------
 
-function renderClosedFormHtml(formName: string, themeColor: string): string {
+// The closed-form page has no scripts at all.
+const CLOSED_PAGE_CSP =
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+
+function renderClosedFormHtml(formName: string, themeColorRaw: string | null): string {
+  const themeColor = safeHexColor(themeColorRaw, DEFAULT_THEME_COLOR);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -451,7 +477,7 @@ function renderClosedFormHtml(formName: string, themeColor: string): string {
   .card { background: #fff; border-radius: 12px; padding: 48px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.1); max-width: 480px; }
   h1 { font-size: 1.25rem; margin: 0 0 12px; }
   p { color: #6b7280; margin: 0; }
-  .bar { width: 48px; height: 4px; border-radius: 2px; background: ${escapeHtml(themeColor)}; margin: 0 auto 24px; }
+  .bar { width: 48px; height: 4px; border-radius: 2px; background: ${themeColor}; margin: 0 auto 24px; }
 </style>
 </head>
 <body>
@@ -462,13 +488,4 @@ function renderClosedFormHtml(formName: string, themeColor: string): string {
 </div>
 </body>
 </html>`;
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }

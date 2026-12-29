@@ -21,6 +21,7 @@ import {
   deviceAuthErrorBody,
   deviceAuthThrottledBody,
   isDeviceToken,
+  apiKeyHolder,
 } from '@bigbluebam/shared';
 import { authenticateDeviceToken, touchDeviceSession } from '../services/device-session.service.js';
 
@@ -560,8 +561,10 @@ async function authPlugin(fastify: FastifyInstance) {
           // P2-8: pass the key's org_id — for non-SuperUser keys this
           // pins the request's org context to the key's org regardless
           // of what X-Org-Id says or which orgs the user now belongs to.
+          // apiKeyHolder drops SuperUser powers for a key someone else
+          // minted, so such a key is always pinned to its org.
           request.user = await buildAuthUser(
-            candidate.user,
+            apiKeyHolder(candidate.user, candidate.apiKey),
             candidate.apiKey.scope,
             request,
             null,

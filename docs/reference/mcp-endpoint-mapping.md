@@ -21,7 +21,7 @@ BigBlueBam exposes most functionality on parallel surfaces, and this document ma
 
 - **REST** — Fastify routes per service (`apps/<svc>/src/routes/*.ts`), reached externally via nginx prefixes (`/b3/api/`, `/banter/api/`, `/beacon/api/`, …). Paths in the tables are **as registered in code**; prepend the service prefix (noted in each section header) for the external URL. Several services register routes under an in-app `/v1` prefix.
 - **MCP** — agent tools in `apps/mcp-server/src/tools/*.ts`. Most are thin wrappers over one REST endpoint; some are **composite** (fan out across several endpoints/services) or **client-side** (pure compute / LLM placeholder) and have no single backing endpoint.
-- **CLI** — `apps/api/src/cli.ts`, a small bootstrap / break-glass surface (11 commands). Mapped in its own section at the end.
+- **CLI**: `apps/api/src/cli.ts`, a small bootstrap / break-glass surface (12 commands). Mapped in its own section at the end.
 - **UI** — the per-app SPAs (`apps/<app>/src`, Bam at `apps/frontend/src`). The **UI call site** column cites one representative caller where one exists.
 
 A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are grouped by **app**, then the **cross-app platform** surface, then the **CLI**.
@@ -40,7 +40,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Surface | REST endpoints | …with an MCP tool | …without a tool | MCP-only tools (no endpoint) |
 |---|--:|--:|--:|--:|
 | Bam — Work management | 93 | 86 | 7 | 2 |
-| Bam — Org, auth, admin & integrations | 160 | 37 | 123 | 0 |
+| Bam — Org, auth, admin & integrations | 165 | 37 | 128 | 0 |
 | Banter | 115 | 75 | 40 | 0 |
 | Beacon | 40 | 38 | 2 | 0 |
 | Brief | 54 | 48 | 6 | 0 |
@@ -57,8 +57,8 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Bureau | 42 | 37 | 5 | 0 |
 | Blip | 40 | 38 | 2 | 0 |
 | Helpdesk | 38 | 15 | 23 | 0 |
-| Cross-app platform | 43 | 32 | 11 | 6 |
-| **Total** | **1019** | **756** | **263** | **16** |
+| Cross-app platform | 45 | 32 | 13 | 6 |
+| **Total** | **1026** | **756** | **270** | **16** |
 
 _Counts are summed from the per-section tables (each row's REST endpoint counted once even when several MCP tools share it). After the `feat/mcp-endpoint-parity` build the "with an MCP tool" total roughly doubled (≈334 → ≈690). Of the ~247 endpoints still tool-less, the large majority are now annotated `— _(skip: …)_` with a reason — auth/OAuth/session, public-inbound (forms/booking/portal/tracking), multipart/binary upload, binary export (PDF/SVG/CSV/.ics), raw credential/API-key admin, SuperUser/permission/account admin (Bam org/admin held to a deliberately conservative scope this pass), Yjs/scene/WebSocket realtime sync, internal/service-to-service routes, and slug/name resolvers done internally — plus the deferred Helpdesk `X-Agent-Key` agent routes. Some endpoints are shared by multiple MCP tools and many are internal / webhook / public-inbound (not user-facing), so treat the totals as close approximations of the surface size, not an exact public-API inventory. The remaining intentional gaps cluster in **Bam org/admin** (SuperUser & permissions admin, integrations, credentials — UI/CLI-only) and a few per-app binary/upload/realtime tails._
 
@@ -106,7 +106,8 @@ stay terse:
   land are read/inspect plus invite, role change, project membership, password
   reset/reset-link, and org read — see the Bam — Org & Members table.
 - **Verification.** Each app's new tools are smoke-tested on the local Docker
-  stack via the internal `POST /tools/call` route (service-account harness),
+  stack via the internal `POST /tools/call` route (which now needs a run
+  credential from `POST /internal/bolt/run-credential` for a test automation),
   exercising tool → REST → response, with self-cleaning test data. The
   mcp-server `tsc --noEmit` must pass before each commit.
 
@@ -284,7 +285,7 @@ Notes:
 | `GET /tasks/:id/attachments` | — _(skip: covered by cross-app `attachment_list`)_ | List a task's attachments | `apps/frontend/src/components/tasks/task-detail-drawer.tsx` |
 | `DELETE /attachments/:id` | — _(skip: binary/attachment lifecycle)_ | Delete an attachment | `apps/frontend/src/components/tasks/task-detail-drawer.tsx` |
 | `POST /upload` | — _(skip: multipart binary upload)_ | Multipart upload to MinIO | `apps/frontend/src/components/common/image-upload.tsx` |
-| `GET /files/*` | — _(skip: binary download proxy)_ | Proxy file download from MinIO | `apps/frontend/src/components/common/image-upload.tsx` |
+| `GET /files/*` | — _(skip: binary download proxy)_ | Proxy file download from MinIO; serves an object only to members of the org that owns it (from the key, or from the records that use an older key without an org), with user-content headers (`apps/api/src/services/file-access.service.ts`) | `apps/frontend/src/components/common/image-upload.tsx` |
 | `GET /version` | — _(skip: build/version probe, not agent surface)_ | Public version info | `apps/frontend/src/hooks/use-version.ts` |
 | `POST /version/check` | — _(skip: SuperUser break-glass)_ | Force version check (SuperUser) | — |
 
@@ -370,8 +371,13 @@ MCP tool modules in scope: `me-tools`, `member-tools`, `user-resolver-tools`, `p
 | `POST /org/members/:userId/send-password-reset` | `bam_send_password_reset_link` | Email member a reset link | `apps/frontend/src/pages/people/detail.tsx` |
 | `POST /org/members/:userId/sign-out-everywhere` | — _(skip: session/credential admin — conservative scope)_ | Revoke all member sessions | `apps/frontend/src/pages/people/detail.tsx` |
 | `POST /org/members/:userId/transfer-ownership` | — _(skip: ownership/permission admin — conservative scope)_ | Transfer org ownership to member | `apps/frontend/src/pages/people/detail.tsx` |
-| `POST /org/members/invite` | `bam_invite_member` | Invite/add a member to the org | `apps/frontend/src/pages/people/index.tsx` |
-| `POST /org/members/invite/bulk` | — _(skip: bulk member admin — conservative scope)_ | Bulk-invite up to 100 members | `apps/frontend/src/pages/people/import-members-dialog.tsx` |
+| `POST /org/members/invite` | `bam_invite_member` | Invite a member: new email creates the account (201); an existing account gets a pending invitation it must accept (202) | `apps/frontend/src/pages/people/index.tsx` |
+| `POST /org/members/invite/bulk` | — _(skip: bulk member admin — conservative scope)_ | Bulk-invite up to 100 members (same pending rule per row) | `apps/frontend/src/pages/people/import-members-dialog.tsx` |
+| `GET /org/invitations` | — _(skip: membership admin, conservative scope)_ | Org admin: list open invitations the org sent to existing accounts | _(API only)_ |
+| `DELETE /org/invitations/:id` | — _(skip: membership admin, conservative scope)_ | Org admin: withdraw an open invitation | _(API only)_ |
+| `GET /me/org-invitations` | — _(skip: invitee-only consent step)_ | Caller's open org invitations | `apps/frontend/src/pages/org-invitations.tsx` |
+| `POST /me/org-invitations/:id/accept` | — _(skip: invitee-only consent step; API keys and impersonation are refused by design)_ | Invitee accepts; creates the org membership | `apps/frontend/src/pages/org-invitations.tsx` |
+| `POST /me/org-invitations/:id/decline` | — _(skip: invitee-only consent step; API keys and impersonation are refused by design)_ | Invitee declines | `apps/frontend/src/pages/org-invitations.tsx` |
 | `GET /users` | `list_users` | List active users in active org | `apps/frontend/src/lib/api/people.ts` |
 | `GET /users/by-email` | `find_user_by_email` · `bam_find_user_by_email` | Find user by exact email | — |
 | `GET /users/search` | `find_user_by_name` · `bam_find_user` | Fuzzy-search users by name/email | `apps/frontend/src/pages/people/index.tsx` |
@@ -583,11 +589,11 @@ Covers `permissions-admin.routes.ts` and `permissions-divergences.routes.ts`.
 
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
-| `GET /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Get project Slack integration config | `apps/frontend/src/pages/settings.tsx` |
-| `PUT /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Upsert Slack integration (SSRF-guarded) | `apps/frontend/src/pages/settings.tsx` |
+| `GET /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Get project Slack integration config (project member; webhook URL, token and signing secret masked as has_* flags) | `apps/frontend/src/pages/settings.tsx` |
+| `PUT /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Upsert Slack integration (project admin; SSRF-guarded; omitted credentials are kept) | `apps/frontend/src/pages/settings.tsx` |
 | `POST /projects/:id/slack-integration/test` | — _(skip: Slack integration config — UI-only)_ | Send a Slack test message | `apps/frontend/src/pages/settings.tsx` |
 | `DELETE /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Disconnect Slack integration | `apps/frontend/src/pages/settings.tsx` |
-| `POST /webhooks/slack/command` | — _(skip: inbound webhook — public-inbound)_ | Public Slack slash-command handler | external (Slack) |
+| `POST /webhooks/slack/command` | — _(skip: inbound webhook — public-inbound)_ | Slack slash-command handler (requires an integration's slash-command token, plus a valid Slack signature when the integration has a signing secret; looks up tasks only in the matched projects) | external (Slack) |
 
 
 ## Bam — Integrations: Webhooks
@@ -598,9 +604,9 @@ Covers `permissions-admin.routes.ts` and `permissions-divergences.routes.ts`.
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
 | `GET /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | List project outbound webhooks | `apps/frontend/src/pages/settings.tsx` |
-| `POST /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | Create webhook (secret hashed, shown once) | `apps/frontend/src/pages/settings.tsx` |
-| `PATCH /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Update webhook url/events/secret/active | `apps/frontend/src/pages/settings.tsx` |
-| `DELETE /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Delete a webhook | `apps/frontend/src/pages/settings.tsx` |
+| `POST /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | Create webhook (secret hashed, shown once; project admin) | `apps/frontend/src/pages/settings.tsx` |
+| `PATCH /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Update webhook url/events/secret/active (project admin) | `apps/frontend/src/pages/settings.tsx` |
+| `DELETE /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Delete a webhook (project admin) | `apps/frontend/src/pages/settings.tsx` |
 
 
 ## Bam — Calendar / iCal
@@ -884,7 +890,7 @@ Realtime T4 co-editing of article bodies runs on a Yjs WebSocket at `/beacon/ws`
 | `POST /beacons/:id/verify` | `beacon_verify` | Record a verification event | `apps/beacon/src/hooks/use-beacons.ts` |
 | `GET /beacons/:id/versions` | `beacon_versions` | List Beacon version history | `apps/beacon/src/hooks/use-beacons.ts` |
 | `GET /beacons/:id/versions/:v` | `beacon_version_get` | Get a specific Beacon version | `apps/beacon/src/hooks/use-beacons.ts` |
-| `POST /entries/upsert` | `beacon_upsert_by_slug` | Idempotent create-or-update by slug | — |
+| `POST /entries/upsert` | `beacon_upsert_by_slug` | Idempotent create-or-update by slug within the caller org (update needs read + edit rights) | — |
 
 ### Tags, links, comments, attachments
 
@@ -1713,13 +1719,13 @@ the upstream registers, so external path = `/helpdesk/api/` + the part after `/h
 | `PATCH /helpdesk/api/agents/tickets/:id` | — _(skip: agent routes require X-Agent-Key, not Bearer — deferred)_ | Agent: update status/priority/category | — |
 | `GET /helpdesk/api/agents/tickets/by-number/:number` | `helpdesk_get_ticket_by_number` | Resolve ticket by human number | — |
 | `GET /helpdesk/api/agents/tickets/search` | `helpdesk_search_tickets` | Fuzzy ticket search (agent, org-scoped) | — |
-| `GET /helpdesk/api/admin/projects` | — _(skip: admin project resolver (used internally))_ | List org projects for default picker | `apps/helpdesk/src/pages/org-picker.tsx` |
+| `GET /helpdesk/api/admin/projects` | — _(skip: admin project resolver (used internally))_ | List the org's projects for the default-project picker (org owners/admins) | _(no UI caller)_ |
 | `GET /helpdesk/api/events` | — _(skip: SSE event stream — not an agent surface)_ | Replay event log across own tickets | `apps/helpdesk/src/hooks/use-tickets.ts` |
-| `GET /helpdesk/api/public-settings` | `helpdesk_get_public_settings` | Public helpdesk settings (no auth) | `apps/helpdesk/src/pages/register.tsx` |
+| `GET /helpdesk/api/public-settings` | `helpdesk_get_public_settings` | Public helpdesk settings of the X-Org-Slug org (the tool's `org_slug`); defaults when no org is named (no auth) | _(no UI caller)_ |
 | `GET /helpdesk/api/public/orgs` | — _(skip: public portal discovery (resolver))_ | Public org-picker list | `apps/helpdesk/src/pages/org-picker.tsx` |
 | `GET /helpdesk/api/public/orgs/:slug` | — _(skip: public portal discovery (resolver))_ | Public org/portal discovery | `apps/helpdesk/src/stores/tenant.store.ts` |
-| `GET /helpdesk/api/settings` | `helpdesk_get_settings` · `helpdesk_set_default_project` | Full settings (admin) | `apps/helpdesk/src/app.tsx` |
-| `PATCH /helpdesk/api/settings` | `helpdesk_update_settings` · `helpdesk_set_default_project` | Update settings (admin) | `apps/helpdesk/src/app.tsx` |
+| `GET /helpdesk/api/settings` | `helpdesk_get_settings` · `helpdesk_set_default_project` | Full settings of the caller's org (org owners/admins) | `apps/frontend/src/pages/settings.tsx` |
+| `PATCH /helpdesk/api/settings` | `helpdesk_update_settings` · `helpdesk_set_default_project` | Update the caller's org settings; default project/phase must be in that org (org owners/admins) | `apps/frontend/src/pages/settings.tsx` |
 | `GET /helpdesk/api/tickets` | `list_tickets` | List caller's own tickets | `apps/helpdesk/src/hooks/use-tickets.ts` |
 | `POST /helpdesk/api/tickets` | — _(skip: public/customer ticket intake — customer JWT)_ | Create a ticket (customer) | `apps/helpdesk/src/pages/new-ticket.tsx` |
 | `GET /helpdesk/api/tickets/search` | `helpdesk_search_tickets` *(agent route)* | Customer FTS over own tickets | `apps/helpdesk/src/pages/tickets-list.tsx` |
@@ -1739,8 +1745,8 @@ the upstream registers, so external path = `/helpdesk/api/` + the part after `/h
 | `POST /helpdesk/api/tickets/:id/mark-duplicate` | — _(skip: customer-portal route — customer JWT, not Bearer)_ | Customer flags duplicate | `apps/helpdesk/src/pages/ticket-detail.tsx` |
 | `DELETE /helpdesk/api/tickets/:id/mark-duplicate` | — _(skip: customer-portal route — customer JWT, not Bearer)_ | Customer clears duplicate flag | `apps/helpdesk/src/pages/ticket-detail.tsx` |
 | `POST /helpdesk/api/upload` | — _(skip: multipart attachment upload/download)_ | Generic multipart file upload | `apps/helpdesk/src/pages/new-ticket.tsx` |
-| `GET /helpdesk/api/v1/tickets/analytics/count-by-phrase` | `helpdesk_ticket_count_by_phrase` | Ticket counts bucketed by phrase | — |
-| `POST /helpdesk/api/v1/helpdesk-users/upsert` | `helpdesk_upsert_user` | Idempotent helpdesk-user upsert | — |
+| `GET /helpdesk/api/v1/tickets/analytics/count-by-phrase` | `helpdesk_ticket_count_by_phrase` | Ticket counts bucketed by phrase, caller's org only (org owners/admins) | — |
+| `POST /helpdesk/api/v1/helpdesk-users/upsert` | `helpdesk_upsert_user` | Idempotent helpdesk-user upsert; returns a fixed customer summary (org owners/admins) | — |
 
 
 ## Cross-app / agentic platform surface
@@ -1874,6 +1880,8 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | `POST /internal/helpdesk/tasks/:id/reopen` | — _(skip: internal service-to-service route)_ | Internal: reopen ticket's task to first non-terminal phase | — |
 | `POST /internal/llm/chat` | — _(skip: internal service-to-service route)_ | Internal: proxy chat completion through stored provider keys | — |
 | `POST /internal/permissions/dual-read` | — _(skip: internal service-to-service route)_ | Internal: MCP permission dual-read + divergence telemetry | — |
+| `POST /internal/bolt/run-credential` | — _(skip: internal service-to-service route)_ | Internal: mint the short-lived run credential a Bolt automation's MCP actions act with (the person who last wrote the actions, pinned to the automation org), only for a running execution; called by the worker; the public nginx answers 404 | — |
+| `DELETE /internal/bolt/run-credential/:key_id` | — _(skip: internal service-to-service route)_ | Internal: revoke a Bolt run credential when the execution ends | — |
 | `GET /public/config` | `get_public_config` | Public runtime flags (signup/bootstrap) | `apps/frontend/src` (usePublicConfig) |
 | `POST /public/beta-signup` | `submit_beta_signup` | Public beta "notify me" form submission | — |
 
@@ -1882,7 +1890,7 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 
 - **Surface:** CLI · run inside the api container: `docker compose exec api node dist/cli.js <command>` (or via `railway ssh --service api` in prod).
 
-`cli.ts` is a deliberately small **bootstrap / break-glass** surface — 11 commands, almost all identity/credential operations. The table maps each command to where the same capability exists as REST / MCP / UI, to surface gaps.
+`cli.ts` is a deliberately small **bootstrap / break-glass** surface of 12 commands, almost all identity/credential operations. The table maps each command to where the same capability exists as REST / MCP / UI, to surface gaps.
 
 | CLI command | What it does | REST endpoint | MCP tool | UI | Notes / gap |
 |---|---|---|---|---|---|
@@ -1892,7 +1900,8 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | `revoke-superuser` | Remove SuperUser by email | `PATCH /v1/platform/users/:id/superuser` | — | SuperUser → People | same |
 | `create-api-key` | Issue a scoped user API key | `POST /org/members/:userId/api-keys` · `POST /auth/api-keys` (self) | — | People → Access · Settings | **No MCP tool** — agents cannot mint keys |
 | `revoke-api-key` | Revoke an API key by prefix | `DELETE /org/members/:userId/api-keys/:keyId` · `DELETE /auth/api-keys/:id` | — | People → Access · Settings | **No MCP tool** |
-| `create-service-account` | Mint locked `bbam_svc_` service account + key | `POST /auth/service-accounts` | — | Settings | **No MCP tool** |
+| `create-service-account` | Mint locked `bbam_svc_` service account + key (`--all-projects` also joins every project in the org) | `POST /auth/service-accounts` | none | Settings | **No MCP tool** |
+| `add-service-account-to-projects` | Add a service account to projects in its org as a project member (all, or listed ids); idempotent | `POST /projects/:id/members` (one project at a time, project admin) | none | Project → Members | **No MCP tool**; CLI is the only bulk path |
 | `create-helpdesk-agent-key` | Mint a per-agent helpdesk API key (`hdag_`) | — | — | — | **CLI-only** (helpdesk routes only *verify* keys; no mint endpoint/tool/UI) |
 | `revoke-helpdesk-agent-key` | Revoke a helpdesk agent key by prefix | — | — | — | **CLI-only** |
 | `list-orgs` | List all orgs (id / slug / name) | `GET /v1/platform/orgs` | `platform_list_orgs` | SuperUser → Orgs | Fully covered on all surfaces |
