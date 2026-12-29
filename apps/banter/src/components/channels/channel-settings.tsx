@@ -9,10 +9,16 @@ import {
   Loader2,
   Trash2,
   AlertTriangle,
+  BellOff,
 } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
-import { useChannelMembers, type Channel, type ChannelMember } from '@/hooks/use-channels';
+import {
+  useChannelMembers,
+  type Channel,
+  type ChannelMember,
+  type ChannelNotificationLevel,
+} from '@/hooks/use-channels';
 import { cn, generateAvatarInitials, presenceColor } from '@/lib/utils';
 
 interface ChannelSettingsProps {
@@ -40,6 +46,25 @@ export function ChannelSettings({ channel, onClose, onNavigate }: ChannelSetting
     setTopic(channel.topic ?? '');
     setDescription(channel.description ?? '');
   }, [channel]);
+
+  // The caller's own mute / level for this channel (PATCH /channels/:id/me).
+  const [muted, setMuted] = useState(channel.is_muted ?? false);
+  const [level, setLevel] = useState<ChannelNotificationLevel>(channel.notifications ?? 'default');
+  useEffect(() => {
+    setMuted(channel.is_muted ?? false);
+    setLevel(channel.notifications ?? 'default');
+  }, [channel.is_muted, channel.notifications]);
+
+  const updateMyNotifications = useMutation({
+    mutationFn: (data: { is_muted?: boolean; notifications?: ChannelNotificationLevel }) =>
+      api.patch<{ data: { channel_id: string; is_muted: boolean; notifications: ChannelNotificationLevel } }>(
+        `/channels/${channel.id}/me`,
+        data,
+      ),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['channels'] });
+    },
+  });
 
   const updateChannel = useMutation({
     mutationFn: (data: {
@@ -208,6 +233,52 @@ export function ChannelSettings({ channel, onClose, onNavigate }: ChannelSetting
               'Save Changes'
             )}
           </button>
+
+          {/* Your notifications: any member, applies only to you */}
+          <div className="border-t border-zinc-200 dark:border-zinc-700 pt-5 space-y-3">
+            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              Your notifications
+            </h3>
+            <ToggleRow
+              icon={<BellOff className="h-4 w-4" />}
+              label="Mute this channel"
+              description="No notifications from this channel, mentions included"
+              checked={muted}
+              onChange={(v) => {
+                setMuted(v);
+                updateMyNotifications.mutate({ is_muted: v });
+              }}
+            />
+            <div>
+              <label
+                htmlFor="channel-notification-level"
+                className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+              >
+                Notify me about
+              </label>
+              <select
+                id="channel-notification-level"
+                value={level}
+                disabled={muted}
+                onChange={(e) => {
+                  const next = e.target.value as ChannelNotificationLevel;
+                  setLevel(next);
+                  updateMyNotifications.mutate({ notifications: next });
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:border-primary-400 dark:focus:border-primary-600 transition-colors disabled:opacity-50"
+              >
+                <option value="default">Default (my Banter preferences)</option>
+                <option value="all">All new messages</option>
+                <option value="mentions">Mentions, replies and direct messages</option>
+                <option value="none">Nothing</option>
+              </select>
+              {updateMyNotifications.isError && (
+                <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">
+                  Couldn&apos;t save your notification settings. Try again.
+                </p>
+              )}
+            </div>
+          </div>
 
           {/* Members section */}
           <div className="border-t border-zinc-200 dark:border-zinc-700 pt-5">

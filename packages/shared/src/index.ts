@@ -17,3 +17,7 @@ export * from './banter-feed.js';
 export * from './bureau-surface.js';
 // Device (mobile) Bearer sessions: token format, hashing, sliding expiry.
 export * from './device-session.js';
+// Banter per-channel notification levels (mute, level, effective rule).
+export * from './banter-notification-level.js';
+// Banter presence: effective status rule shared by banter-api and the worker.
+export * from './banter-presence.js';

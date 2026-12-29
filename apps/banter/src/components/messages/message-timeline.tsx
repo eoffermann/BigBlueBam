@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState, useCallback } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { useMessages, type Message } from '@/hooks/use-messages';
+import { useMarkChannelRead } from '@/hooks/use-mark-read';
 import { MessageItem } from './message-item';
 import { formatMessageDate } from '@/lib/utils';
 import { cn } from '@/lib/utils';
@@ -33,6 +34,10 @@ export function MessageTimeline({ channelId, onNavigate }: MessageTimelineProps)
   const allMessages: Message[] = (data?.pages ?? [])
     .flatMap((p) => p.data)
     .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+  // Keep the server read cursor (and the notifications bell) in step with
+  // what the user is looking at.
+  useMarkChannelRead(channelId, allMessages);
 
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {

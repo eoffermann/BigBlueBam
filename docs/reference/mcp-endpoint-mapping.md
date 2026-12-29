@@ -41,7 +41,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 |---|--:|--:|--:|--:|
 | Bam — Work management | 93 | 86 | 7 | 2 |
 | Bam — Org, auth, admin & integrations | 160 | 37 | 123 | 0 |
-| Banter | 113 | 75 | 38 | 0 |
+| Banter | 115 | 75 | 40 | 0 |
 | Beacon | 40 | 38 | 2 | 0 |
 | Brief | 54 | 48 | 6 | 0 |
 | Bond | 72 | 70 | 2 | 0 |
@@ -58,7 +58,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Blip | 40 | 38 | 2 | 0 |
 | Helpdesk | 38 | 15 | 23 | 0 |
 | Cross-app platform | 43 | 32 | 11 | 6 |
-| **Total** | **1017** | **756** | **261** | **16** |
+| **Total** | **1019** | **756** | **263** | **16** |
 
 _Counts are summed from the per-section tables (each row's REST endpoint counted once even when several MCP tools share it). After the `feat/mcp-endpoint-parity` build the "with an MCP tool" total roughly doubled (≈334 → ≈690). Of the ~247 endpoints still tool-less, the large majority are now annotated `— _(skip: …)_` with a reason — auth/OAuth/session, public-inbound (forms/booking/portal/tracking), multipart/binary upload, binary export (PDF/SVG/CSV/.ics), raw credential/API-key admin, SuperUser/permission/account admin (Bam org/admin held to a deliberately conservative scope this pass), Yjs/scene/WebSocket realtime sync, internal/service-to-service routes, and slug/name resolvers done internally — plus the deferred Helpdesk `X-Agent-Key` agent routes. Some endpoints are shared by multiple MCP tools and many are internal / webhook / public-inbound (not user-facing), so treat the totals as close approximations of the surface size, not an exact public-API inventory. The remaining intentional gaps cluster in **Bam org/admin** (SuperUser & permissions admin, integrations, credentials — UI/CLI-only) and a few per-app binary/upload/realtime tails._
 
@@ -679,6 +679,7 @@ External URL = `/banter/api/` + the path column. WebSocket realtime at `/banter/
 | `DELETE /v1/channels/:id/members/:userId` | `banter_remove_channel_member` | Remove a member | `apps/banter/src/components/channels/channel-settings.tsx` |
 | `PATCH /v1/channels/:id/members/:userId` | — _(skip: member-role admin — not wrapped)_ | Update member role | `apps/banter/src/hooks/use-channels.ts` |
 | `POST /v1/channels/:id/mark-read` | `banter_mark_read` | Update last-read cursor | `apps/banter/src/hooks/use-unread.ts` |
+| `PATCH /v1/channels/:id/me` | — _(skip: the caller's own notification preference — client settings UI, not an agent action)_ | Set own mute / notification level for a channel; emits `channel.membership_updated` to the user | `apps/banter/src/components/channels/channel-settings.tsx` |
 | `GET /v1/admin/channel-groups` | — _(skip: org-admin sidebar config — UI-only)_ | List sidebar channel groups | `apps/banter/src/components/sidebar/banter-sidebar.tsx` |
 | `POST /v1/admin/channel-groups` | — _(skip: org-admin sidebar config — UI-only)_ | Create a channel group | `apps/banter/src/pages/admin.tsx` |
 | `GET /v1/admin/channel-groups/:id` | — _(skip: org-admin sidebar config — UI-only)_ | Get a channel group | `apps/banter/src/pages/admin.tsx` |
@@ -763,9 +764,10 @@ All write endpoints return HTTP 410 Gone (calling moved to the Bureau docked-box
 | `GET /v1/me/preferences` | `banter_get_preferences` | Get caller's preferences | `apps/banter/src/pages/preferences.tsx` |
 | `PATCH /v1/me/preferences` | `banter_update_preferences` | Update caller's preferences | `apps/banter/src/pages/preferences.tsx` |
 | `GET /v1/me/unread` | `banter_get_unread` | Unread summary across channels | `apps/banter/src/hooks/use-unread.ts` |
-| `GET /v1/me/presence` | `banter_get_presence` | Get caller's presence row | `apps/banter/src/hooks/use-presence.ts` |
-| `POST /v1/me/presence` | `banter_set_presence` | Upsert caller's presence | `apps/banter/src/hooks/use-presence.ts` |
-| `GET /v1/channels/:id/presence` | `banter_list_channel_presence` | List non-offline channel members | `apps/banter/src/hooks/use-presence.ts` |
+| `GET /v1/me/presence` | `banter_get_presence` | Caller's effective presence | — |
+| `POST /v1/me/presence` | `banter_set_presence` | Set explicit / custom status; empty body = heartbeat (web uses the WS `presence.update` frame) | `apps/banter/src/hooks/use-presence.ts` (WS frame) |
+| `GET /v1/users/presence` | — _(skip: deferred; agents use banter_list_channel_presence)_ | Effective presence for up to 200 users who share an org with the caller | — |
+| `GET /v1/channels/:id/presence` | `banter_list_channel_presence` | List non-offline channel members | — |
 
 
 ### Search & link preview

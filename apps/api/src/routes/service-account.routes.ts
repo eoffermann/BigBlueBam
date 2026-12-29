@@ -8,7 +8,7 @@ import { users } from '../db/schema/users.js';
 import { apiKeys } from '../db/schema/api-keys.js';
 import { agentPolicies } from '../db/schema/agent-policies.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
-import { requireAuth } from '../plugins/auth.js';
+import { requireAuth, requireWebSession } from '../plugins/auth.js';
 import { getOrgPermissions, isOrgPrivileged } from '../services/org-permissions.js';
 import { setUserOrgRole } from '../services/role-resolver.js';
 import * as orgService from '../services/org.service.js';
@@ -168,7 +168,7 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
   // ────────────────────────────────────────────────────────────────────
   fastify.post(
     '/auth/service-accounts',
-    { preHandler: [requireAuth, fastify.requireCan('bam.auth_service_account.create')] },
+    { preHandler: [requireAuth, requireWebSession, fastify.requireCan('bam.auth_service_account.create')] },
     async (request, reply) => {
       const parsed = createSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -341,7 +341,7 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/auth/service-accounts/:id/rotate',
     {
-      preHandler: [requireAuth, fastify.requireCan('bam.auth_service_account.create')],
+      preHandler: [requireAuth, requireWebSession, fastify.requireCan('bam.auth_service_account.create')],
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
     },
     async (request, reply) => {

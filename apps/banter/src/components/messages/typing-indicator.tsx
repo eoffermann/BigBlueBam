@@ -1,5 +1,6 @@
 import { useTypingIndicators } from '@/hooks/use-typing';
 import { useAuthStore } from '@/stores/auth.store';
+import { useClientPreferences } from '@/hooks/use-preferences';
 
 interface TypingIndicatorProps {
   channelId: string;
@@ -8,11 +9,12 @@ interface TypingIndicatorProps {
 export function TypingIndicator({ channelId }: TypingIndicatorProps) {
   const typingNames = useTypingIndicators(channelId);
   const currentUser = useAuthStore((s) => s.user);
+  const { show_typing_indicators: showTyping } = useClientPreferences();
 
   // Filter out the current user
   const others = typingNames.filter((name) => name !== currentUser?.display_name);
 
-  if (others.length === 0) return null;
+  if (!showTyping || others.length === 0) return null;
 
   let text: string;
   if (others.length === 1) {
