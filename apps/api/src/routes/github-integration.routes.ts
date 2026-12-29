@@ -6,14 +6,19 @@ import { githubIntegrations, taskGithubRefs } from '../db/schema/github-integrat
 import { tasks } from '../db/schema/tasks.js';
 import { phases } from '../db/schema/phases.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  requireProjectAccess,
+  requireProjectAccessForEntity,
+  requireProjectAdmin,
+} from '../middleware/authorize.js';
 import { generateWebhookSecret } from '../services/github-integration.service.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
 /**
  * Phase 6: GitHub integration CRUD + task ref listing.
  *
- * Admin-only for the per-project config endpoints. The webhook_secret
+ * Reading the config needs project access; changing it needs the project
+ * admin role (requireProjectAdmin). The webhook_secret
  * is only returned to the caller ONCE — either on initial creation or
  * explicit regeneration — because GitHub's webhook UI needs it, but
  * after that point only the HMAC verifier needs the raw value.
@@ -31,7 +36,7 @@ const putIntegrationBodySchema = z.object({
 export default async function githubIntegrationRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id/github-integration',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_github_integration.get')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_github_integration.get')] },
     async (request, reply) => {
       const [row] = await db
         .select({
@@ -59,6 +64,7 @@ export default async function githubIntegrationRoutes(fastify: FastifyInstance) 
     {
       preHandler: [
         requireAuth,
+        requireProjectAdmin(),
         fastify.requireCan('bam.project_github_integration.update'),
         requireScope('read_write'),
       ],
@@ -174,6 +180,7 @@ export default async function githubIntegrationRoutes(fastify: FastifyInstance) 
     {
       preHandler: [
         requireAuth,
+        requireProjectAdmin(),
         fastify.requireCan('bam.project_github_integration.delete'),
         requireScope('read_write'),
       ],

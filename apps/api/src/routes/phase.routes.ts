@@ -4,7 +4,7 @@ import { createPhaseSchema, updatePhaseSchema, reorderPhasesSchema } from '@bigb
 import { db } from '../db/index.js';
 import { phases } from '../db/schema/phases.js';
 import { tasks } from '../db/schema/tasks.js';
-import { requireAuth } from '../plugins/auth.js';
+import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
@@ -25,7 +25,7 @@ export default async function phaseRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/phases',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_phase.create')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_phase.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = createPhaseSchema.parse(request.body);
 
@@ -130,7 +130,7 @@ export default async function phaseRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/phases/reorder',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_phase_reorder.create')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_phase_reorder.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = reorderPhasesSchema.parse(request.body);
 

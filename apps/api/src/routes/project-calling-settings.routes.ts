@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess } from '../middleware/authorize.js';
-import * as projectService from '../services/project.service.js';
+import { requireProjectAccess, requireProjectAdmin } from '../middleware/authorize.js';
 import {
   getEffectiveCallingSettings,
   getProjectCallingSettings,
@@ -65,27 +64,10 @@ export default async function projectCallingSettingsRoutes(fastify: FastifyInsta
       preHandler: [
         requireAuth,
         requireScope('read_write'),
-        requireProjectAccess(),
+        requireProjectAdmin(),
       ],
     },
     async (request, reply) => {
-      if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          request.params.id,
-          request.user!.id,
-        );
-        if (!membership || membership.role !== 'admin') {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message: 'Project admin role required',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      }
-
       const data = upsertSchema.parse(request.body);
       const row = await upsertProjectCallingSettings(request.params.id, data);
       if (!row) {

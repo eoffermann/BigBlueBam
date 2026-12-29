@@ -38,7 +38,7 @@ export default async function webhookRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/webhooks',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_webhook.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_webhook.create'), requireScope('read_write')] },
     async (request, reply) => {
       const schema = z.object({
         url: z.string().url(),
