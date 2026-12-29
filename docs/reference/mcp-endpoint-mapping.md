@@ -40,7 +40,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Surface | REST endpoints | …with an MCP tool | …without a tool | MCP-only tools (no endpoint) |
 |---|--:|--:|--:|--:|
 | Bam — Work management | 93 | 86 | 7 | 2 |
-| Bam — Org, auth, admin & integrations | 156 | 37 | 119 | 0 |
+| Bam — Org, auth, admin & integrations | 160 | 37 | 123 | 0 |
 | Banter | 113 | 75 | 38 | 0 |
 | Beacon | 40 | 38 | 2 | 0 |
 | Brief | 54 | 48 | 6 | 0 |
@@ -58,7 +58,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Blip | 40 | 38 | 2 | 0 |
 | Helpdesk | 38 | 15 | 23 | 0 |
 | Cross-app platform | 43 | 32 | 11 | 6 |
-| **Total** | **1013** | **756** | **257** | **16** |
+| **Total** | **1017** | **756** | **261** | **16** |
 
 _Counts are summed from the per-section tables (each row's REST endpoint counted once even when several MCP tools share it). After the `feat/mcp-endpoint-parity` build the "with an MCP tool" total roughly doubled (≈334 → ≈690). Of the ~247 endpoints still tool-less, the large majority are now annotated `— _(skip: …)_` with a reason — auth/OAuth/session, public-inbound (forms/booking/portal/tracking), multipart/binary upload, binary export (PDF/SVG/CSV/.ics), raw credential/API-key admin, SuperUser/permission/account admin (Bam org/admin held to a deliberately conservative scope this pass), Yjs/scene/WebSocket realtime sync, internal/service-to-service routes, and slug/name resolvers done internally — plus the deferred Helpdesk `X-Agent-Key` agent routes. Some endpoints are shared by multiple MCP tools and many are internal / webhook / public-inbound (not user-facing), so treat the totals as close approximations of the surface size, not an exact public-API inventory. The remaining intentional gaps cluster in **Bam org/admin** (SuperUser & permissions admin, integrations, credentials — UI/CLI-only) and a few per-app binary/upload/realtime tails._
 
@@ -403,7 +403,11 @@ Scoped, permission-graded, **multi-org** people surface (plan `docs/plans/user-m
 | `POST /auth/password-reset/consume` | — _(skip: auth/credential)_ | Consume reset token, set password | `apps/frontend/src/pages/password-reset.tsx` |
 | `POST /auth/password-reset/request` | — _(skip: auth/credential)_ | Request self-serve reset email (opaque) | `apps/frontend/src/pages/login.tsx` |
 | `POST /auth/register` | — _(skip: public-inbound signup)_ | Public signup (kill-switchable) | `apps/frontend/src/pages/login.tsx` |
-| `POST /auth/switch-org` | `switch_active_org` | Switch active org, rotate session | `apps/frontend/src/components/layout/org-switcher.tsx` |
+| `POST /auth/switch-org` | `switch_active_org` | Switch active org, rotate session (a device token keeps its token; the org is set on the device session) | `apps/frontend/src/components/layout/org-switcher.tsx` |
+| `POST /auth/token` | — _(skip: auth/credentials — mints a device Bearer token)_ | Device (mobile) login: returns a `bbs_` Bearer token, device_id, user, orgs, active org; no cookie | — _(mobile apps, eoffermann/bigbluebam-mobile)_ |
+| `DELETE /auth/token` | — _(skip: auth/credentials)_ | Sign out the current device (deletes its session) | — _(mobile apps)_ |
+| `GET /me/devices` | — _(skip: auth/credentials — device session list)_ | Caller's device (mobile) sessions, marking the current one | — _(mobile apps)_ |
+| `DELETE /me/devices/:device_id` | — _(skip: auth/credentials — revokes a device session)_ | Revoke one of the caller's devices | — _(mobile apps)_ |
 | `POST /auth/verify-email/:token` | — _(skip: auth/email verification)_ | Finalize email-change verification | `apps/frontend/src/pages/*verify*` |
 
 

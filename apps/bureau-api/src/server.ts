@@ -3,6 +3,8 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
+import { createHash } from 'node:crypto';
+import { SESSION_EXPIRES_HEADER, rateLimitKeyFor } from '@bigbluebam/shared';
 import websocket from '@fastify/websocket';
 import { env } from './env.js';
 import { createErrorHandler, httpSystemErrorRecorder } from '@bigbluebam/logging';
@@ -67,6 +69,7 @@ fastify.setNotFoundHandler((request, reply) => {
 
 // Plugins
 await fastify.register(cors, {
+  exposedHeaders: [SESSION_EXPIRES_HEADER],
   origin: env.CORS_ORIGIN.split(','),
   credentials: true,
 });
@@ -76,6 +79,11 @@ await fastify.register(cookie, {
 });
 
 await fastify.register(rateLimit, {
+  // Device-token requests are counted per token, not per (Cloudflare edge) IP.
+  keyGenerator: (req) =>
+    rateLimitKeyFor(req.headers.authorization, req.ip, (v) =>
+      createHash('sha256').update(v).digest('hex'),
+    ),
   max: env.RATE_LIMIT_MAX,
   timeWindow: env.RATE_LIMIT_WINDOW_MS,
 });

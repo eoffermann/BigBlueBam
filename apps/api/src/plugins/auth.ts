@@ -11,6 +11,17 @@ import { organizations } from '../db/schema/organizations.js';
 import { impersonationSessions } from '../db/schema/impersonation-sessions.js';
 import { resolveUserOrgRoles } from '../services/role-resolver.js';
 import { resolveEffectiveOrg } from './org-context.js';
+import {
+  type DeviceAuthErrorCode,
+  DeviceAuthFailureLimiter,
+  SESSION_EXPIRES_HEADER,
+  deviceAuthErrorBody,
+  deviceAuthThrottledBody,
+  isDeviceToken,
+} from '@bigbluebam/shared';
+import { authenticateDeviceToken, touchDeviceSession } from '../services/device-session.service.js';
+
+const deviceAuthFailures = new DeviceAuthFailureLimiter();
 
 const UUID_REGEX_HEADER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -74,7 +85,19 @@ declare module 'fastify' {
      * user's home/default org membership. Used to tag writes in activity_log.
      */
     viaSuperuserContext: boolean;
+    /** How request.user was authenticated, or null when it was not. */
+    authMethod: 'session' | 'api_key' | 'device' | null;
+    /** Set when authenticated with a device (bbs_) Bearer token. */
+    deviceSession: DeviceSessionContext | null;
+    /** Why a bbs_ token was refused; requireAuth reports it as the 401 code. */
+    deviceAuthError: DeviceAuthErrorCode | null;
   }
+}
+
+export interface DeviceSessionContext {
+  id: string;
+  device_id: string;
+  expires_at: Date;
 }
 
 interface BaseUserRow {
@@ -298,6 +321,9 @@ async function authPlugin(fastify: FastifyInstance) {
   fastify.decorateRequest('impersonator', null);
   fastify.decorateRequest('isImpersonating', false);
   fastify.decorateRequest('viaSuperuserContext', false);
+  fastify.decorateRequest('authMethod', null);
+  fastify.decorateRequest('deviceSession', null);
+  fastify.decorateRequest('deviceAuthError', null);
 
   // P1-19: is_active is checked at this auth preHandler on every request
   // (the JOIN fetches users.is_active fresh each time). Long-running handlers
@@ -327,13 +353,15 @@ async function authPlugin(fastify: FastifyInstance) {
         })
         .from(sessions)
         .innerJoin(users, eq(sessions.user_id, users.id))
-        .where(eq(sessions.id, sessionId))
+        // Device rows authenticate only by Bearer token hash, never by id.
+        .where(and(eq(sessions.id, sessionId), eq(sessions.kind, 'web')))
         .limit(1);
 
       const row = result[0];
       if (row && new Date(row.session.expires_at).getTime() + 30_000 > Date.now() && row.user.is_active) {
         const sessionActiveOrgId = row.session.active_org_id ?? null;
         request.user = await buildAuthUser(row.user, null, request, sessionActiveOrgId);
+        request.authMethod = 'session';
         request.sessionId = sessionId;
         request.session = {
           id: sessionId,
@@ -377,6 +405,49 @@ async function authPlugin(fastify: FastifyInstance) {
     const authHeader = request.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7);
+
+      // Device (mobile) token: resolved by hash, never falls through to the
+      // API-key path. A refused token records why, for requireAuth's 401.
+      if (isDeviceToken(token)) {
+        if (deviceAuthFailures.isBlocked(request.ip)) {
+          return reply.status(429).send(deviceAuthThrottledBody(request.id));
+        }
+        const result = await authenticateDeviceToken(token);
+        if (!result.ok) {
+          deviceAuthFailures.recordFailure(request.ip);
+          request.deviceAuthError = result.code;
+          return;
+        }
+        const { session, user } = result;
+        const sessionActiveOrgId = session.active_org_id ?? null;
+        // A device session acts as the user without platform SuperUser
+        // powers: SuperUser routes, impersonation and cross-org viewing stay
+        // web-only.
+        request.user = await buildAuthUser(
+          { ...user, is_superuser: false },
+          null,
+          request,
+          sessionActiveOrgId,
+        );
+        request.authMethod = 'device';
+        request.sessionId = session.id;
+        request.session = { id: session.id, activeOrgId: sessionActiveOrgId };
+        const expiresAt = touchDeviceSession(session, (err) => {
+          request.log.warn({ err }, 'Failed to update device session');
+        });
+        request.deviceSession = { id: session.id, device_id: session.device_id!, expires_at: expiresAt };
+        const lastSeen = user.last_seen_at ? new Date(user.last_seen_at).getTime() : 0;
+        if (Date.now() - lastSeen > 5 * 60_000) {
+          db.update(users)
+            .set({ last_seen_at: new Date() })
+            .where(eq(users.id, user.id))
+            .catch((err) => {
+              request.log.warn({ err }, 'Failed to update users.last_seen_at');
+            });
+        }
+        return;
+      }
+
       const prefix = token.slice(0, 8);
 
       // #40: Service-account tokens are `bbam_svc_<random>` — a 9-char literal
@@ -484,6 +555,7 @@ async function authPlugin(fastify: FastifyInstance) {
             null,
             candidate.apiKey.org_id,
           );
+          request.authMethod = 'api_key';
           // Update last_used_at — fire-and-forget, log errors but don't block the response.
           db.update(apiKeys)
             .set({ last_used_at: new Date() })
@@ -575,6 +647,24 @@ async function authPlugin(fastify: FastifyInstance) {
       reply.header('X-Impersonating', 'true');
       reply.header('X-Impersonator', request.impersonator.id);
     }
+    if (request.deviceSession) {
+      reply.header(SESSION_EXPIRES_HEADER, request.deviceSession.expires_at.toISOString());
+    }
+  });
+}
+
+/** The 401 for an unauthenticated request: a device token's own code if one was refused. */
+function sendUnauthenticated(request: FastifyRequest, reply: FastifyReply) {
+  if (request.deviceAuthError) {
+    return reply.status(401).send(deviceAuthErrorBody(request.deviceAuthError, request.id));
+  }
+  return reply.status(401).send({
+    error: {
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required',
+      details: [],
+      request_id: request.id,
+    },
   });
 }
 
@@ -585,10 +675,20 @@ export default fp(authPlugin, {
 
 export async function requireAuth(request: FastifyRequest, reply: FastifyReply) {
   if (!request.user) {
-    return reply.status(401).send({
+    return sendUnauthenticated(request, reply);
+  }
+}
+
+/**
+ * Refuses device (mobile Bearer) sessions. For actions that mint other
+ * credentials, such as API keys, which stay web-only.
+ */
+export async function requireWebSession(request: FastifyRequest, reply: FastifyReply) {
+  if (request.authMethod === 'device') {
+    return reply.status(403).send({
       error: {
-        code: 'UNAUTHORIZED',
-        message: 'Authentication required',
+        code: 'DEVICE_SESSION_NOT_ALLOWED',
+        message: 'This action is not available from a device session; use the web app',
         details: [],
         request_id: request.id,
       },
@@ -610,14 +710,7 @@ export function requireScope(minScope: 'read' | 'read_write' | 'admin') {
   // bounded by request duration so we accept this trade-off.
   return async function checkScope(request: FastifyRequest, reply: FastifyReply) {
     if (!request.user) {
-      return reply.status(401).send({
-        error: {
-          code: 'UNAUTHORIZED',
-          message: 'Authentication required',
-          details: [],
-          request_id: request.id,
-        },
-      });
+      return sendUnauthenticated(request, reply);
     }
     if (request.user.is_superuser) return;
     if (request.user.api_key_scope === null) return; // Session auth, no scope restriction

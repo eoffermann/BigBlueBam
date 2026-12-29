@@ -1,6 +1,6 @@
 export { organizations } from './organizations.js';
 export { users, actorTypeEnum } from './users.js';
-export { sessions } from './sessions.js';
+export { sessions, deviceSessionRevocations } from './sessions.js';
 export { projects } from './projects.js';
 export { projectMemberships } from './project-memberships.js';
 export { phases } from './phases.js';
