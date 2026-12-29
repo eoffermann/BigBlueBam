@@ -1,21 +1,19 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { beaconEntries, projectMemberships, users, projects } from '../db/schema/index.js';
-
-const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
-function roleLevel(role: string): number {
-  const idx = ROLE_HIERARCHY.indexOf(role as (typeof ROLE_HIERARCHY)[number]);
-  return idx >= 0 ? idx : -1;
-}
+import { beaconEntries, users, projects } from '../db/schema/index.js';
+import { beaconRefCondition, resolveBeaconAccess } from '../lib/beacon-access.js';
 
 /**
  * Beacon-specific ownership / edit guard.
  *
- * For routes that accept :id param, loads the beacon and checks:
+ * For routes that accept :id param, loads the beacon and checks the edit
+ * rules in lib/beacon-access.ts:
  *   - SuperUser: always allowed
  *   - Admin / Owner (org role): allowed on any beacon in their org
  *   - Member: allowed only if they own the beacon (owned_by or created_by)
+ *   - Project-scoped beacons additionally need owner/creator or project
+ *     membership.
  *
  * Attaches `request.beacon` for downstream handlers so the route doesn't
  * need to re-query.
@@ -33,6 +31,26 @@ declare module 'fastify' {
       [key: string]: unknown;
     };
   }
+}
+
+function notFound(request: FastifyRequest, reply: FastifyReply) {
+  return reply.status(404).send({
+    error: {
+      code: 'NOT_FOUND',
+      message: 'Beacon not found',
+      details: [],
+      request_id: request.id,
+    },
+  });
+}
+
+function accessActor(user: NonNullable<FastifyRequest['user']>) {
+  return {
+    userId: user.id,
+    orgId: user.org_id,
+    role: user.role,
+    isSuperuser: user.is_superuser === true,
+  };
 }
 
 export function requireBeaconEditAccess() {
@@ -66,69 +84,20 @@ export function requireBeaconEditAccess() {
       .where(eq(beaconEntries.id, id))
       .limit(1);
 
-    if (!beacon) {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Beacon not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
+    if (!beacon) return notFound(request, reply);
+
+    const access = await resolveBeaconAccess(beacon, accessActor(request.user));
 
     // Ensure beacon belongs to user's org
-    if (beacon.organization_id !== request.user.org_id && !request.user.is_superuser) {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Beacon not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
+    if (!access.inOrg) return notFound(request, reply);
 
     // Attach to request for downstream
     (request as any).beacon = beacon;
 
-    if (request.user.is_superuser) return;
+    // Project-scoped beacons require owner/creator or project membership
+    if (!access.passesProjectGate) return notFound(request, reply);
 
-    // Project-scoped beacons require project membership
-    if (beacon.project_id) {
-      const isOwnerOrCreator = beacon.owned_by === request.user.id || beacon.created_by === request.user.id;
-      if (!isOwnerOrCreator) {
-        const [membership] = await db
-          .select({ id: projectMemberships.id })
-          .from(projectMemberships)
-          .where(
-            and(
-              eq(projectMemberships.project_id, beacon.project_id),
-              eq(projectMemberships.user_id, request.user.id),
-            ),
-          )
-          .limit(1);
-
-        if (!membership) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Beacon not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      }
-    }
-
-    // Admin / Owner can edit any beacon in org
-    if (roleLevel(request.user.role) >= roleLevel('admin')) return;
-
-    // Member can only edit own beacons
-    if (beacon.owned_by === request.user.id || beacon.created_by === request.user.id) {
-      return;
-    }
+    if (access.canEdit) return;
 
     return reply.status(403).send({
       error: {
@@ -144,6 +113,7 @@ export function requireBeaconEditAccess() {
 /**
  * Read-access guard: loads beacon and ensures user can see it.
  * Members can read anything in their org (respecting visibility).
+ * Accepts a UUID or a slug; a slug always resolves inside the caller's org.
  * Attaches beacon to request.
  */
 export function requireBeaconReadAccess() {
@@ -171,13 +141,6 @@ export function requireBeaconReadAccess() {
       });
     }
 
-    // Accept UUID or slug
-    const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const isUuid = UUID_REGEX.test(id);
-    const condition = isUuid
-      ? eq(beaconEntries.id, id)
-      : eq(beaconEntries.slug, id);
-
     const rows = await db
       .select({
         beacon: beaconEntries,
@@ -187,81 +150,16 @@ export function requireBeaconReadAccess() {
       .from(beaconEntries)
       .leftJoin(users, eq(users.id, beaconEntries.owned_by))
       .leftJoin(projects, eq(projects.id, beaconEntries.project_id))
-      .where(condition)
+      .where(beaconRefCondition(id, request.user.org_id))
       .limit(1);
     const row = rows[0];
     const beacon = row ? { ...row.beacon, owner_name: row.owner_name, project_name: row.project_name } : undefined;
 
-    if (!beacon) {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Beacon not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
+    if (!beacon) return notFound(request, reply);
 
-    // Org check
-    if (beacon.organization_id !== request.user.org_id && !request.user.is_superuser) {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Beacon not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-
-    // Private visibility check
-    if (
-      beacon.visibility === 'Private' &&
-      beacon.owned_by !== request.user.id &&
-      beacon.created_by !== request.user.id &&
-      !request.user.is_superuser
-    ) {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Beacon not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-
-    // Project visibility check: require project membership
-    if (
-      beacon.visibility === 'Project' &&
-      beacon.project_id &&
-      beacon.owned_by !== request.user.id &&
-      beacon.created_by !== request.user.id &&
-      !request.user.is_superuser
-    ) {
-      const [membership] = await db
-        .select({ id: projectMemberships.id })
-        .from(projectMemberships)
-        .where(
-          and(
-            eq(projectMemberships.project_id, beacon.project_id),
-            eq(projectMemberships.user_id, request.user.id),
-          ),
-        )
-        .limit(1);
-
-      if (!membership) {
-        return reply.status(404).send({
-          error: {
-            code: 'NOT_FOUND',
-            message: 'Beacon not found',
-            details: [],
-            request_id: request.id,
-          },
-        });
-      }
-    }
+    // Org, Private and Project visibility checks
+    const access = await resolveBeaconAccess(beacon, accessActor(request.user));
+    if (!access.canRead) return notFound(request, reply);
 
     (request as any).beacon = beacon;
   };

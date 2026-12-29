@@ -10,6 +10,7 @@ import {
   projects,
 } from '../db/schema/index.js';
 import { sanitizeHtml } from '../lib/sanitize.js';
+import { beaconRefCondition, resolveBeaconAccess, slugInOrg } from '../lib/beacon-access.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -39,11 +40,13 @@ export function slugify(title: string): string {
 }
 
 /**
- * Generate a unique slug for a beacon entry.
- * Uses base slug if available, otherwise appends a random 8-char hex suffix
- * for O(1) uniqueness without scanning existing slugs.
+ * Generate a slug for a beacon entry that is unique inside the org.
+ * Slugs are unique per organization (UNIQUE (organization_id, slug)), so only
+ * the org's own beacons are checked. Uses the base slug if available,
+ * otherwise appends a random 8-char hex suffix for O(1) uniqueness without
+ * scanning existing slugs.
  */
-async function uniqueSlug(title: string): Promise<string> {
+async function uniqueSlug(title: string, orgId: string): Promise<string> {
   const base = slugify(title);
   if (!base) return `beacon-${crypto.randomBytes(4).toString('hex')}`;
 
@@ -51,7 +54,7 @@ async function uniqueSlug(title: string): Promise<string> {
   const [existing] = await db
     .select({ slug: beaconEntries.slug })
     .from(beaconEntries)
-    .where(eq(beaconEntries.slug, base))
+    .where(slugInOrg(base, orgId))
     .limit(1);
 
   if (!existing) return base;
@@ -147,7 +150,7 @@ export async function createBeacon(
   userId: string,
   orgId: string,
 ) {
-  const slug = await uniqueSlug(data.title);
+  const slug = await uniqueSlug(data.title, orgId);
   const expiryDays = await resolveDefaultExpiryDays(orgId, data.project_id ?? null);
   const expiresAt = new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000);
 
@@ -185,39 +188,24 @@ export async function createBeacon(
   return beacon!;
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export async function getBeacon(idOrSlug: string, userId: string, orgId: string) {
-  const isUuid = UUID_REGEX.test(idOrSlug);
-
-  const idCondition = isUuid
-    ? eq(beaconEntries.id, idOrSlug)
-    : eq(beaconEntries.slug, idOrSlug);
-
   const [beacon] = await db
     .select()
     .from(beaconEntries)
-    .where(and(idCondition, eq(beaconEntries.organization_id, orgId)))
+    .where(and(beaconRefCondition(idOrSlug, orgId), eq(beaconEntries.organization_id, orgId)))
     .limit(1);
 
   if (!beacon) return null;
 
-  // Visibility check: Private beacons only visible to owner/creator
-  if (beacon.visibility === 'Private') {
-    if (beacon.owned_by !== userId && beacon.created_by !== userId) {
-      return null;
-    }
-  }
-
-  // Visibility check: Project-scoped beacons require project membership
-  if (beacon.visibility === 'Project' && beacon.project_id) {
-    if (beacon.owned_by !== userId && beacon.created_by !== userId) {
-      const userProjects = await getUserProjectIds(userId);
-      if (!userProjects.has(beacon.project_id)) {
-        return null;
-      }
-    }
-  }
+  // Visibility: the read rule in lib/beacon-access.ts. Role does not affect
+  // read access, so it is left blank here.
+  const access = await resolveBeaconAccess(beacon, {
+    userId,
+    orgId,
+    role: '',
+    isSuperuser: false,
+  });
+  if (!access.canRead) return null;
 
   return beacon;
 }

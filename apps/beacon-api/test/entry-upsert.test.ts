@@ -64,6 +64,7 @@ function chainable(result: unknown[]) {
   obj.innerJoin = vi.fn().mockReturnValue(obj);
   obj.leftJoin = vi.fn().mockReturnValue(obj);
   obj.onConflictDoUpdate = vi.fn().mockReturnValue(obj);
+  obj.onConflictDoNothing = vi.fn().mockReturnValue(obj);
   obj.groupBy = vi.fn().mockReturnValue(obj);
   return obj;
 }
@@ -71,6 +72,7 @@ function chainable(result: unknown[]) {
 const ORG_ID = '00000000-0000-0000-0000-000000000001';
 const USER_ID = '00000000-0000-0000-0000-000000000003';
 const ENTRY_ID = '00000000-0000-0000-0000-000000000200';
+const CALLER = { role: 'member', is_superuser: false };
 
 function makeEntry(overrides: Record<string, unknown> = {}) {
   return {
@@ -116,6 +118,7 @@ describe('upsertEntryBySlug — validation', () => {
         { slug: '', title: 't', body_markdown: 'b' },
         USER_ID,
         ORG_ID,
+        CALLER,
       ),
     ).rejects.toThrow(/slug/);
   });
@@ -126,6 +129,7 @@ describe('upsertEntryBySlug — validation', () => {
         { slug: 's', title: '', body_markdown: 'b' },
         USER_ID,
         ORG_ID,
+        CALLER,
       ),
     ).rejects.toThrow(/title/);
   });
@@ -136,6 +140,7 @@ describe('upsertEntryBySlug — validation', () => {
         { slug: 's', title: 't', body_markdown: '' },
         USER_ID,
         ORG_ID,
+        CALLER,
       ),
     ).rejects.toThrow(/body_markdown/);
   });
@@ -157,10 +162,8 @@ describe('upsertEntryBySlug — create path', () => {
     // resolveDefaultExpiryDays uses db.execute; return empty rows so it
     // falls back to the 90-day default.
     mockExecute.mockResolvedValueOnce({ rows: [] });
-    // Insert .onConflictDoUpdate.returning() → { entry, created }.
-    mockInsert.mockReturnValueOnce(
-      chainable([{ entry: makeEntry(), created: true }]),
-    );
+    // Insert .onConflictDoNothing().returning() → the new row.
+    mockInsert.mockReturnValueOnce(chainable([makeEntry()]));
     // Version insert.
     mockInsert.mockReturnValueOnce(chainable([{ id: 'ver-1' }]));
 
@@ -168,6 +171,7 @@ describe('upsertEntryBySlug — create path', () => {
       { slug: 'deploy-runbook', title: 'Deploy Runbook', body_markdown: '## Steps' },
       USER_ID,
       ORG_ID,
+      CALLER,
     );
 
     expect(result.created).toBe(true);
@@ -175,20 +179,28 @@ describe('upsertEntryBySlug — create path', () => {
     expect(result.idempotency_key).toBe('slug:deploy-runbook');
   });
 
-  it('returns created=false if the insert was raced and conflicted', async () => {
+  it('updates the row instead if the insert was raced and conflicted', async () => {
+    const raced = makeEntry({ version: 1 });
+    // Pre-check: no row yet.
     mockSelect.mockReturnValueOnce(chainable([]));
     mockExecute.mockResolvedValueOnce({ rows: [] });
-    mockInsert.mockReturnValueOnce(
-      chainable([{ entry: makeEntry(), created: false }]),
-    );
+    // Insert hits ON CONFLICT DO NOTHING: no row back.
+    mockInsert.mockReturnValueOnce(chainable([]));
+    // Re-lookup finds the caller's own row written by the parallel request.
+    mockSelect.mockReturnValueOnce(chainable([raced]));
+    mockUpdate.mockReturnValueOnce(chainable([{ ...raced, version: 2 }]));
+    // Version snapshot insert.
+    mockInsert.mockReturnValueOnce(chainable([{ id: 'ver-2' }]));
 
     const result = await upsertEntryBySlug(
       { slug: 'deploy-runbook', title: 'Deploy Runbook', body_markdown: '## Steps' },
       USER_ID,
       ORG_ID,
+      CALLER,
     );
 
     expect(result.created).toBe(false);
+    expect(result.data.version).toBe(2);
   });
 });
 
@@ -220,6 +232,7 @@ describe('upsertEntryBySlug — update path', () => {
       },
       USER_ID,
       ORG_ID,
+      CALLER,
     );
 
     expect(result.created).toBe(false);

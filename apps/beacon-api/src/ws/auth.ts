@@ -1,43 +1,31 @@
-import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { beaconEntries, projectMemberships } from '../db/schema/index.js';
+import { beaconEntries } from '../db/schema/index.js';
+import { beaconRefCondition, resolveBeaconAccess } from '../lib/beacon-access.js';
 
 // ---------------------------------------------------------------------------
 // WebSocket-specific beacon access checker (Beacon T4 co-editing)
 //
 // The HTTP middleware (middleware/authorize.ts) couples tightly to
-// FastifyRequest/Reply. This module provides the same access logic but returns a
-// plain object so the WS handler can call it without fabricating a request
-// envelope. Mirrors the shape of apps/brief-api/src/ws/auth.ts.
+// FastifyRequest/Reply. This module applies the same rules (both use
+// lib/beacon-access.ts) but returns a plain object so the WS handler can call
+// it without fabricating a request envelope. Mirrors the shape of
+// apps/brief-api/src/ws/auth.ts.
 //
-// Read (hasAccess) — derived from requireBeaconReadAccess:
-//   - SuperUser: always.
-//   - Org isolation: beacon must belong to the user's org.
-//   - Public / Organization visibility: any org member.
-//   - Project visibility: owner/creator, or a member of the beacon's project.
-//   - Private visibility: owner/creator only.
+// Read (hasAccess): the read rule in lib/beacon-access.ts.
+// Edit (canEdit): the edit rule in lib/beacon-access.ts, and only when the
+// caller can also read the beacon.
 //
-// Edit (canEdit) — derived from requireBeaconEditAccess:
-//   - SuperUser: always.
-//   - Admin / Owner org role: any beacon in their org (project-scoped beacons
-//     still require the editor to be a project member OR the owner/creator,
-//     matching the middleware's project-membership gate).
-//   - Member: only beacons they own (owned_by) or created (created_by).
+// A slug resolves inside the caller's org only (slugs are unique per org).
+// The resolved beacon UUID is returned so the handler keys the collaboration
+// room by UUID, never by the slug the client sent.
 // ---------------------------------------------------------------------------
-
-const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
-
-function roleLevel(role: string): number {
-  const idx = ROLE_HIERARCHY.indexOf(role as (typeof ROLE_HIERARCHY)[number]);
-  return idx >= 0 ? idx : -1;
-}
 
 export interface WsAccessResult {
   hasAccess: boolean;
   canEdit: boolean;
+  /** UUID of the resolved beacon; null when access is denied. */
+  beaconId: string | null;
 }
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Determines whether the given user can connect to a beacon's collaboration
@@ -50,12 +38,7 @@ export async function checkBeaconAccessForWs(
   userRole: string,
   isSuperuser: boolean,
 ): Promise<WsAccessResult> {
-  const deny: WsAccessResult = { hasAccess: false, canEdit: false };
-
-  const isUuid = UUID_REGEX.test(beaconIdOrSlug);
-  const condition = isUuid
-    ? eq(beaconEntries.id, beaconIdOrSlug)
-    : eq(beaconEntries.slug, beaconIdOrSlug);
+  const deny: WsAccessResult = { hasAccess: false, canEdit: false, beaconId: null };
 
   const [beacon] = await db
     .select({
@@ -67,72 +50,19 @@ export async function checkBeaconAccessForWs(
       created_by: beaconEntries.created_by,
     })
     .from(beaconEntries)
-    .where(condition)
+    .where(beaconRefCondition(beaconIdOrSlug, orgId))
     .limit(1);
 
   if (!beacon) return deny;
 
-  // Org isolation
-  if (beacon.organization_id !== orgId && !isSuperuser) return deny;
+  const access = await resolveBeaconAccess(beacon, {
+    userId,
+    orgId,
+    role: userRole,
+    isSuperuser,
+  });
 
-  // SuperUsers always have full access
-  if (isSuperuser) return { hasAccess: true, canEdit: true };
+  if (!access.canRead) return deny;
 
-  const isOwnerOrCreator = beacon.owned_by === userId || beacon.created_by === userId;
-
-  // Resolve project membership once if the beacon is project-scoped.
-  let isProjectMember = false;
-  if (beacon.project_id) {
-    const [membership] = await db
-      .select({ id: projectMemberships.id })
-      .from(projectMemberships)
-      .where(
-        and(
-          eq(projectMemberships.project_id, beacon.project_id),
-          eq(projectMemberships.user_id, userId),
-        ),
-      )
-      .limit(1);
-    isProjectMember = Boolean(membership);
-  }
-
-  // ---- READ gate (requireBeaconReadAccess) ----
-  let hasAccess = false;
-  switch (beacon.visibility) {
-    case 'Public':
-    case 'Organization':
-      // Any org member (org already verified above).
-      hasAccess = true;
-      break;
-    case 'Project':
-      hasAccess = isOwnerOrCreator || (beacon.project_id ? isProjectMember : true);
-      break;
-    case 'Private':
-      hasAccess = isOwnerOrCreator;
-      break;
-    default:
-      hasAccess = false;
-  }
-
-  if (!hasAccess) return deny;
-
-  // ---- EDIT gate (requireBeaconEditAccess) ----
-  // For project-scoped beacons, the middleware first requires the editor to be
-  // the owner/creator OR a project member; non-members can never edit even with
-  // an admin/owner org role.
-  if (beacon.project_id && !isOwnerOrCreator && !isProjectMember) {
-    return { hasAccess: true, canEdit: false };
-  }
-
-  // Admin / Owner org role can edit any beacon in their org.
-  if (roleLevel(userRole) >= roleLevel('admin')) {
-    return { hasAccess: true, canEdit: true };
-  }
-
-  // Member can only edit beacons they own or created.
-  if (isOwnerOrCreator) {
-    return { hasAccess: true, canEdit: true };
-  }
-
-  return { hasAccess: true, canEdit: false };
+  return { hasAccess: true, canEdit: access.canEdit, beaconId: beacon.id };
 }

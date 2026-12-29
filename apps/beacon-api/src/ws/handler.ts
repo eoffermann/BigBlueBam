@@ -301,8 +301,8 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     // the original Brief contract, kept for back-compat.
     const params = request.params as { beaconId?: string };
     const url = new URL(request.url, `http://${request.hostname}`);
-    const beaconId = params.beaconId ?? url.searchParams.get('doc');
-    if (!beaconId) {
+    const requestedBeacon = params.beaconId ?? url.searchParams.get('doc');
+    if (!requestedBeacon) {
       sendAuthMessage(socket, AUTH_DENIED);
       socket.close(4002, 'Missing beacon id');
       return;
@@ -326,18 +326,23 @@ export default async function websocketHandler(fastify: FastifyInstance) {
 
     // Check beacon access
     const access = await checkBeaconAccessForWs(
-      beaconId,
+      requestedBeacon,
       row.user.id,
       row.user.org_id,
       userRole,
       row.user.is_superuser,
     );
 
-    if (!access.hasAccess) {
+    if (!access.hasAccess || !access.beaconId) {
       sendAuthMessage(socket, AUTH_DENIED);
       socket.close(4003, 'No access to this beacon');
       return;
     }
+
+    // Rooms are keyed by the resolved UUID. A client may dial by slug, and
+    // slugs are only unique inside one org, so the slug itself must never be
+    // used as the room key.
+    const beaconId = access.beaconId;
 
     // Auth OK — deliberately send NOTHING. The y-websocket client has no
     // "auth OK" message type: in y-protocols/auth, message-type-2 means

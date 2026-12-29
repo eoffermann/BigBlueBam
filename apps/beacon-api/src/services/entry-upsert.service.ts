@@ -1,19 +1,26 @@
 // ---------------------------------------------------------------------------
 // beacon_upsert_by_slug service (AGENTIC_TODO §14 Wave 4)
 //
-// Idempotent create-or-update on `slug` (globally unique, enforced by the
-// existing `.unique().notNull()` declaration on beaconEntries.slug). Update
-// path bumps `version` to match existing `beacon_update` behavior and writes
-// a new `beacon_versions` snapshot.
+// Idempotent create-or-update on `slug` inside the caller's organization.
+// Slugs are unique per org (UNIQUE (organization_id, slug), migration 0412),
+// so the natural key is (organization_id, slug) and a slug used by another
+// org is never seen, updated or returned here.
+//
+// The update path applies the same rules as GET + PUT /beacons/:id (see
+// lib/beacon-access.ts): the caller must be able to read the existing entry
+// and be allowed to edit it. When either check fails nothing is written and
+// no row is returned. Update bumps `version` to match `beacon_update` and
+// writes a new `beacon_versions` snapshot.
 //
 // Response envelope: `{ data, created, idempotency_key }`. The idempotency
 // key is `slug:<slug>` so log lines for retried webhooks collate.
 // ---------------------------------------------------------------------------
 
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { beaconEntries, beaconVersions } from '../db/schema/index.js';
 import { sanitizeHtml } from '../lib/sanitize.js';
+import { resolveBeaconAccess, slugInOrg } from '../lib/beacon-access.js';
 
 export class EntryUpsertError extends Error {
   code: string;
@@ -46,6 +53,14 @@ export interface EntryUpsertResult {
   idempotency_key: string;
 }
 
+/** The caller's org role and SuperUser flag, as on `request.user`. */
+export interface EntryUpsertCaller {
+  role: string;
+  is_superuser?: boolean;
+}
+
+type BeaconRow = typeof beaconEntries.$inferSelect;
+
 /**
  * Resolve the effective default_expiry_days for a new beacon. Inlined here
  * rather than imported from beacon.service.ts to keep the upsert path
@@ -65,14 +80,31 @@ async function resolveDefaultExpiryDays(orgId: string): Promise<number> {
   return row?.default_expiry_days ?? 90;
 }
 
+/** Find the caller org's entry for a slug. Never returns another org's row. */
+async function findOrgEntry(slug: string, orgId: string): Promise<BeaconRow | undefined> {
+  const [row] = await db
+    .select()
+    .from(beaconEntries)
+    .where(slugInOrg(slug, orgId))
+    .limit(1);
+  // Defensive: the query is already org-scoped; refuse anything else.
+  if (!row || row.organization_id !== orgId) return undefined;
+  return row;
+}
+
 /**
- * Upsert a Beacon entry by slug. Globally unique natural key, so no
- * (organization_id, slug) composite: two orgs cannot collide on slug.
+ * Upsert a Beacon entry by slug inside the caller's org.
+ *
+ * Status codes on refusal (no row is returned in either case):
+ *   - 409 SLUG_UNAVAILABLE: the org already has an entry with this slug that
+ *     the caller cannot see. Pick another slug.
+ *   - 403 FORBIDDEN: the caller can see the entry but may not edit it.
  */
 export async function upsertEntryBySlug(
   input: EntryUpsertInput,
   userId: string,
   orgId: string,
+  caller: EntryUpsertCaller,
 ): Promise<EntryUpsertResult> {
   if (!input.slug || input.slug.trim() === '') {
     throw new EntryUpsertError(
@@ -97,22 +129,20 @@ export async function upsertEntryBySlug(
   }
 
   const slug = input.slug.trim();
+  const idempotency_key = `slug:${slug}`;
 
   // Pre-check so we can discriminate create vs. update before we decide
   // whether to emit a new beacon_versions row and bump `version`.
-  const [existing] = await db
-    .select()
-    .from(beaconEntries)
-    .where(eq(beaconEntries.slug, slug))
-    .limit(1);
+  let existing = await findOrgEntry(slug, orgId);
 
   if (!existing) {
     const expiryDays = await resolveDefaultExpiryDays(orgId);
     const expiresAt = new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000);
 
-    // Race-safe insert: if a parallel writer grabbed the same slug between
-    // our pre-check and this statement, ON CONFLICT (slug) gives us the
-    // existing row. `xmax = 0` is true only for the freshly-inserted row.
+    // Race-safe insert: if a parallel writer in the same org took the slug
+    // between our pre-check and this statement, ON CONFLICT DO NOTHING
+    // returns no row and we fall through to the update path below, which
+    // applies the normal read / edit checks to that row.
     const inserted = await db
       .insert(beaconEntries)
       .values({
@@ -131,32 +161,13 @@ export async function upsertEntryBySlug(
         expires_at: expiresAt,
         metadata: input.metadata ?? {},
       })
-      .onConflictDoUpdate({
-        target: beaconEntries.slug,
-        set: {
-          // Deliberately narrow set: the conflict branch only happens when
-          // a parallel writer raced us. Let the canonical update path
-          // below handle the richer update semantics (version bump,
-          // version snapshot). Here we just keep the row non-stale.
-          updated_at: new Date(),
-        },
+      .onConflictDoNothing({
+        target: [beaconEntries.organization_id, beaconEntries.slug],
       })
-      .returning({
-        // Drizzle's returning() types do not accept a full table reference
-        // under @bigbluebam/db-stubs; cast so we still get the whole row
-        // back without enumerating every column by hand.
-        entry: beaconEntries as unknown as import('drizzle-orm').SQL<typeof beaconEntries.$inferSelect>,
-        created: sql<boolean>`(xmax = 0)`.as('created'),
-      });
+      .returning();
 
-    const row = inserted[0];
-    if (!row) {
-      throw new EntryUpsertError('INTERNAL', 'Upsert returned no row', 500);
-    }
-    const entry = row.entry as typeof beaconEntries.$inferSelect;
-    const created = row.created === true;
-
-    if (created) {
+    const entry = inserted[0];
+    if (entry) {
       await db.insert(beaconVersions).values({
         beacon_id: entry.id,
         version: 1,
@@ -166,17 +177,39 @@ export async function upsertEntryBySlug(
         changed_by: userId,
         change_note: 'Initial version (upsert)',
       });
+      return { data: entry, created: true, idempotency_key };
     }
 
-    return {
-      data: entry,
-      created,
-      idempotency_key: `slug:${slug}`,
-    };
+    existing = await findOrgEntry(slug, orgId);
+    if (!existing) {
+      throw new EntryUpsertError('INTERNAL', 'Upsert returned no row', 500);
+    }
   }
 
-  // Update path: existing row with same slug. Bump version and write a
-  // snapshot to mirror beacon_update.
+  // Update path: the org already has an entry with this slug. Apply the same
+  // read and edit rules as GET / PUT /beacons/:id before touching it.
+  const access = await resolveBeaconAccess(existing, {
+    userId,
+    orgId,
+    role: caller.role,
+    isSuperuser: caller.is_superuser === true,
+  });
+  if (!access.canRead) {
+    throw new EntryUpsertError(
+      'SLUG_UNAVAILABLE',
+      'This slug is already in use in your organization. Choose a different slug.',
+      409,
+    );
+  }
+  if (!access.canEdit) {
+    throw new EntryUpsertError(
+      'FORBIDDEN',
+      'You do not have permission to modify this beacon',
+      403,
+    );
+  }
+
+  // Bump version and write a snapshot to mirror beacon_update.
   const newVersion = existing.version + 1;
   const [entry] = await db
     .update(beaconEntries)
@@ -190,7 +223,7 @@ export async function upsertEntryBySlug(
       metadata: input.metadata ?? existing.metadata,
       updated_at: new Date(),
     })
-    .where(eq(beaconEntries.id, existing.id))
+    .where(and(eq(beaconEntries.id, existing.id), eq(beaconEntries.organization_id, orgId)))
     .returning();
 
   if (!entry) {
@@ -207,9 +240,5 @@ export async function upsertEntryBySlug(
     change_note: input.change_note ?? 'upserted via beacon_upsert_by_slug',
   });
 
-  return {
-    data: entry,
-    created: false,
-    idempotency_key: `slug:${slug}`,
-  };
+  return { data: entry, created: false, idempotency_key };
 }
