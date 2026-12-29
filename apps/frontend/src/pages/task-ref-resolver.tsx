@@ -5,7 +5,10 @@ import { Button } from '@/components/common/button';
 import { api, ApiError } from '@/lib/api';
 
 interface TaskRefResolverPageProps {
-  ref: string;
+  /** Human task reference, e.g. "MAGE-38" (from /b3/tasks/ref/<REF>). */
+  ref?: string;
+  /** Task id (from /b3/tasks/<uuid>). One of ref or taskId is required. */
+  taskId?: string;
   onNavigate: (path: string) => void;
 }
 
@@ -27,7 +30,10 @@ interface ResolvedTask {
  * We render a spinner during the fetch and a friendly not-found /
  * error screen if the ref doesn't resolve.
  */
-export function TaskRefResolverPage({ ref, onNavigate }: TaskRefResolverPageProps) {
+export function TaskRefResolverPage({ ref: taskRef, taskId, onNavigate }: TaskRefResolverPageProps) {
+  // Only used for the by-ref lookup and for display; an id lookup has no ref.
+  const ref = taskRef ?? '';
+  const label = taskRef ?? 'the task';
   const [state, setState] = useState<
     | { kind: 'loading' }
     | { kind: 'not-found' }
@@ -36,8 +42,11 @@ export function TaskRefResolverPage({ ref, onNavigate }: TaskRefResolverPageProp
 
   useEffect(() => {
     let cancelled = false;
+    const lookup = taskId
+      ? `/tasks/${encodeURIComponent(taskId)}`
+      : `/tasks/by-ref/${encodeURIComponent(ref)}`;
     api
-      .get<{ data: ResolvedTask }>(`/tasks/by-ref/${encodeURIComponent(ref)}`)
+      .get<{ data: ResolvedTask }>(lookup)
       .then((res) => {
         if (cancelled) return;
         // Navigate to the project board with the task drawer open.
@@ -56,11 +65,11 @@ export function TaskRefResolverPage({ ref, onNavigate }: TaskRefResolverPageProp
     return () => {
       cancelled = true;
     };
-  }, [ref, onNavigate]);
+  }, [ref, taskId, onNavigate]);
 
   return (
     <AppLayout
-      breadcrumbs={[{ label: ref }]}
+      breadcrumbs={[{ label: taskRef ?? 'Task' }]}
       onNavigate={onNavigate}
       onCreateProject={() => onNavigate('/')}
     >
@@ -68,16 +77,16 @@ export function TaskRefResolverPage({ ref, onNavigate }: TaskRefResolverPageProp
         {state.kind === 'loading' && (
           <div className="flex flex-col items-center gap-3 text-zinc-500">
             <Loader2 className="h-6 w-6 animate-spin" />
-            <p className="text-sm">Opening {ref}\u2026</p>
+            <p className="text-sm">Opening {label}&hellip;</p>
           </div>
         )}
         {state.kind === 'not-found' && (
           <div className="max-w-md text-center space-y-4">
             <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
-              Task {ref} not found
+              {taskRef ? `Task ${taskRef} not found` : 'Task not found'}
             </h1>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              This task reference doesn\u2019t exist, or you don\u2019t have access to the
+              This task doesn&apos;t exist, or you don&apos;t have access to the
               project that owns it.
             </p>
             <Button variant="secondary" onClick={() => onNavigate('/')}>
@@ -88,7 +97,7 @@ export function TaskRefResolverPage({ ref, onNavigate }: TaskRefResolverPageProp
         {state.kind === 'error' && (
           <div className="max-w-md text-center space-y-4">
             <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
-              Couldn\u2019t open {ref}
+              Couldn&apos;t open {label}
             </h1>
             <p className="text-sm text-red-600 dark:text-red-400">{state.message}</p>
             <Button variant="secondary" onClick={() => onNavigate('/')}>
