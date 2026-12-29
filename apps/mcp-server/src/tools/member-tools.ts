@@ -347,7 +347,7 @@ export function registerMemberTools(server: McpServer, api: ApiClient): void {
   registerTool(server, {
     name: 'bam_admin_reset_password',
     description:
-      "Org-admin: reset another user's password to a freshly generated 16-character password (or one you supply via `password`). All of that user's active sessions are invalidated in the same transaction. The new password is returned in the response so the operator can hand it off — there is no second chance to retrieve it. The password is global to the account, so the caller must be a SuperUser, or an admin/owner of EVERY org the target belongs to who outranks the target in each; SuperUser targets are refused for non-SuperUsers (403). Prefer `bam_send_password_reset_link` when the user can be reached by email; this tool is the right choice when SMTP is unconfigured or the user is locked out without email access.",
+      "Org-admin: reset another user's password to a freshly generated 16-character password (or one you supply via `password`). All of that user's active sessions are invalidated in the same transaction. The new password is returned in the response so the operator can hand it off; there is no second chance to retrieve it. The password is global to the account, so the caller must be a SuperUser, or an admin/owner of EVERY org the target belongs to who outranks the target in each; SuperUser targets are refused for non-SuperUsers (403). Prefer `bam_send_password_reset_link` when the user can be reached by email; this tool is the right choice when SMTP is unconfigured or the user is locked out without email access.",
     input: {
       user_id: z.string().uuid().describe('Target user UUID (must be a member of the caller\'s active org).'),
       password: z
@@ -385,7 +385,7 @@ export function registerMemberTools(server: McpServer, api: ApiClient): void {
   registerTool(server, {
     name: 'bam_send_password_reset_link',
     description:
-      "Org-admin: mint a one-time password-reset token for another user and email them a 60-minute reset link (always sent through the platform mail relay, never an org's own SMTP). Same authority as `bam_admin_reset_password`: a SuperUser, or an admin/owner of every org the target belongs to who outranks the target in each. The response reports `email_sent` and `smtp_configured` so the caller knows whether the email actually went out — if SMTP is not configured the token is still minted, but no email is sent and the caller must hand the link off out-of-band (or call `bam_admin_reset_password` instead). This is the gentler alternative to `bam_admin_reset_password` because the operator never sees the password.",
+      "Org-admin: mint a one-time password-reset token for another user and email them a 60-minute reset link (always sent through the platform mail relay, never an org's own SMTP). Same authority as `bam_admin_reset_password`: a SuperUser, or an admin/owner of every org the target belongs to who outranks the target in each. The response reports `email_sent` and `smtp_configured` so the caller knows whether the email actually went out. If SMTP is not configured the token is still minted, but no email is sent and the caller must hand the link off out-of-band (or call `bam_admin_reset_password` instead). This is the gentler alternative to `bam_admin_reset_password` because the operator never sees the password.",
     input: {
       user_id: z.string().uuid().describe('Target user UUID (must be a member of the caller\'s active org).'),
     },

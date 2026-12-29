@@ -311,7 +311,7 @@ describe('listScopedPeople — capability flags', () => {
   });
 });
 
-describe('listScopedPeople — caps for actions on the global account', () => {
+describe('listScopedPeople: caps for actions on the global account', () => {
   const caller = {
     id: CALLER,
     isSuperuser: false,

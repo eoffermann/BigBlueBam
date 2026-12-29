@@ -8,7 +8,7 @@ export const ROLE_HIERARCHY = ['guest', 'viewer', 'member', 'admin', 'owner'] as
 
 /**
  * Rank check: caller's level must be strictly ABOVE target's level, AND
- * caller must be at least admin. SuperUsers bypass the check entirely.
+ * caller must be at least admin. SuperUsers are always allowed.
  */
 export function checkRankAbove(
   callerRole: string,

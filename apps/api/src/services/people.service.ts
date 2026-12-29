@@ -400,7 +400,7 @@ export async function listScopedPeople(
 
     // Authority over the person's whole account (same rule as
     // checkAdminDeletionEligibility): never self, never a SuperUser target,
-    // SU bypasses; otherwise admin in EVERY org the target belongs to and
+    // a SuperUser caller is always allowed; otherwise admin in EVERY org the target belongs to and
     // outranking them in each. Drives delete_account and the caps for
     // actions on the global account (reset_password, disable).
     let accountAuthority = false;
