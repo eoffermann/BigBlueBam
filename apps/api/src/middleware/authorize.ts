@@ -15,6 +15,7 @@ import { comments } from '../db/schema/comments.js';
 import { attachments } from '../db/schema/attachments.js';
 import { savedViews } from '../db/schema/saved-views.js';
 import { commentReactions } from '../db/schema/comment-reactions.js';
+import { isOrgPrivileged } from '../services/org-permissions.js';
 
 // ── Entity → project_id resolution tables ──────────────────────────────
 
@@ -290,6 +291,88 @@ export function requireProjectAccess(paramName = 'id') {
         error: {
           code: 'NOT_FOUND',
           message: 'Project not found',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+  };
+}
+
+/**
+ * Middleware for project administration routes such as a project's Slack
+ * and GitHub integrations. The project referenced by `:paramName` must
+ * belong to the caller's org (404 otherwise), and the caller must be an
+ * org owner or admin, or hold the admin role in that project. A project
+ * member without the admin role gets 403; anyone else gets 404.
+ * SuperUsers bypass the check.
+ */
+export function requireProjectAdmin(paramName = 'id') {
+  return async function checkProjectAdmin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) {
+    if (!request.user) {
+      return reply.status(401).send({
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Authentication required',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
+    if (request.user.is_superuser) return;
+
+    const params = request.params as Record<string, string>;
+    const projectId = params?.[paramName];
+    if (!projectId) {
+      return reply.status(400).send({
+        error: {
+          code: 'BAD_REQUEST',
+          message: `Missing parameter: ${paramName}`,
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
+    const notFound = () =>
+      reply.status(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Project not found',
+          details: [],
+          request_id: request.id,
+        },
+      });
+
+    const [project] = await db
+      .select({ org_id: projects.org_id })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1);
+    if (!project || project.org_id !== request.user.org_id) return notFound();
+
+    if (isOrgPrivileged(request.user.role)) return;
+
+    const [membership] = await db
+      .select({ role: projectMemberships.role })
+      .from(projectMemberships)
+      .where(
+        and(
+          eq(projectMemberships.project_id, projectId),
+          eq(projectMemberships.user_id, request.user.id),
+        ),
+      )
+      .limit(1);
+    if (!membership) return notFound();
+    if (membership.role !== 'admin') {
+      return reply.status(403).send({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Project admin role required',
           details: [],
           request_id: request.id,
         },

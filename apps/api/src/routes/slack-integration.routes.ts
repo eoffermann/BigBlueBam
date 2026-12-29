@@ -5,7 +5,7 @@ import { db } from '../db/index.js';
 import { slackIntegrations } from '../db/schema/slack-integrations.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { validateExternalUrl } from '../lib/url-validator.js';
-import { shadowOnly } from '../middleware/dual-read.js';
+import { requireProjectAdmin } from '../middleware/authorize.js';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Slack integration CRUD (per-project, admin-gated)
@@ -15,7 +15,11 @@ import { shadowOnly } from '../middleware/dual-read.js';
 // POST /projects/:id/slack-integration/test  — send test message
 // DELETE /projects/:id/slack-integration     — disconnect
 //
-// All mutations require project admin + org member + read_write scope.
+// Every route requires the project to be in the caller's org and the
+// caller to be an org owner/admin or a project admin (requireProjectAdmin);
+// mutations also need read_write scope. The GET returns the webhook URL and
+// slash-command token so the settings form can show and re-save them, which
+// is why it is limited to the people who may change them.
 
 const upsertSchema = z.object({
   webhook_url: z.string().url(),
@@ -30,7 +34,13 @@ const upsertSchema = z.object({
 export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id/slack-integration',
-    { preHandler: [requireAuth, shadowOnly('bam.project_slack_integration.get')] },
+    {
+      preHandler: [
+        requireAuth,
+        requireProjectAdmin(),
+        fastify.requireCan('bam.project_slack_integration.get'),
+      ],
+    },
     async (request, reply) => {
       const [row] = await db
         .select()
@@ -46,6 +56,7 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireProjectAdmin(),
         fastify.requireCan('bam.project_slack_integration.update'),
         requireScope('read_write'),
       ],
@@ -116,6 +127,7 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireProjectAdmin(),
         fastify.requireCan('bam.project_slack_integration_test.create'),
         requireScope('read_write'),
       ],
@@ -178,6 +190,7 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireProjectAdmin(),
         fastify.requireCan('bam.project_slack_integration.delete'),
         requireScope('read_write'),
       ],

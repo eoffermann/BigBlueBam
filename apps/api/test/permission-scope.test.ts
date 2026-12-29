@@ -150,6 +150,23 @@ describe('project admins under enforcement on', () => {
     }
   });
 
+  it('a Member who administers a project manages its Slack and GitHub integrations there only', () => {
+    const ctx = memberContext([PROJECT]);
+    for (const id of [
+      'bam.project_slack_integration.get',
+      'bam.project_slack_integration.update',
+      'bam.project_slack_integration.delete',
+      'bam.project_slack_integration_test.create',
+      'bam.project_github_integration.get',
+      'bam.project_github_integration.update',
+      'bam.project_github_integration.delete',
+    ]) {
+      expect(decide(ctx, id, PROJECT), id).toBe('allow');
+      expect(decide(ctx, id, OTHER_PROJECT), id).toBe('deny');
+      expect(decide(memberContext([]), id, PROJECT), id).toBe('deny');
+    }
+  });
+
   it('a Member without the project admin role is refused project deletion', () => {
     expect(decide(memberContext([]), 'bam.project.delete', PROJECT)).toBe('deny');
   });
