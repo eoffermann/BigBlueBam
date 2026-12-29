@@ -35,6 +35,7 @@ import { lookup } from 'node:dns/promises';
 import nodemailer from 'nodemailer';
 import { systemSettings } from '../db/schema/system-settings.js';
 import { env } from '../env.js';
+import { mergeStoredOrgSecrets, toPublicOrg } from '../lib/org-settings-secrets.js';
 import {
   checkAdminDeletionEligibility,
   softDeleteUser,
@@ -231,9 +232,12 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     // response avoids an extra round-trip.
     const counts = await orgService.getOrgMemberCounts(request.user!.org_id);
 
+    // Every member, viewer and guest can read this. Secrets in settings
+    // (the SMTP relay password and the like) come back as `<key>_set`
+    // booleans, never as values.
     return reply.send({
       data: {
-        ...org,
+        ...toPublicOrg(org),
         active_owner_count: counts.active_owner_count,
         member_count: counts.member_count,
       },
@@ -261,9 +265,12 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         const currentSettings = (current?.settings ?? {}) as Record<string, unknown>;
         const { smtp: _ignored, ...incoming } = data.settings;
         void _ignored;
-        data.settings = Object.prototype.hasOwnProperty.call(currentSettings, 'smtp')
+        const withSmtp = Object.prototype.hasOwnProperty.call(currentSettings, 'smtp')
           ? { ...incoming, smtp: currentSettings.smtp }
           : incoming;
+        // The client only ever read the redacted settings, so put back any
+        // other stored secret it left out instead of wiping it.
+        data.settings = mergeStoredOrgSecrets(withSmtp, currentSettings);
       }
 
       const org = await orgService.updateOrganization(request.user!.org_id, data);
@@ -280,7 +287,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         });
       }
 
-      return reply.send({ data: org });
+      return reply.send({ data: toPublicOrg(org) });
     },
   );
 

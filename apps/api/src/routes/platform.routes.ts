@@ -4,6 +4,7 @@ import { eq, sql, desc, ilike, and, isNull, gt } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../db/index.js';
 import { escapeLike } from '../lib/escape-like.js';
+import { mergeStoredOrgSecrets, redactOrgSettings, toPublicOrg } from '../lib/org-settings-secrets.js';
 import { organizations } from '../db/schema/organizations.js';
 import { users } from '../db/schema/users.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
@@ -94,7 +95,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         .offset(offset);
 
       return reply.send({
-        data: orgs.map((r) => ({ ...r.org, member_count: r.member_count })),
+        data: orgs.map((r) => ({ ...toPublicOrg(r.org), member_count: r.member_count })),
       });
     },
   );
@@ -124,7 +125,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         org_slug: slug,
       }, org!.id);
 
-      return reply.status(201).send({ data: org });
+      return reply.status(201).send({ data: toPublicOrg(org!) });
     },
   );
 
@@ -153,7 +154,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         .where(eq(users.org_id, id));
 
       return reply.send({
-        data: { ...org, member_count: memberCount[0]?.count ?? 0 },
+        data: { ...toPublicOrg(org), member_count: memberCount[0]?.count ?? 0 },
       });
     },
   );
@@ -173,7 +174,16 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         updateData.slug = slugify(body.name);
       }
       if (body.plan !== undefined) updateData.plan = body.plan;
-      if (body.settings !== undefined) updateData.settings = body.settings;
+      if (body.settings !== undefined) {
+        // Clients only ever read redacted settings, so keep every stored
+        // secret the incoming copy left out instead of wiping it.
+        const [current] = await db
+          .select({ settings: organizations.settings })
+          .from(organizations)
+          .where(and(eq(organizations.id, id), isNull(organizations.deleted_at)))
+          .limit(1);
+        updateData.settings = mergeStoredOrgSecrets(body.settings, current?.settings);
+      }
 
       const [updated] = await db
         .update(organizations)
@@ -187,9 +197,12 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         });
       }
 
-      await logSuperuserAction(user.id, 'org.updated', request.ip, body, id);
+      // The audit row records which settings changed, never a secret value.
+      const auditDetails =
+        body.settings !== undefined ? { ...body, settings: redactOrgSettings(body.settings) } : body;
+      await logSuperuserAction(user.id, 'org.updated', request.ip, auditDetails, id);
 
-      return reply.send({ data: updated });
+      return reply.send({ data: toPublicOrg(updated) });
     },
   );
 

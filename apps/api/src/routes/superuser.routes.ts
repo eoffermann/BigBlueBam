@@ -8,6 +8,7 @@ import {
 } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { escapeLike } from '../lib/escape-like.js';
+import { redactOrgSettings } from '../lib/org-settings-secrets.js';
 import { organizations } from '../db/schema/organizations.js';
 import { users } from '../db/schema/users.js';
 import { projects } from '../db/schema/projects.js';
@@ -334,7 +335,7 @@ export default async function superuserRoutes(fastify: FastifyInstance) {
         parent_org_id: null,
         plan: org.plan,
         logo_url: org.logo_url,
-        settings: org.settings,
+        settings: redactOrgSettings(org.settings),
         created_at: org.created_at.toISOString(),
         updated_at: org.updated_at.toISOString(),
         owners,
