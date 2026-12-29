@@ -74,7 +74,7 @@ function csrfHeaders(): Record<string, string> {
   const match = typeof document !== 'undefined'
     ? document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/)
     : null;
-  if (match) headers['X-CSRF-Token'] = decodeURIComponent(match[1]!);
+  if (match?.[1]) headers['X-CSRF-Token'] = decodeURIComponent(match[1]);
   return headers;
 }
 
@@ -222,8 +222,9 @@ export function HelpdeskSettingsTab() {
 
       {/* Allowed email domains */}
       <div className="flex flex-col gap-1.5">
-        <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Allowed email domains</label>
+        <label htmlFor="helpdesk-allowed-domains" className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Allowed email domains</label>
         <input
+          id="helpdesk-allowed-domains"
           type="text"
           placeholder="example.com, acme.org"
           value={allowedDomains}
@@ -235,8 +236,9 @@ export function HelpdeskSettingsTab() {
 
       {/* Default project */}
       <div className="flex flex-col gap-1.5">
-        <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Default project for new tickets</label>
+        <label htmlFor="helpdesk-default-project" className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Default project for new tickets</label>
         <select
+          id="helpdesk-default-project"
           value={defaultProject}
           onChange={(e) => {
             setDefaultProject(e.target.value);
@@ -254,8 +256,9 @@ export function HelpdeskSettingsTab() {
       {/* Default phase */}
       {defaultProject && (
         <div className="flex flex-col gap-1.5">
-          <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Default phase for new tickets</label>
+          <label htmlFor="helpdesk-default-phase" className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Default phase for new tickets</label>
           <select
+            id="helpdesk-default-phase"
             value={defaultPhase}
             onChange={(e) => setDefaultPhase(e.target.value)}
             className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
@@ -270,8 +273,9 @@ export function HelpdeskSettingsTab() {
 
       {/* Welcome message */}
       <div className="flex flex-col gap-1.5">
-        <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Welcome message</label>
+        <label htmlFor="helpdesk-welcome-message" className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Welcome message</label>
         <textarea
+          id="helpdesk-welcome-message"
           placeholder="Welcome to our helpdesk! How can we help you today?"
           value={welcomeMessage}
           onChange={(e) => setWelcomeMessage(e.target.value)}
@@ -283,8 +287,9 @@ export function HelpdeskSettingsTab() {
 
       {/* Ticket categories */}
       <div className="flex flex-col gap-1.5">
-        <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Ticket categories</label>
+        <label htmlFor="helpdesk-categories" className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Ticket categories</label>
         <textarea
+          id="helpdesk-categories"
           placeholder={'Bug Report\nFeature Request\nBilling\nGeneral Inquiry'}
           value={categories}
           onChange={(e) => setCategories(e.target.value)}

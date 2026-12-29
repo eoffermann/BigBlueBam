@@ -94,8 +94,10 @@ describe('HelpdeskSettingsTab', () => {
       }),
     );
     render(<HelpdeskSettingsTab />, { wrapper });
-    const domains = (await screen.findByPlaceholderText('example.com, acme.org')) as HTMLInputElement;
+    const domains = (await screen.findByLabelText('Allowed email domains')) as HTMLInputElement;
     expect(domains.value).toBe('acme.example');
+    expect((screen.getByLabelText('Welcome message') as HTMLTextAreaElement).value).toBe('Hello');
+    expect((screen.getByLabelText('Ticket categories') as HTMLTextAreaElement).value).toBe('Billing');
 
     // The PATCH, then the settings re-read after a successful save.
     mockFetch.mockResolvedValue(jsonResponse(200, { data: {} }));
