@@ -125,6 +125,21 @@ export function requireProjectAccessForEntity(
   entityType: EntityType,
   paramName = 'id',
 ) {
+  return buildEntityGuard(entityType, paramName, false);
+}
+
+/**
+ * Same as requireProjectAccessForEntity, plus the caller must hold the
+ * project admin role in the owning project (403 otherwise). SuperUsers pass.
+ */
+export function requireProjectAdminForEntity(
+  entityType: EntityType,
+  paramName = 'id',
+) {
+  return buildEntityGuard(entityType, paramName, true);
+}
+
+function buildEntityGuard(entityType: EntityType, paramName: string, requireAdmin: boolean) {
   return async function checkProjectAccessForEntity(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -170,14 +185,9 @@ export function requireProjectAccessForEntity(
       });
     }
 
-    // Verify project belongs to user's org
-    const [project] = await db
-      .select({ org_id: projects.org_id })
-      .from(projects)
-      .where(eq(projects.id, projectId))
-      .limit(1);
-
-    if (!project || project.org_id !== request.user.org_id) {
+    // Same project access rule as requireProjectAccess (resolveProjectRole).
+    const role = await resolveProjectRole(request.user, projectId);
+    if (role === null) {
       return reply.status(404).send({
         error: {
           code: 'NOT_FOUND',
@@ -188,23 +198,11 @@ export function requireProjectAccessForEntity(
       });
     }
 
-    // Verify user has membership in this project
-    const [membership] = await db
-      .select({ user_id: projectMemberships.user_id })
-      .from(projectMemberships)
-      .where(
-        and(
-          eq(projectMemberships.project_id, projectId),
-          eq(projectMemberships.user_id, request.user.id),
-        ),
-      )
-      .limit(1);
-
-    if (!membership) {
-      return reply.status(404).send({
+    if (requireAdmin && role !== PROJECT_ADMIN_ROLE) {
+      return reply.status(403).send({
         error: {
-          code: 'NOT_FOUND',
-          message: 'Resource not found',
+          code: 'FORBIDDEN',
+          message: 'Project admin role required',
           details: [],
           request_id: request.id,
         },
@@ -217,14 +215,83 @@ export function requireProjectAccessForEntity(
 }
 
 /**
- * Middleware that verifies the user has membership in the project referenced
- * by `:paramName` (default `:id`) and that the project belongs to the user's org.
- *
- * Use this for project-scoped routes like GET /projects/:id/tasks.
- * Membership-only check (no role required). Returns 404 on denial (anti-enumeration).
+ * Marker set on every project-access preHandler built by this module. The
+ * route inventory test (test/project-route-access.test.ts) uses it to check
+ * that every `/projects/:id` route carries one of these guards.
  */
-export function requireProjectAccess(paramName = 'id') {
-  return async function checkProjectAccess(
+export const PROJECT_ACCESS_GUARD = Symbol.for('bbb.projectAccessGuard');
+
+/** Project role that may manage a project's settings and integrations. */
+export const PROJECT_ADMIN_ROLE = 'admin';
+
+type ProjectGuard = ((request: FastifyRequest, reply: FastifyReply) => Promise<unknown>) & {
+  [PROJECT_ACCESS_GUARD]?: true;
+};
+
+function markGuard<T extends ProjectGuard>(fn: T): T {
+  fn[PROJECT_ACCESS_GUARD] = true;
+  return fn;
+}
+
+function projectNotFound(request: FastifyRequest, reply: FastifyReply) {
+  return reply.status(404).send({
+    error: {
+      code: 'NOT_FOUND',
+      message: 'Project not found',
+      details: [],
+      request_id: request.id,
+    },
+  });
+}
+
+/**
+ * The single project access rule: the project exists, belongs to the
+ * caller's active org, and the caller holds a project_memberships row.
+ * Returns the caller's project role, or null when the caller has no access.
+ * SuperUsers are handled by the callers (they skip the check).
+ */
+export async function resolveProjectRole(
+  user: { id: string; org_id: string },
+  projectId: string,
+): Promise<string | null> {
+  const [project] = await db
+    .select({ org_id: projects.org_id })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+
+  if (!project || project.org_id !== user.org_id) return null;
+
+  const [membership] = await db
+    .select({ user_id: projectMemberships.user_id, role: projectMemberships.role })
+    .from(projectMemberships)
+    .where(
+      and(
+        eq(projectMemberships.project_id, projectId),
+        eq(projectMemberships.user_id, user.id),
+      ),
+    )
+    .limit(1);
+
+  if (!membership) return null;
+  return membership.role ?? 'member';
+}
+
+/**
+ * Boolean form of the project access rule for code that is not a route
+ * preHandler (websocket room joins, routes that learn the project id from a
+ * body or a looked-up row). SuperUsers pass.
+ */
+export async function canAccessProject(
+  user: { id: string; org_id: string; is_superuser?: boolean },
+  projectId: string,
+): Promise<boolean> {
+  if (user.is_superuser) return true;
+  return (await resolveProjectRole(user, projectId)) !== null;
+}
+
+function buildProjectGuard(paramName: string, requireAdmin: boolean) {
+  return markGuard(async function checkProjectAccess(
     request: FastifyRequest,
     reply: FastifyReply,
   ) {
@@ -255,46 +322,42 @@ export function requireProjectAccess(paramName = 'id') {
       });
     }
 
-    // Verify project belongs to user's org
-    const [project] = await db
-      .select({ org_id: projects.org_id })
-      .from(projects)
-      .where(eq(projects.id, projectId))
-      .limit(1);
+    const role = await resolveProjectRole(request.user, projectId);
+    if (role === null) return projectNotFound(request, reply);
 
-    if (!project || project.org_id !== request.user.org_id) {
-      return reply.status(404).send({
+    if (requireAdmin && role !== PROJECT_ADMIN_ROLE) {
+      return reply.status(403).send({
         error: {
-          code: 'NOT_FOUND',
-          message: 'Project not found',
+          code: 'FORBIDDEN',
+          message: 'Project admin role required',
           details: [],
           request_id: request.id,
         },
       });
     }
+  });
+}
 
-    // Verify user has membership in this project
-    const [membership] = await db
-      .select({ user_id: projectMemberships.user_id })
-      .from(projectMemberships)
-      .where(
-        and(
-          eq(projectMemberships.project_id, projectId),
-          eq(projectMemberships.user_id, request.user.id),
-        ),
-      )
-      .limit(1);
+/**
+ * Middleware that verifies the user has membership in the project referenced
+ * by `:paramName` (default `:id`) and that the project belongs to the user's org.
+ *
+ * Use this for project-scoped routes like GET /projects/:id/tasks.
+ * Membership-only check (no role required). Returns 404 on denial (anti-enumeration).
+ */
+export function requireProjectAccess(paramName = 'id') {
+  return buildProjectGuard(paramName, false);
+}
 
-    if (!membership) {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Project not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-  };
+/**
+ * Same access rule as requireProjectAccess, plus the caller must hold the
+ * project admin role. Callers without access get 404; members without the
+ * admin role get 403. SuperUsers pass.
+ *
+ * Use this for project settings and integrations (PATCH /projects/:id,
+ * member management, Slack and GitHub integration config).
+ */
+export function requireProjectAdmin(paramName = 'id') {
+  return buildProjectGuard(paramName, true);
 }
 

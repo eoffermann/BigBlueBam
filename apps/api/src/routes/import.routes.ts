@@ -11,7 +11,7 @@ import { requireProjectAccess } from '../middleware/authorize.js';
 import {
   findOrCreatePhase,
   findOrCreateLabel,
-  findUserByEmail,
+  findAssignableUserByEmail,
   getDefaultPhase,
   normalizePriority,
   runImport,
@@ -197,7 +197,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/import/trello ──────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/import/trello',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_import_trello.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_import_trello.create'), requireScope('read_write')] },
     async (request, reply) => {
       const bodySchema = z.object({
         lists: z.array(z.object({
@@ -321,7 +321,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/import/jira ────────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/import/jira',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_import_jira.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_import_jira.create'), requireScope('read_write')] },
     async (request, reply) => {
       const bodySchema = z.object({
         rows: z.array(z.record(z.string())).max(5000),
@@ -368,7 +368,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
           // Assignee
           let assigneeId: string | null = null;
           if (row['Assignee']) {
-            const user = await findUserByEmail(row['Assignee']);
+            const user = await findAssignableUserByEmail(projectId, row['Assignee']);
             if (user) assigneeId = user.id;
           }
 
@@ -419,7 +419,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/import/github ──────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/import/github',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_import_github.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_import_github.create'), requireScope('read_write')] },
     async (request, reply) => {
       const bodySchema = z.object({
         issues: z.array(z.object({
@@ -477,7 +477,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
           let assigneeId: string | null = null;
           if (issue.assignees.length > 0) {
             // Try to find user by email matching the login
-            const user = await findUserByEmail(issue.assignees[0]!.login);
+            const user = await findAssignableUserByEmail(projectId, issue.assignees[0]!.login);
             if (user) assigneeId = user.id;
           }
 

@@ -7,6 +7,7 @@ import { labels } from '../db/schema/labels.js';
 import { users } from '../db/schema/users.js';
 import { customFieldDefinitions } from '../db/schema/custom-fields.js';
 import { createTask, updateTask } from './task.service.js';
+import { findForeignTaskReferences } from './task-references.service.js';
 
 /**
  * CSV import core (csv-import plan §5.1–§5.3, §5.7).
@@ -82,6 +83,19 @@ export async function findUserByEmail(email: string) {
     .limit(1);
 
   return user ?? null;
+}
+
+/**
+ * Resolve an import's assignee email to a user who may be assigned tasks in
+ * `projectId`: a member of the project's org (the same rule the task service
+ * applies). Anyone else is treated as unresolved and the task stays
+ * unassigned.
+ */
+export async function findAssignableUserByEmail(projectId: string, email: string) {
+  const user = await findUserByEmail(email);
+  if (!user) return null;
+  const issues = await findForeignTaskReferences(projectId, { assignee_id: user.id });
+  return issues.length === 0 ? user : null;
 }
 
 export async function getDefaultPhase(projectId: string) {
@@ -894,7 +908,7 @@ export async function runImport(
       if (mapping.assignee_email) {
         const cell = row[mapping.assignee_email]?.trim();
         if (cell) {
-          const user = await findUserByEmail(cell);
+          const user = await findAssignableUserByEmail(projectId, cell);
           if (user) assigneeId = user.id;
         }
       }
@@ -1075,7 +1089,7 @@ async function applyUpdateToTask(
   if (mapping.assignee_email) {
     const cell = row[mapping.assignee_email]?.trim();
     if (cell) {
-      const user = await findUserByEmail(cell);
+      const user = await findAssignableUserByEmail(projectId, cell);
       if (user) patch.assignee_id = user.id;
     }
   }
@@ -1354,7 +1368,7 @@ export async function previewImport(
       if (cell) {
         let resolved = assigneeCache.get(cell.toLowerCase());
         if (resolved === undefined) {
-          const user = await findUserByEmail(cell);
+          const user = await findAssignableUserByEmail(projectId, cell);
           resolved = !!user;
           assigneeCache.set(cell.toLowerCase(), resolved);
         }

@@ -9,6 +9,11 @@ import { projects } from '../db/schema/projects.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
+import {
+  findForeignTaskReferences,
+  TaskReferenceError,
+  taskReferenceErrorBody,
+} from '../services/task-references.service.js';
 
 async function generateHumanId(projectId: string): Promise<string> {
   const [updated] = await db
@@ -54,7 +59,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/task-templates ─────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/task-templates',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_task_template.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_task_template.create'), requireScope('read_write')] },
     async (request, reply) => {
       const bodySchema = z.object({
         name: z.string().min(1).max(255),
@@ -68,6 +73,15 @@ export default async function templateRoutes(fastify: FastifyInstance) {
       });
 
       const data = bodySchema.parse(request.body);
+
+      // The template's phase and labels must belong to this project.
+      const issues = await findForeignTaskReferences(request.params.id, {
+        phase_id: data.phase_id,
+        label_ids: data.labels,
+      });
+      if (issues.length > 0) {
+        return reply.status(400).send(taskReferenceErrorBody(new TaskReferenceError(issues), request.id));
+      }
 
       const [template] = await db
         .insert(taskTemplates)
@@ -92,7 +106,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/task-templates/:templateId/apply ───────────────
   fastify.post<{ Params: { id: string; templateId: string } }>(
     '/projects/:id/task-templates/:templateId/apply',
-    { preHandler: [requireAuth, fastify.requireCan('bam.project_task_template_apply.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_task_template_apply.create'), requireScope('read_write')] },
     async (request, reply) => {
       const overrideSchema = z.object({
         title: z.string().optional(),
@@ -170,6 +184,18 @@ export default async function templateRoutes(fastify: FastifyInstance) {
         .where(eq(projects.id, projectId))
         .limit(1);
       const templateOrgId = orgRow?.org_id ?? null;
+
+      // The phase, labels, sprint and assignee of the new task must belong
+      // to this project (labels and phase come from the stored template).
+      const issues = await findForeignTaskReferences(projectId, {
+        phase_id: phaseId,
+        label_ids: template.label_ids ?? [],
+        sprint_id: overrides.sprint_id,
+        assignee_id: overrides.assignee_id,
+      });
+      if (issues.length > 0) {
+        return reply.status(400).send(taskReferenceErrorBody(new TaskReferenceError(issues), request.id));
+      }
 
       const humanId = await generateHumanId(projectId);
       const position = await getNextPosition(phaseId);

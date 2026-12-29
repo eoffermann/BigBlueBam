@@ -24,17 +24,23 @@ import { recordDivergence } from '../services/permissions-telemetry.service.js';
  * Routes that follow the standard Fastify param shape (`:projectId` or
  * `:project_id`) get auto-detected; legacy routes that derive the project
  * from a different param can override via request.permissionScopeOverride.
+ * Routes mounted under `/projects/:id` carry the project in `:id`, so for
+ * those the scope is that project.
  */
-function loadScopeFromRequest(request: FastifyRequest): PermissionScope {
+export function loadScopeFromRequest(request: FastifyRequest): PermissionScope {
   const user = (request as unknown as { user?: { active_org_id?: string } }).user;
   const params = (request as unknown as { params?: Record<string, string> }).params ?? {};
   const overrideRaw = (request as unknown as { permissionScopeOverride?: PermissionScope }).permissionScopeOverride;
   if (overrideRaw) return overrideRaw;
 
+  const routeUrl = (request.routeOptions as unknown as { url?: string } | undefined)?.url ?? '';
+  const isProjectRoute = routeUrl === '/projects/:id' || routeUrl.startsWith('/projects/:id/');
+
   const projectId =
     params['projectId'] ??
     params['project_id'] ??
     params['projId'] ??
+    (isProjectRoute ? params['id'] : undefined) ??
     null;
 
   return {

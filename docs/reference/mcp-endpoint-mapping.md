@@ -21,7 +21,7 @@ BigBlueBam exposes most functionality on parallel surfaces, and this document ma
 
 - **REST** — Fastify routes per service (`apps/<svc>/src/routes/*.ts`), reached externally via nginx prefixes (`/b3/api/`, `/banter/api/`, `/beacon/api/`, …). Paths in the tables are **as registered in code**; prepend the service prefix (noted in each section header) for the external URL. Several services register routes under an in-app `/v1` prefix.
 - **MCP** — agent tools in `apps/mcp-server/src/tools/*.ts`. Most are thin wrappers over one REST endpoint; some are **composite** (fan out across several endpoints/services) or **client-side** (pure compute / LLM placeholder) and have no single backing endpoint.
-- **CLI** — `apps/api/src/cli.ts`, a small bootstrap / break-glass surface (11 commands). Mapped in its own section at the end.
+- **CLI**: `apps/api/src/cli.ts`, a small bootstrap / break-glass surface (12 commands). Mapped in its own section at the end.
 - **UI** — the per-app SPAs (`apps/<app>/src`, Bam at `apps/frontend/src`). The **UI call site** column cites one representative caller where one exists.
 
 A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are grouped by **app**, then the **cross-app platform** surface, then the **CLI**.
@@ -588,11 +588,11 @@ Covers `permissions-admin.routes.ts` and `permissions-divergences.routes.ts`.
 
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
-| `GET /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Get project Slack integration config | `apps/frontend/src/pages/settings.tsx` |
-| `PUT /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Upsert Slack integration (SSRF-guarded) | `apps/frontend/src/pages/settings.tsx` |
+| `GET /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Get project Slack integration config (project member; webhook URL, token and signing secret masked as has_* flags) | `apps/frontend/src/pages/settings.tsx` |
+| `PUT /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Upsert Slack integration (project admin; SSRF-guarded; omitted credentials are kept) | `apps/frontend/src/pages/settings.tsx` |
 | `POST /projects/:id/slack-integration/test` | — _(skip: Slack integration config — UI-only)_ | Send a Slack test message | `apps/frontend/src/pages/settings.tsx` |
 | `DELETE /projects/:id/slack-integration` | — _(skip: Slack integration config — UI-only)_ | Disconnect Slack integration | `apps/frontend/src/pages/settings.tsx` |
-| `POST /webhooks/slack/command` | — _(skip: inbound webhook — public-inbound)_ | Public Slack slash-command handler | external (Slack) |
+| `POST /webhooks/slack/command` | — _(skip: inbound webhook — public-inbound)_ | Slack slash-command handler (requires an integration's slash-command token, plus a valid Slack signature when the integration has a signing secret; looks up tasks only in the matched projects) | external (Slack) |
 
 
 ## Bam — Integrations: Webhooks
@@ -603,9 +603,9 @@ Covers `permissions-admin.routes.ts` and `permissions-divergences.routes.ts`.
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
 | `GET /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | List project outbound webhooks | `apps/frontend/src/pages/settings.tsx` |
-| `POST /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | Create webhook (secret hashed, shown once) | `apps/frontend/src/pages/settings.tsx` |
-| `PATCH /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Update webhook url/events/secret/active | `apps/frontend/src/pages/settings.tsx` |
-| `DELETE /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Delete a webhook | `apps/frontend/src/pages/settings.tsx` |
+| `POST /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | Create webhook (secret hashed, shown once; project admin) | `apps/frontend/src/pages/settings.tsx` |
+| `PATCH /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Update webhook url/events/secret/active (project admin) | `apps/frontend/src/pages/settings.tsx` |
+| `DELETE /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Delete a webhook (project admin) | `apps/frontend/src/pages/settings.tsx` |
 
 
 ## Bam — Calendar / iCal
@@ -1885,7 +1885,7 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 
 - **Surface:** CLI · run inside the api container: `docker compose exec api node dist/cli.js <command>` (or via `railway ssh --service api` in prod).
 
-`cli.ts` is a deliberately small **bootstrap / break-glass** surface — 11 commands, almost all identity/credential operations. The table maps each command to where the same capability exists as REST / MCP / UI, to surface gaps.
+`cli.ts` is a deliberately small **bootstrap / break-glass** surface of 12 commands, almost all identity/credential operations. The table maps each command to where the same capability exists as REST / MCP / UI, to surface gaps.
 
 | CLI command | What it does | REST endpoint | MCP tool | UI | Notes / gap |
 |---|---|---|---|---|---|
@@ -1895,7 +1895,8 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | `revoke-superuser` | Remove SuperUser by email | `PATCH /v1/platform/users/:id/superuser` | — | SuperUser → People | same |
 | `create-api-key` | Issue a scoped user API key | `POST /org/members/:userId/api-keys` · `POST /auth/api-keys` (self) | — | People → Access · Settings | **No MCP tool** — agents cannot mint keys |
 | `revoke-api-key` | Revoke an API key by prefix | `DELETE /org/members/:userId/api-keys/:keyId` · `DELETE /auth/api-keys/:id` | — | People → Access · Settings | **No MCP tool** |
-| `create-service-account` | Mint locked `bbam_svc_` service account + key | `POST /auth/service-accounts` | — | Settings | **No MCP tool** |
+| `create-service-account` | Mint locked `bbam_svc_` service account + key (`--all-projects` also joins every project in the org) | `POST /auth/service-accounts` | none | Settings | **No MCP tool** |
+| `add-service-account-to-projects` | Add a service account to projects in its org as a project member (all, or listed ids); idempotent | `POST /projects/:id/members` (one project at a time, project admin) | none | Project → Members | **No MCP tool**; CLI is the only bulk path |
 | `create-helpdesk-agent-key` | Mint a per-agent helpdesk API key (`hdag_`) | — | — | — | **CLI-only** (helpdesk routes only *verify* keys; no mint endpoint/tool/UI) |
 | `revoke-helpdesk-agent-key` | Revoke a helpdesk agent key by prefix | — | — | — | **CLI-only** |
 | `list-orgs` | List all orgs (id / slug / name) | `GET /v1/platform/orgs` | `platform_list_orgs` | SuperUser → Orgs | Fully covered on all surfaces |

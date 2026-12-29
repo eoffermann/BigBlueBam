@@ -239,7 +239,7 @@ export const ENV_HINTS = {
   MCP_INTERNAL_API_TOKEN: {
     kind: 'user',
     value: '<mint-after-api-is-up>',
-    note: 'docker compose / railway run: api node dist/cli.js create-service-account --name mcp-internal --org-slug <org>; paste the bbam_svc_ token here',
+    note: 'docker compose / railway run: api node dist/cli.js create-service-account --name mcp-internal --org-slug <org> --all-projects; paste the bbam_svc_ token here',
   },
 
   // ── Public URLs (point at your frontend service's Railway domain) ─

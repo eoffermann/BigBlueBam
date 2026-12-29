@@ -27,6 +27,7 @@ import { enrichTask, loadActor, loadOrg, loadPhase } from './bolt-event-enricher
 import { fanoutNotification, enqueueNotification } from './notification-fanout.service.js';
 import { enqueueFeedFanin, feedFaninForTask } from './feed-queue.js';
 import { RELATIONSHIP_FLAGS } from '@bigbluebam/shared';
+import { assertTaskReferencesInProject, assertTaskUpdateReferences } from './task-references.service.js';
 
 /**
  * Enqueue async title-fetch jobs for links the synchronous path left
@@ -549,6 +550,17 @@ export async function createTask(
   impersonatorId?: string | null,
   viaSuperuserContext?: boolean,
 ) {
+  // Phase, state, sprint, epic, labels and assignee must belong to this
+  // project (checked before the sequence bump so a refused write uses no id).
+  await assertTaskReferencesInProject(projectId, {
+    phase_id: data.phase_id,
+    state_id: data.state_id,
+    sprint_id: data.sprint_id,
+    epic_id: data.epic_id,
+    label_ids: data.label_ids,
+    assignee_id: data.assignee_id,
+  });
+
   // Atomically increment task_id_sequence and get new value
   const [updated] = await db
     .update(projects)
@@ -746,6 +758,17 @@ export async function getTaskByHumanId(humanId: string) {
 }
 
 export async function updateTask(taskId: string, data: UpdateTaskInput, actorId?: string, impersonatorId?: string | null, viaSuperuserContext?: boolean) {
+  // Changed phase, state, sprint, epic, labels and assignee must belong to
+  // the task's project.
+  await assertTaskUpdateReferences(taskId, {
+    phase_id: data.phase_id,
+    state_id: data.state_id,
+    sprint_id: data.sprint_id,
+    epic_id: data.epic_id,
+    label_ids: data.label_ids,
+    assignee_id: data.assignee_id,
+  });
+
   const updateValues: Record<string, unknown> = {
     updated_at: new Date(),
   };
@@ -1090,6 +1113,9 @@ export async function deleteTask(taskId: string, actorId?: string, impersonatorI
 }
 
 export async function moveTask(taskId: string, data: MoveTaskInput, actorId?: string, impersonatorId?: string | null, viaSuperuserContext?: boolean) {
+  // The target phase and sprint must belong to the task's project.
+  await assertTaskUpdateReferences(taskId, { phase_id: data.phase_id, sprint_id: data.sprint_id });
+
   // Get the task before move to know from_phase
   const existingTask = await getTask(taskId);
 

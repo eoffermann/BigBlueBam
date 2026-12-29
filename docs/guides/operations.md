@@ -132,6 +132,45 @@ docker compose up -d --force-recreate
 
 This rebuilds all images and replaces all containers. Data volumes are untouched.
 
+### Upgrade notes: project access, task references and the Slack integration
+
+Read this before deploying the release that adds migration `0294_slack_integration_signing_secret.sql`.
+
+**Project routes act only for project members, service accounts included.** Every route under `/projects/:id` (task, phase, sprint, label, epic, custom field, view, template, webhook and import writes, among others) needs the caller to be a member of that project, in the caller's active org. SuperUsers pass. Service accounts get no org-wide exception.
+
+- Bolt automation actions run as the internal MCP service account (`MCP_INTERNAL_API_TOKEN`). Before deploying, list the enabled automations whose actions name a project or task (for example `create_task`, `update_task`, `move_task`, `bulk_update_tasks`, `create_sprint`, `create_label`, `create_phase`, `create_custom_field`):
+
+  ```bash
+  docker compose exec -T postgres psql -U bigbluebam -d bigbluebam -c \
+    "SELECT a.org_id, a.name, b.mcp_tool, b.parameters->>'project_id' AS project_id
+       FROM bolt_actions b JOIN bolt_automations a ON a.id = b.automation_id
+      WHERE a.enabled AND (b.parameters ? 'project_id' OR b.parameters ? 'task_id')
+      ORDER BY a.org_id, a.name;"
+  ```
+
+- Then add the service account to those projects (idempotent; re-run after creating projects):
+
+  ```bash
+  docker compose exec api node dist/cli.js add-service-account-to-projects \
+    --email svc+mcp-internal-<org-slug>@system.local --all-projects
+  ```
+
+  A project admin can also add it on the project's Members page. Without a membership, the API answers `404 Project not found` and the Bolt execution log records a failed step.
+- Service accounts created from Settings > Agents follow the same rule: add them to the projects they work in.
+
+**Webhooks and integrations need the project admin role.** Creating, changing and removing project webhooks, and changing the Slack and GitHub integrations, answer `403` for project members without the admin role. The Settings page shows those controls only to project admins.
+
+**Task references must belong to the task's project.** Creating or updating a task (REST, bulk, upsert by external id, templates, imports) with a phase, task state, sprint, epic or label from another project, or an assignee who is not a member of the project's org, answers `400 VALIDATION_ERROR` and writes nothing. Imports treat such an assignee email as unresolved and leave the task unassigned.
+
+**Slack slash command (`/bbb`).**
+
+- `/bbb` answers only requests that carry the slash-command verification token of an **enabled** integration. An integration with a blank token no longer answers `/bbb`, and disabling an integration (unticking "Integration enabled") now turns off `/bbb` as well as notifications.
+- A request that cannot be verified gets a short ephemeral message in Slack pointing to Settings > Integrations > Slack; it never includes task data.
+- Add the Slack app signing secret (Slack app > Basic Information > App Credentials > Signing Secret) in Settings > Integrations > Slack so BigBlueBam also checks Slack's request signature.
+- The settings page and API no longer display the stored incoming webhook URL, verification token or signing secret; leave a field blank to keep the saved value.
+
+**Recommended after upgrading:** have each project admin regenerate the Slack incoming webhook URL and slash-command verification token in the Slack app and save the new values, add the signing secret, and use **Regenerate Secret** on each GitHub integration (then update the secret on the GitHub repository's webhook).
+
 ---
 
 ## Backups

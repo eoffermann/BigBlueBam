@@ -716,9 +716,14 @@ If `MCP_INTERNAL_API_TOKEN` is blank in your `.env`, `mcp-server` still boots an
 #    and hyphenates the --org value (e.g. "My Organization" becomes
 #    "my-organization"). Run `docker compose exec api node dist/cli.js list-orgs`
 #    if you're not sure.
+#    --all-projects adds the account to every project in the org. Bolt
+#    automations run as this account, and project routes act for it only in
+#    projects it belongs to; re-run `add-service-account-to-projects` (see
+#    docs/reference/cli.md) after creating projects.
 docker compose exec api node dist/cli.js create-service-account \
   --name mcp-internal \
-  --org-slug my-organization
+  --org-slug my-organization \
+  --all-projects
 
 # 2. The command prints a token once:
 #       Token:      bbam_svc_abcdef0123456789...

@@ -23,6 +23,7 @@ import { broadcastToProject } from './realtime.service.js';
 import { logActivity } from './activity.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { enrichTask, loadActor, loadOrg } from './bolt-event-enricher.service.js';
+import { assertTaskReferencesInProject, changedTaskReferences } from './task-references.service.js';
 
 export class TaskUpsertError extends Error {
   code: string;
@@ -143,6 +144,17 @@ export async function upsertTaskByExternalId(
       }
     }
 
+    // Phase, state, sprint, epic, labels and assignee must belong to this
+    // project.
+    await assertTaskReferencesInProject(input.project_id, {
+      phase_id: resolvedPhaseId,
+      state_id: resolvedStateId,
+      sprint_id: input.sprint_id,
+      epic_id: input.epic_id,
+      label_ids: input.labels,
+      assignee_id: input.assignee_id,
+    });
+
     // Allocate a human_id atomically from the project sequence.
     const [updated] = await db
       .update(projects)
@@ -246,7 +258,20 @@ export async function upsertTaskByExternalId(
     }
   }
 
-  // Update path: existing row with same (project_id, external_id).
+  // Update path: existing row with same (project_id, external_id). Changed
+  // references must belong to the task's project.
+  await assertTaskReferencesInProject(
+    existing.project_id,
+    changedTaskReferences(existing, {
+      phase_id: input.phase_id,
+      state_id: input.state_id,
+      sprint_id: input.sprint_id,
+      epic_id: input.epic_id,
+      label_ids: input.labels,
+      assignee_id: input.assignee_id,
+    }),
+  );
+
   const updateValues: Record<string, unknown> = {
     updated_at: new Date(),
   };
