@@ -10,7 +10,11 @@ import { db } from '../db/index.js';
 import { tasks } from '../db/schema/tasks.js';
 import { projects } from '../db/schema/projects.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  canAccessProject,
+  requireProjectAccess,
+  requireProjectAccessForEntity,
+} from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
 export default async function taskRoutes(fastify: FastifyInstance) {
@@ -152,10 +156,9 @@ export default async function taskRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const body = taskUpsertBodySchema.parse(request.body);
 
-      // Org + project access check. If the project belongs to another org,
-      // reject with the standard 404 shape so we do not leak project IDs.
-      const project = await projectService.getProject(body.project_id);
-      if (!project || project.org_id !== request.user!.org_id) {
+      // Project access check (shared rule). Answers with the standard 404
+      // shape so project ids are not confirmed to callers without access.
+      if (!(await canAccessProject(request.user!, body.project_id))) {
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
@@ -164,22 +167,6 @@ export default async function taskRoutes(fastify: FastifyInstance) {
             request_id: request.id,
           },
         });
-      }
-      if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          body.project_id,
-          request.user!.id,
-        );
-        if (!membership) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Project not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
       }
 
       try {
@@ -242,33 +229,16 @@ export default async function taskRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // Verify user has access to this task's project (org + membership)
-      if (!request.user!.is_superuser) {
-        const project = await projectService.getProject(task.project_id);
-        if (!project || project.org_id !== request.user!.org_id) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Task not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-        const membership = await projectService.getProjectMembership(
-          task.project_id,
-          request.user!.id,
-        );
-        if (!membership) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Task not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
+      // Verify user has access to this task's project (shared rule).
+      if (!(await canAccessProject(request.user!, task.project_id))) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Task not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       return reply.send({
@@ -298,21 +268,15 @@ export default async function taskRoutes(fastify: FastifyInstance) {
         });
       }
 
-      if (!request.user!.is_superuser) {
-        const membership = await projectService.getProjectMembership(
-          task.project_id,
-          request.user!.id,
-        );
-        if (!membership) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Task not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
+      if (!(await canAccessProject(request.user!, task.project_id))) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Task not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       return reply.send({ data: task });
@@ -589,19 +553,7 @@ export default async function taskRoutes(fastify: FastifyInstance) {
 
         const uniqueProjectIds = [...new Set(bulkTasks.map((t) => t.project_id))];
         for (const pid of uniqueProjectIds) {
-          const project = await projectService.getProject(pid);
-          if (!project || project.org_id !== request.user!.org_id) {
-            return reply.status(404).send({
-              error: {
-                code: 'NOT_FOUND',
-                message: 'One or more tasks not found',
-                details: [],
-                request_id: request.id,
-              },
-            });
-          }
-          const membership = await projectService.getProjectMembership(pid, request.user!.id);
-          if (!membership) {
+          if (!(await canAccessProject(request.user!, pid))) {
             return reply.status(404).send({
               error: {
                 code: 'NOT_FOUND',

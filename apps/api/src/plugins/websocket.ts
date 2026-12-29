@@ -21,8 +21,7 @@ import Redis from 'ioredis';
 import { db } from '../db/index.js';
 import { sessions } from '../db/schema/sessions.js';
 import { users } from '../db/schema/users.js';
-import { projectMemberships } from '../db/schema/project-memberships.js';
-import { projects } from '../db/schema/projects.js';
+import { canAccessProject } from '../middleware/authorize.js';
 import { env } from '../env.js';
 import { buildAuthUser, OrgMembershipError, type AuthUser } from './auth.js';
 import {
@@ -309,35 +308,10 @@ async function websocketPlugin(fastify: FastifyInstance) {
 
             if (msg.type === 'subscribe' && msg.room) {
               if (msg.room.startsWith('project:')) {
-                // Authorize: verify user is a member of the project and project belongs to their org
+                // Authorize with the shared project access rule: the project
+                // is in the user's active org and the user is a member.
                 const projectId = msg.room.slice('project:'.length);
-                let canSubscribe = false;
-
-                if (conn.user.is_superuser) {
-                  canSubscribe = true;
-                } else {
-                  // Verify project exists and belongs to user's org
-                  const [project] = await db
-                    .select({ org_id: projects.org_id })
-                    .from(projects)
-                    .where(eq(projects.id, projectId))
-                    .limit(1);
-
-                  if (project && project.org_id === conn.user.active_org_id) {
-                    // Verify user is a member of this project
-                    const [membership] = await db
-                      .select({ id: projectMemberships.id })
-                      .from(projectMemberships)
-                      .where(
-                        and(
-                          eq(projectMemberships.project_id, projectId),
-                          eq(projectMemberships.user_id, conn.user.id),
-                        ),
-                      )
-                      .limit(1);
-                    canSubscribe = !!membership;
-                  }
-                }
+                const canSubscribe = await canAccessProject(conn.user, projectId);
 
                 if (canSubscribe) {
                   addToRoom(conn, msg.room);

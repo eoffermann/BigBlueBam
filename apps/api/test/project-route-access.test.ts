@@ -343,6 +343,26 @@ describe('permission scope for project routes', () => {
   });
 });
 
+describe('one project access rule', () => {
+  // The rule (project in the caller's active org plus a membership row) is
+  // written once, in resolveProjectRole(). The entity guard, the websocket
+  // project room join and the task/comment routes that learn the project id
+  // from a looked-up row all call it instead of repeating the queries.
+  it('only resolveProjectRole looks up a caller membership row for an access decision', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const src = join(here, '..', 'src');
+    const read = (p: string) => readFileSync(join(src, p), 'utf8');
+    const count = (text: string, needle: string) => text.split(needle).length - 1;
+
+    expect(count(read('middleware/authorize.ts'), 'eq(projectMemberships.user_id')).toBe(1);
+    for (const file of ['plugins/websocket.ts', 'routes/task.routes.ts', 'routes/comment.routes.ts']) {
+      const text = read(file);
+      expect({ file, hits: count(text, 'eq(projectMemberships.user_id') }).toEqual({ file, hits: 0 });
+      expect({ file, hits: count(text, 'getProjectMembership(') }).toEqual({ file, hits: 0 });
+    }
+  });
+});
+
 describe('route inventory', () => {
   it('every /projects/:id route carries a project access guard', async () => {
     const here = dirname(fileURLToPath(import.meta.url));

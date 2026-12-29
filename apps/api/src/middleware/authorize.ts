@@ -170,37 +170,8 @@ export function requireProjectAccessForEntity(
       });
     }
 
-    // Verify project belongs to user's org
-    const [project] = await db
-      .select({ org_id: projects.org_id })
-      .from(projects)
-      .where(eq(projects.id, projectId))
-      .limit(1);
-
-    if (!project || project.org_id !== request.user.org_id) {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Resource not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-
-    // Verify user has membership in this project
-    const [membership] = await db
-      .select({ user_id: projectMemberships.user_id })
-      .from(projectMemberships)
-      .where(
-        and(
-          eq(projectMemberships.project_id, projectId),
-          eq(projectMemberships.user_id, request.user.id),
-        ),
-      )
-      .limit(1);
-
-    if (!membership) {
+    // Same project access rule as requireProjectAccess (resolveProjectRole).
+    if ((await resolveProjectRole(request.user, projectId)) === null) {
       return reply.status(404).send({
         error: {
           code: 'NOT_FOUND',
@@ -277,6 +248,19 @@ export async function resolveProjectRole(
 
   if (!membership) return null;
   return membership.role ?? 'member';
+}
+
+/**
+ * Boolean form of the project access rule for code that is not a route
+ * preHandler (websocket room joins, routes that learn the project id from a
+ * body or a looked-up row). SuperUsers pass.
+ */
+export async function canAccessProject(
+  user: { id: string; org_id: string; is_superuser?: boolean },
+  projectId: string,
+): Promise<boolean> {
+  if (user.is_superuser) return true;
+  return (await resolveProjectRole(user, projectId)) !== null;
 }
 
 function buildProjectGuard(paramName: string, requireAdmin: boolean) {
