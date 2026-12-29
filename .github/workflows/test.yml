@@ -2,7 +2,9 @@ name: Test
 
 # Closes Platform_Plan.md (2026-04-13-revised) gap 2.2.3.
 #
-# Runs Vitest across every workspace package on every push and PR. A
+# Runs Vitest across every workspace package on every push to main and
+# stable (not on pull requests or branch pushes; the full local suite in
+# README.md "Testing before merge" is the gate before merging). A
 # Postgres 16 service container and a Redis 7 service container are
 # provided so the API packages that hit a real DB can connect; hermetic
 # unit tests are unaffected. Migrations are applied with psql before the
@@ -12,7 +14,7 @@ name: Test
 # (gap 2.2.4, deferred) because it requires the full docker-compose stack.
 
 on:
-  pull_request:
+  workflow_dispatch:
   push:
     branches: [main, stable]
 
@@ -94,7 +96,7 @@ jobs:
 
       - name: Wait for Postgres
         run: |
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if pg_isready -h localhost -p 5432 -U bigbluebam -d bigbluebam; then exit 0; fi
             sleep 1
           done
