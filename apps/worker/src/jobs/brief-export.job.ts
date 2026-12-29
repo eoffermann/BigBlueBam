@@ -25,7 +25,7 @@ export interface BriefExportJobData {
   format: 'markdown' | 'html' | 'pdf';
 }
 
-interface DocumentRow {
+export interface DocumentRow {
   id: string;
   org_id: string;
   title: string;
@@ -57,8 +57,10 @@ function generateMarkdown(doc: DocumentRow): string {
   return `# ${doc.title}\n\n${body}`;
 }
 
-function generateHtml(doc: DocumentRow): string {
-  const body = doc.html_snapshot ?? `<p>${doc.plain_text ?? ''}</p>`;
+export function generateHtml(doc: DocumentRow): string {
+  // html_snapshot is sanitized by brief-api when it is written; plain_text is
+  // raw text and is escaped here, matching the brief-api export route.
+  const body = doc.html_snapshot ?? `<p>${escapeHtml(doc.plain_text ?? '')}</p>`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -88,7 +90,8 @@ function escapeHtml(str: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export async function processBriefExportJob(
