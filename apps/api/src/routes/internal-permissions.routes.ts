@@ -94,6 +94,9 @@ async function buildContextForUser(userId: string, scope: PermissionScope): Prom
     .limit(1);
   if (!user) return null;
 
+  // Built-in roles live on org-scope memberships, so the caller's org must
+  // be in the scope for any role-based grant to apply. With org_id null only
+  // global memberships (and project memberships) are loaded.
   const orgId = scope.org_id ?? null;
 
   const memberships = await db
@@ -220,7 +223,9 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
         });
       }
 
-      const result = resolvePermission(ctx, permission_id, scope);
+      // tool_name lets the resolver match agent-policy allowed_tools against
+      // the MCP tool being invoked (they are tool-name globs).
+      const result = resolvePermission(ctx, permission_id, scope, { tool_name: tool_name ?? null });
 
       // Fire-and-forget telemetry — failures don't block the response.
       void recordDivergence({
