@@ -227,8 +227,32 @@ describe('phrase-count.service', () => {
               : '',
         )
         .join(' ');
-      expect(text).toContain('projects.org_id =');
+      expect(text).toContain('COALESCE(projects.org_id, helpdesk_users.org_id) =');
       expect(chunks).toContain(ORG_ID);
+    });
+
+    it('also counts tickets with no project, through the customer org', async () => {
+      mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      await countTicketsByPhrase({
+        orgId: ORG_ID,
+        phrase: 'x',
+        buckets: 'day',
+        since,
+        until,
+      });
+      const countArg = mockTx.execute.mock.calls[1]![0] as { queryChunks?: unknown[] };
+      const text = (countArg.queryChunks ?? [])
+        .map((c) =>
+          typeof c === 'string'
+            ? c
+            : Array.isArray((c as { value?: unknown })?.value)
+              ? ((c as { value: string[] }).value).join(' ')
+              : '',
+        )
+        .join(' ')
+        .replace(/\s+/g, ' ');
+      expect(text).toContain('LEFT JOIN projects ON projects.id = tickets.project_id');
+      expect(text).toContain('JOIN helpdesk_users ON helpdesk_users.id = tickets.helpdesk_user_id');
     });
 
     it('refuses to count without an org', async () => {

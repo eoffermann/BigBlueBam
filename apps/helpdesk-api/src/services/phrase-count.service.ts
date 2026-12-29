@@ -26,7 +26,10 @@ import { db } from '../db/index.js';
 export type BucketGranularity = 'hour' | 'day' | 'week';
 
 export interface PhraseCountOptions {
-  /** Only tickets of this org (via tickets.project_id -> projects.org_id) count. */
+  /**
+   * Only tickets of this org count: the org of the ticket's project, or for
+   * a ticket with no project, the org of the customer who filed it.
+   */
   orgId: string;
   phrase: string;
   buckets: BucketGranularity;
@@ -122,8 +125,9 @@ export async function countTicketsByPhrase(
       SELECT ${bucketExpr} AS bucket_start,
              COUNT(*)::int AS count
         FROM tickets
-        JOIN projects ON projects.id = tickets.project_id
-       WHERE projects.org_id = ${opts.orgId}
+        LEFT JOIN projects ON projects.id = tickets.project_id
+        JOIN helpdesk_users ON helpdesk_users.id = tickets.helpdesk_user_id
+       WHERE COALESCE(projects.org_id, helpdesk_users.org_id) = ${opts.orgId}
          AND tickets.search_vector @@ ${tsQuery}
          AND tickets.created_at >= ${opts.since}
          AND tickets.created_at < ${until}
