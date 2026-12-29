@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { and, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema/users.js';
@@ -444,8 +445,20 @@ export async function setDefaultOrg(
 
 // ─── Sessions ──────────────────────────────────────────────────────────────
 
+/**
+ * Opaque, stable handle for a session: the SHA-256 of its id. A session id is
+ * the cookie credential itself, so it never leaves the server; the SuperUser
+ * session list shows and revokes by this handle instead.
+ */
+export function sessionHandle(sessionId: string): string {
+  return createHash('sha256').update(sessionId).digest('hex');
+}
+
 export interface SessionRow {
+  /** Opaque handle (see sessionHandle), never the session id. */
   id: string;
+  /** Short display form of the handle. */
+  fingerprint: string;
   created_at: string | null;
   expires_at: string;
   last_used_at: string | null;
@@ -467,25 +480,32 @@ export async function listUserSessions(
     .where(eq(sessions.user_id, userId))
     .orderBy(desc(sessions.expires_at));
 
-  return rows.map((r) => ({
-    id: r.id,
-    created_at: null,
-    expires_at: r.expires_at.toISOString(),
-    last_used_at: null,
-    ip_address: null,
-    user_agent: null,
-    active_org_id: r.active_org_id,
-  }));
+  return rows.map((r) => {
+    const handle = sessionHandle(r.id);
+    return {
+      id: handle,
+      fingerprint: handle.slice(0, 8),
+      created_at: null,
+      expires_at: r.expires_at.toISOString(),
+      last_used_at: null,
+      ip_address: null,
+      user_agent: null,
+      active_org_id: r.active_org_id,
+    };
+  });
 }
 
-export async function findUserSession(userId: string, sessionId: string) {
-  const [row] = await db
+/**
+ * Find one of the user's sessions by its opaque handle. A raw session id is
+ * never accepted: it does not match any handle.
+ */
+export async function findUserSession(userId: string, handle: string) {
+  if (!/^[0-9a-f]{64}$/.test(handle)) return null;
+  const rows = await db
     .select({ id: sessions.id, user_id: sessions.user_id })
     .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (!row || row.user_id !== userId) return null;
-  return row;
+    .where(eq(sessions.user_id, userId));
+  return rows.find((r) => sessionHandle(r.id) === handle) ?? null;
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

@@ -66,6 +66,7 @@ type Route =
   | { page: 'people-manager-detail'; userId: string }
   | { page: 'guest-accept'; token: string }
   | { page: 'task-ref'; ref: string }
+  | { page: 'task-id'; taskId: string }
   | { page: 'helpdesk-queue' }
   | { page: 'beta-gate' }
   | { page: 'beta-notify' }
@@ -81,7 +82,7 @@ function stripBase(path: string): string {
   return path;
 }
 
-function parseRoute(path: string): Route {
+export function parseRoute(path: string): Route {
   const p = stripBase(path);
   const guestAcceptMatch = p.match(/^\/guests\/accept\/(.+)$/);
   if (guestAcceptMatch) {
@@ -94,6 +95,14 @@ function parseRoute(path: string): Route {
   const taskRefMatch = p.match(/^\/tasks\/ref\/([^/]+)$/);
   if (taskRefMatch) {
     return { page: 'task-ref', ref: decodeURIComponent(taskRefMatch[1]!) };
+  }
+  // /b3/tasks/<uuid>: the link notifications, Banter embeds, the feed and
+  // expertise results produce. Resolved to the task's board like a ref.
+  const taskIdMatch = p.match(
+    /^\/tasks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i,
+  );
+  if (taskIdMatch) {
+    return { page: 'task-id', taskId: taskIdMatch[1]! };
   }
   const boardMatch = p.match(/^\/projects\/([^/]+)\/board$/);
   if (boardMatch) {
@@ -406,6 +415,8 @@ export function App() {
       return <HelpdeskAgentQueuePage onNavigate={navigate} />;
     case 'task-ref':
       return <TaskRefResolverPage ref={route.ref} onNavigate={navigate} />;
+    case 'task-id':
+      return <TaskRefResolverPage taskId={route.taskId} onNavigate={navigate} />;
     case 'help':
       return <HelpViewer appSlug="bam" onBack={() => navigate('/')} />;
     case 'login':
