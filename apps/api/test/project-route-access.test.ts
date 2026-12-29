@@ -27,6 +27,7 @@ const PROJECT = '0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c';
 const TEMPLATE = '0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d';
 const PHASE = '0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e';
 const CALLER = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
+const WEBHOOK = '1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f';
 
 const STORED_WEBHOOK = 'https://hooks.slack.com/services/T000/B000/storedwebhookvalue9876';
 const STORED_SLASH_TOKEN = 'stored-slash-command-token-value';
@@ -186,7 +187,9 @@ for (const [label, projectOrg] of [
 
 describe('project member without the admin role', () => {
   const adminOnly = PROJECT_ROUTES.filter(
-    ([method, u]) => method !== 'GET' && (/integration/.test(u) || u === P || u === `${P}/members`),
+    ([method, u]) =>
+      method !== 'GET' &&
+      (/integration/.test(u) || u === P || u === `${P}/members` || u === `${P}/webhooks`),
   );
   for (const [method, url, body] of adminOnly) {
     it(`${method} ${url.replace(PROJECT, ':id')} needs project admin (403, nothing written)`, async () => {
@@ -199,6 +202,29 @@ describe('project member without the admin role', () => {
       await app.close();
     });
   }
+
+  for (const [method, payload] of [
+    ['PATCH', { url: 'https://receiver.example/other' }],
+    ['DELETE', undefined],
+  ] as const) {
+    it(`${method} /webhooks/:id needs project admin (403, nothing written)`, async () => {
+      seedProject(ORG, 'member');
+      setRows('webhooks', [{ id: WEBHOOK, project_id: PROJECT, url: 'https://receiver.example/hook' }]);
+      const app = await buildApp(caller({ role: 'member' }));
+      const res = await app.inject({ method, url: `/webhooks/${WEBHOOK}`, payload });
+      expect(res.statusCode).toBe(403);
+      expect(writeCalls()).toHaveLength(0);
+      await app.close();
+    });
+  }
+
+  it('can still list the project webhooks', async () => {
+    seedProject(ORG, 'member');
+    const app = await buildApp(caller({ role: 'member' }));
+    const res = await app.inject({ method: 'GET', url: `${P}/webhooks` });
+    expect(res.statusCode).toBe(200);
+    await app.close();
+  });
 
   it('can still create a phase in a project it belongs to', async () => {
     seedProject(ORG, 'member');
@@ -293,6 +319,21 @@ describe('project admin', () => {
     const res = await app.inject({ method: 'PUT', url: `${P}/slack-integration`, payload: {} });
     expect(res.statusCode).toBe(400);
     expect(writeCalls()).toHaveLength(0);
+    await app.close();
+  });
+
+  it('can add and remove a project webhook', async () => {
+    seedProject(ORG, 'admin');
+    setRows('webhooks', [{ id: WEBHOOK, project_id: PROJECT, url: 'https://receiver.example/hook' }]);
+    const app = await buildApp(caller());
+    const created = await app.inject({
+      method: 'POST',
+      url: `${P}/webhooks`,
+      payload: { url: 'https://receiver.example/hook', events: ['task.created'], secret: 'x'.repeat(16) },
+    });
+    expect(created.statusCode).toBe(201);
+    const removed = await app.inject({ method: 'DELETE', url: `/webhooks/${WEBHOOK}` });
+    expect(removed.statusCode).toBe(200);
     await app.close();
   });
 

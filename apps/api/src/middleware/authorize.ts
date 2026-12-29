@@ -125,6 +125,21 @@ export function requireProjectAccessForEntity(
   entityType: EntityType,
   paramName = 'id',
 ) {
+  return buildEntityGuard(entityType, paramName, false);
+}
+
+/**
+ * Same as requireProjectAccessForEntity, plus the caller must hold the
+ * project admin role in the owning project (403 otherwise). SuperUsers pass.
+ */
+export function requireProjectAdminForEntity(
+  entityType: EntityType,
+  paramName = 'id',
+) {
+  return buildEntityGuard(entityType, paramName, true);
+}
+
+function buildEntityGuard(entityType: EntityType, paramName: string, requireAdmin: boolean) {
   return async function checkProjectAccessForEntity(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -171,11 +186,23 @@ export function requireProjectAccessForEntity(
     }
 
     // Same project access rule as requireProjectAccess (resolveProjectRole).
-    if ((await resolveProjectRole(request.user, projectId)) === null) {
+    const role = await resolveProjectRole(request.user, projectId);
+    if (role === null) {
       return reply.status(404).send({
         error: {
           code: 'NOT_FOUND',
           message: 'Resource not found',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
+    if (requireAdmin && role !== PROJECT_ADMIN_ROLE) {
+      return reply.status(403).send({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Project admin role required',
           details: [],
           request_id: request.id,
         },

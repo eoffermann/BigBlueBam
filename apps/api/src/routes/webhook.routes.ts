@@ -5,7 +5,11 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { webhooks } from '../db/schema/webhooks.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  requireProjectAccess,
+  requireProjectAdmin,
+  requireProjectAdminForEntity,
+} from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
 /** BAM-028: Hash a webhook secret with SHA-256 before storage. */
@@ -38,7 +42,7 @@ export default async function webhookRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/webhooks',
-    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_webhook.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAdmin(), fastify.requireCan('bam.project_webhook.create'), requireScope('read_write')] },
     async (request, reply) => {
       const schema = z.object({
         url: z.string().url(),
@@ -76,7 +80,7 @@ export default async function webhookRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { id: string } }>(
     '/webhooks/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.webhook.update'), requireScope('read_write'), requireProjectAccessForEntity('webhook')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.webhook.update'), requireScope('read_write'), requireProjectAdminForEntity('webhook')] },
     async (request, reply) => {
       const schema = z.object({
         url: z.string().url().optional(),
@@ -123,7 +127,7 @@ export default async function webhookRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string } }>(
     '/webhooks/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.webhook.delete'), requireScope('read_write'), requireProjectAccessForEntity('webhook')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.webhook.delete'), requireScope('read_write'), requireProjectAdminForEntity('webhook')] },
     async (request, reply) => {
       const [deleted] = await db
         .delete(webhooks)

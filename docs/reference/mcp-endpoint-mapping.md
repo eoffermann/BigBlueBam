@@ -598,9 +598,9 @@ Covers `permissions-admin.routes.ts` and `permissions-divergences.routes.ts`.
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
 | `GET /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | List project outbound webhooks | `apps/frontend/src/pages/settings.tsx` |
-| `POST /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | Create webhook (secret hashed, shown once) | `apps/frontend/src/pages/settings.tsx` |
-| `PATCH /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Update webhook url/events/secret/active | `apps/frontend/src/pages/settings.tsx` |
-| `DELETE /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Delete a webhook | `apps/frontend/src/pages/settings.tsx` |
+| `POST /projects/:id/webhooks` | — _(skip: outbound-webhook config — admin/UI-only)_ | Create webhook (secret hashed, shown once; project admin) | `apps/frontend/src/pages/settings.tsx` |
+| `PATCH /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Update webhook url/events/secret/active (project admin) | `apps/frontend/src/pages/settings.tsx` |
+| `DELETE /webhooks/:id` | — _(skip: outbound-webhook config — admin/UI-only)_ | Delete a webhook (project admin) | `apps/frontend/src/pages/settings.tsx` |
 
 
 ## Bam — Calendar / iCal
