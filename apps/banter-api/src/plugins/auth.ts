@@ -75,7 +75,7 @@ interface BaseUserRow {
  *   4. The user's first membership (by joined_at).
  *   5. Fallback to users.org_id if no memberships exist yet (pre-migration).
  */
-async function resolveOrgContext(
+export async function resolveOrgContext(
   userId: string,
   fallbackOrgId: string,
   requestedOrgId: string | undefined,
@@ -160,21 +160,20 @@ async function resolveOrgContext(
     // If a non-SU's session points at an org they've since been removed from,
     // silently fall through to the default-membership fallback below.
   }
-  if (!active) {
-    active = memberships.find((m) => m.is_default);
-  }
-  if (!active) {
-    active = memberships[0];
+  const chosen = active ?? memberships.find((m) => m.is_default) ?? memberships[0];
+  if (!chosen) {
+    // Unreachable: rows.length > 0 was checked above.
+    throw new OrgMembershipError('User has no organization memberships');
   }
 
   return {
     memberships,
-    activeOrgId: active!.org_id,
-    activeRole: active!.role,
+    activeOrgId: chosen.org_id,
+    activeRole: chosen.role,
   };
 }
 
-function getRequestedOrgId(request: FastifyRequest): string | undefined {
+export function getRequestedOrgId(request: FastifyRequest): string | undefined {
   const header = request.headers['x-org-id'];
   let value: string | undefined;
   if (typeof header === 'string' && header.length > 0) value = header;

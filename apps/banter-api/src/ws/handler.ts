@@ -5,6 +5,7 @@ import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { sessions, users, banterChannelMemberships, banterChannels } from '../db/schema/index.js';
 import { env } from '../env.js';
+import { OrgMembershipError, getRequestedOrgId, resolveOrgContext } from '../plugins/auth.js';
 
 interface ConnectedClient {
   ws: WebSocket;
@@ -64,6 +65,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
           email: users.email,
           display_name: users.display_name,
           is_active: users.is_active,
+          is_superuser: users.is_superuser,
         },
       })
       .from(sessions)
@@ -78,7 +80,28 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     }
 
     const userId = row.user.id;
-    const orgId = row.user.org_id;
+
+    // Same org precedence as the REST auth plugin (X-Org-Id, then the
+    // session's active org from switch-org, then the default membership),
+    // so a multi-org user's socket matches the org the SPA is showing.
+    // users.org_id is only the fallback for users with no memberships.
+    let orgId: string;
+    try {
+      const ctx = await resolveOrgContext(
+        userId,
+        row.user.org_id,
+        getRequestedOrgId(request),
+        row.session.active_org_id ?? null,
+        row.user.is_superuser,
+      );
+      orgId = ctx.activeOrgId;
+    } catch (err) {
+      if (err instanceof OrgMembershipError) {
+        socket.close(4003, 'Not a member of the requested organization');
+        return;
+      }
+      throw err;
+    }
 
     // Auto-subscribe to personal and org rooms
     const defaultRooms = new Set([`banter:user:${userId}`, `banter:org:${orgId}`]);
@@ -126,7 +149,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
         switch (msg.type) {
           case 'subscribe': {
             const room = msg.room as string;
-            if (room && room.startsWith('banter:channel:')) {
+            if (room?.startsWith('banter:channel:')) {
               const channelId = room.replace('banter:channel:', '');
 
               // Verify channel exists and belongs to the user's org
