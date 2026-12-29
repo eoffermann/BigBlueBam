@@ -33,6 +33,7 @@ vi.mock('../src/db/index.js', () => {
     chain[m] = () => chain;
   }
   chain.limit = async () => [];
+  // biome-ignore lint/suspicious/noThenProperty: stands in for drizzle's thenable query builder.
   chain.then = (resolve: (v: unknown[]) => void) => resolve(h.rowsQueue.shift() ?? []);
   return { db: chain, connection: { end: async () => {} } };
 });

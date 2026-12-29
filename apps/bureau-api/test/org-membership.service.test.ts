@@ -30,6 +30,7 @@ vi.mock('../src/db/index.js', () => {
     h.wheres.push(w);
     return chain;
   };
+  // biome-ignore lint/suspicious/noThenProperty: stands in for drizzle's thenable query builder.
   chain.then = (resolve: (v: unknown[]) => void) => resolve(h.rows);
   return { db: chain, connection: { end: async () => {} } };
 });
