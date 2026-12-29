@@ -60,6 +60,12 @@ export const CLASSES = {
     'banter.internal_dm.create',
   ],
 
+  // Owner only. Each id is also listed in OWNER_ONLY_DELIBERATE
+  // (scripts/lib/permission-grants-model.mjs) with its reason.
+  owner: [
+    'blip.app.delete',
+  ],
+
   // Personal self-care and task content a guest was invited to.
   guest: [
     'bam.auth_me_avatar.create',
@@ -111,7 +117,6 @@ export const CLASSES = {
     'bill.settings.update',
     'blip.app.create',
     'blip.app.update',
-    'blip.app.delete',
     'blip.collection.toggle',
     'blip.entry.purge',
     'blip.field.index',

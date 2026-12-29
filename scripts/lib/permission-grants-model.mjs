@@ -178,6 +178,8 @@ export const OWNER_EXEMPT = Object.freeze({
  */
 export const OWNER_ONLY_DELIBERATE = Object.freeze({
   'bam.org_member_transfer_ownership.create': 'Only the org owner hands over ownership.',
+  'blip.app.delete':
+    'Deleting a Blip app drops all of its telemetry, keys and views; the Blip help (docs/apps/blip/help.md) makes it owner-level.',
 });
 
 const MEMBER_ADMIN_SHAPED = new Set([

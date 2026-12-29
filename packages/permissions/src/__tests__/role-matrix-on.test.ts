@@ -119,6 +119,8 @@ const MATRIX: Record<string, Record<string, string>> = {
     'blip.timelapse.create': 'AAADD',
     'blip.key.create': 'AADDD',
     'blip.retention.manage': 'AADDD',
+    'blip.app.update': 'AADDD',
+    'blip.app.delete': 'ADDDD',
   },
   board: {
     'board.board.create': 'AAADD',
