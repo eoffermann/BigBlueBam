@@ -108,7 +108,6 @@ const dualReadBodySchema = z.object({
 });
 
 /**
-<<<<<<< HEAD
  * Keep a project in the scope only when it belongs to the scope's org. A
  * project-scope membership on a project in another org must not decide a
  * check for a call that runs in this org. With no org in the scope there is

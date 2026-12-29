@@ -15,7 +15,6 @@
  *      person who last wrote the automation's actions, pinned to the
  *      automation org, with no more rights than that person has there.
  *
-<<<<<<< HEAD
  * Org binding: X-Org-Id (the automation org) is required. Before any tool
  * runs, the route asks the api who the credential is (GET /auth/me) and
  * refuses unless it resolves to the X-Org-Id org (and to X-Actor-Id when
