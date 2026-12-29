@@ -44,6 +44,7 @@ import type { Job } from 'bullmq';
 import type Redis from 'ioredis';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
+import { toSuiteNavPath } from '@bigbluebam/shared';
 import { getDb } from '../utils/db.js';
 import { publishBoltEvent } from '../utils/bolt-events.js';
 
@@ -325,6 +326,14 @@ export async function processBureauSummonFanoutJob(
     );
   }
 
+  // Recipients navigate to the target, so only a same-origin suite path is
+  // ever relayed (bureau-api enforces the same rule on input).
+  const targetPath = toSuiteNavPath(summon.target_url);
+  if (!targetPath) {
+    logger.warn({ summonId }, 'bureau-summon-fanout: target is not a page of this suite; nothing sent');
+    return;
+  }
+
   const autoFollow = await shouldAutoFollow(summon.org_id);
 
   // Only the recipients still marked as `pending` are candidates. Anything
@@ -358,7 +367,7 @@ export async function processBureauSummonFanoutJob(
         id: summon.summoner_id,
         name: summon.summoner_name,
       },
-      targetUrl: summon.target_url,
+      targetUrl: targetPath,
       app: summon.target_app,
       label: summon.target_label,
       lkRoomHint: summon.livekit_room_hint,

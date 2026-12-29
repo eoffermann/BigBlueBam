@@ -15,6 +15,9 @@ export * from './banter-feed.js';
 // "Every place is a room": URL-derived Bureau surface ids, shared by
 // bureau-client (room selection) and bureau-api (mint authorization).
 export * from './bureau-surface.js';
+// Same-origin path rule for every URL Bureau relays from one user's
+// browser to another's (bring, summon, ring, force-invite).
+export * from './suite-nav-path.js';
 // Device (mobile) Bearer sessions: token format, hashing, sliding expiry.
 export * from './device-session.js';
 export * from './api-key-holder.js';
