@@ -1,13 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import multipart from '@fastify/multipart';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
 import { normalizeUploadMime } from '@bigbluebam/shared';
 import * as formService from '../services/form.service.js';
 import * as submissionService from '../services/submission.service.js';
 import { processRoutingRules } from '../services/routing.service.js';
-import { renderFormHtml } from '../lib/form-renderer.js';
+import { DEFAULT_THEME_COLOR, formPageCsp, renderFormHtml } from '../lib/form-renderer.js';
+import { escapeHtml, safeHexColor } from '../lib/html-safe.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { enrichSubmission, loadOrg } from '../lib/bolt-enrich.js';
 import { uploadFile, buildBlankStorageKey } from '../lib/storage.js';
@@ -134,11 +135,16 @@ export default async function publicRoutes(fastify: FastifyInstance) {
       if (!form.accept_responses) {
         return reply
           .type('text/html')
-          .send(renderClosedFormHtml(form.name, form.theme_color ?? '#3b82f6'));
+          .header('Content-Security-Policy', CLOSED_PAGE_CSP)
+          .send(renderClosedFormHtml(form.name, form.theme_color));
       }
 
-      const html = renderFormHtml(form);
-      return reply.type('text/html').send(html);
+      const nonce = randomBytes(16).toString('base64');
+      const html = renderFormHtml(form, { nonce });
+      return reply
+        .type('text/html')
+        .header('Content-Security-Policy', formPageCsp(nonce))
+        .send(html);
     },
   );
 
@@ -454,7 +460,12 @@ export default async function publicRoutes(fastify: FastifyInstance) {
 // Minimal closed-form page
 // ---------------------------------------------------------------------------
 
-function renderClosedFormHtml(formName: string, themeColor: string): string {
+// The closed-form page has no scripts at all.
+const CLOSED_PAGE_CSP =
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+
+function renderClosedFormHtml(formName: string, themeColorRaw: string | null): string {
+  const themeColor = safeHexColor(themeColorRaw, DEFAULT_THEME_COLOR);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -466,7 +477,7 @@ function renderClosedFormHtml(formName: string, themeColor: string): string {
   .card { background: #fff; border-radius: 12px; padding: 48px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.1); max-width: 480px; }
   h1 { font-size: 1.25rem; margin: 0 0 12px; }
   p { color: #6b7280; margin: 0; }
-  .bar { width: 48px; height: 4px; border-radius: 2px; background: ${escapeHtml(themeColor)}; margin: 0 auto 24px; }
+  .bar { width: 48px; height: 4px; border-radius: 2px; background: ${themeColor}; margin: 0 auto 24px; }
 </style>
 </head>
 <body>
@@ -477,13 +488,4 @@ function renderClosedFormHtml(formName: string, themeColor: string): string {
 </div>
 </body>
 </html>`;
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
