@@ -17,3 +17,4 @@ export * from './banter-feed.js';
 export * from './bureau-surface.js';
 // Device (mobile) Bearer sessions: token format, hashing, sliding expiry.
 export * from './device-session.js';
+export * from './api-key-holder.js';

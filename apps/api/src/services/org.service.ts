@@ -1691,6 +1691,9 @@ export async function createMemberApiKey(
       scope: data.scope,
       project_ids: data.project_ids ?? null,
       expires_at: expiresAt,
+      // The caller holds this token, so it acts as the target in this org
+      // only and never with SuperUser powers (apiKeyHolder).
+      minted_by: opts.callerUserId,
     })
     .returning();
 

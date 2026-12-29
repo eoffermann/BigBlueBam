@@ -218,6 +218,8 @@ export default async function apiKeyRoutes(fastify: FastifyInstance) {
             project_ids: existing.project_ids,
             expires_at: existing.expires_at,
             predecessor_id: existing.id,
+            // A key minted by someone else stays pinned after rotation.
+            minted_by: existing.minted_by,
           })
           .returning();
 
