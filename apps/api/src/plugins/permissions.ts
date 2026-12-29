@@ -58,22 +58,29 @@ export const permissionsApiPlugin = fp(
       contextLoader: loadPermissionContext,
       scopeLoader: loadScopeFromRequest,
       reportDivergence: ({ permission_id, request, legacy, resolved }) => {
-        const user = (request as unknown as { user?: { id: string; active_org_id?: string } }).user;
-        const scope = loadScopeFromRequest(request);
-        // Fire-and-forget; failures swallowed inside recordDivergence.
-        void recordDivergence({
-          request_id: request.id,
-          user_id: user?.id ?? null,
-          org_id: user?.active_org_id ?? null,
-          permission_id,
-          scope_type: scope.project_id ? 'project' : scope.org_id ? 'org' : 'global',
-          scope_id: scope.project_id ?? scope.org_id ?? null,
-          legacy_decision: legacy ?? 'unknown',
-          resolved,
-          route_method: request.method,
-          route_path: (request.routeOptions as unknown as { url?: string })?.url ?? request.url,
-          logger: fastify.log,
-        });
+        // Fire-and-forget. recordDivergence never rejects, and anything
+        // that throws while building its arguments is logged here, so
+        // telemetry can never change the response.
+        try {
+          const user = (request as unknown as { user?: { id: string; active_org_id?: string } }).user;
+          const scope = loadScopeFromRequest(request);
+          void recordDivergence({
+            request_id: request.id,
+            user_id: user?.id ?? null,
+            org_id: user?.active_org_id ?? null,
+            permission_id,
+            scope_type: scope.project_id ? 'project' : scope.org_id ? 'org' : 'global',
+            scope_id: scope.project_id ?? scope.org_id ?? null,
+            legacy_decision: legacy ?? 'unknown',
+            resolved,
+            route_method: request.method,
+            route_path:
+              (request.routeOptions as unknown as { url?: string })?.url ?? request.url.split('?')[0] ?? null,
+            logger: fastify.log,
+          });
+        } catch (err) {
+          fastify.log.warn({ err, permission_id }, 'permissions-telemetry: could not record check (best-effort)');
+        }
       },
     });
     // Wave B follow-up: subscribe to Redis pubsub for cache invalidation.

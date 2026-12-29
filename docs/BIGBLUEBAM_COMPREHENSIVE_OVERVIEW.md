@@ -1089,6 +1089,7 @@ Helpdesk is a separate hub that shares the same Redis channel (`bigbluebam:event
 - **Bench**: `bench-mv-refresh`, `bench-report-deliver`. **Bill**: `bill-pdf-generate`, `bill-email-send`, `bill-overdue-reminder`, `bill-recurring-generate`. **Blast**: `blast-send`. **Blank**: `blank-confirmation-email`, `blank-file-process`. **Board**: `board-thumbnail`. **Book**: `book-calendar-sync`.
 - **Bolt automation**: `bolt-execute`, `bolt-schedule-tick`, `bolt-execution-cleanup`.
 - **Bureau presence**: `bureau-presence-reap`, `bureau-knock-timeout`, `bureau-summon-fanout`, `bureau-booking-lifecycle`, `bureau-chat-expiry`, `bureau-analytics-rollup`.
+- **Permissions telemetry**: `permissions-divergence-retention` (daily 03:45 UTC, deletes `permissions_divergence_log` rows older than 14 days; `PERMISSIONS_DIVERGENCE_RETENTION_DAYS` overrides).
 - **Infra watchdogs**: `livekit-ip-drift`, `turn-cert-expiry`, plus `agent-webhook-dispatch` / `agent-webhook-dlq` (outbound HMAC webhooks) and `slack-import`.
 
 ### 14.3 LiveKit SFU + voice-agent

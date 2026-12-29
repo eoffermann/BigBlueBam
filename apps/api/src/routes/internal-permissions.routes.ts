@@ -73,7 +73,36 @@ const dualReadBodySchema = z.object({
     .default({ org_id: null, project_id: null }),
   request_id: z.string().optional(),
   tool_name: z.string().optional(),
+  // Satellite route context (sent by @bigbluebam/permissions'
+  // httpPermissionsPlugin). Optional so older callers keep working.
+  route_method: z.string().max(16).nullish(),
+  route_path: z.string().max(512).nullish(),
+  source: z.string().max(64).nullish(),
 });
+
+/**
+ * Route columns for the divergence row.
+ *  - MCP tool checks:    method 'MCP', path 'tool:<tool_name>'.
+ *  - Satellite routes:   method 'GET' etc., path '<service>:<route path>'
+ *                        (for example 'banter-api:/v1/channels/:id').
+ *  - Older satellites that send no route: method 'MCP', path NULL.
+ */
+export function divergenceRouteColumns(body: {
+  tool_name?: string;
+  route_method?: string | null;
+  route_path?: string | null;
+  source?: string | null;
+}): { route_method: string; route_path: string | null } {
+  if (body.tool_name) return { route_method: 'MCP', route_path: `tool:${body.tool_name}` };
+  if (body.route_method || body.route_path) {
+    const service = body.source || 'satellite';
+    return {
+      route_method: body.route_method || 'UNKNOWN',
+      route_path: body.route_path ? `${service}:${body.route_path}` : `${service}:`,
+    };
+  }
+  return { route_method: 'MCP', route_path: null };
+}
 
 /**
  * Builds a PermissionContext for a given user_id by querying the same
@@ -211,8 +240,8 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
         });
       }
 
-      const { user_id, permission_id, agent_policy_decision, scope, request_id, tool_name } =
-        parsed.data;
+      const { user_id, permission_id, agent_policy_decision, scope, request_id } = parsed.data;
+      const routeColumns = divergenceRouteColumns(parsed.data);
       const ctx = await buildContextForUser(user_id, scope);
       if (!ctx) {
         return reply.status(404).send({
@@ -232,8 +261,8 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
         scope_id: scope.project_id ?? scope.org_id ?? null,
         legacy_decision: agent_policy_decision,
         resolved: result,
-        route_method: 'MCP',
-        route_path: tool_name ? `tool:${tool_name}` : null,
+        route_method: routeColumns.route_method,
+        route_path: routeColumns.route_path,
         logger: { warn: (obj, msg) => fastify.log.warn(obj, msg) },
       });
 
