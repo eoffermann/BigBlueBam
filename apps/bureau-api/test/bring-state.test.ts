@@ -23,6 +23,8 @@ import {
   getBringTarget,
   touchBring,
   isBringLeaderAlive,
+  createRequest,
+  takeRequest,
 } from '../src/lib/bring-state.js';
 
 // ─────────────────────────────────────────────────────────────────────
@@ -186,12 +188,57 @@ describe('bring-state', () => {
       leaderName: 'Lead',
     });
     expect(await getBringTarget(asRedis(redis), ORG, LEADER)).toEqual({
-      url: 'https://x/b3/board?task=42',
+      url: '/b3/board?task=42',
       app: 'b3',
       label: '/b3/board',
       leaderName: 'Lead',
     });
     expect(await isBringLeaderAlive(asRedis(redis), ORG, LEADER)).toBe(true);
+  });
+
+  // Targets and requests stored by an earlier build can hold any URL, and a
+  // lease lives on while heartbeats continue, so every read hands back only
+  // a same-origin suite page path (or nothing).
+  it('getBringTarget hands back only a suite page path', async () => {
+    const key = `bureau:bring:target:${ORG}:${LEADER}`;
+    redis.strings.set(
+      key,
+      JSON.stringify({ url: 'javascript:void(0)', app: 'b3', leaderName: 'Lead' }),
+    );
+    expect(await getBringTarget(asRedis(redis), ORG, LEADER)).toBeNull();
+
+    redis.strings.set(
+      key,
+      JSON.stringify({ url: '//elsewhere.example/b3/x', app: 'b3', leaderName: 'Lead' }),
+    );
+    expect(await getBringTarget(asRedis(redis), ORG, LEADER)).toBeNull();
+
+    redis.strings.set(
+      key,
+      JSON.stringify({ url: 'https://suite.example/brief/d1#h', app: 'brief', leaderName: 'Lead' }),
+    );
+    expect((await getBringTarget(asRedis(redis), ORG, LEADER))?.url).toBe('/brief/d1#h');
+  });
+
+  it('takeRequest hands back only a suite page path', async () => {
+    const base = {
+      orgId: ORG,
+      leaderId: LEADER,
+      leaderName: 'Lead',
+      followerId: 'f1',
+      app: 'b3',
+    };
+    await createRequest(asRedis(redis), { ...base, requestId: 'r1', url: 'JaVaScRiPt:void(0)' });
+    expect(await takeRequest(asRedis(redis), 'r1')).toBeNull();
+    // Consumed even though it was refused.
+    expect(redis.strings.has('bureau:bring:req:r1')).toBe(false);
+
+    await createRequest(asRedis(redis), {
+      ...base,
+      requestId: 'r2',
+      url: 'https://suite.example/b3/projects/p1?x=1',
+    });
+    expect((await takeRequest(asRedis(redis), 'r2'))?.url).toBe('/b3/projects/p1?x=1');
   });
 
   it('touchBring is a no-op-safe refresh for non-participants', async () => {

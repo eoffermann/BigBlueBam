@@ -57,7 +57,12 @@ describe('fanOutSummon target', () => {
   });
 
   it('relays nothing when the target is not a suite page', async () => {
-    await fanOutSummon(baseArgs('javascript:alert(1)') as never);
+    await fanOutSummon(baseArgs('javascript:void(0)') as never);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('relays nothing when the target is a same-origin path outside the apps', async () => {
+    await fanOutSummon(baseArgs('/files/org/a.html') as never);
     expect(publish).not.toHaveBeenCalled();
   });
 });

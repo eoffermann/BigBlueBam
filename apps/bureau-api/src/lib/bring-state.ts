@@ -26,6 +26,7 @@
  * resumed and caught up to wherever the leader is now.
  */
 import type Redis from 'ioredis';
+import { toSuiteNavPath } from '@bigbluebam/shared';
 
 /** How long a follow lease / leader set / resume target survives without a
  *  heartbeat refresh. Comfortably longer than a page-reload gap (the WS client
@@ -148,6 +149,12 @@ export async function setBringTarget(
   await redis.set(targetKey(org, leaderId), JSON.stringify(target), 'EX', FOLLOW_TTL_SECONDS);
 }
 
+/**
+ * Read the leader's resume target. Followers navigate to its url, and a
+ * stored target can predate the current rule (leases live on while
+ * heartbeats continue), so the url is reduced to a same-origin suite page
+ * path on every read, and a target without one reads as absent.
+ */
 export async function getBringTarget(
   redis: Redis,
   org: string,
@@ -155,11 +162,14 @@ export async function getBringTarget(
 ): Promise<BringTarget | null> {
   const raw = await redis.get(targetKey(org, leaderId));
   if (!raw) return null;
+  let parsed: BringTarget;
   try {
-    return JSON.parse(raw) as BringTarget;
+    parsed = JSON.parse(raw) as BringTarget;
   } catch {
     return null;
   }
+  const url = toSuiteNavPath(parsed?.url);
+  return url ? { ...parsed, url } : null;
 }
 
 /**
@@ -190,7 +200,11 @@ export async function createRequest(redis: Redis, req: BringRequest): Promise<vo
   await redis.set(requestKey(req.requestId), JSON.stringify(req), 'EX', REQUEST_TTL_SECONDS);
 }
 
-/** Read and consume a pending request (one-shot). */
+/**
+ * Read and consume a pending request (one-shot). Like getBringTarget, the
+ * url comes back as a same-origin suite page path, and a request without
+ * one is consumed and reads as absent.
+ */
 export async function takeRequest(
   redis: Redis,
   requestId: string,
@@ -198,9 +212,12 @@ export async function takeRequest(
   const raw = await redis.get(requestKey(requestId));
   if (!raw) return null;
   await redis.del(requestKey(requestId));
+  let parsed: BringRequest;
   try {
-    return JSON.parse(raw) as BringRequest;
+    parsed = JSON.parse(raw) as BringRequest;
   } catch {
     return null;
   }
+  const url = toSuiteNavPath(parsed?.url);
+  return url ? { ...parsed, url } : null;
 }

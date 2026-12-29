@@ -15,17 +15,21 @@ import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { organizationMemberships, users } from '../db/schema/index.js';
 
+// Same shape z.string().uuid() accepts. users.id is a uuid column, so any
+// other string would make Postgres reject the whole query.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Return the subset of `userIds` that are active members of `orgId`,
- * in the order given, without duplicates. Unknown, inactive and
- * other-org ids are dropped silently, so a caller cannot use the result
- * to learn whether an id exists elsewhere.
+ * in the order given, without duplicates. Unknown, inactive, other-org
+ * and non-UUID ids are dropped silently, so a caller cannot use the
+ * result to learn whether an id exists elsewhere.
  */
 export async function filterActiveOrgMembers(
   orgId: string,
   userIds: readonly string[],
 ): Promise<string[]> {
-  const unique = [...new Set(userIds)];
+  const unique = [...new Set(userIds)].filter((id) => UUID_RE.test(id));
   if (unique.length === 0) return [];
 
   const rows = await db

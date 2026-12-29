@@ -128,7 +128,12 @@ describe('POST /v1/ring surface_url', () => {
     expect(vi.mocked(ringUser).mock.calls[0]?.[8]).toBe('/beacon/rescue-sighting-report');
   });
 
-  for (const surfaceUrl of ['javascript:alert(1)', '//elsewhere.example/b3', 'data:text/html,x']) {
+  for (const surfaceUrl of [
+    'javascript:void(0)',
+    '//elsewhere.example/b3',
+    'data:text/plain,x',
+    '/t/c/abc',
+  ]) {
     it(`refuses surface_url ${JSON.stringify(surfaceUrl)}`, async () => {
       h.rowsQueue.push([{ id: COLLEAGUE_ID }]);
       const app = await buildApp();
@@ -194,7 +199,7 @@ describe('POST /v1/summon target_url', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/v1/summon',
-      payload: { target_url: 'javascript:alert(1)', target_app: 'board' },
+      payload: { target_url: 'javascript:void(0)', target_app: 'board' },
     });
     await app.close();
 

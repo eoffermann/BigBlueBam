@@ -1232,11 +1232,13 @@ export default async function wsRoutes(fastify: FastifyInstance) {
 
           // ──────────────────────────────────────────────
           case 'location_update': {
-            // A location is only ever a suite page. It is stored as sent
-            // (presence matching compares the full URL) and relayed to
-            // Bring followers as its same-origin path.
-            const navPath = toSuiteNavPath(msg.url);
-            const url = navPath ? (msg.url as string) : null;
+            // The location is stored exactly as sent, because presence
+            // matching (presence-here, the URL-surface huddle check)
+            // compares it with the user's own location.href. Only the
+            // Bring relay below depends on it being a suite page, and that
+            // relays the same-origin path, never the raw URL.
+            const url = typeof msg.url === 'string' && msg.url.length > 0 ? msg.url : null;
+            const navPath = toSuiteNavPath(url);
             const app = typeof msg.app === 'string' ? msg.app : null;
             const label = typeof msg.label === 'string' ? msg.label : undefined;
             const surfaceId =
@@ -1269,7 +1271,16 @@ export default async function wsRoutes(fastify: FastifyInstance) {
             // mirror it into the resume target so a follower who reconnects
             // mid-tour (a cross-app reload) catches up to where the leader is
             // now rather than where the bring started.
-            const bringFollowers = await getFollowers(fastify.redis, orgId, userId);
+            // Followers are re-checked against the leader's org on every
+            // move, so a follow recorded under an earlier rule (or by a
+            // user who has since left the org) never receives the location.
+            const storedFollowers = navPath
+              ? await getFollowers(fastify.redis, orgId, userId)
+              : [];
+            const bringFollowers =
+              storedFollowers.length > 0
+                ? await filterActiveOrgMembers(orgId, storedFollowers)
+                : [];
             if (bringFollowers.length > 0 && navPath) {
               await setBringTarget(fastify.redis, orgId, userId, {
                 url: navPath,

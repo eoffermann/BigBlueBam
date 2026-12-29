@@ -152,6 +152,7 @@ import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import websocket from '@fastify/websocket';
 import { publishUserTarget } from '../src/services/presence-publisher.service.js';
+import { updateLocation } from '../src/services/presence.service.js';
 import { getFollowers, setBringTarget, startFollow } from '../src/lib/bring-state.js';
 import { planSummon } from '../src/services/summon.service.js';
 
@@ -337,11 +338,7 @@ describe('bureau ws bring_start reaches only members of the leader org', () => {
 });
 
 describe('bureau ws relays only same-origin suite paths', () => {
-  for (const url of [
-    "javascript:fetch('/b3/api/v1/me',{credentials:'include'})",
-    'data:text/html,<p>x</p>',
-    '//elsewhere.example/b3/',
-  ]) {
+  for (const url of ['javascript:void(0)', 'data:text/plain,x', '//elsewhere.example/b3/']) {
     it(`refuses a bring to ${url.slice(0, 14)}...`, async () => {
       h.rowsQueue.push([{ id: COLLEAGUE_ID }]);
       const { ws, frames } = await connectAs('owner');
@@ -362,9 +359,10 @@ describe('bureau ws relays only same-origin suite paths', () => {
 
   it('does not fan an unsafe location out to followers as bring_navigate', async () => {
     vi.mocked(getFollowers).mockResolvedValue([COLLEAGUE_ID]);
+    h.rowsQueue.push([{ id: COLLEAGUE_ID }]);
     const { ws, frames } = await connectAs('member');
     ws.send(
-      JSON.stringify({ type: 'location_update', url: 'javascript:alert(1)', app: 'bam' }),
+      JSON.stringify({ type: 'location_update', url: 'javascript:void(0)', app: 'bam' }),
     );
     // A follow-up valid update proves the socket processed the first one.
     ws.send(
@@ -388,7 +386,7 @@ describe('bureau ws relays only same-origin suite paths', () => {
     const reply = await sendAndAwait(
       ws,
       frames,
-      { type: 'summon', targetUrl: 'javascript:alert(1)', app: 'bam' },
+      { type: 'summon', targetUrl: 'javascript:void(0)', app: 'bam' },
       (f) => f.type === 'error',
     );
     ws.terminate();
@@ -411,5 +409,63 @@ describe('bureau ws relays only same-origin suite paths', () => {
     expect(vi.mocked(planSummon).mock.calls[0]?.[1]).toMatchObject({
       targetUrl: '/board/b1?x=1',
     });
+  });
+});
+
+describe('bureau ws location_update keeps presence current', () => {
+  async function sendLocations(ws: { send: (s: string) => void }, urls: string[]) {
+    for (const url of urls) ws.send(JSON.stringify({ type: 'location_update', url, app: 'bench' }));
+    // A trailing marker update proves every earlier frame was processed.
+    ws.send(
+      JSON.stringify({ type: 'location_update', url: '/bench/marker', app: 'bench' }),
+    );
+    await waitFor(() =>
+      vi.mocked(updateLocation).mock.calls.some((c) => c[2] === '/bench/marker')
+        ? true
+        : undefined,
+    );
+  }
+
+  it('stores a page whose query holds a backslash and relays its path', async () => {
+    vi.mocked(getFollowers).mockResolvedValue([COLLEAGUE_ID]);
+    h.rowsQueue.push([{ id: COLLEAGUE_ID }], [{ id: COLLEAGUE_ID }]);
+    const href = new URL('https://suite.example/beacon/search?q=C:\\temp').href;
+    const { ws } = await connectAs('member');
+    await sendLocations(ws, [href]);
+    ws.terminate();
+    vi.mocked(getFollowers).mockResolvedValue([]);
+
+    expect(vi.mocked(updateLocation).mock.calls.map((c) => c[2])).toContain(href);
+    const navs = publishedTo(COLLEAGUE_ID).filter((f) => f.type === 'bring_navigate');
+    expect(navs[0]?.data.url).toBe('/beacon/search?q=C:\\temp');
+  });
+
+  it('stores a page that cannot be relayed without sending it to followers', async () => {
+    vi.mocked(getFollowers).mockResolvedValue([COLLEAGUE_ID]);
+    h.rowsQueue.push([{ id: COLLEAGUE_ID }]);
+    const longHref = `https://suite.example/bench/explore?filter=${'x'.repeat(9000)}`;
+    const { ws } = await connectAs('member');
+    await sendLocations(ws, [longHref]);
+    ws.terminate();
+    vi.mocked(getFollowers).mockResolvedValue([]);
+
+    expect(vi.mocked(updateLocation).mock.calls.map((c) => c[2])).toContain(longHref);
+    const navs = publishedTo(COLLEAGUE_ID).filter((f) => f.type === 'bring_navigate');
+    expect(navs.map((f) => f.data.url)).toEqual(['/bench/marker']);
+  });
+
+  it('sends the leader location only to followers in the leader org', async () => {
+    vi.mocked(getFollowers).mockResolvedValue([COLLEAGUE_ID, OUTSIDER_ID]);
+    h.rowsQueue.push([{ id: COLLEAGUE_ID }]);
+    const { ws } = await connectAs('member');
+    ws.send(
+      JSON.stringify({ type: 'location_update', url: '/bench/marker', app: 'bench' }),
+    );
+    await waitFor(() => (publishedTo(COLLEAGUE_ID).length > 0 ? true : undefined));
+    ws.terminate();
+    vi.mocked(getFollowers).mockResolvedValue([]);
+
+    expect(publishedTo(COLLEAGUE_ID).map((f) => f.data.url)).toEqual(['/bench/marker']);
+    expect(publishedTo(OUTSIDER_ID)).toEqual([]);
   });
 });
