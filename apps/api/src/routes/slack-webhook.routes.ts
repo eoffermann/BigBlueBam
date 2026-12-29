@@ -22,12 +22,13 @@ import { users } from '../db/schema/users.js';
 //   1. The `token` field must equal the slash_command_token of at least one
 //      enabled Slack integration. Slack does not say which Bam project a
 //      command is "from", so the token is what scopes the request. A request
-//      without a token, or with a token no enabled integration uses, gets 401.
+//      without a token, or with a token no enabled integration uses, gets
+//      only an ephemeral "could not be verified" reply.
 //   2. When a matched integration also stores a signing_secret, the request
 //      must carry a valid X-Slack-Signature (HMAC-SHA256 of
 //      `v0:<timestamp>:<raw body>`) with an X-Slack-Request-Timestamp no more
 //      than five minutes old. Integrations whose signature check fails are
-//      dropped; if none remain the request gets 401.
+//      dropped; if none remain the request gets the same reply.
 // Tasks are looked up only inside the projects of the integrations that
 // passed verification.
 
@@ -100,10 +101,15 @@ export default async function slackWebhookRoutes(fastify: FastifyInstance) {
     const text = (body.text ?? '').trim();
     const token = typeof body.token === 'string' ? body.token : '';
 
+    // Answered with HTTP 200 so Slack shows this text to the person who ran
+    // the command (Slack replaces any non-200 reply with a generic error).
+    // The reply carries no task data.
     const unverified = () =>
-      reply
-        .status(401)
-        .send(ephemeral('This Slack command could not be verified. Check the slash command token and signing secret in BigBlueBam.'));
+      reply.send(
+        ephemeral(
+          'This Slack command could not be verified. In BigBlueBam, open Settings > Integrations > Slack for the project and check that the integration is enabled and that the verification token and signing secret match your Slack app.',
+        ),
+      );
 
     if (!token) return unverified();
 

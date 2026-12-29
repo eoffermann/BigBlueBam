@@ -103,6 +103,20 @@ async function post(body: string, headers: Record<string, string> = {}) {
   });
 }
 
+/**
+ * An unverified request gets HTTP 200 (so Slack shows the text instead of a
+ * generic error) with only the "could not be verified" guidance.
+ */
+function expectNotVerified(res: { statusCode: number; json: () => any; body: string }) {
+  expect(res.statusCode).toBe(200);
+  const body = res.json();
+  expect(body.response_type).toBe('ephemeral');
+  expect(body.text).toMatch(/could not be verified/);
+  expect(body.attachments).toBeUndefined();
+  expect(res.body).not.toContain(TASK_A.title);
+  expect(res.body).not.toContain(TASK_B.title);
+}
+
 beforeEach(() => {
   resetMockDb();
   integrations = [
@@ -115,7 +129,7 @@ beforeEach(() => {
 describe('Slack slash command verification', () => {
   it('a request without a token is refused and reads no task', async () => {
     const res = await post(form({ text: 'ACME-1' }));
-    expect(res.statusCode).toBe(401);
+    expectNotVerified(res);
     expect(res.body).not.toContain(TASK_A.title);
     expect(res.body).not.toContain(TASK_B.title);
     expect(res.body).not.toContain('Brook');
@@ -124,20 +138,20 @@ describe('Slack slash command verification', () => {
 
   it('a request with a token no integration uses is refused', async () => {
     const res = await post(form({ text: 'ACME-1', token: 'not-a-configured-token' }));
-    expect(res.statusCode).toBe(401);
+    expectNotVerified(res);
     expect(res.body).not.toContain(TASK_A.title);
     expect(calls.some((c) => c.table === 'tasks')).toBe(false);
   });
 
   it('an empty text with no token gets no usage reply either', async () => {
     const res = await post(form({ text: '' }));
-    expect(res.statusCode).toBe(401);
+    expectNotVerified(res);
   });
 
   it('a disabled integration does not answer', async () => {
     integrations[0]!.enabled = false;
     const res = await post(form({ text: 'ACME-1', token: TOKEN_A }));
-    expect(res.statusCode).toBe(401);
+    expectNotVerified(res);
     expect(res.body).not.toContain(TASK_A.title);
   });
 });
@@ -189,27 +203,58 @@ describe('Slack slash command signing secret', () => {
 
   it('refuses an unsigned request when the integration has a signing secret', async () => {
     const res = await post(form({ text: 'ACME-1', token: TOKEN_A }));
-    expect(res.statusCode).toBe(401);
+    expectNotVerified(res);
     expect(res.body).not.toContain(TASK_A.title);
   });
 
   it('refuses a request signed with a different secret', async () => {
     const body = form({ text: 'ACME-1', token: TOKEN_A });
     const res = await post(body, sign(body, 'some-other-secret'));
-    expect(res.statusCode).toBe(401);
+    expectNotVerified(res);
     expect(res.body).not.toContain(TASK_A.title);
   });
 
   it('refuses a signature older than five minutes', async () => {
     const body = form({ text: 'ACME-1', token: TOKEN_A });
     const res = await post(body, sign(body, SIGNING_SECRET, Math.floor(Date.now() / 1000) - 600));
-    expect(res.statusCode).toBe(401);
+    expectNotVerified(res);
+  });
+
+  describe('two integrations sharing one token, only one with a signing secret', () => {
+    beforeEach(() => {
+      integrations[1]!.slash_command_token = TOKEN_A; // project B, no signing secret
+    });
+
+    it('an unsigned request reaches only the project without a signing secret', async () => {
+      const res = await post(form({ text: 'ACME-1', token: TOKEN_A }));
+      expect(res.statusCode).toBe(200);
+      expect(res.json().text).toContain(TASK_B.title);
+      expect(res.body).not.toContain(TASK_A.title);
+      const taskQuery = calls.find((c) => c.op === 'select' && c.table === 'tasks');
+      expect(taskQuery?.whereText).toContain(JSON.stringify(PROJECT_B));
+      expect(taskQuery?.whereText).not.toContain(JSON.stringify(PROJECT_A));
+    });
+
+    it('a request signed with a wrong secret also reaches only that project', async () => {
+      const body = form({ text: 'ACME-1', token: TOKEN_A });
+      await post(body, sign(body, 'some-other-secret'));
+      const taskQuery = calls.find((c) => c.op === 'select' && c.table === 'tasks');
+      expect(taskQuery?.whereText).not.toContain(JSON.stringify(PROJECT_A));
+    });
+
+    it('a correctly signed request may look in both projects', async () => {
+      const body = form({ text: 'ACME-1', token: TOKEN_A });
+      await post(body, sign(body, SIGNING_SECRET));
+      const taskQuery = calls.find((c) => c.op === 'select' && c.table === 'tasks');
+      expect(taskQuery?.whereText).toContain(JSON.stringify(PROJECT_A));
+      expect(taskQuery?.whereText).toContain(JSON.stringify(PROJECT_B));
+    });
   });
 
   it('refuses a signature computed over a different body', async () => {
     const signed = form({ text: 'ACME-2', token: TOKEN_A });
     const sent = form({ text: 'ACME-1', token: TOKEN_A });
     const res = await post(sent, sign(signed, SIGNING_SECRET));
-    expect(res.statusCode).toBe(401);
+    expectNotVerified(res);
   });
 });
