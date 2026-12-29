@@ -1271,6 +1271,25 @@ function sleep(ms: number): Promise<void> {
 // Phase 6 — files / attachments
 // ---------------------------------------------------------------------------
 
+/**
+ * Content-Type to store for an archive file. The archive's declared type is
+ * untrusted: it is kept only when it is one well-formed media type that a
+ * browser cannot run as a document, otherwise the file is stored as
+ * application/octet-stream.
+ */
+export function slackImportFileMime(declared: unknown): string {
+  return normalizeUploadMime(typeof declared === 'string' ? declared : null) ?? 'application/octet-stream';
+}
+
+/**
+ * Object key for an imported file: under the importing org's attachments/
+ * prefix, with the archive's file id reduced to one plain key segment.
+ */
+export function slackImportStorageKey(orgId: string, importId: string, fileId: unknown): string {
+  const safeFileId = String(fileId ?? '').replace(/[^A-Za-z0-9_-]/g, '_') || '_';
+  return `attachments/${orgId}/slack-imports/${importId}/${safeFileId}`;
+}
+
 async function importFiles(
   ctx: ImportContext,
   archive: OpenedArchive,
@@ -1298,9 +1317,7 @@ async function importFiles(
       if (normalizeRows<{ id: string }>(lookup).length > 0) continue;
 
       const filename = file.name ?? file.title ?? 'unnamed';
-      // The archive's declared type is untrusted: keep it only when it is a
-      // well-formed type that a browser cannot run as a document.
-      const mime = normalizeUploadMime(file.mimetype) ?? 'application/octet-stream';
+      const mime = slackImportFileMime(file.mimetype);
       const size = typeof file.size === 'number' ? file.size : 0;
 
       // Look for a local file inside the archive at the conventional
@@ -1315,13 +1332,12 @@ async function importFiles(
 
       let storageKey: string | null = null;
       let isStub = true;
-      // The file id comes from the archive; keep it to one plain key segment.
-      const safeFileId = String(file.id).replace(/[^A-Za-z0-9_-]/g, '_');
+      const fileStorageKey = slackImportStorageKey(ctx.row.org_id, ctx.importId, file.id);
       let originalUrl = file.url_private_download ?? file.url_private ?? null;
 
       if (localKey) {
         const buffer = await archive.zip.entryData(localKey);
-        storageKey = `attachments/${ctx.row.org_id}/slack-imports/${ctx.importId}/${safeFileId}`;
+        storageKey = fileStorageKey;
         if (ctx.minio) {
           await ctx.minio.putObject(ctx.bucket, storageKey, buffer, buffer.length, {
             'Content-Type': mime,
@@ -1332,7 +1348,7 @@ async function importFiles(
         try {
           const buf = await downloadSlackUrl(ctx, originalUrl);
           if (buf) {
-            storageKey = `attachments/${ctx.row.org_id}/slack-imports/${ctx.importId}/${safeFileId}`;
+            storageKey = fileStorageKey;
             if (ctx.minio) {
               await ctx.minio.putObject(
                 ctx.bucket,
