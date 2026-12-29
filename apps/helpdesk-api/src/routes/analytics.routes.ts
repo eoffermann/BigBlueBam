@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
 // Helpdesk analytics routes (AGENTIC_TODO §4 Wave 5)
 //
-// Trend / count-by-phrase queries over tickets. Admin/agent auth surface:
-// accepts either a Bam session cookie OR a per-agent helpdesk API key,
-// mirroring the convention in users.routes.ts. Not exposed to customer
-// JWTs.
+// Trend / count-by-phrase queries over tickets. Owners and admins of the
+// org only, through a Bam session or their per-agent helpdesk API key
+// (lib/helpdesk-admin-auth.ts). Counts cover that org's tickets only. Not
+// exposed to customer JWTs.
 //
 // Routes:
 //   GET /v1/tickets/analytics/count-by-phrase
@@ -14,48 +14,13 @@
 //               approximate:false, generated_at }
 // ---------------------------------------------------------------------------
 
-import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { sql } from 'drizzle-orm';
-import { db } from '../db/index.js';
-import { verifyAgentApiKey } from '../lib/agent-auth.js';
+import { helpdeskAdminOrgId, requireHelpdeskAdmin } from '../lib/helpdesk-admin-auth.js';
 import {
   countTicketsByPhrase,
   PhraseCountError,
 } from '../services/phrase-count.service.js';
-
-/**
- * Require admin auth - accepts a Bam session cookie OR a per-agent
- * helpdesk API key. Mirrors users.routes.ts::requireAdminAuth.
- */
-async function requireAdminAuth(request: FastifyRequest, reply: FastifyReply) {
-  const sessionCookie = request.cookies?.session;
-  if (sessionCookie) {
-    try {
-      const result = await db.execute(
-        sql`SELECT s.id FROM sessions s JOIN users u ON u.id = s.user_id
-            WHERE s.id = ${sessionCookie} AND s.expires_at > now() LIMIT 1`,
-      );
-      if (result && (Array.isArray(result) ? result.length > 0 : (result as any).rows?.length > 0)) {
-        return;
-      }
-    } catch {
-      // Fall through to X-Agent-Key.
-    }
-  }
-  const token = request.headers['x-agent-key'] as string | undefined;
-  const agentUserId = await verifyAgentApiKey(request, token);
-  if (agentUserId) return;
-
-  return reply.status(401).send({
-    error: {
-      code: 'UNAUTHORIZED',
-      message: 'Authentication required',
-      details: [],
-      request_id: request.id,
-    },
-  });
-}
 
 const bucketEnum = z.enum(['hour', 'day', 'week']);
 
@@ -85,7 +50,7 @@ export default async function analyticsRoutes(fastify: FastifyInstance) {
     '/v1/tickets/analytics/count-by-phrase',
     {
       config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-      preHandler: [requireAdminAuth],
+      preHandler: [requireHelpdeskAdmin],
     },
     async (request, reply) => {
       const parsed = querySchema.safeParse(request.query);
@@ -108,6 +73,7 @@ export default async function analyticsRoutes(fastify: FastifyInstance) {
 
       try {
         const result = await countTicketsByPhrase({
+          orgId: helpdeskAdminOrgId(request),
           phrase: q.phrase,
           buckets: q.buckets,
           since,

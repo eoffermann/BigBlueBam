@@ -1716,13 +1716,13 @@ the upstream registers, so external path = `/helpdesk/api/` + the part after `/h
 | `PATCH /helpdesk/api/agents/tickets/:id` | — _(skip: agent routes require X-Agent-Key, not Bearer — deferred)_ | Agent: update status/priority/category | — |
 | `GET /helpdesk/api/agents/tickets/by-number/:number` | `helpdesk_get_ticket_by_number` | Resolve ticket by human number | — |
 | `GET /helpdesk/api/agents/tickets/search` | `helpdesk_search_tickets` | Fuzzy ticket search (agent, org-scoped) | — |
-| `GET /helpdesk/api/admin/projects` | — _(skip: admin project resolver (used internally))_ | List org projects for default picker | `apps/helpdesk/src/pages/org-picker.tsx` |
+| `GET /helpdesk/api/admin/projects` | — _(skip: admin project resolver (used internally))_ | List the org's projects for the default-project picker (org owners/admins) | _(no UI caller)_ |
 | `GET /helpdesk/api/events` | — _(skip: SSE event stream — not an agent surface)_ | Replay event log across own tickets | `apps/helpdesk/src/hooks/use-tickets.ts` |
-| `GET /helpdesk/api/public-settings` | `helpdesk_get_public_settings` | Public helpdesk settings (no auth) | `apps/helpdesk/src/pages/register.tsx` |
+| `GET /helpdesk/api/public-settings` | `helpdesk_get_public_settings` | Public helpdesk settings of the X-Org-Slug org (the tool's `org_slug`); defaults when no org is named (no auth) | _(no UI caller)_ |
 | `GET /helpdesk/api/public/orgs` | — _(skip: public portal discovery (resolver))_ | Public org-picker list | `apps/helpdesk/src/pages/org-picker.tsx` |
 | `GET /helpdesk/api/public/orgs/:slug` | — _(skip: public portal discovery (resolver))_ | Public org/portal discovery | `apps/helpdesk/src/stores/tenant.store.ts` |
-| `GET /helpdesk/api/settings` | `helpdesk_get_settings` · `helpdesk_set_default_project` | Full settings (admin) | `apps/helpdesk/src/app.tsx` |
-| `PATCH /helpdesk/api/settings` | `helpdesk_update_settings` · `helpdesk_set_default_project` | Update settings (admin) | `apps/helpdesk/src/app.tsx` |
+| `GET /helpdesk/api/settings` | `helpdesk_get_settings` · `helpdesk_set_default_project` | Full settings of the caller's org (org owners/admins) | `apps/frontend/src/pages/settings.tsx` |
+| `PATCH /helpdesk/api/settings` | `helpdesk_update_settings` · `helpdesk_set_default_project` | Update the caller's org settings; default project/phase must be in that org (org owners/admins) | `apps/frontend/src/pages/settings.tsx` |
 | `GET /helpdesk/api/tickets` | `list_tickets` | List caller's own tickets | `apps/helpdesk/src/hooks/use-tickets.ts` |
 | `POST /helpdesk/api/tickets` | — _(skip: public/customer ticket intake — customer JWT)_ | Create a ticket (customer) | `apps/helpdesk/src/pages/new-ticket.tsx` |
 | `GET /helpdesk/api/tickets/search` | `helpdesk_search_tickets` *(agent route)* | Customer FTS over own tickets | `apps/helpdesk/src/pages/tickets-list.tsx` |
@@ -1742,8 +1742,8 @@ the upstream registers, so external path = `/helpdesk/api/` + the part after `/h
 | `POST /helpdesk/api/tickets/:id/mark-duplicate` | — _(skip: customer-portal route — customer JWT, not Bearer)_ | Customer flags duplicate | `apps/helpdesk/src/pages/ticket-detail.tsx` |
 | `DELETE /helpdesk/api/tickets/:id/mark-duplicate` | — _(skip: customer-portal route — customer JWT, not Bearer)_ | Customer clears duplicate flag | `apps/helpdesk/src/pages/ticket-detail.tsx` |
 | `POST /helpdesk/api/upload` | — _(skip: multipart attachment upload/download)_ | Generic multipart file upload | `apps/helpdesk/src/pages/new-ticket.tsx` |
-| `GET /helpdesk/api/v1/tickets/analytics/count-by-phrase` | `helpdesk_ticket_count_by_phrase` | Ticket counts bucketed by phrase | — |
-| `POST /helpdesk/api/v1/helpdesk-users/upsert` | `helpdesk_upsert_user` | Idempotent helpdesk-user upsert | — |
+| `GET /helpdesk/api/v1/tickets/analytics/count-by-phrase` | `helpdesk_ticket_count_by_phrase` | Ticket counts bucketed by phrase, caller's org only (org owners/admins) | — |
+| `POST /helpdesk/api/v1/helpdesk-users/upsert` | `helpdesk_upsert_user` | Idempotent helpdesk-user upsert; returns a fixed customer summary (org owners/admins) | — |
 
 
 ## Cross-app / agentic platform surface
