@@ -106,6 +106,7 @@ vi.mock('../src/plugins/auth.js', () => ({
   requireScope: (_min: string) => async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.user) return reply.status(401).send({ error: { code: 'UNAUTHORIZED' } });
   },
+  requireWebSession: async () => undefined,
 }));
 
 import orgRoutes from '../src/routes/org.routes.js';

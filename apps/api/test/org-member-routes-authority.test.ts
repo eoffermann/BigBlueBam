@@ -19,6 +19,7 @@ vi.mock('../src/env.js', async () => {
 vi.mock('../src/plugins/auth.js', () => ({
   requireAuth: async () => undefined,
   requireScope: () => async () => undefined,
+  requireWebSession: async () => undefined,
 }));
 vi.mock('../src/middleware/dual-read.js', () => ({ shadowOnly: () => async () => undefined }));
 const mail = vi.hoisted(() => ({
