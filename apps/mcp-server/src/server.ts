@@ -171,7 +171,7 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
 function createMcpServer(
   apiClient: ApiClient,
   sessionId: string,
-  opts: { trackGate?: boolean } = { trackGate: true },
+  opts: { trackGate?: boolean; orgId?: string | null } = { trackGate: true },
 ): McpServer {
   const auditLogger = new AuditLogger(apiClient, logger);
 
@@ -186,7 +186,7 @@ function createMcpServer(
   // servers (spun up per /tools/call invocation) trackGate is left off so
   // we don't leak into the session map; the gate still works because it is
   // attached to the server via the WeakMap in register-tool.ts.
-  const gate = createPolicyGate({ apiClient, logger, sessionId });
+  const gate = createPolicyGate({ apiClient, logger, sessionId, orgId: opts.orgId ?? null });
   attachPolicyGate(server, gate);
   if (opts.trackGate !== false) {
     policyGates.set(sessionId, gate);
@@ -349,8 +349,8 @@ const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse
       mcpInternalApiToken: env.MCP_INTERNAL_API_TOKEN ?? '',
       // §15 Wave 5: pass trackGate:false so ephemeral per-call servers don't
       // leak into the session-wide policyGates map.
-      createMcpServer: (apiClient, sid) =>
-        createMcpServer(apiClient, sid, { trackGate: false }),
+      createMcpServer: (apiClient, sid, context) =>
+        createMcpServer(apiClient, sid, { trackGate: false, orgId: context?.orgId ?? null }),
     });
     return;
   }

@@ -12,10 +12,12 @@
  * api, worker, bolt-api, and this mcp-server.
  *
  * Org/actor scoping: comes from the service account's bearer token that
- * this route uses to construct the per-request ApiClient. Callers may also
- * pass X-Org-Id and X-Actor-Id as advisory headers which the route records
- * for audit purposes only (the real authorization always flows through
- * the bearer token bound to the service account).
+ * this route uses to construct the per-request ApiClient. Callers also
+ * pass X-Org-Id (the automation's org) and X-Actor-Id. X-Actor-Id is
+ * recorded for audit only. X-Org-Id is the org scope of the per-action
+ * permission check, so the service account's grants are evaluated in the
+ * automation's org; the downstream api still authorizes every request
+ * against the bearer token.
  *
  * Returns the raw MCP CallToolResult as JSON 200 (see @modelcontextprotocol/sdk).
  */
@@ -31,7 +33,16 @@ export interface ToolsCallDeps {
   internalSecret: string;
   apiInternalUrl: string;
   mcpInternalApiToken: string;
-  createMcpServer: (apiClient: ApiClient, sessionId: string) => McpServer;
+  /**
+   * Builds the ephemeral server for one call. `context.orgId` is the
+   * caller's X-Org-Id (the automation's org for Bolt); the per-action
+   * permission check uses it as the org scope.
+   */
+  createMcpServer: (
+    apiClient: ApiClient,
+    sessionId: string,
+    context?: { orgId: string | null },
+  ) => McpServer;
 }
 
 function sendJson(res: ServerResponse, status: number, data: unknown): void {
@@ -171,7 +182,7 @@ export async function handleToolsCall(
   );
 
   const apiClient = new ApiClient(apiInternalUrl, mcpInternalApiToken, logger);
-  const mcpServer = deps.createMcpServer(apiClient, sessionId);
+  const mcpServer = deps.createMcpServer(apiClient, sessionId, { orgId });
 
   // Microtask-ordering guard: the McpServer constructor installs the
   // wrapped tools/call handler inside a queueMicrotask callback (see the

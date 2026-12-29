@@ -3,6 +3,33 @@ import type { ZodRawShape, ZodTypeAny, z } from 'zod';
 import type { Logger } from 'pino';
 import { TOOL_TO_PERMISSION } from '@bigbluebam/permissions';
 import type { ApiClient } from '../middleware/api-client.js';
+import { readPermissionsApiUrl, readPermissionsEnforceMode } from '../env.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function asUuid(v: unknown): string | null {
+  return typeof v === 'string' && UUID_RE.test(v) ? v : null;
+}
+
+/**
+ * Scope sent to the api's resolver with every per-action check. Built-in
+ * roles are attached at org scope, so org_id must be the org the call runs
+ * in; project_id is included when the tool input names a project.
+ */
+export interface ResolverScope {
+  org_id: string | null;
+  project_id: string | null;
+}
+
+/**
+ * Pull a project id out of a tool's input, when the input names one by
+ * UUID. Non-UUID values (names, slugs) are ignored: the org scope still
+ * applies and the api would reject a non-UUID project_id anyway.
+ */
+export function projectIdFromArgs(args: unknown): string | null {
+  if (!args || typeof args !== 'object') return null;
+  return asUuid((args as Record<string, unknown>).project_id);
+}
 
 /**
  * Side-channel registry mapping tool name → Zod return schema.
@@ -41,6 +68,12 @@ export interface RegisterToolOptions<TInput extends ZodRawShape, TReturn extends
 // looks the gate up by McpServer identity.
 
 export type PolicyDenialReason = 'AGENT_DISABLED' | 'TOOL_NOT_ALLOWED';
+
+export interface CallerIdentity {
+  kind: 'human' | 'agent' | 'service' | 'unknown';
+  id: string | null;
+  org_id: string | null;
+}
 
 export interface PolicyDecision {
   allowed: boolean;
@@ -81,8 +114,12 @@ export interface PolicyGate {
    * Wave D uses this so the per-action resolver knows who is calling — for
    * humans the §15 check short-circuits to ALLOW without surfacing the id,
    * but per-action enforcement still needs it.
+   *
+   * `org_id` is the org the call runs in: the session's org override when
+   * one was supplied (the internal /tools/call route passes the automation's
+   * org), otherwise the caller's active org from /auth/me.
    */
-  getCaller(): Promise<{ kind: 'human' | 'agent' | 'service' | 'unknown'; id: string | null }>;
+  getCaller(): Promise<CallerIdentity>;
   /**
    * Drop the policy cache for the given agent_user_id. Invoked from the
    * Redis PubSub listener when a policy row changes.
@@ -113,6 +150,8 @@ const MAX_CACHE_TTL_MS = 30_000;
 interface CachedCallerKind {
   kind: 'human' | 'agent' | 'service' | 'unknown';
   id: string | null;
+  /** Active org reported by /auth/me (active_org_id, falling back to org_id). */
+  org_id: string | null;
   cachedAt: number;
 }
 
@@ -126,6 +165,13 @@ interface CreatePolicyGateOptions {
   logger: Logger;
   sessionId: string;
   ttlMs?: number;
+  /**
+   * Org the session's calls run in, when the transport knows it better than
+   * /auth/me does. The internal /tools/call route sets this from X-Org-Id so
+   * a Bolt automation's tool calls are checked against the automation's org.
+   * Ignored unless it is a UUID.
+   */
+  orgId?: string | null;
 }
 
 /**
@@ -158,13 +204,15 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
     // as 'unknown' and fail-closed in the gate check.
     try {
       const meRes = await opts.apiClient.get<{
-        data?: { id?: string; kind?: string };
+        data?: { id?: string; kind?: string; org_id?: string; active_org_id?: string };
       }>('/auth/me');
       const id = meRes.ok ? meRes.data?.data?.id ?? null : null;
       if (!id) {
-        callerCache = { kind: 'unknown', id: null, cachedAt: now };
+        callerCache = { kind: 'unknown', id: null, org_id: null, cachedAt: now };
         return callerCache;
       }
+      const orgId =
+        asUuid(meRes.data?.data?.active_org_id) ?? asUuid(meRes.data?.data?.org_id);
       const rawKind = meRes.data?.data?.kind;
       const kind: CachedCallerKind['kind'] =
         rawKind === 'human' || rawKind === 'agent' || rawKind === 'service'
@@ -176,16 +224,23 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
           'PolicyGate: /auth/me returned no usable kind; upgrading api image should restore it',
         );
       }
-      callerCache = { kind, id, cachedAt: now };
+      callerCache = { kind, id, org_id: orgId, cachedAt: now };
       return callerCache;
     } catch (err) {
       opts.logger.warn(
         { err, sessionId: opts.sessionId },
         'PolicyGate: failed to resolve caller kind; treating as unknown',
       );
-      callerCache = { kind: 'unknown', id: null, cachedAt: now };
+      callerCache = { kind: 'unknown', id: null, org_id: null, cachedAt: now };
       return callerCache;
     }
+  }
+
+  const orgOverride = asUuid(opts.orgId);
+
+  /** The org the session's calls run in (override first, then /auth/me). */
+  function effectiveOrg(caller: CachedCallerKind): string | null {
+    return orgOverride ?? caller.org_id;
   }
 
   async function check(toolName: string): Promise<PolicyDecision> {
@@ -220,10 +275,11 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
     // Service / agent caller: consult the cache, falling back to the API.
     const cached = decisionCache.get(toolName);
     const now = Date.now();
+    const orgId = effectiveOrg(caller);
     if (cached && now - cached.cachedAt < ttl) {
       // Wave B follow-up: dual-read on cache-hit path too. We already
       // know the decision, so this is just telemetry.
-      recordDualRead(toolName, cached.decision, caller.id);
+      recordDualRead(toolName, cached.decision, caller.id, orgId);
       return cached.decision;
     }
 
@@ -245,7 +301,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
           contact: null,
         };
         decisionCache.set(toolName, { decision, cachedAt: now });
-        recordDualRead(toolName, decision, caller.id);
+        recordDualRead(toolName, decision, caller.id, orgId);
         return decision;
       }
       const decision: PolicyDecision = res.data?.data ?? {
@@ -256,7 +312,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
         contact: null,
       };
       decisionCache.set(toolName, { decision, cachedAt: now });
-      recordDualRead(toolName, decision, caller.id);
+      recordDualRead(toolName, decision, caller.id, orgId);
       return decision;
     } catch (err) {
       opts.logger.error(
@@ -295,7 +351,12 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
    * api 5xx) all fall back to "no telemetry row written," which is
    * acceptable: the legacy agent_policies decision is still authoritative.
    */
-  function recordDualRead(toolName: string, agentDecision: PolicyDecision, callerId: string | null): void {
+  function recordDualRead(
+    toolName: string,
+    agentDecision: PolicyDecision,
+    callerId: string | null,
+    orgId: string | null,
+  ): void {
     if (!callerId) return;
     // Wave D Phase 2: when per-action enforcement is on/warn AND the policy
     // accepted, the wrapper will call checkPermissionViaResolver itself —
@@ -304,7 +365,7 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
     // wrapper returns early before reaching the resolver, and the FAIL-side
     // divergence ("policy denied but resolver would have allowed") is
     // exactly the kind of triage data the dashboard exists for.
-    const enforceMode = process.env.BBB_PERMISSIONS_ENFORCE ?? 'off';
+    const enforceMode = readPermissionsEnforceMode();
     if (agentDecision.allowed && enforceMode !== 'off') return;
     const permissionId = TOOL_TO_PERMISSION.get(toolName);
     if (!permissionId) return; // unknown tool — skip silently
@@ -316,13 +377,14 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
         // ApiClient is bearer-auth (caller's session); we can't reuse it
         // for an internal-secret POST. Use raw fetch against the api's
         // internal URL.
-        const apiUrl = process.env.BBB_API_INTERNAL_URL ?? 'http://api:4000';
+        const apiUrl = readPermissionsApiUrl();
+        const scope: ResolverScope = { org_id: orgId, project_id: null };
         const body = {
           user_id: callerId,
           permission_id: permissionId,
           agent_policy_decision: agentDecision.allowed ? 'allow' : 'deny',
           tool_name: toolName,
-          scope: {},
+          scope,
         };
         await fetch(`${apiUrl}/internal/permissions/dual-read`, {
           method: 'POST',
@@ -344,9 +406,9 @@ export function createPolicyGate(opts: CreatePolicyGateOptions): PolicyGate {
   // Wave D: getCaller() exposes the resolved bearer-token identity so the
   // per-action resolver can run on every code path (including humans, who
   // §15 short-circuits to ALLOW without surfacing their id).
-  async function getCaller(): Promise<{ kind: 'human' | 'agent' | 'service' | 'unknown'; id: string | null }> {
+  async function getCaller(): Promise<CallerIdentity> {
     const c = await resolveCaller();
-    return { kind: c.kind, id: c.id };
+    return { kind: c.kind, id: c.id, org_id: c.id ? effectiveOrg(c) : null };
   }
 
   return { check, getCaller, invalidate };
@@ -452,12 +514,13 @@ export function buildPermissionDenialResult(
 export async function checkPermissionViaResolver(
   toolName: string,
   callerId: string,
+  scope: ResolverScope = { org_id: null, project_id: null },
 ): Promise<{ decision: 'allow' | 'deny' | 'unknown'; permissionId: string | null }> {
   const permissionId = TOOL_TO_PERMISSION.get(toolName);
   if (!permissionId) return { decision: 'unknown', permissionId: null };
   const internalSecret = process.env.INTERNAL_SERVICE_SECRET ?? process.env.INTERNAL_HELPDESK_SECRET;
   if (!internalSecret) return { decision: 'unknown', permissionId };
-  const apiUrl = process.env.BBB_API_INTERNAL_URL ?? 'http://api:4000';
+  const apiUrl = readPermissionsApiUrl();
   try {
     const res = await fetch(`${apiUrl}/internal/permissions/dual-read`, {
       method: 'POST',
@@ -470,7 +533,10 @@ export async function checkPermissionViaResolver(
         permission_id: permissionId,
         agent_policy_decision: 'allow', // §15 already accepted to reach here
         tool_name: toolName,
-        scope: {},
+        scope: {
+          org_id: asUuid(scope.org_id),
+          project_id: asUuid(scope.project_id),
+        },
       }),
     });
     if (!res.ok) return { decision: 'unknown', permissionId };
@@ -508,13 +574,18 @@ export function registerTool<TInput extends ZodRawShape, TReturn extends ZodType
         return buildPolicyDenialResult(opts.name, decision);
       }
 
-      // Wave D per-action check. Always-permitted core tools bypass.
-      const enforce = (process.env.BBB_PERMISSIONS_ENFORCE ?? 'off') as 'off' | 'warn' | 'on';
+      // Wave D per-action check. Always-permitted core tools bypass. The
+      // mode comes from env.ts (default 'warn'); the scope carries the org
+      // the call runs in and, when the input names one, the project.
+      const enforce = readPermissionsEnforceMode();
       if (enforce !== 'off' && !ALWAYS_PERMITTED_TOOLS.has(opts.name)) {
         const caller = await gate.getCaller();
         if (caller.id) {
           const { decision: resolverDecision, permissionId } =
-            await checkPermissionViaResolver(opts.name, caller.id);
+            await checkPermissionViaResolver(opts.name, caller.id, {
+              org_id: caller.org_id,
+              project_id: projectIdFromArgs(args),
+            });
           if (enforce === 'on' && resolverDecision === 'deny' && permissionId) {
             return buildPermissionDenialResult(opts.name, permissionId);
           }
