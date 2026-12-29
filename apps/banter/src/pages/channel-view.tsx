@@ -7,6 +7,7 @@ import { MessageTimeline } from '@/components/messages/message-timeline';
 import { MessageCompose } from '@/components/messages/message-compose';
 import { TypingIndicator } from '@/components/messages/typing-indicator';
 import { ChannelSettings } from '@/components/channels/channel-settings';
+import { PinnedMessagesPanel } from '@/components/channels/pinned-messages-panel';
 import { ChannelFollowButton } from '@/components/channels/channel-follow-button';
 import { cn } from '@/lib/utils';
 
@@ -26,6 +27,7 @@ export function ChannelView({ slug, type, onNavigate }: ChannelViewProps) {
   const setActiveChannel = useChannelStore((s) => s.setActiveChannel);
   const clearUnread = useChannelStore((s) => s.clearUnread);
   const [showSettings, setShowSettings] = useState(false);
+  const [showPins, setShowPins] = useState(false);
 
   // Set active channel for thread panel and unread tracking
   useEffect(() => {
@@ -77,7 +79,12 @@ export function ChannelView({ slug, type, onNavigate }: ChannelViewProps) {
           {/* Feed follow/mute — channels only; DMs route to the DM view (§12.2). */}
           {type === 'channel' && <ChannelFollowButton channelId={channel.id} />}
           <HeaderButton icon={<Users className="h-4 w-4" />} label={`${channel.member_count}`} />
-          <HeaderButton icon={<Pin className="h-4 w-4" />} label="" title="Pinned messages" />
+          <HeaderButton
+            icon={<Pin className="h-4 w-4" />}
+            label=""
+            title="Pinned messages"
+            onClick={() => setShowPins(true)}
+          />
           <HeaderButton
             icon={<Settings className="h-4 w-4" />}
             label=""
@@ -102,6 +109,9 @@ export function ChannelView({ slug, type, onNavigate }: ChannelViewProps) {
       {showSettings && (
         <ChannelSettings channel={channel} onClose={() => setShowSettings(false)} onNavigate={onNavigate} />
       )}
+
+      {/* Pinned messages */}
+      {showPins && <PinnedMessagesPanel channelId={channel.id} onClose={() => setShowPins(false)} />}
     </div>
   );
 }

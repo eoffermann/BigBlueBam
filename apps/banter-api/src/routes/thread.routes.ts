@@ -12,6 +12,8 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import { broadcastToChannel } from '../services/realtime.js';
 import { extractMentions, resolveMentionsToUsers } from '../services/notification-queue.js';
 import { emitNotification, threadDeepLink } from '../lib/notify.js';
+import { loadReactionSummaries } from '../lib/message-reactions.js';
+import { shouldShowLinkPreview } from '../lib/link-preview-flag.js';
 import { sanitizeContent } from '../lib/sanitize.js';
 import { requireUuidParam } from '../lib/params.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -151,6 +153,10 @@ export default async function threadRoutes(fastify: FastifyInstance) {
       // message.reactions.length directly. Returning raw DB rows (which
       // have no attachments/reactions arrays) crashes the thread panel
       // with "Cannot read properties of undefined (reading 'length')".
+      const reactionsByMessage = await loadReactionSummaries(
+        replies.map((row) => row.message.id),
+        user.id,
+      );
       const data = replies.map((row) => ({
         ...row.message,
         author_id: row.message.author_id,
@@ -161,7 +167,7 @@ export default async function threadRoutes(fastify: FastifyInstance) {
         is_edited: row.message.is_edited ?? false,
         thread_reply_count: row.message.reply_count ?? 0,
         thread_latest_reply_at: row.message.last_reply_at ?? null,
-        reactions: [],
+        reactions: reactionsByMessage.get(row.message.id) ?? [],
         attachments: [],
       }));
 
@@ -240,6 +246,7 @@ export default async function threadRoutes(fastify: FastifyInstance) {
           content_plain: contentPlain,
           content_format: body.content_format,
           also_sent_to_channel: body.also_send_to_channel,
+          has_link_preview: await shouldShowLinkPreview(user.org_id, sanitizedReplyContent),
         })
         .returning();
 

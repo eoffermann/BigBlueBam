@@ -29,6 +29,7 @@ import {
 } from '@/hooks/use-messages';
 import { useAuthStore } from '@/stores/auth.store';
 import { markdownToHtml, sanitizeHtml } from '@/lib/markdown';
+import { useClientPreferences } from '@/hooks/use-preferences';
 import {
   cn,
   formatMessageTime,
@@ -49,6 +50,7 @@ interface MessageItemProps {
 }
 
 export function MessageItem({ message, channelId, grouped, onNavigate: _onNavigate }: MessageItemProps) {
+  const { compact_mode: compactMode } = useClientPreferences();
   const [hovered, setHovered] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   // Controlled open state for the more-actions dropdown. The action bar keys
@@ -211,7 +213,8 @@ export function MessageItem({ message, channelId, grouped, onNavigate: _onNaviga
       className={cn(
         'group relative flex gap-3 rounded-md px-2 -mx-2 transition-colors',
         hovered && 'bg-zinc-50 dark:bg-zinc-800/50',
-        grouped ? 'py-0.5' : 'py-2',
+        // Compact mode (Banter preferences) tightens the row spacing.
+        grouped || compactMode ? 'py-0.5' : 'py-2',
       )}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => {
