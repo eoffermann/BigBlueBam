@@ -258,6 +258,35 @@ describe('Bolt execution acts as the automation owner in the automation org', ()
     expect(failure).toContain('no longer a member');
   });
 
+  it('tells an owner who opted in when the api declines the run credential', async () => {
+    state.automation = { ...state.automation!, notify_owner_on_failure: true };
+    mintResponses.push(() =>
+      json(403, {
+        error: {
+          code: 'RUN_AS_USER_INACTIVE',
+          message: 'The person who last changed this automation is deactivated, so its actions do not run.',
+        },
+      }),
+    );
+
+    await processBoltExecuteJob(job(ORG_A) as never, logger);
+
+    expect(toolCalls()).toHaveLength(0);
+    const notice = state.executed.find((t) => t.includes('INSERT INTO notifications'));
+    expect(notice).toBeDefined();
+    expect(notice).toContain(OWNER);
+    expect(notice).toContain('bolt_execution_failed');
+    expect(notice).toContain('is deactivated');
+  });
+
+  it('sends no notification for a declined credential when the owner did not opt in', async () => {
+    mintResponses.push(() => json(403, { error: { code: 'RUN_AS_USER_INACTIVE', message: 'no' } }));
+
+    await processBoltExecuteJob(job(ORG_A) as never, logger);
+
+    expect(state.executed.some((t) => t.includes('INSERT INTO notifications'))).toBe(false);
+  });
+
   it('gets a fresh credential before a step when the current one is about to expire', async () => {
     state.actions = [action(0, 'create_project'), action(1, 'list_projects')];
     // First credential expires in 30 s, inside the refresh margin.

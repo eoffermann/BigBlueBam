@@ -463,6 +463,85 @@ function sleep(ms: number): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Owner failure notification
+// ---------------------------------------------------------------------------
+
+/**
+ * G8: when an execution fails and the automation opted in, write a unified
+ * notification row for the automation owner. Every failure path calls this,
+ * including a run whose credential the api refused. The row is written
+ * directly (rather than POSTed to Banter) because the worker shares the
+ * database with every B-app and notifications land in the global bell. A
+ * failed insert (for example, an owner whose user row is gone) is logged and
+ * never blocks the execution bookkeeping.
+ */
+async function notifyOwnerOnFailure(
+  db: ReturnType<typeof getDb>,
+  logger: Logger,
+  args: {
+    automation: {
+      id: string;
+      org_id: string;
+      name: string;
+      created_by: string;
+      notify_owner_on_failure: boolean;
+    };
+    execution_id: string;
+    status: string;
+    errorStep: number | null;
+    failureMessage: string | null;
+  },
+): Promise<void> {
+  const { automation, execution_id, status, errorStep, failureMessage } = args;
+  if (automation.notify_owner_on_failure !== true) return;
+  try {
+    const title = `Automation "${automation.name}" failed`;
+    const body = (failureMessage ?? 'Execution failed without a recorded error message').slice(
+      0,
+      500,
+    );
+    await db.execute(sql`
+      INSERT INTO notifications (
+        id, user_id, org_id, type, title, body, is_read, created_at, metadata,
+        source_app, category, deep_link
+      )
+      VALUES (
+        gen_random_uuid(),
+        ${automation.created_by},
+        ${automation.org_id},
+        'bolt_execution_failed',
+        ${title},
+        ${body},
+        false,
+        NOW(),
+        ${JSON.stringify({
+          execution_id,
+          automation_id: automation.id,
+          status,
+          error_step: errorStep,
+        })}::jsonb,
+        'bolt',
+        'execution_failed',
+        ${`/bolt/executions/${execution_id}`}
+      )
+    `);
+    logger.info(
+      { execution_id, automation_id: automation.id, owner_id: automation.created_by },
+      'Bolt execution: failure notification delivered to owner',
+    );
+  } catch (err) {
+    logger.error(
+      {
+        execution_id,
+        automation_id: automation.id,
+        err: err instanceof Error ? err.message : String(err),
+      },
+      'Bolt execution: failed to write owner failure notification',
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Processor
 // ---------------------------------------------------------------------------
 
@@ -619,6 +698,15 @@ export async function processBoltExecuteJob(
           duration_ms = ${Date.now() - startTime}
       WHERE id = ${execution_id}
     `);
+    // The owner learns that the automation stopped and why (the message says
+    // how to make it run again), the same way as for any other failed run.
+    await notifyOwnerOnFailure(db, logger, {
+      automation,
+      execution_id,
+      status: 'failed',
+      errorStep: null,
+      failureMessage: message,
+    });
     return;
   }
 
@@ -808,61 +896,15 @@ export async function processBoltExecuteJob(
     WHERE id = ${execution_id}
   `);
 
-  // 7. G8 — if execution failed AND automation opted in, write a unified
-  //    notification row for the automation owner. We write the DB row directly
-  //    (rather than POSTing to Banter HTTP) because the worker shares the
-  //    database with every B-app and notifications land in the global bell.
-  //    Failure of the notification insert must never block the execution
-  //    bookkeeping above, so the whole block is wrapped in try/catch.
-  if (
-    (finalStatus === 'failed' || finalStatus === 'partial') &&
-    automation.notify_owner_on_failure === true
-  ) {
-    try {
-      const title = `Automation "${automation.name}" failed`;
-      const body = (failureMessage ?? 'Execution failed without a recorded error message').slice(
-        0,
-        500,
-      );
-      await db.execute(sql`
-        INSERT INTO notifications (
-          id, user_id, org_id, type, title, body, is_read, created_at, metadata,
-          source_app, category, deep_link
-        )
-        VALUES (
-          gen_random_uuid(),
-          ${automation.created_by},
-          ${automation.org_id},
-          'bolt_execution_failed',
-          ${title},
-          ${body},
-          false,
-          NOW(),
-          ${JSON.stringify({
-            execution_id,
-            automation_id,
-            status: finalStatus,
-            error_step: failedStepIndex,
-          })}::jsonb,
-          'bolt',
-          'execution_failed',
-          ${`/bolt/executions/${execution_id}`}
-        )
-      `);
-      logger.info(
-        { execution_id, automation_id, owner_id: automation.created_by },
-        'Bolt execution: failure notification delivered to owner',
-      );
-    } catch (err) {
-      logger.error(
-        {
-          execution_id,
-          automation_id,
-          err: err instanceof Error ? err.message : String(err),
-        },
-        'Bolt execution: failed to write owner failure notification',
-      );
-    }
+  // 7. G8: if the execution failed and the automation opted in, tell the owner.
+  if (finalStatus === 'failed' || finalStatus === 'partial') {
+    await notifyOwnerOnFailure(db, logger, {
+      automation,
+      execution_id,
+      status: finalStatus,
+      errorStep: failedStepIndex,
+      failureMessage,
+    });
   }
 
   logger.info(
