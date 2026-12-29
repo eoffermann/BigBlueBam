@@ -95,6 +95,11 @@ import {
   reconcileScheduledPosts,
   type BanterScheduledPostJobData,
 } from './jobs/banter-scheduled-post.job.js';
+// Banter presence sweep: presence.changed when activity ages past 5 / 30 min.
+import {
+  processBanterPresenceSweepJob,
+  type BanterPresenceSweepJobData,
+} from './jobs/banter-presence-sweep.job.js';
 // §1 Wave 5 banter subs
 import { startBanterPatternMatchConsumer } from './jobs/banter-pattern-match.job.js';
 // Banter Feed fan-in (docs/plans/banter-feed-design-document.md §10)
@@ -433,6 +438,34 @@ banterScheduledPostWorker.on('failed', (job, err) => {
     err: err as Error,
   });
 });
+
+// Banter presence sweep: every minute, broadcast presence.changed for users
+// whose activity just aged from online to idle (5 min) or idle to offline
+// (30 min). Concurrency 1; the window is tracked in Redis.
+const banterPresenceSweepWorker = new Worker<BanterPresenceSweepJobData>(
+  'banter-presence-sweep',
+  async (job: Job<BanterPresenceSweepJobData>) => {
+    await processBanterPresenceSweepJob(job, redis, logger);
+  },
+  { ...connection, concurrency: 1 },
+);
+banterPresenceSweepWorker.on('failed', (job, err) => {
+  logger.error({ jobId: job?.id, queue: 'banter-presence-sweep', err }, 'Job failed');
+  void recordWorkerError({
+    queueName: 'banter-presence-sweep',
+    jobId: job?.id,
+    jobName: job?.name,
+    err: err as Error,
+  });
+});
+const banterPresenceSweepQueue = new Queue('banter-presence-sweep', { connection: redis });
+banterPresenceSweepQueue
+  .upsertJobScheduler(
+    'banter-presence-sweep-tick',
+    { every: 60_000 },
+    withRetention({ name: 'tick', data: {} }),
+  )
+  .catch((err) => logger.error({ err }, 'Failed to register banter-presence-sweep scheduler'));
 
 // Schedule banter retention as a daily cron (1 AM UTC, offset from other sweeps)
 const banterRetentionQueue = new Queue('banter-retention', { connection: redis });
@@ -2103,6 +2136,7 @@ const workers = [
   banterNotificationWorker,
   banterRetentionWorker,
   banterScheduledPostWorker,
+  banterPresenceSweepWorker,
   helpdeskTaskCreateWorker,
   beaconVectorSyncWorker,
   beaconExpirySweepWorker,
@@ -2181,6 +2215,7 @@ logger.info(
       'banter-retention',
       'banter-transcription',
       'banter-scheduled-post',
+      'banter-presence-sweep',
       'helpdesk-task-create',
       'beacon-vector-sync',
       'beacon-expiry-sweep',

@@ -18,7 +18,10 @@ export interface DmOtherParticipant {
   id: string;
   display_name: string;
   avatar_url: string | null;
-  presence: 'online' | 'idle' | 'offline';
+  presence: 'online' | 'idle' | 'in_call' | 'dnd' | 'offline';
+  last_seen_at?: string | null;
+  custom_status_text?: string | null;
+  custom_status_emoji?: string | null;
 }
 
 export interface Channel {
@@ -64,6 +67,9 @@ export interface ChannelMember {
   display_name: string;
   avatar_url: string | null;
   presence: string;
+  last_seen_at?: string | null;
+  custom_status_text?: string | null;
+  custom_status_emoji?: string | null;
   role: 'owner' | 'admin' | 'member';
 }
 

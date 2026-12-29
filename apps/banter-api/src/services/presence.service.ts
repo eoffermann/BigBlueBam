@@ -1,225 +1,226 @@
-import { eq, and, ne, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
+import {
+  BANTER_PRESENCE_STATUSES,
+  type BanterPresenceStatus,
+  PRESENCE_ACTIVITY_BUMP_MS,
+  PRESENCE_ONLINE_MS,
+  type PresenceView,
+  isStickyPresence,
+  presenceView,
+} from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import {
-  banterUserPresence,
   banterChannelMemberships,
+  banterUserPresence,
+  organizationMemberships,
   users,
 } from '../db/schema/index.js';
 import { broadcastToOrg } from './realtime.js';
 
-export type BanterPresenceStatus =
-  | 'online'
-  | 'idle'
-  | 'in_call'
-  | 'dnd'
-  | 'offline';
+/**
+ * Banter presence. The effective status rule lives in @bigbluebam/shared
+ * (banter-presence.ts): sticky explicit statuses (dnd, in_call, idle/Away)
+ * win; otherwise activity (users.last_seen_at) decides. banter_user_presence
+ * holds the explicit status and the custom status; users.last_seen_at holds
+ * activity, bumped by every authenticated Banter request and socket.
+ */
 
-export const PRESENCE_STATUSES: BanterPresenceStatus[] = [
-  'online',
-  'idle',
-  'in_call',
-  'dnd',
-  'offline',
-];
+export type { BanterPresenceStatus };
+export const PRESENCE_STATUSES = BANTER_PRESENCE_STATUSES;
 
-export interface PresenceRow {
-  user_id: string;
-  status: BanterPresenceStatus;
-  in_call_channel_id: string | null;
-  custom_status_text: string | null;
-  custom_status_emoji: string | null;
-  updated_at: Date;
-  last_activity_at: Date;
-}
-
-export interface UpsertPresenceInput {
-  user_id: string;
+export interface ExplicitPresenceInput {
   status?: BanterPresenceStatus;
   in_call_channel_id?: string | null;
   custom_status_text?: string | null;
   custom_status_emoji?: string | null;
-  touch_activity?: boolean;
+}
+
+// ── Activity ────────────────────────────────────────────────────────
+
+const lastBumpByUser = new Map<string, number>();
+
+/** Test hook: forget the per-instance bump throttle. */
+export function resetActivityThrottle(): void {
+  lastBumpByUser.clear();
 }
 
 /**
- * Insert-or-update a user's presence row. Only fields that are explicitly
- * provided are touched. `updated_at` always advances; `last_activity_at`
- * advances when `touch_activity` is true (default) or when `status` is set
- * to a non-offline value.
+ * Record activity for a user: bump users.last_seen_at at most every
+ * PRESENCE_ACTIVITY_BUMP_MS (per instance, and again in SQL across
+ * instances). When the bump brings the user back from idle/offline, broadcast
+ * presence.changed (a sticky explicit status simply shows unchanged). Never
+ * throws.
  */
-export async function upsertPresence(input: UpsertPresenceInput): Promise<PresenceRow> {
-  const now = new Date();
-  const touchActivity =
-    input.touch_activity ?? (input.status ? input.status !== 'offline' : true);
-
-  const values = {
-    user_id: input.user_id,
-    status: input.status ?? 'online',
-    in_call_channel_id: input.in_call_channel_id ?? null,
-    custom_status_text: input.custom_status_text ?? null,
-    custom_status_emoji: input.custom_status_emoji ?? null,
-    updated_at: now,
-    last_activity_at: touchActivity ? now : now,
-  };
-
-  const updateSet: Record<string, unknown> = {
-    updated_at: now,
-  };
-  if (input.status !== undefined) updateSet.status = input.status;
-  if (input.in_call_channel_id !== undefined) {
-    updateSet.in_call_channel_id = input.in_call_channel_id;
+export async function touchActivity(userId: string, now = new Date()): Promise<void> {
+  const last = lastBumpByUser.get(userId) ?? 0;
+  if (now.getTime() - last < PRESENCE_ACTIVITY_BUMP_MS) return;
+  lastBumpByUser.set(userId, now.getTime());
+  if (lastBumpByUser.size > 50_000) lastBumpByUser.clear();
+  try {
+    const bumpBefore = new Date(now.getTime() - PRESENCE_ACTIVITY_BUMP_MS);
+    // Returns the PREVIOUS last_seen_at only when the row was updated.
+    const rows = (await db.execute(sql`
+      WITH prev AS (SELECT id, last_seen_at FROM users WHERE id = ${userId})
+      UPDATE users u SET last_seen_at = ${now}
+      FROM prev
+      WHERE u.id = prev.id AND (prev.last_seen_at IS NULL OR prev.last_seen_at < ${bumpBefore})
+      RETURNING prev.last_seen_at AS previous
+    `)) as unknown as { previous: Date | string | null }[];
+    const updated = rows[0];
+    if (!updated) return;
+    const wasActive =
+      updated.previous !== null &&
+      now.getTime() - new Date(updated.previous).getTime() < PRESENCE_ONLINE_MS;
+    if (!wasActive) await publishPresence(userId, now);
+  } catch {
+    // Presence is best-effort.
   }
-  if (input.custom_status_text !== undefined) {
-    updateSet.custom_status_text = input.custom_status_text;
-  }
-  if (input.custom_status_emoji !== undefined) {
-    updateSet.custom_status_emoji = input.custom_status_emoji;
-  }
-  if (touchActivity) {
-    updateSet.last_activity_at = now;
-  }
-
-  const [row] = await db
-    .insert(banterUserPresence)
-    .values(values)
-    .onConflictDoUpdate({
-      target: banterUserPresence.user_id,
-      set: updateSet,
-    })
-    .returning();
-
-  return row as PresenceRow;
 }
 
-/**
- * Fetch the current presence row for a user, or synthesize an 'offline' row
- * if none exists yet. Never returns null.
- */
-export async function getPresence(userId: string): Promise<PresenceRow> {
-  const [row] = await db
-    .select()
-    .from(banterUserPresence)
-    .where(eq(banterUserPresence.user_id, userId))
-    .limit(1);
+// ── Reads ───────────────────────────────────────────────────────────
 
-  if (row) return row as PresenceRow;
-
-  const now = new Date();
-  return {
-    user_id: userId,
-    status: 'offline',
-    in_call_channel_id: null,
-    custom_status_text: null,
-    custom_status_emoji: null,
-    updated_at: now,
-    last_activity_at: now,
-  };
-}
-
-/**
- * Return non-offline presence for every channel member of the given channel.
- * Used to power the channel presence indicator.
- */
-export async function listChannelPresence(channelId: string): Promise<PresenceRow[]> {
+/** Effective presence for many users at once (users without a row: activity only). */
+export async function getPresenceViews(
+  userIds: string[],
+  now = new Date(),
+): Promise<Map<string, PresenceView>> {
+  const out = new Map<string, PresenceView>();
+  if (userIds.length === 0) return out;
   const rows = await db
     .select({
-      user_id: banterUserPresence.user_id,
-      status: banterUserPresence.status,
-      in_call_channel_id: banterUserPresence.in_call_channel_id,
+      user_id: users.id,
+      last_seen_at: users.last_seen_at,
+      explicit_status: banterUserPresence.status,
       custom_status_text: banterUserPresence.custom_status_text,
       custom_status_emoji: banterUserPresence.custom_status_emoji,
-      updated_at: banterUserPresence.updated_at,
-      last_activity_at: banterUserPresence.last_activity_at,
+      in_call_channel_id: banterUserPresence.in_call_channel_id,
     })
-    .from(banterUserPresence)
-    .innerJoin(
-      banterChannelMemberships,
-      eq(banterChannelMemberships.user_id, banterUserPresence.user_id),
-    )
-    .where(
-      and(
-        eq(banterChannelMemberships.channel_id, channelId),
-        ne(banterUserPresence.status, 'offline'),
-      ),
-    );
-
-  return rows as PresenceRow[];
-}
-
-/**
- * Resolve org_id for a user so presence broadcasts can be scoped correctly.
- */
-export async function getUserOrgId(userId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ org_id: users.org_id })
     .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  return row?.org_id ?? null;
+    .leftJoin(banterUserPresence, eq(banterUserPresence.user_id, users.id))
+    .where(inArray(users.id, userIds));
+  for (const r of rows) out.set(r.user_id, presenceView(r, now));
+  return out;
 }
 
-/**
- * Broadcast a presence change to the user's org channel. Consumers subscribe
- * at the org level because presence is visible across the whole workspace
- * sidebar.
- */
-export function broadcastPresenceChange(orgId: string, row: PresenceRow) {
-  broadcastToOrg(orgId, {
-    type: 'presence.changed',
-    data: {
-      user_id: row.user_id,
-      status: row.status,
-      in_call_channel_id: row.in_call_channel_id,
-      custom_status_text: row.custom_status_text,
-      custom_status_emoji: row.custom_status_emoji,
-      updated_at:
-        row.updated_at instanceof Date
-          ? row.updated_at.toISOString()
-          : String(row.updated_at),
-    },
-    timestamp: new Date().toISOString(),
-  });
+export async function getPresenceView(userId: string, now = new Date()): Promise<PresenceView> {
+  const view = (await getPresenceViews([userId], now)).get(userId);
+  return (
+    view ?? {
+      user_id: userId,
+      status: 'offline',
+      custom_status_text: null,
+      custom_status_emoji: null,
+      in_call_channel_id: null,
+      last_seen_at: null,
+    }
+  );
 }
 
-/**
- * Used by the LiveKit participant-join webhook path: set the user to
- * in_call and record the channel so the UI can deep-link to it.
- */
-export async function enterCall(userId: string, channelId: string): Promise<PresenceRow> {
-  return upsertPresence({
-    user_id: userId,
-    status: 'in_call',
-    in_call_channel_id: channelId,
-  });
+/** Members of a channel whose effective status is not offline. */
+export async function listChannelPresence(channelId: string, now = new Date()): Promise<PresenceView[]> {
+  const members = await db
+    .select({ user_id: banterChannelMemberships.user_id })
+    .from(banterChannelMemberships)
+    .where(eq(banterChannelMemberships.channel_id, channelId));
+  const views = await getPresenceViews(
+    members.map((m) => m.user_id),
+    now,
+  );
+  return [...views.values()].filter((v) => v.status !== 'offline');
 }
 
-/**
- * LiveKit participant-leave webhook path: demote to online and clear the
- * channel_id. Does not touch custom status.
- */
-export async function leaveCall(userId: string): Promise<PresenceRow> {
-  return upsertPresence({
-    user_id: userId,
-    status: 'online',
-    in_call_channel_id: null,
-  });
+/** The subset of userIds who share at least one org with the caller. */
+export async function sharingOrgWith(callerId: string, userIds: string[]): Promise<string[]> {
+  if (userIds.length === 0) return [];
+  const rows = (await db.execute(sql`
+    SELECT DISTINCT other.user_id
+    FROM organization_memberships mine
+    JOIN organization_memberships other ON other.org_id = mine.org_id
+    WHERE mine.user_id = ${callerId}
+      AND other.user_id IN (${sql.join(
+        userIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})
+  `)) as unknown as { user_id: string }[];
+  return rows.map((r) => r.user_id);
 }
 
-/**
- * Get presence rows for many users at once (used when rendering member
- * lists or channel sidebars).
- */
-export async function getPresenceBatch(
-  userIds: string[],
-): Promise<Record<string, PresenceRow>> {
-  if (userIds.length === 0) return {};
+// ── Writes ──────────────────────────────────────────────────────────
 
+/**
+ * Set the user's explicit status and/or custom status. Only provided fields
+ * change. 'online' and 'offline' clear a sticky status (activity decides
+ * again). Returns the effective view and broadcasts it.
+ */
+export async function setExplicitPresence(
+  userId: string,
+  input: ExplicitPresenceInput,
+  now = new Date(),
+): Promise<PresenceView> {
+  const updateSet: Record<string, unknown> = { updated_at: now };
+  if (input.status !== undefined) {
+    updateSet.status = input.status;
+    updateSet.in_call_channel_id =
+      input.status === 'in_call' ? (input.in_call_channel_id ?? null) : null;
+  }
+  if (input.custom_status_text !== undefined) updateSet.custom_status_text = input.custom_status_text;
+  if (input.custom_status_emoji !== undefined) updateSet.custom_status_emoji = input.custom_status_emoji;
+
+  await db
+    .insert(banterUserPresence)
+    .values({
+      user_id: userId,
+      status: input.status ?? 'online',
+      in_call_channel_id: input.status === 'in_call' ? (input.in_call_channel_id ?? null) : null,
+      custom_status_text: input.custom_status_text ?? null,
+      custom_status_emoji: input.custom_status_emoji ?? null,
+      updated_at: now,
+      last_activity_at: now,
+    })
+    .onConflictDoUpdate({ target: banterUserPresence.user_id, set: updateSet });
+
+  // Choosing Active is activity too: it records the user as present now.
+  if (input.status === 'online') await touchActivity(userId, now);
+  return publishPresence(userId, now);
+}
+
+/** LiveKit participant-join: in a call in this channel. */
+export function enterCall(userId: string, channelId: string): Promise<PresenceView> {
+  return setExplicitPresence(userId, { status: 'in_call', in_call_channel_id: channelId });
+}
+
+/** LiveKit participant-leave: back to activity-based presence. */
+export function leaveCall(userId: string): Promise<PresenceView> {
+  return setExplicitPresence(userId, { status: 'online' });
+}
+
+// ── Broadcast ───────────────────────────────────────────────────────
+
+async function userOrgIds(userId: string): Promise<string[]> {
   const rows = await db
-    .select()
-    .from(banterUserPresence)
-    .where(inArray(banterUserPresence.user_id, userIds));
-
-  const byUser: Record<string, PresenceRow> = {};
-  for (const row of rows) byUser[row.user_id] = row as PresenceRow;
-  return byUser;
+    .select({ org_id: organizationMemberships.org_id })
+    .from(organizationMemberships)
+    .where(eq(organizationMemberships.user_id, userId));
+  if (rows.length > 0) return rows.map((r) => r.org_id);
+  const [u] = await db.select({ org_id: users.org_id }).from(users).where(eq(users.id, userId)).limit(1);
+  return u?.org_id ? [u.org_id] : [];
 }
+
+export function presenceChangedEvent(view: PresenceView, now = new Date()) {
+  return {
+    type: 'presence.changed',
+    data: { ...view } as Record<string, unknown>,
+    timestamp: now.toISOString(),
+  };
+}
+
+/** Load the user's effective presence and broadcast it to every org they belong to. */
+export async function publishPresence(userId: string, now = new Date()): Promise<PresenceView> {
+  const view = await getPresenceView(userId, now);
+  for (const orgId of await userOrgIds(userId)) {
+    broadcastToOrg(orgId, presenceChangedEvent(view, now));
+  }
+  return view;
+}
+
+export { isStickyPresence };

@@ -88,7 +88,7 @@ export function presenceLabel(status: string): string {
     case 'online':
       return 'Online';
     case 'idle':
-      return 'Idle';
+      return 'Away';
     case 'dnd':
       return 'Do not disturb';
     case 'in_call':
