@@ -10,9 +10,9 @@
 //     member asking a colleague to follow, the leader moving on, a
 //     summon to a suite page) still work.
 //
-// The db mock answers `.limit()` lookups from `limitQueue` (session, then
-// org role) and every other awaited query from `rowsQueue` (the follower
-// membership lookup), defaulting to no rows.
+// The db mock answers `.limit()` lookups from `limitQueue` (the session)
+// and every other awaited query from `rowsQueue` (the leader's org
+// memberships, then the follower membership lookup), defaulting to no rows.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -185,21 +185,22 @@ function waitFor<T>(fn: () => T | undefined, ms = 3000): Promise<T | undefined> 
 }
 
 async function connectAs(role: 'owner' | 'admin' | 'member') {
-  h.limitQueue.push(
-    [
-      {
-        session: { id: 'sess', expires_at: new Date(Date.now() + 3_600_000) },
-        user: {
-          id: LEADER_ID,
-          org_id: LEADER_ORG,
-          display_name: 'Skipper',
-          is_active: true,
-          is_superuser: false,
-        },
+  // Socket auth (lib/socket-identity.ts): the cookie session lookup ends in
+  // .limit(), then the leader's org memberships (with their role) are an
+  // awaited query, answered ahead of anything a test queued for later.
+  h.limitQueue.push([
+    {
+      session: { id: 'sess', expires_at: new Date(Date.now() + 3_600_000), active_org_id: null },
+      user: {
+        id: LEADER_ID,
+        org_id: LEADER_ORG,
+        display_name: 'Skipper',
+        is_active: true,
+        is_superuser: false,
       },
-    ],
-    [{ legacy_role: role }],
-  );
+    },
+  ]);
+  h.rowsQueue.unshift([{ org_id: LEADER_ORG, role, is_default: true, joined_at: new Date(2026, 0, 1) }]);
 
   const { default: wsRoutes } = await import('../src/routes/ws.routes.js');
   app = Fastify();
