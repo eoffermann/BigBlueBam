@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { slackIntegrations } from '../db/schema/slack-integrations.js';
 import { taskUrl } from '../lib/urls.js';
+import { validateExternalUrl } from '../lib/url-validator.js';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Slack outbound notifications
@@ -60,6 +61,18 @@ export async function postToSlack(
     if (!integration) return;
     if (!integration.enabled) return;
     if (!flagFor(message.event_type, integration)) return;
+
+    // Same outbound URL rule as the PUT and /test routes (BAM-020): never
+    // post project events to a private or internal address.
+    const urlCheck = validateExternalUrl(integration.webhook_url);
+    if (!urlCheck.safe) {
+      console.error('[slack-notify] stored webhook URL rejected', {
+        projectId,
+        event: message.event_type,
+        reason: urlCheck.reason,
+      });
+      return;
+    }
 
     const body: Record<string, unknown> = { text: message.text };
     if (message.blocks) body.blocks = message.blocks;

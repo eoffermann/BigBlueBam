@@ -1,5 +1,6 @@
-import type { FastifyInstance } from 'fastify';
-import { eq, and } from 'drizzle-orm';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { eq, and, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { slackIntegrations } from '../db/schema/slack-integrations.js';
 import { tasks } from '../db/schema/tasks.js';
@@ -13,16 +14,22 @@ import { users } from '../db/schema/users.js';
 // Slack POSTs slash commands as application/x-www-form-urlencoded. We
 // parse that content type inline since the API doesn't otherwise need it.
 //
-// Supported: `/bbb <TASK-REF>` — returns an ephemeral message with task
+// Supported: `/bbb <TASK-REF>` returns an ephemeral message with the task
 // summary (status, assignee). If the ref doesn't match, returns a "not
 // found" ephemeral. If empty, returns usage.
 //
-// Verification: the `token` field is compared against the matching
-// project's slack_integrations.slash_command_token when one is set. We
-// look the token up by the token value itself (across all projects) since
-// Slack doesn't tell us which Bam project the slash command is "from" —
-// the token IS the scoping mechanism. Admins who leave the token blank
-// accept commands from any workspace (fine for single-tenant setups).
+// Verification (every request):
+//   1. The `token` field must equal the slash_command_token of at least one
+//      enabled Slack integration. Slack does not say which Bam project a
+//      command is "from", so the token is what scopes the request. A request
+//      without a token, or with a token no enabled integration uses, gets 401.
+//   2. When a matched integration also stores a signing_secret, the request
+//      must carry a valid X-Slack-Signature (HMAC-SHA256 of
+//      `v0:<timestamp>:<raw body>`) with an X-Slack-Request-Timestamp no more
+//      than five minutes old. Integrations whose signature check fails are
+//      dropped; if none remain the request gets 401.
+// Tasks are looked up only inside the projects of the integrations that
+// passed verification.
 
 interface SlackSlashBody {
   token?: string;
@@ -35,19 +42,49 @@ interface SlackSlashBody {
   response_url?: string;
 }
 
+/** Slack rejects replays older than five minutes; so do we. */
+const SIGNATURE_MAX_AGE_SECONDS = 5 * 60;
+
 function ephemeral(text: string, attachments?: unknown[]) {
   const body: Record<string, unknown> = { response_type: 'ephemeral', text };
   if (attachments) body.attachments = attachments;
   return body;
 }
 
+function headerValue(request: FastifyRequest, name: string): string | undefined {
+  const v = request.headers[name];
+  return Array.isArray(v) ? v[0] : v;
+}
+
+/**
+ * Verify Slack's request signature for one signing secret.
+ * See https://api.slack.com/authentication/verifying-requests-from-slack
+ */
+export function verifySlackSignature(
+  signingSecret: string,
+  rawBody: string,
+  timestamp: string | undefined,
+  signature: string | undefined,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): boolean {
+  if (!timestamp || !signature) return false;
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts) || Math.abs(nowSeconds - ts) > SIGNATURE_MAX_AGE_SECONDS) return false;
+  const expected = `v0=${createHmac('sha256', signingSecret).update(`v0:${timestamp}:${rawBody}`).digest('hex')}`;
+  const a = Buffer.from(expected);
+  const b = Buffer.from(signature);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export default async function slackWebhookRoutes(fastify: FastifyInstance) {
   // Slack posts x-www-form-urlencoded; register a parser scoped to this plugin.
+  // The raw body is kept for signature verification.
   fastify.addContentTypeParser(
     'application/x-www-form-urlencoded',
     { parseAs: 'string' },
-    (_req, body, done) => {
+    (req, body, done) => {
       try {
+        (req as unknown as { rawSlackBody?: string }).rawSlackBody = body as string;
         const params = new URLSearchParams(body as string);
         const obj: Record<string, string> = {};
         for (const [k, v] of params.entries()) obj[k] = v;
@@ -61,32 +98,40 @@ export default async function slackWebhookRoutes(fastify: FastifyInstance) {
   fastify.post('/webhooks/slack/command', async (request, reply) => {
     const body = (request.body ?? {}) as SlackSlashBody;
     const text = (body.text ?? '').trim();
+    const token = typeof body.token === 'string' ? body.token : '';
 
-    // Token verification — if ANY integration has a matching token, we
-    // accept. Otherwise, if any integration with a non-null token exists
-    // but none matches, reject. Integrations without tokens are ignored
-    // for the purposes of this check.
-    if (body.token) {
-      const [match] = await db
-        .select({ id: slackIntegrations.id })
-        .from(slackIntegrations)
-        .where(eq(slackIntegrations.slash_command_token, body.token))
-        .limit(1);
-      // If we got a token but it doesn't match any configured token,
-      // that's likely a wrong/stale install — reject.
-      if (!match) {
-        // Still return 200 (Slack shows errors as message); ephemeral so
-        // only the invoker sees it.
-        return reply.send(ephemeral('Slack verification token did not match any configured integration.'));
-      }
-    }
+    const unverified = () =>
+      reply
+        .status(401)
+        .send(ephemeral('This Slack command could not be verified. Check the slash command token and signing secret in BigBlueBam.'));
+
+    if (!token) return unverified();
+
+    const matched = await db
+      .select({
+        id: slackIntegrations.id,
+        project_id: slackIntegrations.project_id,
+        signing_secret: slackIntegrations.signing_secret,
+      })
+      .from(slackIntegrations)
+      .where(and(eq(slackIntegrations.slash_command_token, token), eq(slackIntegrations.enabled, true)));
+
+    const rawBody = (request as unknown as { rawSlackBody?: string }).rawSlackBody ?? '';
+    const timestamp = headerValue(request, 'x-slack-request-timestamp');
+    const signature = headerValue(request, 'x-slack-signature');
+    const verified = matched.filter(
+      (i) => !i.signing_secret || verifySlackSignature(i.signing_secret, rawBody, timestamp, signature),
+    );
+
+    if (verified.length === 0) return unverified();
 
     if (!text) {
-      return reply.send(ephemeral('/bbb <TASK-REF> — e.g. /bbb MAGE-38'));
+      return reply.send(ephemeral('Usage: /bbb <TASK-REF>, e.g. /bbb MAGE-38'));
     }
 
     // Normalize: Slack sometimes wraps bare words in <...> link syntax.
     const ref = text.replace(/^<|>$/g, '').toUpperCase();
+    const projectIds = [...new Set(verified.map((i) => i.project_id))];
 
     const [task] = await db
       .select({
@@ -99,30 +144,16 @@ export default async function slackWebhookRoutes(fastify: FastifyInstance) {
         project_id: tasks.project_id,
       })
       .from(tasks)
-      .where(eq(tasks.human_id, ref))
+      .where(
+        and(
+          eq(tasks.human_id, ref),
+          projectIds.length === 1 ? eq(tasks.project_id, projectIds[0]!) : inArray(tasks.project_id, projectIds),
+        ),
+      )
       .limit(1);
 
     if (!task) {
       return reply.send(ephemeral(`Task ${ref} not found.`));
-    }
-
-    // Verify the task belongs to a project with a matching slack integration.
-    // Without this check, a Slack workspace associated with project A could
-    // query tasks from an unrelated project B by guessing human_ids.
-    if (body.token) {
-      const [integration] = await db
-        .select({ id: slackIntegrations.id })
-        .from(slackIntegrations)
-        .where(
-          and(
-            eq(slackIntegrations.project_id, task.project_id),
-            eq(slackIntegrations.slash_command_token, body.token),
-          ),
-        )
-        .limit(1);
-      if (!integration) {
-        return reply.send(ephemeral(`Task ${ref} not found.`));
-      }
     }
 
     // Enrich with phase/state/assignee display values. Each lookup is
