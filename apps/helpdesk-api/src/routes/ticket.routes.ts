@@ -18,6 +18,7 @@ import { stripHtml } from '../lib/strip-html.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { resolveTicketOrgId } from '../lib/ticket-org.js';
 import { defaultProjectInSettingsOrg } from '../lib/helpdesk-defaults.js';
+import { customerPortalOrg, customerNeedsEmailVerification } from '../lib/customer-portal.js';
 import { projects } from '../db/schema/bbb-refs.js';
 import {
   broadcastTicketMessage,
@@ -152,6 +153,50 @@ export default async function ticketRoutes(fastify: FastifyInstance) {
     const user = request.helpdeskUser!;
     const data = createTicketSchema.parse(request.body);
 
+    // The ticket goes to the customer's own portal and nowhere else
+    // (lib/customer-portal.ts). requireHelpdeskAuth already refuses a
+    // request naming another org; checked again here because this route
+    // writes the ticket and the Bam task.
+    const portal = customerPortalOrg(user, request.tenantContext?.orgId ?? null);
+    if (!portal.ok) {
+      return reply.status(portal.status).send({
+        error: { code: portal.code, message: portal.message, details: [], request_id: request.id },
+      });
+    }
+    const portalOrgId = portal.orgId;
+    // A project named by X-Project-Slug was resolved inside the X-Org-Slug
+    // org, which is the customer's org once the check above passed.
+    const requestedProjectId =
+      request.tenantContext?.orgId === portalOrgId ? request.tenantContext.projectId : null;
+
+    // The portal must be enabled (helpdesk_settings row for the org).
+    const [settings] = await db
+      .select()
+      .from(helpdeskSettings)
+      .where(eq(helpdeskSettings.org_id, portalOrgId))
+      .limit(1);
+    if (!settings) {
+      return reply.status(404).send({
+        error: {
+          code: 'HELPDESK_NOT_CONFIGURED',
+          message: 'Helpdesk is not enabled for this organization',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
+    if (customerNeedsEmailVerification(user, settings)) {
+      return reply.status(403).send({
+        error: {
+          code: 'EMAIL_NOT_VERIFIED',
+          message: 'Please verify your email before submitting a ticket.',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
     // HB-19: Sanitize HTML before storing anywhere.
     const safeSubject = stripHtml(data.subject).slice(0, 500);
     const safeDescription = stripHtml(data.description);
@@ -212,55 +257,45 @@ export default async function ticketRoutes(fastify: FastifyInstance) {
       });
     }
 
-    // D-010: resolve target project via tenant context. Precedence:
-    //   1. X-Project-Slug resolved to a project id (per-project portal).
-    //   2. helpdesk_settings.default_project_id scoped to X-Org-Slug.
-    //   3. Oldest project in the org (persisted back to
+    // D-010: resolve the target project inside the customer's portal org.
+    // Precedence:
+    //   1. X-Project-Slug resolved to an open project of that org
+    //      (per-project portal; middleware/resolve-tenant.ts).
+    //   2. helpdesk_settings.default_project_id of that org.
+    //   3. Oldest open project in that org (persisted back to
     //      helpdesk_settings.default_project_id so the next ticket skips
-    //      the fallback query).
-    // Legacy path (no X-Org-Slug header, direct API client): fall back to
-    // the historical "first settings row" lookup so existing automations
-    // keep working while the SPA rolls out the path-based portal.
-    let settings: typeof helpdeskSettings.$inferSelect | undefined;
-    if (request.tenantContext.orgId) {
-      const rows = await db
-        .select()
-        .from(helpdeskSettings)
-        .where(eq(helpdeskSettings.org_id, request.tenantContext.orgId))
-        .limit(1);
-      settings = rows[0];
-    } else {
-      const rows = await db
-        .select()
-        .from(helpdeskSettings)
-        .limit(1);
-      settings = rows[0];
-    }
+    //      the fallback query). Only reached for an org that enabled
+    //      Helpdesk (settings row checked above).
+    // A request without X-Org-Slug (direct API client) uses the customer's
+    // own org the same way.
 
-    // The stored default project counts only when it is a project of the
-    // settings row's own org (lib/helpdesk-defaults.ts); otherwise it is
-    // treated as unset and the fallback below re-points the row.
-    const settingsProjectId = await defaultProjectInSettingsOrg(settings);
+    // The stored default project counts only when it is an open project of
+    // the settings row's own org (lib/helpdesk-defaults.ts). A project of
+    // another org is treated as unset and the fallback below re-points the
+    // row. An archived project of this org is skipped for this ticket but
+    // left in the row, so unarchiving it restores the admin's choice.
+    const settingsProjectId = await defaultProjectInSettingsOrg(settings, { openOnly: true });
+    let storedDefaultArchived = false;
     if (settings?.default_project_id && !settingsProjectId) {
+      storedDefaultArchived = (await defaultProjectInSettingsOrg(settings)) !== null;
       request.log.warn(
         { orgId: settings.org_id, defaultProjectId: settings.default_project_id },
-        'helpdesk_settings.default_project_id is not a project of the settings org; ignoring it',
+        storedDefaultArchived
+          ? 'helpdesk_settings.default_project_id is archived; filing into the oldest open project'
+          : 'helpdesk_settings.default_project_id is not a project of the settings org; ignoring it',
       );
     }
-    let projectId: string | null = request.tenantContext.projectId ?? settingsProjectId;
+    let projectId: string | null = requestedProjectId ?? settingsProjectId;
 
-    // Oldest-project fallback with write-back, but only when we know the
-    // owning org. If we somehow got this far without an org id (legacy
-    // callers that hit a stack with no helpdesk_settings row) we skip the
-    // fallback entirely; the downstream code already tolerates NULL
-    // projectId by leaving the ticket unlinked.
-    if (!projectId && request.tenantContext.orgId) {
+    // Oldest-open-project fallback with write-back, within the portal org.
+    // If the org has no open project the ticket stays unlinked.
+    if (!projectId) {
       const [oldestProject] = await db
         .select({ id: projects.id })
         .from(projects)
         .where(
           and(
-            eq(projects.org_id, request.tenantContext.orgId),
+            eq(projects.org_id, portalOrgId),
             eq(projects.is_archived, false),
           ),
         )
@@ -269,21 +304,22 @@ export default async function ticketRoutes(fastify: FastifyInstance) {
 
       if (oldestProject) {
         projectId = oldestProject.id;
-        if (settings) {
-          // Persist the choice so the next ticket in this org does not
-          // re-run the fallback query. Failure is non-fatal (a later
-          // ticket will just re-pick the same oldest project).
-          await db
-            .update(helpdeskSettings)
-            .set({ default_project_id: projectId, updated_at: new Date() })
-            .where(eq(helpdeskSettings.id, settings.id))
-            .catch((err: unknown) => {
-              request.log.warn(
-                { err, orgId: request.tenantContext.orgId, projectId },
-                'Failed to persist fallback default_project_id; non-fatal',
-              );
-            });
-        }
+      }
+      // Persist the choice so the next ticket in this org does not re-run
+      // the fallback query, unless the row names an archived project of
+      // this org (kept, see above). Failure is non-fatal (a later ticket
+      // will just re-pick the same oldest project).
+      if (oldestProject && !storedDefaultArchived) {
+        await db
+          .update(helpdeskSettings)
+          .set({ default_project_id: projectId, updated_at: new Date() })
+          .where(eq(helpdeskSettings.id, settings.id))
+          .catch((err: unknown) => {
+            request.log.warn(
+              { err, orgId: portalOrgId, projectId },
+              'Failed to persist fallback default_project_id; non-fatal',
+            );
+          });
       }
     }
 

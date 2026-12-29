@@ -8,7 +8,7 @@ Bolt is the suite's event-driven automation engine, and its event hub. You build
 
 Other BigBlueBam apps publish events as people work: Bam emits task and sprint events, Bond emits deal events, Helpdesk emits ticket events, and so on. Every one of those apps reports its events to Bolt through a shared helper, so Bolt is the single place where the suite's activity converges. Bolt matches each event against your enabled automations and runs the matching rules. Each action is an MCP tool call (for example "create a task in Bam" or "send a webhook"), so Bolt can act inside any app in the suite without you wiring up integrations by hand.
 
-Every run is recorded as an **execution** with per-action steps, so you can see exactly what fired, what passed, what failed, and why. You can browse runs for a single automation or across the whole organization in the Execution Log, and you can trace one ingested event through every rule it touched.
+Every run is recorded as an **execution** with per-action steps, so you can see exactly what fired, what passed, what failed, and why. You can browse runs for a single automation or, in the Execution Log, for all the automations you own (org admins see every automation's runs), and you can trace one ingested event through every rule it touched.
 
 This document describes what the Bolt web app actually does today. Where a capability exists only through the API or an MCP tool and is not wired into the in-app UI, that is called out so you do not go looking for a button that is not there.
 
@@ -37,8 +37,10 @@ Prerequisites:
 - You must be signed in to BigBlueBam. Bolt has no login of its own. If you are not signed in, it shows "Please log in to BigBlueBam first to access Bolt." with a "Go to BigBlueBam Login" link that sends you to `/b3/`.
 - Bolt is org-scoped. The automations, templates, and executions you see belong to your active organization.
 - For an automation to actually fire, the originating app must publish its events, and the background worker and MCP server must be running. Building and saving rules works on its own, but live execution depends on those services.
+- Members, admins and owners create and change automations and see run history. Viewers and guests can browse the automation list and templates, but cannot create automations (the **New Automation**, **Duplicate** and **Use Template** buttons are hidden for them) and do not see run history.
+- An automation only runs on events its owner, and the person its actions run as, may both read. A rule on Banter messages, for example, never runs on a private channel or DM that either of them is not in, and nothing is recorded for those events.
 
-The sidebar nav has three items: **Automations** (the home list), **Executions** (the org-wide Execution Log), and **Templates** (the template gallery). A project scope selector sits in the chrome and defaults to **All Projects**; it scopes the automation list and the stat cards. Press the `?` key anywhere in Bolt to open the in-app Help viewer.
+The sidebar nav has three items: **Automations** (the home list), **Executions** (the Execution Log; hidden for viewers and guests), and **Templates** (the template gallery). A project scope selector sits in the chrome and defaults to **All Projects**; it scopes the automation list and the stat cards. Press the `?` key anywhere in Bolt to open the in-app Help viewer.
 
 ## Feature reference
 
@@ -76,7 +78,7 @@ The editor (`/new` for a new rule, `/automations/:id` for an existing one) is wh
 
 To start a new automation:
 
-1. On the **Automations** home page, click **New Automation** (the Plus button). You land in the editor in Simple mode.
+1. On the **Automations** home page, click **New Automation** (the Plus button; members, admins and owners only). You land in the editor in Simple mode.
 2. Type a name into the "Automation name..." field at the top, and optionally a description in "Add a description...".
 
 The editor with its WHEN / IF / THEN sections and the Settings sidebar is shown below.
@@ -170,7 +172,7 @@ To delete a rule:
 
 ### Per-automation executions
 
-Each automation has its own run history.
+Each automation has its own run history. It is shown to the automation's owner, the person it runs as, and org admins. Anyone else who opens it sees "Only the automation's owner, the person it runs as, or an org admin can see its run history."
 
 To view one automation's runs:
 
@@ -179,19 +181,19 @@ To view one automation's runs:
 3. Filter with the status chips: All, Success, Failed, Partial, Running, Skipped.
 4. The table lists Status, Duration, Conditions Met, Error, and Started. Click a row to open the execution detail.
 
-### Execution Log (organization-wide)
+### Execution Log
 
-The Execution Log (`/executions`) shows every automation run across your organization.
+The Execution Log (`/executions`) shows the runs of the automations you own or that run as you. Org admins and owners see every automation's runs in the organization. Viewers and guests do not have an Execution Log; if one opens `/executions` directly, the page reads "Viewers and guests cannot see automation run history."
 
-To monitor all runs:
+To monitor runs:
 
-1. Open **Executions** from the sidebar (the Activity icon). The heading reads "Execution Log" with the subtitle "History of all automation runs across your organization."
+1. Open **Executions** from the sidebar (the Activity icon). The heading reads "Execution Log" with the subtitle "Runs of the automations you own or that run as you. Org admins see every automation's runs."
 2. Filter with the status chips. When more than one automation has run, an "All automations" dropdown lets you narrow to a single rule.
 3. The table lists Automation, Status, Duration, Conditions Met, and Started. Click a row to open the execution detail.
 
-The org-wide log is shown below.
+The log is shown below.
 
-![Execution log - the organization-wide table of automation runs](screenshots/light/04-executions.png)
+![Execution log - the table of automation runs](screenshots/light/04-executions.png)
 
 ### Execution detail
 
@@ -206,7 +208,7 @@ To inspect a run:
 5. The "Trigger Event" panel shows the raw event JSON, and "Condition Evaluation" shows how each condition was scored.
 6. The "Execution Steps" timeline lists each action attempt in order with its result.
 
-An automation's actions run as the person who last saved its trigger, conditions or actions, with that person's access, so a step's parameters and response can contain things other people cannot see. Only the automation's owner, the person it runs as, and org admins see them; everyone else sees each step's tool, status, error and duration, with the note "Step details are shown only to the automation's owner, the person it runs as, and org admins." Renaming, enabling or disabling an automation does not change who it runs as. If that person is deactivated or leaves the org, the run fails with a message saying so, and saving the automation again makes it run as you.
+An automation's actions run as the person who last saved its trigger, conditions or actions, with that person's access, so a step's parameters and response can contain things other people cannot see. The trigger event can too: a rule on Banter messages records the owner's own DMs and private channels. So the event content, the values conditions read from it, and each step's parameters and response are shown only to the automation's owner and the person it runs as. An org admin who is neither sees the run's status, timing, which conditions passed or failed, and each step's tool, status, error and duration, with the notes "The event content, the values conditions read from it, and step details are shown only to the automation's owner and the person it runs as." and "Step details are shown only to the automation's owner and the person it runs as." Renaming, enabling or disabling an automation does not change who it runs as. If that person is deactivated or leaves the org, the run fails with a message saying so, and saving the automation again makes it run as you.
 
 ### Retrying a failed run
 
@@ -243,7 +245,7 @@ Bolt exposes 26 MCP tools: 24 in the core Bolt tool module plus 2 observability 
 - **Authoring and operating:** `bolt_create`, `bolt_update`, `bolt_patch` (metadata-only: name, description, enabled), `bolt_get`, `bolt_get_automation_by_name`, `bolt_list`, `bolt_stats`, `bolt_enable`, `bolt_disable`, `bolt_duplicate`, and `bolt_delete`. Mutating tools accept a name as well as a UUID and resolve it through `bolt_get_automation_by_name`, returning a clean "Automation not found" on a miss. This lets an agent run meta-automation tasks like "disable the Nightly Deploys rule" by name.
 - **Templates:** `bolt_list_templates` and `bolt_instantiate_template` (with optional name, description, project, and cron overrides) let an agent stand up a rule from a built-in blueprint.
 - **Versions:** `bolt_list_versions` and `bolt_restore_version` read and roll back the snapshots that every save records. This history has no in-app UI; agents and the REST API are the only way to use it (see below).
-- **Inspecting and testing:** `bolt_executions` (runs for an automation), `bolt_list_executions` (org-wide runs), `bolt_execution_detail` (one run with its steps), `bolt_retry_execution` (re-queue a failed or partial run), and `bolt_test` (evaluate an automation's conditions against a simulated `event`). As in the UI, `bolt_test` only evaluates conditions; it does not execute actions. It returns `passed` (whether the actions would run), a per-condition `log`, and a human-readable `message`. The tool requires an explicit simulated `event` payload, so an agent can dry-check a rule against any payload it wants to imagine.
+- **Inspecting and testing:** `bolt_executions` (runs for an automation), `bolt_list_executions` (runs across the automations the caller owns or runs as; every automation's runs for an org admin), `bolt_execution_detail` (one run with its steps), `bolt_retry_execution` (re-queue a failed or partial run), and `bolt_test` (evaluate an automation's conditions against a simulated `event`). As in the UI, `bolt_test` only evaluates conditions; it does not execute actions. It returns `passed` (whether the actions would run), a per-condition `log`, and a human-readable `message`. The tool requires an explicit simulated `event` payload, so an agent can dry-check a rule against any payload it wants to imagine.
 - **Catalogs:** `bolt_events` (the trigger event catalog, optionally filtered by source) and `bolt_actions` (the action allowlist with parameter schemas). An agent discovers valid triggers and actions here before building a rule.
 - **AI drafting:** `bolt_generate` turns a natural-language prompt into a draft automation (it does not save; pass the result to `bolt_create`), and `bolt_explain` renders an automation definition in plain English. Both require an LLM provider configured in Bam Settings and return `AI_NOT_CONFIGURED` otherwise. This drafting has no in-app UI; it is agent and API only.
 - **Observability:** `bolt_event_trace` returns the full evaluation trail for one ingested event id (every automation it matched, each condition outcome, and each action outcome), and `bolt_recent_events` lists recent ingested events that matched at least one automation, filtered by source, event, since, and limit.
@@ -353,7 +355,7 @@ Like every BigBlueBam app, Bolt carries the persistent Bureau presence dock, so 
 
 **Steps**
 
-1. Open **Executions** from the sidebar to see the org-wide Execution Log.
+1. Open **Executions** from the sidebar to see the Execution Log (your automations' runs; every automation's runs if you are an org admin).
 2. Narrow the list with the status chips (All, Success, Failed, Partial, Running, Skipped) and, if more than one rule has run, the "All automations" dropdown.
 3. Click the run you want. The detail page opens with the automation name, a status badge, and summary cards for Duration, Conditions Met, Steps, and Completed.
 4. Read the "Trigger Event" panel for the raw event, "Condition Evaluation" for how conditions scored, and the "Execution Steps" timeline for each action's result. If it failed, read the Error block.

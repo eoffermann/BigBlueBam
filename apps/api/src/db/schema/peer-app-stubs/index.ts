@@ -199,6 +199,14 @@ export const blueprintNodesStub = pgTable('blueprint_nodes', {
   diagram_id: uuid('diagram_id').notNull(),
 });
 
+// Real schema: apps/blueprint-api/src/db/schema/blueprint-collaborators.ts
+// Read by the blueprint.diagram preflight (private and project diagrams).
+export const blueprintCollaboratorsStub = pgTable('blueprint_collaborators', {
+  id: uuid('id').primaryKey(),
+  diagram_id: uuid('diagram_id').notNull(),
+  user_id: uuid('user_id').notNull(),
+});
+
 // ===========================================================================
 // Banter Feed entity-type registration (docs/plans/banter-feed-design-document.md §16)
 // ===========================================================================

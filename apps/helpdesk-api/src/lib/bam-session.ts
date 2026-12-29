@@ -14,7 +14,8 @@
  *      is still a member of it
  *   3. the default membership (is_default)
  *   4. the first membership (by joined_at)
- *   5. users.org_id, when the user has no memberships yet
+ * A user with no membership has no org (null). users.org_id, the home org,
+ * is not membership and is never used.
  */
 import type { FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
@@ -49,15 +50,13 @@ export interface OrgChoiceInput {
   sessionActiveOrgId: string | null;
   /** The user's memberships, ordered by joined_at. */
   memberships: { org_id: string; is_default: boolean }[];
-  fallbackOrgId: string | null;
 }
 
 /** Picks the org in the order above. Throws OrgMembershipError for a non-member X-Org-Id. */
 export function chooseOrg(input: OrgChoiceInput): string | null {
-  const { requestedOrgId, sessionActiveOrgId, memberships, fallbackOrgId } = input;
-  // No memberships yet (pre-backfill): users.org_id, as resolveOrgContext
-  // does in the other services.
-  if (memberships.length === 0) return fallbackOrgId;
+  const { requestedOrgId, sessionActiveOrgId, memberships } = input;
+  // No membership: no org, as resolveOrgContext does in the other services.
+  if (memberships.length === 0) return null;
   if (requestedOrgId) {
     if (!memberships.some((m) => m.org_id === requestedOrgId)) {
       throw new OrgMembershipError(requestedOrgId);
@@ -68,7 +67,7 @@ export function chooseOrg(input: OrgChoiceInput): string | null {
     return sessionActiveOrgId;
   }
   const chosen = memberships.find((m) => m.is_default) ?? memberships[0];
-  return chosen?.org_id ?? fallbackOrgId;
+  return chosen?.org_id ?? null;
 }
 
 export interface BamSessionIdentity {
@@ -131,23 +130,19 @@ export async function resolveBamSessionIdentity(
     requestedOrgId: getRequestedOrgId(request),
     sessionActiveOrgId: session.active_org_id ?? null,
     memberships,
-    fallbackOrgId: session.org_id ?? null,
   });
   return { userId: session.user_id, displayName: session.display_name ?? null, orgId };
 }
 
 /**
  * The org for a key user with no usable session cookie: the default
- * membership, then the first, then `fallbackOrgId` (the user's users.org_id)
- * when they have no memberships yet. Returns null if the lookup fails.
+ * membership, then the first. Null when the user has no membership or the
+ * lookup fails.
  */
-export async function resolveKeyUserOrgId(
-  userId: string,
-  fallbackOrgId: string | null,
-): Promise<string | null> {
+export async function resolveKeyUserOrgId(userId: string): Promise<string | null> {
   try {
     const memberships = await membershipsOf(userId);
-    return chooseOrg({ requestedOrgId: undefined, sessionActiveOrgId: null, memberships, fallbackOrgId });
+    return chooseOrg({ requestedOrgId: undefined, sessionActiveOrgId: null, memberships });
   } catch {
     return null;
   }

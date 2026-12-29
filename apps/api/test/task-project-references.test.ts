@@ -378,7 +378,13 @@ describe('task templates', () => {
   });
 });
 
+/** Completing sprints and deleting phases are project admin actions. */
+function callerIsProjectAdmin() {
+  setRows('project_memberships', [{ id: 'pm-1', user_id: CALLER, project_id: PROJECT, role: 'admin' }]);
+}
+
 describe('POST /sprints/:id/complete', () => {
+  beforeEach(callerIsProjectAdmin);
   // The sprint row is read with a raw SELECT ... FOR UPDATE.
   function activeSprint() {
     vi.spyOn(mockDb, 'execute').mockResolvedValueOnce([
@@ -454,6 +460,7 @@ describe('POST /sprints/:id/complete', () => {
 });
 
 describe('DELETE /phases/:id?migrate_to=', () => {
+  beforeEach(callerIsProjectAdmin);
   it('refuses to move the tasks into a phase of another project and deletes nothing', async () => {
     const app = await buildApp();
     const res = await app.inject({ method: 'DELETE', url: `/phases/${PHASE}?migrate_to=${FOREIGN_PHASE}` });

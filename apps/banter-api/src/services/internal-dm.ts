@@ -11,7 +11,9 @@
  *
  * Unlike the activity-feed bot path this posts as `from_user_id` (a real
  * user, is_bot=false) — callers are trusted internal services that have
- * already authenticated the human on their side.
+ * already authenticated the human on their side. Starting a new DM still
+ * follows the Banter guest rule (lib/guest-access.ts): a guest sender gets
+ * FORBIDDEN unless they share a channel with the recipient.
  */
 
 import { and, eq, sql } from 'drizzle-orm';
@@ -22,12 +24,14 @@ import {
   banterMessages,
   users,
 } from '../db/schema/index.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 import { broadcastToChannel } from './realtime.js';
 import { dmDeepLink, emitNotification } from '../lib/notify.js';
+import { guestMayStartConversationWith, isUserGuestInOrg } from '../lib/guest-access.js';
 
 export class InternalDmError extends Error {
   constructor(
-    public code: 'INVALID_SENDER' | 'INVALID_RECIPIENT' | 'SELF_DM',
+    public code: 'INVALID_SENDER' | 'INVALID_RECIPIENT' | 'SELF_DM' | 'FORBIDDEN',
     message: string,
   ) {
     super(message);
@@ -48,6 +52,7 @@ interface ActiveOrgUser {
   id: string;
   display_name: string;
   avatar_url: string | null;
+  is_superuser: boolean;
 }
 
 async function loadActiveOrgUser(
@@ -60,21 +65,27 @@ async function loadActiveOrgUser(
       display_name: users.display_name,
       avatar_url: users.avatar_url,
       is_active: users.is_active,
-      org_id: users.org_id,
+      is_superuser: users.is_superuser,
     })
     .from(users)
-    .where(eq(users.id, userId))
+    // A member of the org by membership; users.org_id is only the home org.
+    .where(and(eq(users.id, userId), orgMemberCondition(users.id, orgId)))
     .limit(1);
-  if (!row || !row.is_active || row.org_id !== orgId) return null;
-  return { id: row.id, display_name: row.display_name, avatar_url: row.avatar_url };
+  if (!row || !row.is_active) return null;
+  return {
+    id: row.id,
+    display_name: row.display_name,
+    avatar_url: row.avatar_url,
+    is_superuser: row.is_superuser === true,
+  };
 }
 
-/** Find the existing 1:1 DM channel between two users, or create it. */
-async function findOrCreateDmChannel(
+/** Find the existing 1:1 DM channel between two users. */
+async function findDmChannel(
   orgId: string,
   a: ActiveOrgUser,
   b: ActiveOrgUser,
-): Promise<{ id: string }> {
+): Promise<{ id: string } | null> {
   const aDms = await db
     .select({ channel_id: banterChannelMemberships.channel_id })
     .from(banterChannelMemberships)
@@ -101,7 +112,15 @@ async function findOrCreateDmChannel(
       .limit(1);
     if (other) return { id: dm.channel_id };
   }
+  return null;
+}
 
+/** Create the 1:1 DM channel between two users. */
+async function createDmChannel(
+  orgId: string,
+  a: ActiveOrgUser,
+  b: ActiveOrgUser,
+): Promise<{ id: string }> {
   // Same slug/name convention as POST /v1/dm so a later interactive open
   // resolves to this channel rather than creating a duplicate.
   const slug = `dm-${[a.id, b.id].sort().join('-')}`.slice(0, 80);
@@ -148,7 +167,27 @@ export async function sendInternalDm(
     );
   }
 
-  const channel = await findOrCreateDmChannel(args.org_id, sender, recipient);
+  let channel = await findDmChannel(args.org_id, sender, recipient);
+  if (!channel) {
+    // Starting a new DM follows the Banter guest rule (lib/guest-access.ts):
+    // a guest may only start one with someone they share a channel with.
+    // An existing DM between the two stays usable.
+    const senderIsGuest =
+      !sender.is_superuser && (await isUserGuestInOrg(sender.id, args.org_id));
+    if (
+      senderIsGuest &&
+      !(await guestMayStartConversationWith(
+        { id: sender.id, org_id: args.org_id, role: 'guest', is_superuser: false },
+        [recipient.id],
+      ))
+    ) {
+      throw new InternalDmError(
+        'FORBIDDEN',
+        'Guests can only message people they share a channel with',
+      );
+    }
+    channel = await createDmChannel(args.org_id, sender, recipient);
+  }
 
   const contentPlain = args.content.replace(/<[^>]*>/g, '').slice(0, 500);
   const [message] = await db

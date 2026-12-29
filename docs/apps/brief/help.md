@@ -86,7 +86,11 @@ shows the active project name or **"All Projects"**.
 
 What you can do depends on your role and on each document's visibility. Editing a
 document requires edit access: you are the document's creator, or a SuperUser, or
-an org Admin or Owner (admins and owners can edit any document in the org).
+an org Admin or Owner (admins and owners can edit any document in the org), or
+you were added to the document as an **edit** collaborator. Visibility only lets
+people read a document. Everyone else who can open it reads it: the document page
+shows no **Edit** button, and opening the editor directly shows a read-only page
+with the notice "You can view this document but not edit it."
 Creating documents, folders, and links, and promoting to Beacon, each require
 the matching permission and the `read_write` scope on your session or API key.
 
@@ -203,8 +207,9 @@ put any summary text in the document body instead.
 
 ### Set visibility
 
-Visibility controls who can open a document. You set it in the editor's right
-sidebar under **Settings**.
+Visibility controls who can open and read a document. It does not let anyone
+edit: editing stays with the creator, org Admins and Owners, and **edit**
+collaborators. You set it in the editor's right sidebar under **Settings**.
 
 To set visibility:
 

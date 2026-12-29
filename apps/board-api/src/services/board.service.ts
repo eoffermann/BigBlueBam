@@ -506,12 +506,20 @@ export async function createBoard(data: CreateBoardInput, userId: string, orgId:
 
   let yjsState: Buffer | null = null;
   if (data.template_id) {
+    // Only system templates (org_id NULL) and the caller org's own templates
+    // can seed a board. Any other id answers 404, the same as a missing one.
     const [tpl] = await db
       .select({ yjs_state: boardTemplates.yjs_state })
       .from(boardTemplates)
-      .where(eq(boardTemplates.id, data.template_id))
+      .where(
+        and(
+          eq(boardTemplates.id, data.template_id),
+          or(isNull(boardTemplates.org_id), eq(boardTemplates.org_id, orgId)),
+        ),
+      )
       .limit(1);
-    if (tpl) yjsState = tpl.yjs_state;
+    if (!tpl) throw new BoardError('NOT_FOUND', 'Template not found', 404);
+    yjsState = tpl.yjs_state;
   }
 
   const [board] = await db

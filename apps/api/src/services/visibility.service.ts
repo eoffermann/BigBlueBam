@@ -1,11 +1,15 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema/users.js';
+import { organizations } from '../db/schema/organizations.js';
+import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { projects } from '../db/schema/projects.js';
 import { tasks } from '../db/schema/tasks.js';
 import { sprints } from '../db/schema/sprints.js';
 import { projectMemberships } from '../db/schema/project-memberships.js';
-import { resolveUserOrgRole } from './role-resolver.js';
+import { resolveUserOrgRoles } from './role-resolver.js';
+import { serviceAccountCreatorAllows } from './service-account-standing.js';
+import { evaluateBinAssetAccess } from '@bigbluebam/shared';
 import {
   helpdeskTicketsStub,
   bondDealsStub,
@@ -16,6 +20,7 @@ import {
   beaconEntriesStub,
   blueprintDiagramsStub,
   blueprintNodesStub,
+  blueprintCollaboratorsStub,
   banterChannelsStub,
   banterMessagesStub,
   banterChannelMembershipsStub,
@@ -129,6 +134,7 @@ export type PreflightReason =
   | 'beacon_project_not_member'
   | 'banter_not_channel_member'
   | 'board_private_no_collaborator'
+  | 'blueprint_private_no_collaborator'
   | 'bin_private_not_owner'
   | 'unsupported_entity_type';
 
@@ -144,31 +150,92 @@ export interface PreflightResult {
 
 interface AskerContext {
   id: string;
-  org_id: string;
-  role: string;
+  /**
+   * Org used only to label an entity that has no org of its own (an
+   * unlinked helpdesk ticket): the scope org when the check is scoped,
+   * otherwise the home org (users.org_id). Never used as membership.
+   */
+  label_org_id: string;
+  /**
+   * org_id -> role, for every live org the asker holds a membership in.
+   * When the check is scoped to one org, only that org (if the asker is a
+   * member of it).
+   */
+  org_roles: Map<string, string>;
   is_superuser: boolean;
 }
 
-async function loadAsker(askerUserId: string): Promise<AskerContext | null> {
+export interface PreflightOptions {
+  /**
+   * Limit the check to this one org: an entity in any other org is
+   * not_found even when the asker is also a member there. Callers that
+   * answer on behalf of a request pass the request's active org
+   * (request.user.active_org_id), so a session or API key acting in org A
+   * never reads, links or confirms entities in another org the user also
+   * belongs to. Omit only for callers that are not bound to one org.
+   */
+  scopeOrgId?: string | null;
+}
+
+async function loadAsker(
+  askerUserId: string,
+  opts: PreflightOptions = {},
+): Promise<AskerContext | null> {
   const rows = await db
     .select({
       id: users.id,
       org_id: users.org_id,
       is_superuser: users.is_superuser,
+      kind: users.kind,
+      created_by: users.created_by,
     })
     .from(users)
     .where(eq(users.id, askerUserId))
     .limit(1);
   if (rows.length === 0) return null;
   const row = rows[0]!;
-  // Wave E.F: role is resolved from the user's home-org group membership.
-  const role = (await resolveUserOrgRole(row.id, row.org_id)) ?? 'member';
+  // A service account whose creator is no longer a member or above in the
+  // org it acts in is treated as unknown, so it sees nothing
+  // (service-account-standing.ts). Unscoped checks use the home org.
+  if (!(await serviceAccountCreatorAllows(row, opts.scopeOrgId ?? row.org_id))) return null;
+  // The asker may belong to several orgs; each entity is checked against
+  // membership in its own org. Roles come from the org-scope group rows
+  // (Wave E.F); a membership without one counts as 'member'.
+  const [memberships, roles] = await Promise.all([
+    db
+      .select({ org_id: organizationMemberships.org_id })
+      .from(organizationMemberships)
+      .innerJoin(organizations, eq(organizations.id, organizationMemberships.org_id))
+      .where(and(eq(organizationMemberships.user_id, row.id), isNull(organizations.deleted_at))),
+    resolveUserOrgRoles(row.id),
+  ]);
+  const scoped = opts.scopeOrgId !== undefined;
+  const orgRoles = new Map<string, string>();
+  for (const m of memberships) {
+    if (scoped && m.org_id !== opts.scopeOrgId) continue;
+    orgRoles.set(m.org_id, roles.get(m.org_id) ?? 'member');
+  }
+  // A SuperUser may act in any org without a membership (the same rule as
+  // the auth plugins and Brief/Board can-read) and counts as its owner.
+  if (scoped && opts.scopeOrgId && row.is_superuser && !orgRoles.has(opts.scopeOrgId)) {
+    orgRoles.set(opts.scopeOrgId, 'owner');
+  }
   return {
     id: row.id,
-    org_id: row.org_id,
-    role,
+    label_org_id: scoped ? (opts.scopeOrgId ?? row.org_id) : row.org_id,
+    org_roles: orgRoles,
     is_superuser: row.is_superuser,
   };
+}
+
+/** True when the asker holds a membership in `orgId`. */
+function inOrg(asker: AskerContext, orgId: string | null | undefined): boolean {
+  return !!orgId && asker.org_roles.has(orgId);
+}
+
+/** The asker's role in `orgId` (callers check inOrg first). */
+function roleIn(asker: AskerContext, orgId: string): string {
+  return asker.org_roles.get(orgId) ?? 'member';
 }
 
 function isOrgAdmin(role: string): boolean {
@@ -216,12 +283,12 @@ async function preflightBamProject(
 
   const project = rows[0];
   if (!project) return { allowed: false, reason: 'not_found' };
-  if (project.org_id !== asker.org_id) {
+  if (!inOrg(asker, project.org_id)) {
     return { allowed: false, reason: 'not_found' }; // cross-org - do not disclose
   }
 
   // Org admins/owners can see any project in their own org.
-  if (isOrgAdmin(asker.role)) {
+  if (isOrgAdmin(roleIn(asker, project.org_id))) {
     return { allowed: true, reason: 'ok', entity_org_id: project.org_id };
   }
 
@@ -253,11 +320,11 @@ async function preflightBamTask(
 
   const task = rows[0];
   if (!task) return { allowed: false, reason: 'not_found' };
-  if (task.org_id !== asker.org_id) {
+  if (!inOrg(asker, task.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
-  if (isOrgAdmin(asker.role)) {
+  if (isOrgAdmin(roleIn(asker, task.org_id))) {
     return { allowed: true, reason: 'ok', entity_org_id: task.org_id };
   }
 
@@ -289,11 +356,11 @@ async function preflightBamSprint(
 
   const sprint = rows[0];
   if (!sprint) return { allowed: false, reason: 'not_found' };
-  if (sprint.org_id !== asker.org_id) {
+  if (!inOrg(asker, sprint.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
-  if (isOrgAdmin(asker.role)) {
+  if (isOrgAdmin(roleIn(asker, sprint.org_id))) {
     return { allowed: true, reason: 'ok', entity_org_id: sprint.org_id };
   }
 
@@ -342,7 +409,7 @@ async function preflightHelpdeskTicket(
   // helpdesk-api's own filters; we err on the side of letting visibility
   // look "reachable" for triage agents.
   if (!ticket.project_id) {
-    return { allowed: true, reason: 'ok', entity_org_id: asker.org_id };
+    return { allowed: true, reason: 'ok', entity_org_id: asker.label_org_id };
   }
 
   // project_id is set: normal project-membership gate.
@@ -354,11 +421,11 @@ async function preflightHelpdeskTicket(
 
   const project = projectRows[0];
   if (!project) return { allowed: false, reason: 'not_found' };
-  if (project.org_id !== asker.org_id) {
+  if (!inOrg(asker, project.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
-  if (isOrgAdmin(asker.role)) {
+  if (isOrgAdmin(roleIn(asker, project.org_id))) {
     return { allowed: true, reason: 'ok', entity_org_id: project.org_id };
   }
 
@@ -405,11 +472,11 @@ async function preflightBondDeal(
 
   const deal = rows[0];
   if (!deal || deal.deleted_at) return { allowed: false, reason: 'not_found' };
-  if (deal.organization_id !== asker.org_id) {
+  if (!inOrg(asker, deal.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
-  if (isBondRestrictedRole(asker.role) && deal.owner_id !== asker.id) {
+  if (isBondRestrictedRole(roleIn(asker, deal.organization_id)) && deal.owner_id !== asker.id) {
     return {
       allowed: false,
       reason: 'bond_restricted_role_not_owner',
@@ -442,11 +509,11 @@ async function preflightBondContact(
   if (!contact || contact.deleted_at) {
     return { allowed: false, reason: 'not_found' };
   }
-  if (contact.organization_id !== asker.org_id) {
+  if (!inOrg(asker, contact.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
-  if (isBondRestrictedRole(asker.role) && contact.owner_id !== asker.id) {
+  if (isBondRestrictedRole(roleIn(asker, contact.organization_id)) && contact.owner_id !== asker.id) {
     return {
       allowed: false,
       reason: 'bond_restricted_role_not_owner',
@@ -478,7 +545,7 @@ async function preflightBondCompany(
   if (!company || company.deleted_at) {
     return { allowed: false, reason: 'not_found' };
   }
-  if (company.organization_id !== asker.org_id) {
+  if (!inOrg(asker, company.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
@@ -517,7 +584,7 @@ async function preflightBriefDocument(
 
   const doc = rows[0];
   if (!doc) return { allowed: false, reason: 'not_found' };
-  if (doc.org_id !== asker.org_id) {
+  if (!inOrg(asker, doc.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
@@ -600,7 +667,7 @@ async function preflightBeaconEntry(
 
   const entry = rows[0];
   if (!entry) return { allowed: false, reason: 'not_found' };
-  if (entry.organization_id !== asker.org_id) {
+  if (!inOrg(asker, entry.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
@@ -656,18 +723,69 @@ async function preflightBeaconEntry(
 // blueprint.diagram / blueprint.node
 // ---------------------------------------------------------------------------
 //
-// MVP scope (intentional): blueprint diagrams enforce org match only at the
-// cross-app preflight layer. The full per-diagram rule set
-// (visibility=private + collaborators, visibility=project + project membership,
-// visibility=organization for any org member) is enforced authoritatively by
-// blueprint-api's diagram.service::assertCanRead at the request boundary.
-// We mirror only the org-id gate here so an agent surfacing a diagram link
-// from a different org is silently filtered out (returns not_found), while
-// within-org references stay visible. The richer rules will be backfilled
-// when the stub expands to track per-collaborator rows.
+// Mirrors who can read a diagram in blueprint-api (diagram.service.ts,
+// accessLevelFor / assertCanRead). Keep the two in step:
+//   - another org: not_found
+//   - the creator: always
+//   - private: collaborators only; org admins and SuperUsers need a
+//     collaborator row too
+//   - project with a project: org admins/owners, SuperUsers, members of
+//     the project and collaborators
+//   - organization, or project with no project: every org member
 //
 // blueprint.node is a thin wrapper around blueprint.diagram: a node is
 // reachable iff its parent diagram is.
+
+interface BlueprintDiagramRow {
+  id: string;
+  org_id: string;
+  project_id: string | null;
+  created_by: string | null;
+  visibility: string;
+}
+
+async function isBlueprintCollaborator(diagramId: string, userId: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: blueprintCollaboratorsStub.id })
+    .from(blueprintCollaboratorsStub)
+    .where(
+      and(
+        eq(blueprintCollaboratorsStub.diagram_id, diagramId),
+        eq(blueprintCollaboratorsStub.user_id, userId),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+async function blueprintDiagramAccess(
+  asker: AskerContext,
+  diagram: BlueprintDiagramRow,
+): Promise<PreflightResult> {
+  if (!inOrg(asker, diagram.org_id)) {
+    return { allowed: false, reason: 'not_found' };
+  }
+  const ok: PreflightResult = { allowed: true, reason: 'ok', entity_org_id: diagram.org_id };
+  if (diagram.created_by === asker.id) return ok;
+
+  if (diagram.visibility === 'private') {
+    if (await isBlueprintCollaborator(diagram.id, asker.id)) return ok;
+    return {
+      allowed: false,
+      reason: 'blueprint_private_no_collaborator',
+      entity_org_id: diagram.org_id,
+    };
+  }
+
+  if (diagram.visibility === 'project' && diagram.project_id) {
+    if (asker.is_superuser || isOrgAdmin(roleIn(asker, diagram.org_id))) return ok;
+    if (await isProjectMember(diagram.project_id, asker.id)) return ok;
+    if (await isBlueprintCollaborator(diagram.id, asker.id)) return ok;
+    return { allowed: false, reason: 'not_project_member', entity_org_id: diagram.org_id };
+  }
+
+  return ok;
+}
 
 async function preflightBlueprintDiagram(
   asker: AskerContext,
@@ -677,6 +795,9 @@ async function preflightBlueprintDiagram(
     .select({
       id: blueprintDiagramsStub.id,
       org_id: blueprintDiagramsStub.org_id,
+      project_id: blueprintDiagramsStub.project_id,
+      created_by: blueprintDiagramsStub.created_by,
+      visibility: blueprintDiagramsStub.visibility,
     })
     .from(blueprintDiagramsStub)
     .where(eq(blueprintDiagramsStub.id, diagramId))
@@ -684,10 +805,7 @@ async function preflightBlueprintDiagram(
 
   const diagram = rows[0];
   if (!diagram) return { allowed: false, reason: 'not_found' };
-  if (diagram.org_id !== asker.org_id) {
-    return { allowed: false, reason: 'not_found' };
-  }
-  return { allowed: true, reason: 'ok', entity_org_id: diagram.org_id };
+  return blueprintDiagramAccess(asker, diagram);
 }
 
 async function preflightBlueprintNode(
@@ -696,9 +814,11 @@ async function preflightBlueprintNode(
 ): Promise<PreflightResult> {
   const rows = await db
     .select({
-      id: blueprintNodesStub.id,
-      diagram_id: blueprintNodesStub.diagram_id,
+      id: blueprintDiagramsStub.id,
       org_id: blueprintDiagramsStub.org_id,
+      project_id: blueprintDiagramsStub.project_id,
+      created_by: blueprintDiagramsStub.created_by,
+      visibility: blueprintDiagramsStub.visibility,
     })
     .from(blueprintNodesStub)
     .innerJoin(
@@ -708,12 +828,9 @@ async function preflightBlueprintNode(
     .where(eq(blueprintNodesStub.id, nodeId))
     .limit(1);
 
-  const node = rows[0];
-  if (!node) return { allowed: false, reason: 'not_found' };
-  if (node.org_id !== asker.org_id) {
-    return { allowed: false, reason: 'not_found' };
-  }
-  return { allowed: true, reason: 'ok', entity_org_id: node.org_id };
+  const diagram = rows[0];
+  if (!diagram) return { allowed: false, reason: 'not_found' };
+  return blueprintDiagramAccess(asker, diagram);
 }
 
 // ===========================================================================
@@ -755,7 +872,7 @@ async function banterChannelAccess(
   asker: AskerContext,
   channel: BanterChannelRow,
 ): Promise<PreflightResult> {
-  if (channel.org_id !== asker.org_id) {
+  if (!inOrg(asker, channel.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
   // SuperUsers bypass membership and the archived gate.
@@ -784,11 +901,31 @@ async function banterChannelAccess(
   // Non-member. PUBLIC channels are org-readable: any member of the org (the
   // org match is already established above) may read them, so the Feed can
   // surface and the reader can open them. Private/DM channels still return
-  // not_found (leak-safe) to non-members.
+  // not_found (leak-safe) to non-members. Guests only read the channels they
+  // were added to, unless the org sets banter_settings.allow_guest_access
+  // (same rule as apps/banter-api/src/lib/guest-access.ts).
   if (channel.type === 'public') {
+    if (roleIn(asker, channel.org_id) === 'guest' && !(await banterAllowsGuestAccess(channel.org_id))) {
+      return { allowed: false, reason: 'not_found' };
+    }
     return { allowed: true, reason: 'ok', entity_org_id: channel.org_id };
   }
   return { allowed: false, reason: 'not_found' };
+}
+
+/** banter_settings.allow_guest_access for an org (default false, no row = false). */
+async function banterAllowsGuestAccess(orgId: string): Promise<boolean> {
+  try {
+    const rows = await db.execute(
+      sql`SELECT allow_guest_access FROM banter_settings WHERE org_id = ${orgId} LIMIT 1`,
+    );
+    const list = (Array.isArray(rows) ? rows : ((rows as { rows?: unknown[] }).rows ?? [])) as Array<{
+      allow_guest_access?: boolean;
+    }>;
+    return list[0]?.allow_guest_access === true;
+  } catch {
+    return false;
+  }
 }
 
 async function preflightBanterChannel(
@@ -865,7 +1002,7 @@ async function preflightBearingGoal(
 
   const goal = rows[0];
   if (!goal) return { allowed: false, reason: 'not_found' };
-  if (goal.organization_id !== asker.org_id) {
+  if (!inOrg(asker, goal.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
   return { allowed: true, reason: 'ok', entity_org_id: goal.organization_id };
@@ -890,7 +1027,7 @@ async function preflightBearingKr(
 
   const kr = rows[0];
   if (!kr) return { allowed: false, reason: 'not_found' };
-  if (kr.organization_id !== asker.org_id) {
+  if (!inOrg(asker, kr.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
   return { allowed: true, reason: 'ok', entity_org_id: kr.organization_id };
@@ -926,7 +1063,7 @@ async function preflightBoardBoard(
 
   const board = rows[0];
   if (!board) return { allowed: false, reason: 'not_found' };
-  if (board.org_id !== asker.org_id) {
+  if (!inOrg(asker, board.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
@@ -1000,7 +1137,7 @@ async function preflightBookEvent(
 
   const event = rows[0];
   if (!event) return { allowed: false, reason: 'not_found' };
-  if (event.organization_id !== asker.org_id) {
+  if (!inOrg(asker, event.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
   return { allowed: true, reason: 'ok', entity_org_id: event.organization_id };
@@ -1028,7 +1165,7 @@ async function preflightBillInvoice(
 
   const invoice = rows[0];
   if (!invoice) return { allowed: false, reason: 'not_found' };
-  if (invoice.organization_id !== asker.org_id) {
+  if (!inOrg(asker, invoice.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
   return {
@@ -1064,7 +1201,7 @@ async function preflightBlankForm(
 
   const form = rows[0];
   if (!form) return { allowed: false, reason: 'not_found' };
-  if (form.organization_id !== asker.org_id) {
+  if (!inOrg(asker, form.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
@@ -1073,7 +1210,7 @@ async function preflightBlankForm(
   }
 
   // visibility === 'project'
-  if (isOrgAdmin(asker.role)) {
+  if (isOrgAdmin(roleIn(asker, form.organization_id))) {
     return { allowed: true, reason: 'ok', entity_org_id: form.organization_id };
   }
   if (form.project_id) {
@@ -1118,7 +1255,7 @@ async function preflightBoltRule(
 
   const rule = rows[0];
   if (!rule) return { allowed: false, reason: 'not_found' };
-  if (rule.org_id !== asker.org_id) {
+  if (!inOrg(asker, rule.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
   return { allowed: true, reason: 'ok', entity_org_id: rule.org_id };
@@ -1152,38 +1289,18 @@ async function preflightBinAsset(
 
   const asset = rows[0];
   if (!asset) return { allowed: false, reason: 'not_found' };
-  if (asset.org_id !== asker.org_id) {
-    return { allowed: false, reason: 'not_found' };
-  }
-
-  if (asset.visibility === 'private') {
-    if (asset.created_by === asker.id) {
-      return { allowed: true, reason: 'ok', entity_org_id: asset.org_id };
-    }
-    return {
-      allowed: false,
-      reason: 'bin_private_not_owner',
-      entity_org_id: asset.org_id,
-    };
-  }
-
-  if (asset.project_id) {
-    if (isOrgAdmin(asker.role)) {
-      return { allowed: true, reason: 'ok', entity_org_id: asset.org_id };
-    }
-    const member = await isProjectMember(asset.project_id, asker.id);
-    if (member) {
-      return { allowed: true, reason: 'ok', entity_org_id: asset.org_id };
-    }
-    return {
-      allowed: false,
-      reason: 'not_project_member',
-      entity_org_id: asset.org_id,
-    };
-  }
-
-  // visibility === 'organization' (or any non-private with no project).
-  return { allowed: true, reason: 'ok', entity_org_id: asset.org_id };
+  // The rule itself lives in @bigbluebam/shared so bin-api enforces exactly
+  // the same decision on its own list/read/serve/write paths.
+  // The asker acts in the asset's org only with a membership there.
+  if (!inOrg(asker, asset.org_id)) return { allowed: false, reason: 'not_found' };
+  const viewer = { id: asker.id, org_id: asset.org_id, role: roleIn(asker, asset.org_id) };
+  const decision = await evaluateBinAssetAccess(asset, viewer, (projectId) =>
+    isProjectMember(projectId, asker.id),
+  );
+  if (decision.reason === 'not_found') return { allowed: false, reason: 'not_found' };
+  return decision.allowed
+    ? { allowed: true, reason: 'ok', entity_org_id: asset.org_id }
+    : { allowed: false, reason: decision.reason, entity_org_id: asset.org_id };
 }
 
 // ---------------------------------------------------------------------------
@@ -1210,12 +1327,12 @@ async function preflightBinFolder(
 
   const folder = rows[0];
   if (!folder) return { allowed: false, reason: 'not_found' };
-  if (folder.org_id !== asker.org_id) {
+  if (!inOrg(asker, folder.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
   if (folder.project_id) {
-    if (isOrgAdmin(asker.role)) {
+    if (isOrgAdmin(roleIn(asker, folder.org_id))) {
       return { allowed: true, reason: 'ok', entity_org_id: folder.org_id };
     }
     const member = await isProjectMember(folder.project_id, asker.id);
@@ -1257,12 +1374,12 @@ async function preflightBayAsset(
 
   const asset = rows[0];
   if (!asset) return { allowed: false, reason: 'not_found' };
-  if (asset.org_id !== asker.org_id) {
+  if (!inOrg(asker, asset.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
   if (asset.project_id) {
-    if (isOrgAdmin(asker.role)) {
+    if (isOrgAdmin(roleIn(asker, asset.org_id))) {
       return { allowed: true, reason: 'ok', entity_org_id: asset.org_id };
     }
     const member = await isProjectMember(asset.project_id, asker.id);
@@ -1305,7 +1422,7 @@ async function preflightBlipTrackedApp(
 
   const app = rows[0];
   if (!app) return { allowed: false, reason: 'not_found' };
-  if (app.org_id !== asker.org_id) {
+  if (!inOrg(asker, app.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
   return { allowed: true, reason: 'ok', entity_org_id: app.org_id };
@@ -1330,7 +1447,7 @@ async function preflightBlipSavedView(
 
   const view = rows[0];
   if (!view) return { allowed: false, reason: 'not_found' };
-  if (view.org_id !== asker.org_id) {
+  if (!inOrg(asker, view.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
   return { allowed: true, reason: 'ok', entity_org_id: view.org_id };
@@ -1353,15 +1470,45 @@ async function preflightBlipSavedView(
  * The `app.current_org_id` GUC is left at whatever the caller's request
  * pipeline set it to. If the caller's org differs from the asker's org
  * (e.g. a SuperUser preflighting on behalf of a user in a different org),
- * the preflight logic still enforces asker.org_id === entity.org_id via
- * plain WHERE clauses, so RLS is not load-bearing for correctness here.
+ * the preflight logic still enforces that the asker holds a membership in
+ * the entity's org (organization_memberships, never the asker's home org
+ * in users.org_id), so RLS is not load-bearing for correctness here.
+ *
+ * Pass `opts.scopeOrgId` (the request's active org) from every caller that
+ * answers for a request, so the answer never reaches past the org the
+ * session or API key is acting in. See PreflightOptions.
  */
+/**
+ * Whether `askerUserId` may act in `orgId` at all: a member of it (or a
+ * SuperUser), and, for a service account, one whose creator is still a
+ * member or above there. bolt-api asks this before delivering any event,
+ * including events that name no entity (POST /internal/visibility/can-access
+ * with entity_type 'org').
+ */
+export async function askerCanActInOrg(askerUserId: string, orgId: string): Promise<boolean> {
+  const asker = await loadAsker(askerUserId, { scopeOrgId: orgId });
+  return asker !== null && inOrg(asker, orgId);
+}
+
+/**
+ * Whether `askerUserId` is an admin or owner of `orgId` (or a SuperUser).
+ * bolt-api asks this (entity_type 'org.admin') for events about particular
+ * people, such as proposals and approval requests, which go only to those
+ * people and to org admins.
+ */
+export async function askerIsOrgAdmin(askerUserId: string, orgId: string): Promise<boolean> {
+  const asker = await loadAsker(askerUserId, { scopeOrgId: orgId });
+  if (!asker || !inOrg(asker, orgId)) return false;
+  return asker.is_superuser || isOrgAdmin(roleIn(asker, orgId));
+}
+
 export async function preflightAccess(
   askerUserId: string,
   entityType: string,
   entityId: string,
+  opts: PreflightOptions = {},
 ): Promise<PreflightResult> {
-  const asker = await loadAsker(askerUserId);
+  const asker = await loadAsker(askerUserId, opts);
   if (!asker) return { allowed: false, reason: 'not_found' };
 
   switch (entityType) {

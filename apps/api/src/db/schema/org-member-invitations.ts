@@ -10,6 +10,11 @@ import { users } from './users.js';
  * invitee accepts or declines it while signed in as themselves, and only
  * acceptance creates the membership (with `role` and `project_ids`).
  * One row per (org, user): re-inviting refreshes the row.
+ *
+ * `invited_email` is the (lowercased) address the invitation was sent to
+ * (migration 0416). Only an account whose current, confirmed address is
+ * that one may see or answer the invitation, so changing the account's
+ * address to a different mailbox does not carry the invitation along.
  */
 export const orgMemberInvitations = pgTable(
   'org_member_invitations',
@@ -21,6 +26,7 @@ export const orgMemberInvitations = pgTable(
     user_id: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    invited_email: varchar('invited_email', { length: 320 }).notNull(),
     role: varchar('role', { length: 20 }).default('member').notNull(),
     project_ids: uuid('project_ids').array().default([]).notNull(),
     invited_by: uuid('invited_by').references(() => users.id, { onDelete: 'set null' }),

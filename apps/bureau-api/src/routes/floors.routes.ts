@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { bureauBuildings, bureauFloors, bureauRooms } from '../db/schema/bureau.js';
 import { requireAuth } from '../plugins/auth.js';
+import { loadFloor } from '../lib/floor-access.js';
 
 const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
 
@@ -149,17 +150,8 @@ export default async function floorsRoutes(fastify: FastifyInstance) {
       const { id } = request.params as { id: string };
       const user = request.user!;
 
-      const [floor] = await db
-        .select()
-        .from(bureauFloors)
-        .where(
-          and(
-            eq(bureauFloors.id, id),
-            eq(bureauFloors.org_id, user.org_id),
-            isNull(bureauFloors.archived_at),
-          ),
-        )
-        .limit(1);
+      // Shared lookup (lib/floor-access.ts), also used by WS subscribe_floor.
+      const floor = await loadFloor(id, user.org_id);
 
       if (!floor) {
         return reply.status(404).send({

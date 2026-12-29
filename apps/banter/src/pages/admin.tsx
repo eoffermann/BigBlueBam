@@ -34,6 +34,7 @@ interface AdminSettings {
   // Channel settings
   default_channel: string;
   allow_channel_creation: 'everyone' | 'admins' | 'org_owners';
+  allow_guest_access: boolean;
 
   // Message settings
   message_retention_days: number;
@@ -57,6 +58,7 @@ const DEFAULT_SETTINGS: AdminSettings = {
   livekit_api_secret: '',
   default_channel: 'general',
   allow_channel_creation: 'everyone',
+  allow_guest_access: false,
   message_retention_days: 0,
   max_file_size_mb: 25,
   voice_agent_enabled: false,
@@ -342,6 +344,13 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   { value: 'admins', label: 'Admins only' },
                   { value: 'org_owners', label: 'Organization owners only' },
                 ]}
+              />
+
+              <ToggleField
+                label="Let guests use every public channel"
+                description="Off: guests only see the channels they were invited to or added to. On: guests can also read, post in and join any public channel. Guests never create channels."
+                checked={settings.allow_guest_access}
+                onChange={(v) => update('allow_guest_access', v)}
               />
             </div>
           </section>

@@ -32,6 +32,18 @@ function generatePassword(): string {
   return `${pick(WORDS)}-${pick(WORDS)}-${pick(WORDS)}-${pick(WORDS)}${digits}${SYMBOLS[secureRandomInt(SYMBOLS.length)]}`;
 }
 
+/**
+ * The deploy script prints a setup link of the form
+ * /b3/bootstrap#setup_token=<token>. The fragment never reaches the server
+ * logs; a ?setup_token= query is accepted too.
+ */
+function setupTokenFromLocation(): string {
+  if (typeof window === 'undefined') return '';
+  const fromHash = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('setup_token');
+  const fromQuery = new URLSearchParams(window.location.search).get('setup_token');
+  return (fromHash ?? fromQuery ?? '').trim();
+}
+
 interface BootstrapFormProps {
   onSuccess?: () => void;
 }
@@ -52,6 +64,7 @@ export function BootstrapForm({ onSuccess }: BootstrapFormProps) {
       password: '',
       display_name: 'Admin',
       org_name: 'My Organization',
+      setup_token: setupTokenFromLocation(),
     },
   });
 
@@ -133,6 +146,21 @@ export function BootstrapForm({ onSuccess }: BootstrapFormProps) {
         error={errors.org_name?.message}
         {...register('org_name')}
       />
+      <div>
+        <Input
+          id="setup_token"
+          label="Setup token"
+          type="text"
+          autoComplete="off"
+          placeholder="From the setup link the deploy script printed"
+          error={errors.setup_token?.message}
+          {...register('setup_token')}
+        />
+        <p className="mt-1 text-xs text-zinc-500">
+          Filled in for you when you open the setup link. It proves you are the person who deployed
+          this server.
+        </p>
+      </div>
       <Button type="submit" className="w-full" loading={isLoading}>
         Create SuperUser and sign in
       </Button>

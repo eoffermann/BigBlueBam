@@ -4,9 +4,15 @@
  * imported by apps/bureau-api/src/routes/livekit.routes.ts in the POST
  * /v1/surface-huddle/token handler.
  *
+ * Presence is self-reported (the caller's own socket sends location_update),
+ * so this check is one of three on the mint path, never the authorization
+ * on its own: the room name also carries the caller's org, and the mint
+ * asks the owning app whether the caller can read the entity
+ * (cross-app-access.service.ts canReadSurfaceEntity).
+ *
  * Semantic note (v2 unified-call model — Phase 3): "on the surface" is
  * exactly equivalent to "in the canonical LiveKit room for the surface,"
- * which is `huddle-{surface_app}-{surface_id}`. The bureau-client SDK joins
+ * which is `huddle-{surface_app}-{org_id}-{surface_id}`. The bureau-client SDK joins
  * that room automatically the moment describeLocation() reports a matching
  * `surface_id`, so the presence row maintained by ws.routes.ts is the
  * source of truth for both "is this user on the surface" and "is this user

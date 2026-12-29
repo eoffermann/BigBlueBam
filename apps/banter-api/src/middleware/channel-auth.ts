@@ -2,6 +2,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { banterChannels, banterChannelMemberships } from '../db/schema/index.js';
+import { canUsePublicChannelsWithoutMembership } from '../lib/guest-access.js';
 
 type ChannelRow = typeof banterChannels.$inferSelect;
 type MembershipRow = typeof banterChannelMemberships.$inferSelect;
@@ -23,8 +24,9 @@ declare module 'fastify' {
  * - If the channel doesn't exist or doesn't belong to the user's org: 404
  * - If the channel is archived: 404 (archived channels are invisible to members;
  *   they must be un-archived to interact). SuperUsers bypass this check.
- * - If the channel is private and the user isn't a member: 404 (to avoid leaking existence)
- * - If the channel is public/other and the user isn't a member: 403
+ * - If the channel is public and the user isn't a member: a synthesized
+ *   'member' context, except for guests (see lib/guest-access.ts)
+ * - Otherwise, if the user isn't a member: 404 (to avoid leaking existence)
  */
 export async function requireChannelMember(request: FastifyRequest, reply: FastifyReply) {
   const user = request.user!;
@@ -99,7 +101,9 @@ export async function requireChannelMember(request: FastifyRequest, reply: Fasti
     // stays an explicit action; the Feed's followed/unfollowed subscription
     // controls what surfaces. Admin actions remain gated: requireChannelAdmin
     // runs after this and a synthesized 'member' role does not satisfy it.
-    if (channel.type === 'public') {
+    // Guests are the exception: they only use channels they were added to,
+    // unless the org turns on allow_guest_access (lib/guest-access.ts).
+    if (channel.type === 'public' && (await canUsePublicChannelsWithoutMembership(user))) {
       request.channelContext = {
         channel,
         membership: { role: 'member' } as MembershipRow,
@@ -107,7 +111,8 @@ export async function requireChannelMember(request: FastifyRequest, reply: Fasti
       return;
     }
 
-    // Private channels: return 404 to avoid leaking existence.
+    // Private channels (and public ones a guest was not added to): return
+    // 404 to avoid leaking existence.
     return reply.status(404).send({
       error: {
         code: 'NOT_FOUND',

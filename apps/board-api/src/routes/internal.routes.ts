@@ -9,28 +9,27 @@
  *   filtered (§10 step 3) and the §4.4 grant dialog knows whether the
  *   summoner can share.
  *
- * The visibility decision mirrors middleware/authorize.ts::requireBoardAccess
- * (private = creator + collaborators, project = project members or
- * collaborators, organization = whole org; org admins/owners and
- * superusers always pass). It is re-stated here as a pure function because
- * the middleware is welded to request/reply and a live session — keep the
- * two in sync when the visibility model changes.
+ * The visibility decision is the shared Board access rule in
+ * lib/board-access.ts (private = creator + collaborators, project = project
+ * members or collaborators, organization = whole org; org admins/owners and
+ * superusers always pass), the same one requireBoardAccess and the scene
+ * WebSocket use.
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { isOrgMember } from '@bigbluebam/db-stubs';
 import { db } from '../db/index.js';
 import {
   accountGroupMemberships,
-  boardCollaborators,
   boards,
   permissionGroups,
-  projectMembers,
   users,
 } from '../db/schema/index.js';
 import { env } from '../env.js';
+import { computeBoardAccess, roleLevel } from '../lib/board-access.js';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -91,12 +90,6 @@ function parseBoardIdFromUrl(targetUrl: string): string | null {
   return UUID_REGEX.test(m[1]) ? m[1] : null;
 }
 
-const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
-function roleLevel(role: string): number {
-  const idx = ROLE_HIERARCHY.indexOf(role as (typeof ROLE_HIERARCHY)[number]);
-  return idx >= 0 ? idx : -1;
-}
-
 export default async function internalRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/internal/can-read',
@@ -143,6 +136,11 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         return reply.send({ allowed: true, can_share: true, reason: 'superuser' });
       }
 
+      // The user must still be a member of the org (by membership;
+      // users.org_id is only the home org). A member removed since the
+      // summon was planned is refused.
+      if (!(await isOrgMember(db, user.id, body.org_id))) return deny('not_org_member');
+
       // Org role for THIS org via the permission-group bridge (same source
       // the auth plugin uses; default 'member' when no group row exists).
       let role = 'member';
@@ -163,47 +161,20 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         .limit(1);
       if (roleRow?.legacy_role) role = roleRow.legacy_role;
 
-      const isCreator = board.created_by === user.id;
-      const isOrgAdmin = roleLevel(role) >= roleLevel('admin');
-      // Share rights drive the §4.4 grant-and-summon dialog: creator and
-      // org admins/owners can add collaborators.
-      const canShare = isCreator || isOrgAdmin;
-
-      if (isCreator || isOrgAdmin) {
+      // Same rule as the REST guards and the scene WebSocket
+      // (lib/board-access.ts). The cross_org check above already pinned the
+      // board to the org the summon is happening in.
+      const access = await computeBoardAccess(board, {
+        id: user.id,
+        org_id: body.org_id,
+        role,
+        is_superuser: false,
+      });
+      if (access.canView) {
+        // Share rights drive the §4.4 grant-and-summon dialog: creator and
+        // org admins/owners can add collaborators.
+        const canShare = board.created_by === user.id || roleLevel(role) >= roleLevel('admin');
         return reply.send({ allowed: true, can_share: canShare });
-      }
-
-      if (board.visibility === 'organization') {
-        // The cross_org check above already pinned the board to the org the
-        // summon is happening in; membership of that org is implied by the
-        // summon context.
-        return reply.send({ allowed: true, can_share: false });
-      }
-
-      const [collab] = await db
-        .select({ id: boardCollaborators.id })
-        .from(boardCollaborators)
-        .where(
-          and(
-            eq(boardCollaborators.board_id, board.id),
-            eq(boardCollaborators.user_id, user.id),
-          ),
-        )
-        .limit(1);
-      if (collab) return reply.send({ allowed: true, can_share: false });
-
-      if (board.visibility === 'project' && board.project_id) {
-        const [membership] = await db
-          .select({ id: projectMembers.id })
-          .from(projectMembers)
-          .where(
-            and(
-              eq(projectMembers.project_id, board.project_id),
-              eq(projectMembers.user_id, user.id),
-            ),
-          )
-          .limit(1);
-        if (membership) return reply.send({ allowed: true, can_share: false });
       }
 
       return deny('no_access');

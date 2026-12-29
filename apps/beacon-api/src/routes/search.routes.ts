@@ -63,7 +63,8 @@ export default async function searchRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/search',
     {
-      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+      // A read-only query: 'read' API keys may call it.
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' }, readScopeAllowed: true },
       preHandler: [requireAuth, shadowOnly('beacon.search.create')],
     },
     async (request, reply) => {
@@ -107,7 +108,8 @@ export default async function searchRoutes(fastify: FastifyInstance) {
   // POST /search/context — Same as /search but with enriched linked beacons
   fastify.post(
     '/search/context',
-    { preHandler: [requireAuth, shadowOnly('beacon.search_context.create')] },
+    // A read-only query: 'read' API keys may call it.
+    { preHandler: [requireAuth, shadowOnly('beacon.search_context.create')], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const body = searchRequestSchema.parse(request.body);
 

@@ -50,6 +50,7 @@ function chainable(result: unknown[]) {
   obj.set = vi.fn().mockReturnValue(obj);
   obj.values = vi.fn().mockReturnValue(obj);
   obj.groupBy = vi.fn().mockReturnValue(obj);
+  obj.innerJoin = vi.fn().mockReturnValue(obj);
   return obj;
 }
 
@@ -126,16 +127,72 @@ describe('Submission Service', () => {
       expect(result.id).toBe(SUB_ID);
       expect(mockInsert).toHaveBeenCalled();
     });
+
+    it("records attachments uploaded to the form and refuses any other key", async () => {
+      const form = { id: FORM_ID, organization_id: ORG_ID, one_per_email: false, max_responses: null };
+      const newSub = { id: SUB_ID, form_id: FORM_ID, organization_id: ORG_ID };
+      mockSelect.mockImplementation(() => chainable([form]));
+      mockInsert.mockReset();
+      mockInsert.mockReturnValue({ values: vi.fn().mockReturnValue(chainable([newSub])) });
+      // The form row doubles as the (empty) field list in this mock.
+      mockSelect.mockImplementationOnce(() => chainable([form])).mockImplementation(() => chainable([]));
+
+      const { createSubmission } = await import('../src/services/submission.service.js');
+      const ok = await createSubmission(FORM_ID, ORG_ID, {
+        response_data: {},
+        attachments: [{ filename: 'a.pdf', storage_key: `blank/${ORG_ID}/${FORM_ID}/1-a.pdf` }],
+      });
+      expect(ok.id).toBe(SUB_ID);
+
+      mockInsert.mockClear();
+      mockSelect.mockImplementationOnce(() => chainable([form])).mockImplementation(() => chainable([]));
+      await expect(
+        createSubmission(FORM_ID, ORG_ID, {
+          response_data: {},
+          attachments: [{ filename: 'a.dump', storage_key: 'backups/platform/x.dump' }],
+        }),
+      ).rejects.toMatchObject({ statusCode: 400 });
+      expect(mockInsert).not.toHaveBeenCalled();
+    });
   });
 
   describe('deleteSubmission', () => {
-    it('deletes a submission', async () => {
+    const FORM_OWNER = '00000000-0000-0000-0000-000000000010';
+    const OTHER_USER = '00000000-0000-0000-0000-000000000011';
+
+    beforeEach(() => {
+      mockSelect.mockReset();
+      mockDelete.mockReset();
+    });
+
+    it('lets the form creator delete a submission', async () => {
+      mockSelect.mockReturnValue(chainable([{ form_created_by: FORM_OWNER }]));
       mockDelete.mockReturnValue(chainable([{ id: SUB_ID }]));
 
       const { deleteSubmission } = await import('../src/services/submission.service.js');
-      const result = await deleteSubmission(SUB_ID, ORG_ID);
+      const result = await deleteSubmission(SUB_ID, ORG_ID, { id: FORM_OWNER, canDeleteAny: false });
 
       expect(result.id).toBe(SUB_ID);
+    });
+
+    it('lets an org admin delete a submission on anyone\'s form', async () => {
+      mockSelect.mockReturnValue(chainable([{ form_created_by: FORM_OWNER }]));
+      mockDelete.mockReturnValue(chainable([{ id: SUB_ID }]));
+
+      const { deleteSubmission } = await import('../src/services/submission.service.js');
+      const result = await deleteSubmission(SUB_ID, ORG_ID, { id: OTHER_USER, canDeleteAny: true });
+
+      expect(result.id).toBe(SUB_ID);
+    });
+
+    it('refuses another member deleting a submission on someone else\'s form', async () => {
+      mockSelect.mockReturnValue(chainable([{ form_created_by: FORM_OWNER }]));
+
+      const { deleteSubmission } = await import('../src/services/submission.service.js');
+      await expect(
+        deleteSubmission(SUB_ID, ORG_ID, { id: OTHER_USER, canDeleteAny: false }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(mockDelete).not.toHaveBeenCalled();
     });
   });
 });

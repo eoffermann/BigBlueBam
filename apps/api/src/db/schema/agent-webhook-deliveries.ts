@@ -41,6 +41,9 @@ export const agentWebhookDeliveries = pgTable(
     event_source: text('event_source').notNull(),
     event_type: text('event_type').notNull(),
     payload: jsonb('payload').notNull(),
+    // Migration 0414: the webhook URL this delivery was made for. The
+    // dispatcher and redeliver refuse to send the row anywhere else.
+    target_url: text('target_url'),
     status: text('status').notNull(),
     attempt_count: integer('attempt_count').default(0).notNull(),
     last_attempt_at: timestamp('last_attempt_at', { withTimezone: true }),

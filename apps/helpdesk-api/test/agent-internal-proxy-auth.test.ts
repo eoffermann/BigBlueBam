@@ -45,6 +45,11 @@ vi.mock('../src/services/realtime.js', () => ({
 const USER_ID = '11111111-1111-1111-1111-111111111111';
 const ORG_ID = '33333333-3333-3333-3333-333333333333';
 
+// Row shape returned by lib/helpdesk-agent-access.ts loadHelpdeskAgentFacts.
+function agentFacts(over: Record<string, unknown> = {}) {
+  return { is_superuser: false, is_member: true, role: 'member', has_agent_key: false, ...over };
+}
+
 function ticketsListChain() {
   const chain: any = {
     from: vi.fn().mockReturnThis(),
@@ -84,8 +89,8 @@ describe('Bam-proxied agent auth (internal token + acting user/org)', () => {
     app = await buildApp();
   });
 
-  it('valid token + active member → 200, scoped to the acting org without an org lookup', async () => {
-    dbMock.execute.mockResolvedValueOnce([{ id: USER_ID }]); // membership check
+  it('valid token + org admin → 200, scoped to the acting org without an org lookup', async () => {
+    dbMock.execute.mockResolvedValueOnce([agentFacts({ role: 'admin' })]); // agent check
     const list = ticketsListChain();
     dbMock.select.mockReturnValueOnce(list);
 
@@ -137,6 +142,64 @@ describe('Bam-proxied agent auth (internal token + acting user/org)', () => {
     expect(res.statusCode).toBe(401);
     expect(res.json().error.message).toMatch(/not an active member/);
     expect(dbMock.select).not.toHaveBeenCalled();
+  });
+
+  for (const role of ['guest', 'viewer']) {
+    it(`a ${role} of the acting org → 403 even with a helpdesk agent key, no tickets read`, async () => {
+      dbMock.execute.mockResolvedValueOnce([agentFacts({ role, has_agent_key: true })]);
+      const res = await app.inject({ method: 'GET', url: '/tickets', headers: proxyHeaders() });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe('FORBIDDEN');
+      expect(dbMock.select).not.toHaveBeenCalled();
+    });
+  }
+
+  it('a member without a helpdesk agent key → 403', async () => {
+    dbMock.execute.mockResolvedValueOnce([agentFacts({ role: 'member', has_agent_key: false })]);
+    const res = await app.inject({ method: 'GET', url: '/tickets', headers: proxyHeaders() });
+    expect(res.statusCode).toBe(403);
+    expect(dbMock.select).not.toHaveBeenCalled();
+  });
+
+  it('a member holding a live helpdesk agent key → 200', async () => {
+    dbMock.execute.mockResolvedValueOnce([agentFacts({ role: 'member', has_agent_key: true })]);
+    dbMock.select.mockReturnValueOnce(ticketsListChain());
+    const res = await app.inject({ method: 'GET', url: '/tickets', headers: proxyHeaders() });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('an org owner → 200', async () => {
+    dbMock.execute.mockResolvedValueOnce([agentFacts({ role: 'owner' })]);
+    dbMock.select.mockReturnValueOnce(ticketsListChain());
+    const res = await app.inject({ method: 'GET', url: '/tickets', headers: proxyHeaders() });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('a SuperUser outside the acting org → 200', async () => {
+    dbMock.execute.mockResolvedValueOnce([
+      agentFacts({ is_superuser: true, is_member: false, role: null }),
+    ]);
+    dbMock.select.mockReturnValueOnce(ticketsListChain());
+    const res = await app.inject({ method: 'GET', url: '/tickets', headers: proxyHeaders() });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('a non-member who is not a SuperUser → 401', async () => {
+    dbMock.execute.mockResolvedValueOnce([agentFacts({ is_member: false, role: null, has_agent_key: true })]);
+    const res = await app.inject({ method: 'GET', url: '/tickets', headers: proxyHeaders() });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('a guest cannot post a customer-visible reply', async () => {
+    dbMock.execute.mockResolvedValueOnce([agentFacts({ role: 'guest' })]);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/tickets/44444444-4444-4444-4444-444444444444/messages',
+      headers: proxyHeaders(),
+      payload: { body: 'Thanks for writing in', is_internal: false },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
   it('no internal token → falls through to X-Agent-Key (still 401 when absent)', async () => {

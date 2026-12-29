@@ -34,7 +34,11 @@ vi.mock('../src/db/index.js', () => ({
 }));
 
 // Import AFTER mocks
-import { preflightAccess } from '../src/services/visibility.service.js';
+import {
+  askerCanActInOrg,
+  askerIsOrgAdmin,
+  preflightAccess,
+} from '../src/services/visibility.service.js';
 
 // ---------- constants ----------
 const ORG_A = '11111111-1111-1111-1111-111111111111';
@@ -70,13 +74,26 @@ function pushSelect(rows: unknown[]) {
   void innerJoin;
 }
 
-// Helper for an asker lookup (users WHERE id). Wave E.F: loadAsker now
-// runs two SELECTs — the user row, then the role join against
-// account_group_memberships → permission_groups. The user row also carries
-// is_superuser (used by the Banter channel/message branches).
-function mockAsker(org_id: string, role: string, is_superuser = false) {
-  pushSelect([{ id: USER_ASKER, org_id, is_superuser }]);
-  pushSelect([{ legacy_role: role }]);
+// A SELECT chain awaited straight after .where() (no .limit()).
+function pushSelectAll(rows: unknown[]) {
+  const where = vi.fn().mockResolvedValue(rows);
+  mockDb.select.mockImplementationOnce(() => ({
+    from: vi.fn().mockReturnValue({
+      where,
+      innerJoin: vi.fn().mockReturnValue({ where }),
+    }),
+  }));
+}
+
+// Helper for an asker lookup. loadAsker runs three SELECTs: the user row
+// (users.org_id is only the home org), the asker's org memberships, and the
+// org-scope roles from account_group_memberships → permission_groups. The
+// user row also carries is_superuser (used by the Banter branches).
+// `org_id` is the org the asker is a member of, with `role` there.
+function mockAsker(org_id: string, role: string, is_superuser = false, homeOrgId = org_id) {
+  pushSelect([{ id: USER_ASKER, org_id: homeOrgId, is_superuser }]);
+  pushSelectAll([{ org_id }]);
+  pushSelectAll([{ scope_id: org_id, legacy_role: role }]);
 }
 
 function mockAskerMissing() {
@@ -102,6 +119,27 @@ describe('visibility.service preflightAccess', () => {
       const result = await preflightAccess(USER_ASKER, 'nope.nope', ENTITY_ID);
       expect(result.allowed).toBe(false);
       expect(result.reason).toBe('unsupported_entity_type');
+    });
+
+    it('decides in the given org for a user who belongs to it but lives in another', async () => {
+      // Home org B; member of org A with role admin there.
+      mockAsker(ORG_A, 'admin', false, ORG_B);
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]); // project in org A
+      const result = await preflightAccess(USER_ASKER, 'bam.project', PROJECT_ID, {
+        scopeOrgId: ORG_A,
+      });
+      expect(result).toMatchObject({ allowed: true, reason: 'ok', entity_org_id: ORG_A });
+    });
+
+    it('treats the asker as unknown in an org they do not belong to', async () => {
+      pushSelect([{ id: USER_ASKER, org_id: ORG_B, is_superuser: false }]);
+      pushSelectAll([]); // no membership in org A
+      pushSelectAll([]); // and no role there
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
+      const result = await preflightAccess(USER_ASKER, 'bam.project', PROJECT_ID, {
+        scopeOrgId: ORG_A,
+      });
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
     });
   });
 
@@ -145,6 +183,32 @@ describe('visibility.service preflightAccess', () => {
     it('returns not_found when project does not exist', async () => {
       mockAsker(ORG_A, 'member');
       pushSelect([]); // project missing
+      const result = await preflightAccess(USER_ASKER, 'bam.project', PROJECT_ID);
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe('not_found');
+    });
+
+    it('allows a member of the project org whose home org is a different org', async () => {
+      // Home org ORG_B (e.g. a personal signup org); member of ORG_A.
+      mockAsker(ORG_A, 'member', false, ORG_B);
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
+      pushSelect([{ id: 'pm-1' }]);
+      const result = await preflightAccess(USER_ASKER, 'bam.project', PROJECT_ID);
+      expect(result.allowed).toBe(true);
+      expect(result.entity_org_id).toBe(ORG_A);
+    });
+
+    it('uses the role held in the project org, not the home org', async () => {
+      mockAsker(ORG_A, 'admin', false, ORG_B);
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
+      const result = await preflightAccess(USER_ASKER, 'bam.project', PROJECT_ID);
+      expect(result.allowed).toBe(true);
+    });
+
+    it('returns not_found when the project is in the home org but the asker is no longer a member there', async () => {
+      // Removed from ORG_B (still their users.org_id); member only of ORG_A.
+      mockAsker(ORG_A, 'owner', false, ORG_B);
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_B }]);
       const result = await preflightAccess(USER_ASKER, 'bam.project', PROJECT_ID);
       expect(result.allowed).toBe(false);
       expect(result.reason).toBe('not_found');
@@ -602,6 +666,90 @@ describe('visibility.service preflightAccess', () => {
       expect(result.allowed).toBe(false);
       expect(result.reason).toBe('not_found');
     });
+
+    // Guests only read the Banter channels they were added to, unless the org
+    // sets banter_settings.allow_guest_access (same rule as banter-api).
+    describe('guests', () => {
+      const execute = vi.fn();
+      beforeEach(() => {
+        execute.mockReset();
+        (mockDb as unknown as { execute: typeof execute }).execute = execute;
+      });
+
+      it('refuses a guest who is not a member of a public channel', async () => {
+        execute.mockResolvedValue([{ allow_guest_access: false }]);
+        mockAsker(ORG_A, 'guest');
+        pushSelect([{ id: CHANNEL_ID, org_id: ORG_A, type: 'public', is_archived: false }]);
+        pushSelect([]); // no membership
+        const result = await preflightAccess(USER_ASKER, 'banter.channel', CHANNEL_ID);
+        expect(result.allowed).toBe(false);
+        expect(result.reason).toBe('not_found');
+      });
+
+      it('refuses a non-member guest when the org has no banter settings row', async () => {
+        execute.mockResolvedValue([]);
+        mockAsker(ORG_A, 'guest');
+        pushSelect([{ id: CHANNEL_ID, org_id: ORG_A, type: 'public', is_archived: false }]);
+        pushSelect([]);
+        const result = await preflightAccess(USER_ASKER, 'banter.channel', CHANNEL_ID);
+        expect(result.allowed).toBe(false);
+      });
+
+      it('allows a guest who is a member of the channel', async () => {
+        mockAsker(ORG_A, 'guest');
+        pushSelect([{ id: CHANNEL_ID, org_id: ORG_A, type: 'public', is_archived: false }]);
+        pushSelect([{ id: 'cm-1' }]);
+        const result = await preflightAccess(USER_ASKER, 'banter.channel', CHANNEL_ID);
+        expect(result.allowed).toBe(true);
+        expect(execute).not.toHaveBeenCalled();
+      });
+
+      it('allows a non-member guest on a public channel when the org allows guest access', async () => {
+        execute.mockResolvedValue([{ allow_guest_access: true }]);
+        mockAsker(ORG_A, 'guest');
+        pushSelect([{ id: CHANNEL_ID, org_id: ORG_A, type: 'public', is_archived: false }]);
+        pushSelect([]);
+        const result = await preflightAccess(USER_ASKER, 'banter.channel', CHANNEL_ID);
+        expect(result.allowed).toBe(true);
+      });
+    });
+  });
+
+  describe('asker evaluated in an active org', () => {
+    it('uses the active org when the asker is a member there', async () => {
+      // Home org A; member of org B.
+      mockAsker(ORG_B, 'member', false, ORG_A);
+      pushSelect([{ id: CHANNEL_ID, org_id: ORG_B, type: 'public', is_archived: false }]);
+      pushSelect([{ id: 'cm-1' }]);
+      const result = await preflightAccess(USER_ASKER, 'banter.channel', CHANNEL_ID, {
+        scopeOrgId: ORG_B,
+      });
+      expect(result.allowed).toBe(true);
+      expect(result.entity_org_id).toBe(ORG_B);
+    });
+
+    it('lets a SuperUser act in an org they have no membership in', async () => {
+      pushSelect([{ id: USER_ASKER, org_id: ORG_A, is_superuser: true }]); // home org A
+      pushSelectAll([]); // no membership in org B
+      pushSelectAll([]);
+      pushSelect([{ id: CHANNEL_ID, org_id: ORG_B, type: 'private', is_archived: false }]);
+      const result = await preflightAccess(USER_ASKER, 'banter.channel', CHANNEL_ID, {
+        scopeOrgId: ORG_B,
+      });
+      expect(result.allowed).toBe(true);
+      expect(result.entity_org_id).toBe(ORG_B);
+    });
+
+    it('sees nothing in an org the asker does not belong to', async () => {
+      pushSelect([{ id: USER_ASKER, org_id: ORG_A, is_superuser: false }]);
+      pushSelectAll([]); // no membership in org B
+      pushSelectAll([]);
+      pushSelect([{ id: CHANNEL_ID, org_id: ORG_B, type: 'public', is_archived: false }]);
+      const result = await preflightAccess(USER_ASKER, 'banter.channel', CHANNEL_ID, {
+        scopeOrgId: ORG_B,
+      });
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
+    });
   });
 
   describe('banter.message', () => {
@@ -911,5 +1059,223 @@ describe('visibility.service preflightAccess', () => {
       expect(result.allowed).toBe(false);
       expect(result.reason).toBe('not_found');
     });
+  });
+
+  // Mirrors blueprint-api's diagram read rule (diagram.service.ts).
+  describe('blueprint.diagram', () => {
+    function diagramRow(visibility: string, project_id: string | null, created_by = USER_OWNER) {
+      return { id: ENTITY_ID, org_id: ORG_A, project_id, created_by, visibility };
+    }
+
+    it('denies a private diagram to an org member who is not a collaborator', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([diagramRow('private', null)]);
+      pushSelect([]); // no collaborator row
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe('blueprint_private_no_collaborator');
+    });
+
+    it('denies a private diagram to an org admin who is not a collaborator', async () => {
+      mockAsker(ORG_A, 'admin');
+      pushSelect([diagramRow('private', null)]);
+      pushSelect([]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result.allowed).toBe(false);
+    });
+
+    it('allows a private diagram to a collaborator', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([diagramRow('private', null)]);
+      pushSelect([{ id: 'collab-1' }]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result.allowed).toBe(true);
+    });
+
+    it('allows a private diagram to its creator', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([diagramRow('private', null, USER_ASKER)]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result.allowed).toBe(true);
+    });
+
+    it('denies a project diagram to someone outside the project', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([diagramRow('project', PROJECT_ID)]);
+      pushSelect([]); // not a project member
+      pushSelect([]); // not a collaborator
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe('not_project_member');
+    });
+
+    it('allows a project diagram to a project member', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([diagramRow('project', PROJECT_ID)]);
+      pushSelect([{ id: 'pm-1' }]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result.allowed).toBe(true);
+    });
+
+    it('allows a project diagram to an org admin', async () => {
+      mockAsker(ORG_A, 'admin');
+      pushSelect([diagramRow('project', PROJECT_ID)]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result.allowed).toBe(true);
+    });
+
+    it('allows an organization diagram to any org member', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([diagramRow('organization', null)]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result.allowed).toBe(true);
+    });
+
+    it('returns not_found for a cross-org diagram', async () => {
+      mockAsker(ORG_B, 'admin');
+      pushSelect([diagramRow('organization', null)]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.diagram', ENTITY_ID);
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
+    });
+  });
+
+  describe('blueprint.node', () => {
+    it('follows its private diagram', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A, project_id: null, created_by: USER_OWNER, visibility: 'private' }]);
+      pushSelect([]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.node', ENTITY_ID);
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe('blueprint_private_no_collaborator');
+    });
+
+    it('follows its organization diagram', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A, project_id: null, created_by: USER_OWNER, visibility: 'organization' }]);
+      const result = await preflightAccess(USER_ASKER, 'blueprint.node', ENTITY_ID);
+      expect(result.allowed).toBe(true);
+    });
+  });
+});
+
+// A service account acts only while the person who created it is still a
+// member or above in the org (service-account-standing.ts). One a viewer
+// or guest created, or whose creator has since become one, sees nothing:
+// every preflight and the org-level check bolt-api makes before delivering
+// any event say no.
+describe('service accounts and their creators', () => {
+  const SERVICE = 'ffffffff-0000-0000-0000-000000000006';
+  const SERVICE_2 = 'ffffffff-0000-0000-0000-000000000007';
+  const CREATOR = 'ffffffff-0000-0000-0000-000000000008';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDb.select.mockReset();
+  });
+
+  function serviceRow(id: string, created_by: string | null) {
+    return { id, org_id: ORG_A, is_superuser: false, kind: 'service', created_by };
+  }
+  function humanRow(id: string, is_superuser = false) {
+    return { id, org_id: ORG_A, is_superuser, kind: 'human', created_by: null };
+  }
+
+  for (const role of ['viewer', 'guest']) {
+    it(`a service account a ${role} created cannot act in the org`, async () => {
+      pushSelect([serviceRow(SERVICE, CREATOR)]);
+      pushSelect([humanRow(CREATOR)]);
+      pushSelect([{ legacy_role: role }]);
+      expect(await askerCanActInOrg(SERVICE, ORG_A)).toBe(false);
+    });
+
+    it(`a service account a ${role} created sees no project`, async () => {
+      pushSelect([serviceRow(SERVICE, CREATOR)]);
+      pushSelect([humanRow(CREATOR)]);
+      pushSelect([{ legacy_role: role }]);
+      const result = await preflightAccess(SERVICE, 'bam.project', PROJECT_ID);
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
+    });
+  }
+
+  it('a service account whose creator left the org cannot act in it', async () => {
+    pushSelect([serviceRow(SERVICE, CREATOR)]);
+    pushSelect([humanRow(CREATOR)]);
+    pushSelect([]); // no role in the org any more
+    expect(await askerCanActInOrg(SERVICE, ORG_A)).toBe(false);
+  });
+
+  it('a service account created by another service account follows the chain to its human creator', async () => {
+    // SERVICE_2 was created by SERVICE, which a guest created.
+    pushSelect([serviceRow(SERVICE_2, SERVICE)]);
+    pushSelect([serviceRow(SERVICE, CREATOR)]);
+    pushSelect([{ legacy_role: 'member' }]); // SERVICE is a member
+    pushSelect([humanRow(CREATOR)]);
+    pushSelect([{ legacy_role: 'guest' }]); // its creator is a guest
+    expect(await askerCanActInOrg(SERVICE_2, ORG_A)).toBe(false);
+  });
+
+  // After the creator check, loadAsker reads the account's own org
+  // memberships and its org-scope roles.
+  function accountInOrg(role: string) {
+    pushSelectAll([{ org_id: ORG_A }]);
+    pushSelectAll([{ scope_id: ORG_A, legacy_role: role }]);
+  }
+
+  it('a service account a member created can act in the org', async () => {
+    pushSelect([serviceRow(SERVICE, CREATOR)]);
+    pushSelect([humanRow(CREATOR)]);
+    pushSelect([{ legacy_role: 'member' }]); // creator's role
+    accountInOrg('member');
+    expect(await askerCanActInOrg(SERVICE, ORG_A)).toBe(true);
+  });
+
+  it('a service account a SuperUser created can act in the org', async () => {
+    pushSelect([serviceRow(SERVICE, CREATOR)]);
+    pushSelect([humanRow(CREATOR, true)]);
+    accountInOrg('member');
+    expect(await askerCanActInOrg(SERVICE, ORG_A)).toBe(true);
+  });
+
+  it('a service account with no recorded creator (CLI or bootstrap) can act in the org', async () => {
+    pushSelect([serviceRow(SERVICE, null)]);
+    accountInOrg('member');
+    expect(await askerCanActInOrg(SERVICE, ORG_A)).toBe(true);
+  });
+
+  it('a person in the org, whatever their role, can act in it', async () => {
+    pushSelect([humanRow(USER_ASKER)]);
+    accountInOrg('viewer');
+    expect(await askerCanActInOrg(USER_ASKER, ORG_A)).toBe(true);
+  });
+
+  it('a person who is not a member of another org cannot act in it', async () => {
+    pushSelect([{ ...humanRow(USER_ASKER), org_id: ORG_B }]);
+    pushSelectAll([]); // no membership in org A
+    pushSelectAll([]);
+    expect(await askerCanActInOrg(USER_ASKER, ORG_A)).toBe(false);
+  });
+});
+
+describe('askerIsOrgAdmin', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDb.select.mockReset();
+  });
+
+  for (const [role, expected] of [
+    ['owner', true],
+    ['admin', true],
+    ['member', false],
+    ['viewer', false],
+  ] as const) {
+    it(`${role} -> ${expected}`, async () => {
+      mockAsker(ORG_A, role);
+      expect(await askerIsOrgAdmin(USER_ASKER, ORG_A)).toBe(expected);
+    });
+  }
+
+  it('a SuperUser counts as an admin', async () => {
+    mockAsker(ORG_A, 'member', true);
+    expect(await askerIsOrgAdmin(USER_ASKER, ORG_A)).toBe(true);
   });
 });

@@ -24,6 +24,7 @@ import {
   canonicalizeBanterPatternSpec,
   type BanterPatternSpec,
 } from '@bigbluebam/shared';
+import { isOrgMember } from '@bigbluebam/db-stubs';
 import { db } from '../db/index.js';
 import {
   banterAgentSubscriptions,
@@ -187,7 +188,7 @@ interface SubscribeInput {
 export async function createSubscription(input: SubscribeInput): Promise<SubscribeResult> {
   // 1. Subscriber must exist and be agent/service kind.
   const [subscriber] = await db
-    .select({ id: users.id, org_id: users.org_id, kind: users.kind })
+    .select({ id: users.id, kind: users.kind })
     .from(users)
     .where(eq(users.id, input.subscriber_user_id))
     .limit(1);
@@ -200,7 +201,8 @@ export async function createSubscription(input: SubscribeInput): Promise<Subscri
       'subscriber_user_id must be an agent or service account',
     );
   }
-  if (subscriber.org_id !== input.org_id) {
+  // A member of the org by membership; users.org_id is only the home org.
+  if (!(await isOrgMember(db, subscriber.id, input.org_id))) {
     throw new AgentSubscriptionError(
       'CROSS_ORG',
       'subscriber belongs to a different org',

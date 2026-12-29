@@ -1,6 +1,7 @@
-import { eq, desc, sql } from 'drizzle-orm';
+import { eq, desc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bayAssets, bayAssetVersions } from '../db/schema/index.js';
+import { assertBinAssetAccessible } from '../lib/bin-asset-ref.js';
 import { getAsset } from './asset.service.js';
 import { NotFoundError } from './errors.js';
 
@@ -55,28 +56,30 @@ export async function createVersion(
   orgId: string,
   userId: string,
   input: CreateVersionInput,
+  role = 'member',
 ) {
   await getAsset(assetId, orgId);
-  const nextNumber = await nextVersionNumber(assetId);
 
-  // Copy forward the Bin probe metadata (Bay FBX §3, §9). When the bin asset has
-  // already been probed (e.g. re-versioning a model), merge its media_meta as the
-  // base so the player reads bounds/counts/animations without a byte round-trip;
-  // any client-supplied fields win. On first upload the probe usually has not run
+  // A version may only point at a Bin file in this org that the caller can
+  // see (and a Bin version of that file). The same read returns the Bin probe
+  // metadata (Bay FBX §3, §9): when the bin asset has already been probed
+  // (e.g. re-versioning a model), merge its media_meta as the base so the
+  // player reads bounds/counts/animations without a byte round-trip; any
+  // client-supplied fields win. On first upload the probe usually has not run
   // yet, so this is empty and the bin-model-process worker propagates it later.
   let baseMeta: Record<string, unknown> = {};
   if (input.bin_asset_id) {
-    try {
-      const r = await db.execute(
-        sql`SELECT media_meta FROM bin_assets WHERE id = ${input.bin_asset_id} LIMIT 1`,
-      );
-      const rows = Array.isArray(r) ? r : ((r as { rows?: unknown[] }).rows ?? []);
-      const bm = (rows[0] as { media_meta?: Record<string, unknown> } | undefined)?.media_meta;
-      if (bm && typeof bm === 'object') baseMeta = bm;
-    } catch {
-      // best-effort; the worker propagation is the backstop
-    }
+    const ref = await assertBinAssetAccessible(
+      input.bin_asset_id,
+      { id: userId, org_id: orgId, role },
+      input.bin_version_id,
+    );
+    if (ref.media_meta) baseMeta = ref.media_meta;
+  } else if (input.bin_version_id) {
+    throw new NotFoundError('Bin version not found');
   }
+
+  const nextNumber = await nextVersionNumber(assetId);
 
   const inserted = await db
     .insert(bayAssetVersions)

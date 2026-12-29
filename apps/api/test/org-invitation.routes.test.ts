@@ -12,8 +12,11 @@ const ORG = '11111111-1111-4111-8111-111111111111';
 
 const m = vi.hoisted(() => {
   class OrgInvitationNotFoundError extends Error {}
+  class InviteeEmailNotVerifiedError extends Error {}
   return {
     OrgInvitationNotFoundError,
+    InviteeEmailNotVerifiedError,
+    accountEmailVerified: vi.fn(),
     acceptOrgInvitation: vi.fn(),
     declineOrgInvitation: vi.fn(),
     listMyOrgInvitations: vi.fn(),
@@ -64,6 +67,7 @@ beforeEach(async () => {
   m.acceptOrgInvitation.mockResolvedValue({ org_id: ORG, role: 'member', projects_added: [] });
   m.declineOrgInvitation.mockResolvedValue({ id: INVITATION });
   m.listMyOrgInvitations.mockResolvedValue([]);
+  m.accountEmailVerified.mockResolvedValue(true);
   if (app) await app.close();
   await build();
 });
@@ -112,6 +116,31 @@ describe('POST /me/org-invitations/:id/accept', () => {
     const res = await app.inject({ method: 'POST', url: `/me/org-invitations/${INVITATION}/accept` });
     expect(res.statusCode).toBe(401);
     expect(m.acceptOrgInvitation).not.toHaveBeenCalled();
+  });
+
+  it('answers 403 EMAIL_NOT_VERIFIED when the account has not confirmed its email', async () => {
+    m.acceptOrgInvitation.mockRejectedValue(new m.InviteeEmailNotVerifiedError('Confirm your email'));
+    const res = await app.inject({ method: 'POST', url: `/me/org-invitations/${INVITATION}/accept` });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('EMAIL_NOT_VERIFIED');
+  });
+});
+
+describe('GET /me/org-invitations', () => {
+  it('lists invitations for a confirmed account', async () => {
+    m.listMyOrgInvitations.mockResolvedValue([{ id: INVITATION, org_id: ORG }]);
+    const res = await app.inject({ method: 'GET', url: '/me/org-invitations' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ data: [{ id: INVITATION }], email_verification_required: false });
+  });
+
+  it('shows none to an account whose email is not confirmed', async () => {
+    m.accountEmailVerified.mockResolvedValue(false);
+    m.listMyOrgInvitations.mockResolvedValue([{ id: INVITATION, org_id: ORG }]);
+    const res = await app.inject({ method: 'GET', url: '/me/org-invitations' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ data: [], email_verification_required: true });
+    expect(m.listMyOrgInvitations).not.toHaveBeenCalled();
   });
 });
 

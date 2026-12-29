@@ -4,6 +4,32 @@ import { db } from '../db/index.js';
 import { llmProviders } from '../db/schema/llm-providers.js';
 import type { LlmProvider, NewLlmProvider } from '../db/schema/llm-providers.js';
 import { env } from '../env.js';
+import { safeFetch, readBodyCapped } from '@bigbluebam/shared/outbound-url';
+import { validateExternalUrl } from '../lib/url-validator.js';
+
+// ---------------------------------------------------------------------------
+// Outbound calls to a provider endpoint
+// ---------------------------------------------------------------------------
+
+/** Largest provider response body the api will read (chat completions). */
+export const LLM_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * POST to an LLM provider's endpoint under the shared outbound URL rule:
+ * the endpoint (an org-admin-supplied value) must be a public internet
+ * host (or one an operator listed in BBB_OUTBOUND_ALLOWED_LLM_HOSTS), DNS
+ * answers are checked at connect time, and redirects are not followed (the
+ * request carries the provider API key).
+ */
+export function llmProviderFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  return safeFetch(url, init, { timeoutMs, maxRedirects: 0, operatorExemption: 'llm' });
+}
+
+/** Read and parse a provider's JSON response with a size cap. */
+export async function readLlmJson<T>(res: Response): Promise<T> {
+  const buf = await readBodyCapped(res, LLM_RESPONSE_MAX_BYTES);
+  return JSON.parse(buf.toString('utf8')) as T;
+}
 
 // ---------------------------------------------------------------------------
 // Encryption helpers
@@ -62,6 +88,65 @@ export function decryptApiKey(data: Buffer): string {
   const decipher = crypto.createDecipheriv(ALGORITHM, getLegacyEncryptionKey(), iv);
   decipher.setAuthTag(tag);
   return decipher.update(encrypted) + decipher.final('utf8');
+}
+
+// ---------------------------------------------------------------------------
+// Endpoint rules
+// ---------------------------------------------------------------------------
+
+const DEFAULT_ENDPOINTS: Record<string, string> = {
+  anthropic: 'https://api.anthropic.com',
+  openai: 'https://api.openai.com',
+  openai_compatible: 'https://api.openai.com',
+};
+
+/**
+ * The base URL a provider's requests (and its API key) go to: the stored
+ * api_endpoint, or the vendor default for the provider type. Trailing
+ * slashes are dropped so equal hosts compare equal.
+ */
+export function effectiveEndpoint(providerType: string, apiEndpoint: string | null | undefined): string {
+  const base = apiEndpoint || DEFAULT_ENDPOINTS[providerType] || DEFAULT_ENDPOINTS.openai!;
+  return base.replace(/\/+$/, '');
+}
+
+/**
+ * The full request URL for a provider call. Many OpenAI-compatible base
+ * URLs already end in /v1 (https://host/openai/v1); those get the rest of
+ * the path without a second /v1.
+ */
+export function providerRequestUrl(base: string, path: '/v1/messages' | '/v1/chat/completions'): string {
+  const trimmed = base.replace(/\/+$/, '');
+  if (/\/v1$/i.test(trimmed)) return trimmed + path.slice('/v1'.length);
+  return trimmed + path;
+}
+
+/**
+ * Thrown by updateProvider when a change would send the stored key to a
+ * different endpoint without the key being entered again.
+ */
+export class ApiKeyRequiredError extends Error {
+  constructor() {
+    super('Enter the API key again when you change the provider endpoint or type');
+    this.name = 'ApiKeyRequiredError';
+  }
+}
+
+/**
+ * Check a stored provider's endpoint right before its key is sent. The key
+ * goes only to the endpoint saved with it, and only when that endpoint
+ * still passes the outbound URL guard. Callers send with redirect: 'manual'
+ * so a redirect cannot carry the key to another host.
+ */
+export function checkOutboundEndpoint(
+  row: Pick<LlmProvider, 'provider_type' | 'api_endpoint'>,
+): { ok: true; base: string } | { ok: false; reason: string } {
+  const base = effectiveEndpoint(row.provider_type, row.api_endpoint);
+  // Same exemption as the request itself (llmProviderFetch): hosts an
+  // operator listed in BBB_OUTBOUND_ALLOWED_LLM_HOSTS pass, nowhere else.
+  const check = validateExternalUrl(base, { operatorExemption: 'llm' });
+  if (!check.safe) return { ok: false, reason: check.reason };
+  return { ok: true, base };
 }
 
 export function redactApiKey(plaintext: string): string {
@@ -140,10 +225,15 @@ export async function listProviders(
     and(eq(llmProviders.scope, 'organization'), eq(llmProviders.organization_id, orgId)),
   ];
 
-  // Include project-level if a project is specified
+  // Include project-level if a project is specified (only rows owned by
+  // the caller's org, so another org's project id lists nothing)
   if (projectId) {
     conditions.push(
-      and(eq(llmProviders.scope, 'project'), eq(llmProviders.project_id, projectId)),
+      and(
+        eq(llmProviders.scope, 'project'),
+        eq(llmProviders.project_id, projectId),
+        eq(llmProviders.organization_id, orgId),
+      ),
     );
   }
 
@@ -268,6 +358,18 @@ export async function updateProvider(
   if (existing.scope === 'system' && !isSuperUser) return null;
   if (existing.scope !== 'system' && existing.organization_id !== orgId) return null;
 
+  // The stored key may only go to the endpoint it was entered for. A change
+  // of endpoint or provider type that moves requests to another base URL
+  // must come with the key again.
+  const endpointBefore = effectiveEndpoint(existing.provider_type, existing.api_endpoint);
+  const endpointAfter = effectiveEndpoint(
+    data.provider_type ?? existing.provider_type,
+    data.api_endpoint !== undefined ? data.api_endpoint : existing.api_endpoint,
+  );
+  if (endpointAfter !== endpointBefore && data.api_key === undefined) {
+    throw new ApiKeyRequiredError();
+  }
+
   const updates: Record<string, unknown> = {
     updated_by: userId,
     updated_at: new Date(),
@@ -328,9 +430,9 @@ export async function resolveProvider(
   orgId: string,
   projectId?: string,
 ): Promise<LlmProviderPublic | null> {
-  // 1. Try project-level default
+  // 1. Try project-level default (owned by the caller's org)
   if (projectId) {
-    const projectDefault = await findDefault('project', null, projectId);
+    const projectDefault = await findDefault('project', orgId, projectId);
     if (projectDefault) return toPublic(projectDefault);
   }
 
@@ -358,10 +460,14 @@ async function findDefault(
 
   if (scope === 'organization' && orgId) {
     conditions.push(eq(llmProviders.organization_id, orgId));
-  } else if (scope === 'project' && projectId) {
+  } else if (scope === 'project' && projectId && orgId) {
     conditions.push(eq(llmProviders.project_id, projectId));
+    conditions.push(eq(llmProviders.organization_id, orgId));
   } else if (scope === 'system') {
     conditions.push(isNull(llmProviders.organization_id));
+  } else {
+    // Missing org or project id: match nothing rather than every row.
+    return null;
   }
 
   // Try default first
@@ -405,6 +511,14 @@ export async function testProvider(
     return { success: false, message: 'Forbidden' };
   }
 
+  // Only the stored endpoint is used, and it is checked again here before
+  // the key is decrypted, since the outbound rules may be stricter now
+  // than when the row was saved.
+  const outbound = checkOutboundEndpoint(existing);
+  if (!outbound.ok) {
+    return { success: false, message: `Endpoint not allowed: ${outbound.reason}` };
+  }
+
   let apiKey: string;
   try {
     apiKey = decryptApiKey(existing.api_key_encrypted);
@@ -416,61 +530,66 @@ export async function testProvider(
 
   try {
     if (existing.provider_type === 'anthropic') {
-      const endpoint = existing.api_endpoint || 'https://api.anthropic.com';
-      const response = await fetch(`${endpoint}/v1/messages`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
+      const response = await llmProviderFetch(
+        providerRequestUrl(outbound.base, '/v1/messages'),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: existing.model_id,
+            max_tokens: 10,
+            messages: [{ role: 'user', content: 'Say "ok"' }],
+          }),
         },
-        body: JSON.stringify({
-          model: existing.model_id,
-          max_tokens: 10,
-          messages: [{ role: 'user', content: 'Say "ok"' }],
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
+        15000,
+      );
 
       const latency = Date.now() - start;
+      await response.body?.cancel().catch(() => {});
 
       if (response.ok) {
         return { success: true, message: 'Connection successful', latency_ms: latency };
       }
 
-      const errorBody = await response.text().catch(() => '');
+      // The upstream body is not echoed back: only the status code.
       return {
         success: false,
-        message: `Anthropic API returned ${response.status}: ${errorBody.slice(0, 200)}`,
+        message: `Anthropic API returned HTTP ${response.status}`,
         latency_ms: latency,
       };
     } else {
       // OpenAI or OpenAI-compatible
-      const endpoint = existing.api_endpoint || 'https://api.openai.com';
-      const response = await fetch(`${endpoint}/v1/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
+      const response = await llmProviderFetch(
+        providerRequestUrl(outbound.base, '/v1/chat/completions'),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: existing.model_id,
+            max_tokens: 10,
+            messages: [{ role: 'user', content: 'Say "ok"' }],
+          }),
         },
-        body: JSON.stringify({
-          model: existing.model_id,
-          max_tokens: 10,
-          messages: [{ role: 'user', content: 'Say "ok"' }],
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
+        15000,
+      );
 
       const latency = Date.now() - start;
+      await response.body?.cancel().catch(() => {});
 
       if (response.ok) {
         return { success: true, message: 'Connection successful', latency_ms: latency };
       }
 
-      const errorBody = await response.text().catch(() => '');
       return {
         success: false,
-        message: `API returned ${response.status}: ${errorBody.slice(0, 200)}`,
+        message: `API returned HTTP ${response.status}`,
         latency_ms: latency,
       };
     }
@@ -497,10 +616,15 @@ async function clearDefaults(
 
   if (scope === 'organization' && organizationId) {
     conditions.push(eq(llmProviders.organization_id, organizationId));
-  } else if (scope === 'project' && projectId) {
+  } else if (scope === 'project' && projectId && organizationId) {
     conditions.push(eq(llmProviders.project_id, projectId));
+    conditions.push(eq(llmProviders.organization_id, organizationId));
   } else if (scope === 'system') {
     conditions.push(isNull(llmProviders.organization_id));
+  } else {
+    // Without an owning org or project there is nothing to clear; never
+    // fall through to a scope-wide update.
+    return;
   }
 
   await db

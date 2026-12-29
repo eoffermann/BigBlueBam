@@ -6,10 +6,19 @@ import {
   deviceAuthThrottledBody,
   isDeviceToken,
   apiKeyHolder,
+  API_KEY_CANDIDATE_FETCH_LIMIT,
+  LegacyApiKeyAttempts,
+  apiKeyLookupHash,
+  apiKeyPinnedOrg,
+  apiKeyPrefix,
+  apiKeyRequestRefusal,
+  impersonatedApiKeyScope,
+  matchApiKey,
+  agentDisabledBody,
 } from '@bigbluebam/shared';
 import { authenticateDeviceToken, deviceAuthFailures } from '../lib/device-auth.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import argon2 from 'argon2';
 import { db } from '../db/index.js';
 import {
@@ -21,6 +30,18 @@ import {
   permissionGroups,
   impersonationSessions,
 } from '../db/schema/index.js';
+
+// Legacy key rows (minted before key_lookup existed) each token already
+// failed against, so a failing token costs bounded Argon2 work and never
+// blocks another token (LegacyApiKeyAttempts in @bigbluebam/shared).
+const legacyApiKeyAttempts = new LegacyApiKeyAttempts();
+
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    /** A POST/PUT/PATCH/DELETE route that only reads: 'read' API keys may call it. */
+    readScopeAllowed?: boolean;
+  }
+}
 
 const UUID_REGEX_HEADER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -78,7 +99,8 @@ interface BaseUserRow {
 
 async function resolveOrgContext(
   userId: string,
-  fallbackOrgId: string,
+  // Home org (users.org_id). Not membership, so never used to grant access.
+  _homeOrgId: string,
   requestedOrgId: string | undefined,
   sessionActiveOrgId: string | null = null,
 ): Promise<{ memberships: OrgMembership[]; activeOrgId: string; activeRole: string }> {
@@ -102,14 +124,10 @@ async function resolveOrgContext(
     .where(eq(organizationMemberships.user_id, userId));
 
   if (rows.length === 0) {
-    if (!fallbackOrgId) {
-      throw new OrgMembershipError('User has no organization memberships and no fallback org_id');
-    }
-    return {
-      memberships: [{ org_id: fallbackOrgId, role: 'member', is_default: true }],
-      activeOrgId: fallbackOrgId,
-      activeRole: 'member',
-    };
+    // No membership in any org: the user has no org to act in. users.org_id
+    // (the home org) is not membership: a member removed from their home
+    // org still carries it, so it never grants access here.
+    throw new OrgMembershipError('User has no active organization memberships');
   }
 
   rows.sort((a, b) => new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime());
@@ -164,6 +182,7 @@ async function buildAuthUser(
   apiKeyScope: string | null,
   request: FastifyRequest,
   sessionActiveOrgId: string | null = null,
+  pinnedOrgId: string | null = null,
 ): Promise<AuthUser> {
   // Priority for the resolved active org:
   //   1. X-Org-Id request header (explicit per-request override; 403 if the
@@ -179,13 +198,19 @@ async function buildAuthUser(
   // surface — invisible bug that masquerades as "where are my automations".
   // Step 2 used to be passed as if it were the header, so a stale session
   // org returned 403 on every request (#518).
-  const requestedOrgId = getRequestedOrgId(request);
+  // An API key acts in the org it was minted for (apiKeyPinnedOrg in
+  // @bigbluebam/shared): X-Org-Id cannot move it, and once the user has
+  // left that org the key gets 403.
+  const requestedOrgId = pinnedOrgId ?? getRequestedOrgId(request);
   const { memberships, activeOrgId, activeRole } = await resolveOrgContext(
     row.id,
     row.org_id,
     requestedOrgId,
     sessionActiveOrgId,
   );
+  if (pinnedOrgId && activeOrgId !== pinnedOrgId) {
+    throw new OrgMembershipError('The API key belongs to an organization this account is no longer a member of');
+  }
 
   return {
     id: row.id,
@@ -286,8 +311,11 @@ async function authPlugin(fastify: FastifyInstance) {
         request.deviceExpiresAt = device.expiresAt;
         return;
       }
-      const prefix = token.slice(0, 8);
-
+      // API key. The lookup, rotation, scope and org rules are shared with
+      // the api (@bigbluebam/shared): one row by key_lookup, or a bounded check
+      // of usable legacy rows that share the token's 8-char prefix.
+      const lookup = await apiKeyLookupHash(token);
+      const now = new Date();
       const candidates = await db
         .select({
           apiKey: apiKeys,
@@ -301,35 +329,68 @@ async function authPlugin(fastify: FastifyInstance) {
             is_active: users.is_active,
             is_superuser: users.is_superuser,
           },
+          // Agent kill switch: an org admin disabled this agent (see
+          // agentDisabledBody in @bigbluebam/shared).
+          agent_disabled: sql<boolean>`exists (select 1 from agent_policies ap where ap.agent_user_id = ${users.id} and ap.enabled = false)`,
         })
         .from(apiKeys)
         .innerJoin(users, eq(apiKeys.user_id, users.id))
-        .where(eq(apiKeys.key_prefix, prefix))
-        .limit(10);
+        .where(
+          or(
+            eq(apiKeys.key_lookup, lookup),
+            and(
+              isNull(apiKeys.key_lookup),
+              eq(apiKeys.key_prefix, apiKeyPrefix(token)),
+              or(isNull(apiKeys.expires_at), gt(apiKeys.expires_at, now)),
+              or(isNull(apiKeys.rotated_at), gt(apiKeys.rotation_grace_expires_at, now)),
+            ),
+          ),
+        )
+        .orderBy(sql`${apiKeys.key_lookup} IS NULL`, sql`${apiKeys.last_used_at} DESC NULLS LAST`)
+        .limit(API_KEY_CANDIDATE_FETCH_LIMIT);
 
-      const verifyCandidates = candidates.length > 3 ? candidates.slice(0, 1) : candidates;
-      if (candidates.length > 3) {
-        request.log.warn(
-          { prefix, candidate_count: candidates.length },
-          'Suspicious number of API key candidates for prefix; limiting to first candidate',
+      const match = await matchApiKey({
+        token,
+        lookup,
+        candidates,
+        verify: (hash, value) => argon2.verify(hash, value),
+        now,
+        attempts: legacyApiKeyAttempts,
+        onVerifyError: (err, keyId) =>
+          request.log.warn({ err, api_key_id: keyId }, 'argon2.verify threw on api key candidate; treating as invalid'),
+      });
+      if (match) {
+        const candidate = match.candidate;
+        // A disabled agent's key is refused (agent policy kill switch).
+        if (candidate.agent_disabled) {
+          return reply.status(403).send(agentDisabledBody(request.id));
+        }
+        // A 'read' key makes no changes, and this service cannot confine a
+        // project-restricted key to its projects, so such a key is refused.
+        const refusal = apiKeyRequestRefusal(
+          candidate.apiKey,
+          { method: request.method, routeConfig: request.routeOptions?.config as unknown as Record<string, unknown> | undefined },
+          { projectRestrictionSupported: false },
         );
-      }
-
-      for (const candidate of verifyCandidates) {
-        const valid = await argon2.verify(candidate.apiKey.key_hash, token);
-        if (candidate.apiKey.expires_at && new Date(candidate.apiKey.expires_at) < new Date()) {
-          continue;
+        if (refusal) {
+          return reply.status(403).send({
+            error: { code: refusal.code, message: refusal.message, details: [], request_id: request.id },
+          });
         }
-        if (valid && candidate.user.is_active) {
-          request.user = await buildAuthUser(apiKeyHolder(candidate.user, candidate.apiKey), candidate.apiKey.scope, request);
-          db.update(apiKeys)
-            .set({ last_used_at: new Date() })
-            .where(eq(apiKeys.id, candidate.apiKey.id))
-            .catch((err) => {
-              console.warn('Failed to update api_keys.last_used_at:', err);
-            });
-          return;
-        }
+        // The key acts in its own org (X-Org-Id cannot move it); a SuperUser's
+        // own key may still pick an org with X-Org-Id.
+        request.user = await buildAuthUser(apiKeyHolder(candidate.user, candidate.apiKey), candidate.apiKey.scope, request, null,
+          apiKeyPinnedOrg(candidate.apiKey, apiKeyHolder(candidate.user, candidate.apiKey)),
+        );
+        // Record use; a legacy key gets its key_lookup on first use.
+        const usedAt = new Date();
+        db.update(apiKeys)
+          .set(match.legacy ? { last_used_at: usedAt, key_lookup: lookup } : { last_used_at: usedAt })
+          .where(eq(apiKeys.id, candidate.apiKey.id))
+          .catch((err) => {
+            request.log.warn({ err }, 'Failed to update api_keys.last_used_at');
+          });
+        return;
       }
     }
     } catch (err) {
@@ -399,7 +460,8 @@ async function authPlugin(fastify: FastifyInstance) {
     if (activeSession.length === 0) return;
 
     request.impersonator = request.user;
-    request.user = await buildAuthUser(target, null, request);
+    // An API key's scope stays with the request (impersonatedApiKeyScope).
+    request.user = await buildAuthUser(target, impersonatedApiKeyScope(request.impersonator), request);
     request.isImpersonating = true;
   });
 
@@ -432,6 +494,7 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply) 
   }
 }
 const SCOPE_HIERARCHY = ['read', 'read_write', 'admin'] as const;
+// A SuperUser's API key is held to its scope like any other key.
 export function requireScope(minScope: string) {
   return async function checkScope(request: FastifyRequest, reply: FastifyReply) {
     if (!request.user && request.deviceAuthError) {
@@ -448,7 +511,6 @@ export function requireScope(minScope: string) {
       });
     }
     if (request.user.api_key_scope === null) return;
-    if (request.user.is_superuser) return;
     const scopeLevel = SCOPE_HIERARCHY.indexOf(
       request.user.api_key_scope as (typeof SCOPE_HIERARCHY)[number],
     );

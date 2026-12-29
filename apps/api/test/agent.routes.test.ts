@@ -126,15 +126,16 @@ function mockHeartbeatExisting(existingRow: any, updatedRow: any) {
   mockUpdateReturning([updatedRow]);
 }
 
-// Audit path: SELECT users -> rows, then SELECT activity_log.
-function mockAuditFlow(targetUserRow: any[], activityRows: any[]) {
-  // First call: SELECT from users.
+// Audit path: SELECT users -> kind, SELECT organization_memberships ->
+// membership in the caller's org, then SELECT activity_log joined to projects.
+function mockAuditFlow(targetUserRow: any[], membershipRows: any[], activityRows: any[]) {
   mockSelectFromWhereLimit(targetUserRow);
-  // Second call: SELECT from activity_log (chain where().orderBy().limit()).
+  mockSelectFromWhereLimit(membershipRows);
   const limit = vi.fn().mockResolvedValue(activityRows);
   const orderBy = vi.fn().mockReturnValue({ limit });
   const where = vi.fn().mockReturnValue({ orderBy });
-  const from = vi.fn().mockReturnValue({ where });
+  const innerJoin = vi.fn().mockReturnValue({ where });
+  const from = vi.fn().mockReturnValue({ innerJoin });
   mockDb.select.mockReturnValueOnce({ from });
 }
 
@@ -301,8 +302,14 @@ describe('agent routes', () => {
   describe('GET /v1/agents/:id/audit', () => {
     const AGENT_ID = '77777777-7777-7777-7777-777777777777';
 
-    it('returns 404 when target user is not in caller org', async () => {
-      mockSelectFromWhereLimit([{ org_id: ORG_B, kind: 'service' }]);
+    it('returns 404 when target user is not in caller org and has no activity there', async () => {
+      mockSelectFromWhereLimit([{ kind: 'service' }]);
+      mockSelectFromWhereLimit([]);
+      // Existence check: no visible activity in the caller's org.
+      const limit = vi.fn().mockResolvedValue([]);
+      const where = vi.fn().mockReturnValue({ limit });
+      const innerJoin = vi.fn().mockReturnValue({ where });
+      mockDb.select.mockReturnValueOnce({ from: vi.fn().mockReturnValue({ innerJoin }) });
       const res = await app.inject({
         method: 'GET',
         url: `/v1/agents/${AGENT_ID}/audit`,
@@ -332,7 +339,7 @@ describe('agent routes', () => {
           created_at: new Date(),
         },
       ];
-      mockAuditFlow([{ org_id: ORG_A, kind: 'service' }], rows);
+      mockAuditFlow([{ kind: 'service' }], [{ org_id: ORG_A }], rows);
       const res = await app.inject({
         method: 'GET',
         url: `/v1/agents/${AGENT_ID}/audit?limit=10`,

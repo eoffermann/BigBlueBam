@@ -13,6 +13,7 @@ import { getApp } from '../services/app.service.js';
 import { queryEntries, tailEntries, purgeEntries } from '../services/entry.service.js';
 import { enqueueExport } from '../lib/queue.js';
 import type { Predicate } from '../lib/predicate.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 // The predicate tree is validated defensively by the compiler/evaluator, so the
 // route accepts it loosely rather than re-deriving the recursive shape in zod.
@@ -54,7 +55,8 @@ export default async function entriesRoutes(fastify: FastifyInstance) {
   // streams one redacted payload object per line.
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/entries/query',
-    { preHandler: [requireAuth, fastify.requireCan('blip.entry.read')] },
+    // A read-only query: 'read' API keys may call it.
+    { preHandler: [requireAuth, fastify.requireCan('blip.entry.read')], config: { readScopeAllowed: true } },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;
@@ -118,7 +120,7 @@ export default async function entriesRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/entries/purge — purge a collection (admin; inline confirm)
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/entries/purge',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.entry.purge')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.entry.purge')] },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;

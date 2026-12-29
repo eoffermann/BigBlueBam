@@ -14,6 +14,8 @@ export interface DbCall {
   set?: unknown;
   sqlText?: string;
   whereText?: string;
+  /** The .orderBy(...) arguments as text, e.g. `created_at,id`. */
+  orderText?: string;
   methods: string[];
 }
 
@@ -81,6 +83,7 @@ function chain(call: DbCall): unknown {
         if (prop === 'values') call.values = args[0];
         if (prop === 'set') call.set = args[0];
         if (prop === 'where') call.whereText = (call.whereText ?? '') + sqlToText(args[0]);
+        if (prop === 'orderBy') call.orderText = args.map((a) => sqlToText(a)).join(',');
         return proxy;
       };
     },

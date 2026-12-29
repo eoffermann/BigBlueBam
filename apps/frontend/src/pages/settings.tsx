@@ -147,6 +147,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   const [emailSubmitting, setEmailSubmitting] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailPending, setEmailPending] = useState<string | null>(null);
+  const [emailCancelled, setEmailCancelled] = useState(false);
   const [emailSent, setEmailSent] = useState(true);
 
   // Password tab state (self-service change-password form)
@@ -569,6 +570,9 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
   // Wave E.D: gate Org settings/permissions tab on the per-action permission
   // matrix (PATCH /org → bam.org.update) instead of inline role lookup.
   const canEditPermissions = useCan('bam.org.update');
+  // GET /org/launchpad-apps is for org admins and owners; other roles see
+  // their enabled apps in the Launchpad itself, so the tab is hidden.
+  const canViewLaunchpadSettings = useCan('bam.org_launchpad_app.list');
 
   const updatePermissions = useMutation({
     mutationFn: (perms: OrgPermissions) => {
@@ -636,18 +640,16 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
       setEmailError('Enter a valid email address.');
       return;
     }
-    if (next === (user?.email ?? '').toLowerCase()) {
-      setEmailError('That is already your email address.');
-      return;
-    }
+    // Submitting your current address is allowed: when a change is pending
+    // the server cancels it, otherwise it answers SAME_EMAIL.
     setEmailSubmitting(true);
     try {
-      const res = await api.post<{ data: { pending_email: string; email_sent: boolean } }>(
-        '/auth/me/email',
-        { new_email: next },
-      );
+      const res = await api.post<{
+        data: { pending_email: string | null; email_sent: boolean; cancelled?: boolean };
+      }>('/auth/me/email', { new_email: next });
       setEmailPending(res.data.pending_email);
       setEmailSent(res.data.email_sent);
+      setEmailCancelled(res.data.cancelled === true);
       setEmailFormOpen(false);
       setEmailInput('');
     } catch (err) {
@@ -735,7 +737,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
     { id: 'integrations' as const, label: 'Integrations', icon: Plug },
     { id: 'ai-providers' as const, label: 'AI Providers', icon: Zap },
     { id: 'helpdesk' as const, label: 'Helpdesk', icon: Headset },
-  ];
+  ].filter((tab) => tab.id !== 'launchpad' || canViewLaunchpadSettings);
 
   return (
     <AppLayout
@@ -802,13 +804,18 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                     <div className="rounded-lg border border-blue-200 dark:border-blue-900/50 bg-blue-50 dark:bg-blue-950/30 p-3 text-sm text-blue-800 dark:text-blue-200">
                       A confirmation link was sent to <strong>{emailPending}</strong>. Click the link
                       in that email to finish the change — your current address stays active until you
-                      do.
+                      do. To cancel the change, use Change and enter your current address.
                       {!emailSent && (
                         <span className="mt-1 block text-xs text-amber-700 dark:text-amber-300">
                           Note: email delivery is not configured on this server, so the link could
                           not be sent. Ask an administrator for help.
                         </span>
                       )}
+                    </div>
+                  )}
+                  {emailCancelled && !emailPending && (
+                    <div className="rounded-lg border border-blue-200 dark:border-blue-900/50 bg-blue-50 dark:bg-blue-950/30 p-3 text-sm text-blue-800 dark:text-blue-200">
+                      Your pending email change was cancelled. Your address stays as it is.
                     </div>
                   )}
 
@@ -2220,7 +2227,7 @@ export function SettingsPage({ onNavigate, ftue = false, onFtueComplete }: Setti
                 )}
               </div>
             )}
-            {activeTab === 'launchpad' && (
+            {activeTab === 'launchpad' && canViewLaunchpadSettings && (
               <OrgLaunchpadTab canEdit={canEditPermissions} />
             )}
             {activeTab === 'ai-providers' && (

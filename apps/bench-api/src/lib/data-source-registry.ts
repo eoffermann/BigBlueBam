@@ -68,6 +68,23 @@ export interface BenchDataSource {
   orgColumn?: string;
 
   /**
+   * For a base table that has no org column of its own: the column that points
+   * at `projects.id`. The query builder then scopes rows with
+   * `<column> IN (SELECT id FROM projects WHERE org_id = $org)` instead of
+   * `<orgColumn> = $org`, the same way helpdesk-api scopes tickets (rows with no
+   * project cannot be attributed to an org and are left out).
+   */
+  orgViaProjectColumn?: string;
+
+  /**
+   * Per-viewer row rule applied on top of the org filter, so a Bench query
+   * returns only rows the caller is allowed to see (the owning app's read rule,
+   * or the suite-wide can_access rule for helpdesk tickets). Sources without a
+   * rule are org-wide in their own app too.
+   */
+  rowVisibility?: RowVisibilityRule;
+
+  /**
    * Columns of type JSONB that the query builder is allowed to reach into via a
    * `path`. Any measure/dimension/filter can then target a key inside one of
    * these columns (e.g. `payload.metrics.total_processing_ms`) WITHOUT a schema
@@ -76,6 +93,25 @@ export interface BenchDataSource {
    */
   jsonbColumns?: string[];
 }
+
+/**
+ * Row rules mirror the owning app's read rule (see the canonical copies named
+ * on each kind). Change them together:
+ *  - project_member: org owners/admins see every row; everyone else only rows
+ *    whose project they are a member of (apps/api visibility.service.ts
+ *    preflightBamTask / preflightHelpdeskTicket).
+ *  - owner_only: org owners/admins see every row; other roles only rows they
+ *    own (bond-api deals/contacts routes, `isRestrictedRole`).
+ *  - beacon: the beacon read rule in apps/beacon-api/src/lib/beacon-access.ts
+ *    (Public/Organization: everyone; Private: owner or creator; Project: owner,
+ *    creator, no project, or a member of the project). Admins get no extra
+ *    reach there, so they get none here.
+ * SuperUsers see every row for every kind.
+ */
+export type RowVisibilityRule =
+  | { kind: 'project_member'; projectColumn: string }
+  | { kind: 'owner_only'; ownerColumn: string }
+  | { kind: 'beacon' };
 
 /** Default tenant-isolation column when a source doesn't override `orgColumn`. */
 export const DEFAULT_ORG_COLUMN = 'organization_id';
@@ -93,6 +129,7 @@ const DATA_SOURCES: BenchDataSource[] = [
     // is no `task_type` column. The prior declaration 500'd every bam.tasks
     // query (PostgresError 42703) — see fix in this commit.
     orgColumn: 'org_id',
+    rowVisibility: { kind: 'project_member', projectColumn: 'project_id' },
     measures: [
       { field: 'id', label: 'Task Count', aggregations: ['count'], type: 'integer' },
       { field: 'story_points', label: 'Story Points', aggregations: ['sum', 'avg', 'min', 'max'], type: 'integer' },
@@ -101,6 +138,8 @@ const DATA_SOURCES: BenchDataSource[] = [
       { field: 'state_id', label: 'State', type: 'categorical' },
       { field: 'priority', label: 'Priority', type: 'categorical' },
       { field: 'phase_id', label: 'Phase', type: 'categorical' },
+      // Used by the "Sprint Velocity" gallery preset.
+      { field: 'sprint_id', label: 'Sprint', type: 'categorical' },
       { field: 'created_at', label: 'Created', type: 'temporal' },
       { field: 'updated_at', label: 'Updated', type: 'temporal' },
       { field: 'project_id', label: 'Project', type: 'categorical' },
@@ -121,6 +160,7 @@ const DATA_SOURCES: BenchDataSource[] = [
     label: 'Deals',
     description: 'Bond CRM deals with value, stage, and pipeline data',
     baseTable: 'bond_deals',
+    rowVisibility: { kind: 'owner_only', ownerColumn: 'owner_id' },
     measures: [
       { field: 'id', label: 'Deal Count', aggregations: ['count'], type: 'integer' },
       { field: 'value', label: 'Deal Value', aggregations: ['sum', 'avg', 'min', 'max'], type: 'numeric' },
@@ -145,6 +185,7 @@ const DATA_SOURCES: BenchDataSource[] = [
     label: 'Contacts',
     description: 'Bond CRM contacts with lifecycle and lead scoring',
     baseTable: 'bond_contacts',
+    rowVisibility: { kind: 'owner_only', ownerColumn: 'owner_id' },
     measures: [
       { field: 'id', label: 'Contact Count', aggregations: ['count'], type: 'integer' },
       { field: 'lead_score', label: 'Lead Score', aggregations: ['sum', 'avg', 'min', 'max'], type: 'integer' },
@@ -191,6 +232,11 @@ const DATA_SOURCES: BenchDataSource[] = [
     label: 'Tickets',
     description: 'Helpdesk support tickets with priority and status',
     baseTable: 'tickets',
+    // tickets has no org column; it belongs to an org through its project.
+    orgViaProjectColumn: 'project_id',
+    // The can_access rule (preflightHelpdeskTicket). It is stricter than the Helpdesk agent queue, which scopes tickets by
+    // org only; docs/apps/bench/help.md says so.
+    rowVisibility: { kind: 'project_member', projectColumn: 'project_id' },
     measures: [
       { field: 'id', label: 'Ticket Count', aggregations: ['count'], type: 'integer' },
     ],
@@ -214,6 +260,7 @@ const DATA_SOURCES: BenchDataSource[] = [
     label: 'Knowledge Base Articles',
     description: 'Beacon knowledge base entries with status, visibility, and verification tracking',
     baseTable: 'beacon_entries',
+    rowVisibility: { kind: 'beacon' },
     measures: [
       { field: 'id', label: 'Article Count', aggregations: ['count'], type: 'integer' },
       { field: 'version', label: 'Version', aggregations: ['avg', 'max'], type: 'integer' },
@@ -367,6 +414,8 @@ const DATA_SOURCES: BenchDataSource[] = [
     label: 'Daily Task Throughput',
     description: 'Pre-computed daily task throughput by project',
     baseTable: 'bench_mv_daily_task_throughput',
+    // Per-project task counts: same rule as bam.tasks.
+    rowVisibility: { kind: 'project_member', projectColumn: 'project_id' },
     // NOTE: the measure fields below match the actual MV columns (total_tasks /
     // with_state / total_points — see infra/postgres/migrations/0035_bench_tables.sql),
     // not the historical completed/in_progress/points_completed names which never
@@ -507,6 +556,21 @@ export function listDataSources(): BenchDataSource[] {
 
 export function getDataSource(product: string, entity: string): BenchDataSource | undefined {
   return sourceMap.get(`${product}:${entity}`);
+}
+
+/**
+ * The plain columns a query may name on this source: every field declared as a
+ * measure, dimension or filter without a JSONB `path`. This is the column
+ * allow-list; anything else on the base table (titles, bodies, descriptions)
+ * stays unreachable. JSONB columns listed in `jsonbColumns` are reached only
+ * through a `path`, never selected whole.
+ */
+export function declaredPlainFields(source: BenchDataSource): Set<string> {
+  const fields = new Set<string>();
+  for (const def of [...source.measures, ...source.dimensions, ...source.filters]) {
+    if (!def.path || def.path.length === 0) fields.add(def.field);
+  }
+  return fields;
 }
 
 export function listDataSourcesByProduct(product: string): BenchDataSource[] {

@@ -1,7 +1,8 @@
 import { eq, and, desc, sql, asc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { blankSubmissions, blankForms, blankFormFields } from '../db/schema/index.js';
-import { notFound, badRequest, conflict } from '../lib/utils.js';
+import { notFound, badRequest, conflict, forbidden } from '../lib/utils.js';
+import { isBlankUploadKey } from '../lib/upload-keys.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -73,7 +74,26 @@ export async function getSubmission(id: string, orgId: string) {
 // Delete submission
 // ---------------------------------------------------------------------------
 
-export async function deleteSubmission(id: string, orgId: string) {
+/**
+ * Delete a submission. The form's creator may delete its submissions;
+ * anyone else needs `canDeleteAny` (an org admin or owner, or a SuperUser).
+ */
+export async function deleteSubmission(
+  id: string,
+  orgId: string,
+  deleter: { id: string; canDeleteAny: boolean },
+) {
+  const [owner] = await db
+    .select({ form_created_by: blankForms.created_by })
+    .from(blankSubmissions)
+    .innerJoin(blankForms, eq(blankForms.id, blankSubmissions.form_id))
+    .where(and(eq(blankSubmissions.id, id), eq(blankSubmissions.organization_id, orgId)))
+    .limit(1);
+  if (!owner) throw notFound('Submission not found');
+  if (!deleter.canDeleteAny && owner.form_created_by !== deleter.id) {
+    throw forbidden('Only the form creator or an org admin or owner can delete its submissions');
+  }
+
   const [deleted] = await db
     .delete(blankSubmissions)
     .where(and(eq(blankSubmissions.id, id), eq(blankSubmissions.organization_id, orgId)))
@@ -96,6 +116,15 @@ export async function createSubmission(formId: string, orgId: string, input: Sub
     .limit(1);
 
   if (!form) throw notFound('Form not found');
+
+  // Every attachment must be a file uploaded to this form (the submit route
+  // checks this too; the service holds the rule for every caller).
+  for (const a of input.attachments ?? []) {
+    const key = (a as { storage_key?: unknown } | null)?.storage_key;
+    if (!isBlankUploadKey(key, orgId, formId)) {
+      throw badRequest('Attachments must be files uploaded to this form');
+    }
+  }
 
   // Enforce one_per_email: reject if a submission with this email already exists
   if (form.one_per_email && input.submitted_by_email) {

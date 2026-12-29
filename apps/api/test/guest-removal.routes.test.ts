@@ -87,7 +87,10 @@ describe('DELETE /v1/guests/:id', () => {
     expect(res.json().data).toMatchObject({ success: true, scope: 'org' });
     expect(writes('update', 'users')).toHaveLength(0);
     expect(writes('delete', 'organization_memberships')).toHaveLength(1);
-    expect(writes('delete', 'account_group_memberships')).toHaveLength(1);
+    // The org-scope role row and the project-scope rows for the org's
+    // projects, plus the per-account grants inside the org.
+    expect(writes('delete', 'account_group_memberships')).toHaveLength(2);
+    expect(writes('delete', 'account_permissions')).toHaveLength(1);
   });
 
   it('deactivates the account when the caller has authority over it', async () => {

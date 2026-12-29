@@ -59,6 +59,11 @@ export interface FeedQueryOptions {
   source?: string;
   unseen?: boolean;
   explain?: boolean;
+  /**
+   * Whether unjoined public channels feed this user (false for guests unless
+   * the org allows guest access; see lib/guest-access.ts). Default true.
+   */
+  publicChannelsVisible?: boolean;
 }
 
 export interface EffectiveWeightsResult {
@@ -255,13 +260,51 @@ const BACKFILL_THROTTLE_SECONDS = 180;
  *    newly-created public channel (or one the user joins) flows in with recent
  *    history within a few minutes, without an INSERT on every read.
  */
-async function ensureVisibleBackfill(
+/**
+ * True when this read should run the guest Feed sweep. With Redis, at most
+ * once per BACKFILL_THROTTLE_SECONDS per user (SET NX claims the window);
+ * without Redis, every read (correctness over cost).
+ */
+async function claimGuestPurge(redis: Redis | undefined, userId: string): Promise<boolean> {
+  if (!redis) return true;
+  try {
+    const claimed = await redis.set(`bfeed:gp:${userId}`, '1', 'EX', BACKFILL_THROTTLE_SECONDS, 'NX');
+    return claimed === 'OK';
+  } catch {
+    return true;
+  }
+}
+
+/** Exported for tests; getRankedFeed is the only production caller. */
+export async function ensureVisibleBackfill(
   redis: Redis | undefined,
   userId: string,
   orgId: string,
   windowDays: number,
+  publicChannelsVisible: boolean,
 ): Promise<void> {
   const flagKey = `bfeed:bf:${userId}`;
+
+  // A guest who may not read unjoined public channels (lib/guest-access.ts)
+  // keeps only Feed entries from channels they are a member of. This also
+  // clears entries seeded before the guest rule applied. Live fan-in already
+  // drops those channels for guests (can_access), so the sweep runs at most
+  // once per throttle window rather than on every read.
+  if (!publicChannelsVisible && (await claimGuestPurge(redis, userId))) {
+    try {
+      await db.execute(sql`
+        DELETE FROM banter_feed_entries e
+         WHERE e.user_id = ${userId}
+           AND e.channel_id IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM banter_channel_memberships mem
+              WHERE mem.channel_id = e.channel_id AND mem.user_id = ${userId}
+           )
+      `);
+    } catch {
+      // Best-effort; the backfill below never adds unjoined channels for them.
+    }
+  }
 
   // Is the feed already populated? Cheap indexed point lookup on user_id.
   const existing = await db
@@ -303,7 +346,8 @@ async function ensureVisibleBackfill(
         AND bc.type IN ('public', 'private')
         AND (
           -- public channels are org-readable → surface to any org member
-          (bc.type = 'public' AND bc.org_id = ${orgId})
+          -- (not to guests unless the org allows guest access)
+          ${publicChannelsVisible ? sql`(bc.type = 'public' AND bc.org_id = ${orgId})` : sql`FALSE`}
           -- private channels only to members
           OR EXISTS (
             SELECT 1 FROM banter_channel_memberships mem
@@ -421,7 +465,13 @@ export async function getRankedFeed(
   // index from recent posts in every channel this user can SEE (joined + public),
   // so the feed shows relevant activity instantly — for brand-new users and for
   // content that predates the live fan-in.
-  await ensureVisibleBackfill(redis, userId, orgId, weights.candidate_window_days);
+  await ensureVisibleBackfill(
+    redis,
+    userId,
+    orgId,
+    weights.candidate_window_days,
+    opts.publicChannelsVisible ?? true,
+  );
 
   const ordered = await getOrderedRefs(
     redis,

@@ -170,6 +170,8 @@ export function isPlatformLevel(p) {
  */
 export const OWNER_EXEMPT = Object.freeze({
   'bam.user.delete': 'DELETE /users/:id is a SuperUser route (superuser.routes.ts runs requirePlatformSuperuser).',
+  'bam.user_verify_email.create':
+    'POST /superuser/users/:id/verify-email is a SuperUser route (superuser.routes.ts runs requirePlatformSuperuser); an org owner must not confirm an address on an account that may belong to other orgs.',
 });
 
 /**

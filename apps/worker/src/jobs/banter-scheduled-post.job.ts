@@ -99,16 +99,29 @@ export async function processBanterScheduledPostJob(
     return;
   }
 
-  // Re-verify channel membership. Matches the banter-api policy: author must
-  // have a row in banter_channel_memberships, OR be an org owner/admin/superuser
-  // for the channel's org. Viewer role on the channel is forbidden from posting.
+  // Re-verify channel membership. Matches the banter-api policy: the author
+  // must be a member of the channel's org (an organization_memberships row;
+  // users.org_id is only their home org), and must have a row in
+  // banter_channel_memberships OR be an owner/admin of that org or a
+  // SuperUser. Viewer role on the channel is forbidden from posting. The
+  // org role comes from the org-scope group row (users.role was dropped).
   const membershipRaw = await db.execute(sql`
     SELECT
       m.role AS channel_role,
-      u.role AS user_role,
+      (
+        SELECT pg.legacy_role
+        FROM account_group_memberships agm
+        JOIN permission_groups pg ON pg.id = agm.group_id
+        WHERE agm.user_id = ${row.author_id}
+          AND agm.scope_type = 'org'
+          AND agm.scope_id = c.org_id
+        LIMIT 1
+      ) AS org_role,
       u.is_superuser AS is_superuser,
-      u.org_id AS user_org_id,
-      c.org_id AS channel_org_id
+      EXISTS (
+        SELECT 1 FROM organization_memberships om
+        WHERE om.user_id = ${row.author_id} AND om.org_id = c.org_id
+      ) AS in_org
     FROM banter_channels c
     LEFT JOIN banter_channel_memberships m
       ON m.channel_id = c.id AND m.user_id = ${row.author_id}
@@ -118,16 +131,15 @@ export async function processBanterScheduledPostJob(
   `);
   const [membership] = normaliseRows<{
     channel_role: string | null;
-    user_role: string | null;
+    org_role: string | null;
     is_superuser: boolean | null;
-    user_org_id: string | null;
-    channel_org_id: string | null;
+    in_org: boolean | null;
   }>(membershipRaw);
 
-  const orgMatch = membership?.user_org_id === membership?.channel_org_id;
+  const orgMatch = membership?.in_org === true;
   const isOrgStaff =
     !!membership?.is_superuser ||
-    (membership?.user_role && ['owner', 'admin'].includes(membership.user_role));
+    (membership?.org_role && ['owner', 'admin'].includes(membership.org_role));
   const channelRole = membership?.channel_role ?? null;
   const allowedByMembership =
     channelRole !== null && channelRole !== 'viewer';

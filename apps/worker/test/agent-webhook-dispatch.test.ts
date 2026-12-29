@@ -142,6 +142,7 @@ describe('agent webhook dispatcher', () => {
         event_source: 'bond',
         event_type: 'deal.rotting',
         payload: { a: 1 },
+        target_url: 'https://example.test/hook',
         status: 'pending',
         attempt_count: 0,
         last_attempt_at: null,
@@ -190,6 +191,7 @@ describe('agent webhook dispatcher', () => {
         event_source: 'bond',
         event_type: 'deal.rotting',
         payload: { a: 1 },
+        target_url: 'https://example.test/hook',
         status: 'pending',
         attempt_count: 0,
         last_attempt_at: null,
@@ -286,6 +288,96 @@ describe('agent webhook dispatcher', () => {
       });
 
       expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    describe('delivery target URL', () => {
+      const baseDelivery = {
+        id: '00000000-0000-0000-0000-000000000001',
+        org_id: '00000000-0000-0000-0000-0000000000aa',
+        runner_id: '00000000-0000-0000-0000-0000000000bb',
+        event_id: '00000000-0000-0000-0000-0000000000cc',
+        event_source: 'bond',
+        event_type: 'deal.rotting',
+        payload: { a: 1 },
+        status: 'pending',
+        attempt_count: 0,
+        last_attempt_at: null,
+        last_error: null,
+        response_status_code: null,
+        created_at: new Date(),
+        delivered_at: null,
+        next_retry_at: null,
+      };
+      const runner = {
+        id: '00000000-0000-0000-0000-0000000000bb',
+        org_id: '00000000-0000-0000-0000-0000000000aa',
+        user_id: '00000000-0000-0000-0000-0000000000dd',
+        webhook_url: 'https://new-receiver.example.com/hook',
+        webhook_enabled: true,
+        webhook_consecutive_failures: 0,
+        webhook_last_success_at: null,
+        webhook_last_failure_at: null,
+      };
+
+      it('does not send a delivery to a URL the runner was pointed at after it was made', async () => {
+        const delivery = { ...baseDelivery, target_url: 'https://original.example.com/hook' };
+        const set = vi.fn(() => ({ where: vi.fn(async () => []) }));
+        const mockDb = {
+          select: vi.fn().mockReturnValue(makeSelect([{ delivery, runner }])),
+          update: vi.fn(() => ({ set })),
+          insert: vi.fn(),
+        };
+        vi.mocked(getDb).mockReturnValue(mockDb as any);
+
+        const mockFetch = vi.fn();
+        await processAgentWebhookDispatchJob(createMockJob(), createMockRedis('s'), mockLogger, {
+          fetchImpl: mockFetch as any,
+        });
+
+        expect(mockFetch).not.toHaveBeenCalled();
+        expect(set).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
+      });
+
+      it('does not send a delivery written before target URLs were recorded', async () => {
+        // A pending or retrying row from before migration 0414 has no
+        // target_url; the runner may have been repointed since.
+        const delivery = { ...baseDelivery, status: 'failed', attempt_count: 2, target_url: null };
+        const set = vi.fn(() => ({ where: vi.fn(async () => []) }));
+        const mockDb = {
+          select: vi.fn().mockReturnValue(makeSelect([{ delivery, runner }])),
+          update: vi.fn(() => ({ set })),
+          insert: vi.fn(),
+        };
+        vi.mocked(getDb).mockReturnValue(mockDb as any);
+
+        const mockFetch = vi.fn();
+        await processAgentWebhookDispatchJob(createMockJob(), createMockRedis('s'), mockLogger, {
+          fetchImpl: mockFetch as any,
+        });
+
+        expect(mockFetch).not.toHaveBeenCalled();
+        expect(set).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'failed', next_retry_at: null }),
+        );
+      });
+
+      it('sends a delivery to the URL it was made for', async () => {
+        const delivery = { ...baseDelivery, target_url: runner.webhook_url };
+        const mockDb = {
+          select: vi.fn().mockReturnValue(makeSelect([{ delivery, runner }])),
+          update: vi.fn().mockReturnValueOnce(makeUpdate()).mockReturnValueOnce(makeUpdate()),
+          insert: vi.fn(),
+        };
+        vi.mocked(getDb).mockReturnValue(mockDb as any);
+
+        const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => '' });
+        await processAgentWebhookDispatchJob(createMockJob(), createMockRedis('s'), mockLogger, {
+          fetchImpl: mockFetch as any,
+        });
+
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(mockFetch.mock.calls[0]![0]).toBe(runner.webhook_url);
+      });
     });
   });
 });

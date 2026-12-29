@@ -123,7 +123,12 @@ export function registerBinTools(server: McpServer, api: ApiClient, binApiUrl: s
       content_type: z.string().min(1).max(255).describe('MIME type, e.g. text/csv, application/json'),
       folder_id: z.string().uuid().nullable().optional().describe('Containing folder'),
       project_id: z.string().uuid().nullable().optional().describe('Owning project'),
-      visibility: z.enum(['organization', 'project', 'private']).optional(),
+      visibility: z
+        .enum(['organization', 'project', 'private'])
+        .optional()
+        .describe(
+          "Who can see the asset. organization (default): every org member. private: only the creator. A project_id limits a non-private asset to that project's members and org admins; 'project' requires project_id.",
+        ),
     },
     returns: z.object({ data: assetShape }),
     handler: async (params) => {

@@ -75,6 +75,11 @@ export const ENV_HINTS = {
     value: '<generate>',
     note: 'openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars.',
   },
+  BOOTSTRAP_TOKEN: {
+    kind: 'secret',
+    value: '<generate>',
+    note: 'openssl rand -hex 24. One-time setup token for creating the first SuperUser at /b3/bootstrap#setup_token=<token>. api only. Unset = website setup closed (use cli create-admin). Min 24 chars; harmless to leave once a SuperUser exists.',
+  },
   BLIP_INGEST_PEPPER: {
     kind: 'secret',
     value: '<generate>',
@@ -216,6 +221,18 @@ export const ENV_HINTS = {
   BAY_API_URL: { kind: 'computed', value: `${internal('bay-api')}/v1` },
   // Server-to-server base (no /v1) for bay-api -> bin-api internal calls.
   BIN_API_INTERNAL_URL: { kind: 'computed', value: internal('bin-api') },
+  // Server-to-server bases (no /v1) for Bolt event ingest and for bureau-api's
+  // peer calls: surface-huddle can-read checks (Brief, Board), Book lookups and
+  // the leave-a-note DM relay (Banter). Without these hints the catalog's
+  // optional entries were left unset on Railway and the services fell back to
+  // compose hostnames (http://brief-api:4005, ...) that do not resolve there;
+  // the huddle gate fails closed, so every Brief/Board huddle was refused.
+  // env-hints.internal-urls.test.mjs keeps every catalog *_INTERNAL_URL here.
+  BOLT_API_INTERNAL_URL: { kind: 'computed', value: internal('bolt-api') },
+  BRIEF_INTERNAL_URL: { kind: 'computed', value: internal('brief-api') },
+  BOARD_INTERNAL_URL: { kind: 'computed', value: internal('board-api') },
+  BOOK_INTERNAL_URL: { kind: 'computed', value: internal('book-api') },
+  BANTER_INTERNAL_URL: { kind: 'computed', value: internal('banter-api') },
   VOICE_AGENT_URL: { kind: 'computed', value: internal('voice-agent') },
 
   // ── MCP server ────────────────────────────────────────────────────
@@ -305,6 +322,27 @@ export const ENV_HINTS = {
     kind: 'note',
     value: '443',
     note: 'Same as HTTP_PORT — Railway terminates TLS at its edge',
+  },
+
+  // ── Outbound requests to user-supplied URLs (operator exemptions) ──
+  // Unset by default: every server-side fetch of a user-supplied URL may
+  // only reach public internet hosts. An operator sets one of these by hand
+  // in the dashboard to reach a trusted service on the private network for
+  // that purpose only (packages/shared/src/outbound-url.ts).
+  BBB_OUTBOUND_ALLOWED_LLM_HOSTS: {
+    kind: 'note',
+    value: '',
+    note: 'Comma-separated exact hostnames of self-hosted LLM / speech providers (e.g. ollama.railway.internal); read by api and banter-api',
+  },
+  BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS: {
+    kind: 'note',
+    value: '',
+    note: 'Comma-separated exact hostnames of agent runner webhook receivers on the private network; read by api and worker',
+  },
+  BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES: {
+    kind: 'note',
+    value: '',
+    note: 'Comma-separated exact URL prefixes (path ending in /) of calendar feeds on the private network; read by book-api',
   },
 
   // ── Migrations ────────────────────────────────────────────────────

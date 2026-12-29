@@ -199,8 +199,9 @@ describe('Form Service', () => {
       let callCount = 0;
       mockSelect.mockImplementation(() => {
         callCount++;
-        if (callCount === 1) return chainable([newForm]);
-        if (callCount === 2) return chainable([]);
+        if (callCount === 1) return chainable([]); // slug is free across orgs
+        if (callCount === 2) return chainable([newForm]);
+        if (callCount === 3) return chainable([]);
         return chainable([{ count: 0 }]);
       });
 
@@ -218,20 +219,24 @@ describe('Form Service', () => {
 
   describe('deleteForm', () => {
     it('deletes a form and returns its id', async () => {
+      mockSelect.mockReturnValue(chainable([{ created_by: USER_ID }]));
       const deleteChain = chainable([{ id: FORM_ID }]);
       mockDelete.mockReturnValue(deleteChain);
 
       const { deleteForm } = await import('../src/services/form.service.js');
-      const result = await deleteForm(FORM_ID, ORG_ID);
+      const result = await deleteForm(FORM_ID, ORG_ID, { id: USER_ID, canDeleteAny: false });
 
       expect(result.id).toBe(FORM_ID);
     });
 
     it('throws not found for missing form', async () => {
+      mockSelect.mockReturnValue(chainable([]));
       mockDelete.mockReturnValue(chainable([]));
 
       const { deleteForm } = await import('../src/services/form.service.js');
-      await expect(deleteForm('nonexistent', ORG_ID)).rejects.toThrow('Form not found');
+      await expect(
+        deleteForm('nonexistent', ORG_ID, { id: USER_ID, canDeleteAny: true }),
+      ).rejects.toThrow('Form not found');
     });
   });
 

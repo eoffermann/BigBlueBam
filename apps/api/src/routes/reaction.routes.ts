@@ -13,7 +13,8 @@ export default async function reactionRoutes(fastify: FastifyInstance) {
   // ── POST /comments/:id/reactions ──────────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/comments/:id/reactions',
-    { preHandler: [requireAuth, fastify.requireCan('bam.comment_reaction.create'), requireScope('read_write'), requireProjectAccessForEntity('comment')] },
+    // Same level as posting a comment: guests may react, viewers may not.
+    { preHandler: [requireAuth, fastify.requireCan('bam.comment_reaction.create'), requireScope('read_write'), requireProjectAccessForEntity('comment', 'id', 'comment')] },
     async (request, reply) => {
       const bodySchema = z.object({
         emoji: z.string().min(1).max(50),

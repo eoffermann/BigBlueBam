@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
-import { Activity, Loader2, Filter, X } from 'lucide-react';
+import { Activity, AlertCircle, Loader2, Filter, X } from 'lucide-react';
+import { runHistoryErrorMessage } from '@/lib/roles';
 import { useOrgExecutions, type BoltExecution } from '@/hooks/use-executions';
 import type { ExecutionStatus } from '@/hooks/use-automations';
 import { StatusBadge } from '@/components/execution/status-badge';
@@ -26,8 +27,12 @@ function summarizeTrigger(
   triggerEvent: Record<string, unknown> | null | undefined,
 ): { label: string; source: string | null } {
   if (!triggerEvent || typeof triggerEvent !== 'object') return { label: '-', source: null };
-  const eventType = typeof triggerEvent.event_type === 'string' ? triggerEvent.event_type : null;
-  const source = typeof triggerEvent.source === 'string' ? triggerEvent.source : null;
+  // bolt-api stamps _event_type / _source on every stored event, including
+  // runs shown with their content left out.
+  const pick = (a: unknown, b: unknown) =>
+    typeof a === 'string' ? a : typeof b === 'string' ? b : null;
+  const eventType = pick(triggerEvent.event_type, triggerEvent._event_type);
+  const source = pick(triggerEvent.source, triggerEvent._source);
   if (eventType) return { label: eventType, source };
   const json = JSON.stringify(triggerEvent);
   return { label: json.length > 80 ? `${json.slice(0, 80)}...` : json, source };
@@ -75,7 +80,7 @@ export function ExecutionLogPage({ onNavigate }: ExecutionLogPageProps) {
   const [statusFilter, setStatusFilter] = useState<ExecutionStatus | undefined>(undefined);
   const [automationFilter, setAutomationFilter] = useState<string | undefined>(undefined);
 
-  const { data: response, isLoading } = useOrgExecutions({ status: statusFilter });
+  const { data: response, isLoading, error } = useOrgExecutions({ status: statusFilter });
   const rawExecutions = response?.data ?? [];
 
   // Distinct automations present in the current page of results, so the
@@ -102,7 +107,9 @@ export function ExecutionLogPage({ onNavigate }: ExecutionLogPageProps) {
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">Execution Log</h1>
-        <p className="text-sm text-zinc-500 mt-1">History of all automation runs across your organization.</p>
+        <p className="text-sm text-zinc-500 mt-1">
+          Runs of the automations you own or that run as you. Org admins see every automation&apos;s runs.
+        </p>
       </div>
 
       {/* Status filter */}
@@ -153,6 +160,12 @@ export function ExecutionLogPage({ onNavigate }: ExecutionLogPageProps) {
       {isLoading ? (
         <div className="flex items-center justify-center py-16">
           <Loader2 className="h-6 w-6 animate-spin text-zinc-400" />
+        </div>
+      ) : error ? (
+        <div role="alert" className="flex flex-col items-center justify-center py-16 text-red-600 dark:text-red-400">
+          <AlertCircle className="h-12 w-12 mb-4 opacity-60" />
+          <p className="text-lg font-medium">Couldn&apos;t load the execution log</p>
+          <p className="text-sm mt-1">{runHistoryErrorMessage(error)}</p>
         </div>
       ) : executions.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-zinc-400">

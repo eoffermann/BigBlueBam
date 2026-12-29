@@ -10,7 +10,7 @@ Bill is org-scoped: every client, invoice, expense, rate, and setting belongs to
 
 A few conventions to know up front. All money in Bill is stored and entered in **integer cents**, not dollars. The amount, rate, and payment inputs in the UI are labeled "(cents)" and take whole numbers, so typing `150` means one dollar and fifty cents. Invoices are only editable while they are in `draft`; once you finalize an invoice, its number and line items are locked.
 
-Roles matter for the money-sensitive steps. Any member who can write to Bill can build a draft invoice, add line items, manage clients, log expenses, record payments, and configure rates and settings. But the steps that commit money or sign off on it - **Finalize**, **Re-send / Send**, **Approve** or **Reject** an expense, and **Mark reimbursed** - require an admin or owner role. A member can prepare the work; an admin or owner approves and sends it.
+Roles matter for the money-sensitive steps. Viewers and guests can read Bill but not change it. Any member who can write to Bill can build a draft invoice, add line items, manage clients, log expenses, record payments, and configure rates. But the steps that commit money or sign off on it - **Finalize**, **Re-send / Send**, **Approve** or **Reject** an expense, **Mark reimbursed**, deleting a recorded payment, and saving **Bill Settings** (whose payment instructions and tax id print on every invoice) - require an admin or owner role. A member can prepare the work; an admin or owner approves and sends it.
 
 ### Key concepts
 
@@ -127,7 +127,7 @@ The header actions vary by status:
 - **Edit** appears on drafts and opens the edit form.
 - **Finalize** appears on drafts; it assigns the number and locks the invoice. Admin or owner only.
 - **Re-send** appears on sent or viewed invoices; it marks the invoice sent again and queues an email if email is configured. Admin or owner only.
-- **Void** appears on any non-draft, non-void invoice; it cancels the invoice.
+- **Void** appears on any non-draft, non-void invoice; it cancels the invoice. Admin or owner only.
 - **Duplicate** is always available; it clones the invoice (and its line items) into a new draft and opens that draft.
 - **Request approval** opens an inline form that posts to Bam's approval queue, the same flow as the list view.
 - **PDF** opens the invoice PDF.
@@ -199,13 +199,13 @@ To log an expense:
 To approve or reject an expense:
 
 1. On the Expenses list, find a `pending` row.
-2. Click **Approve** or **Reject** in its Actions cell. Approving and rejecting require an admin or owner role.
+2. Click **Approve** or **Reject** in its Actions cell. Approving and rejecting require an admin or owner role, and nobody can approve an expense they submitted.
 3. The status changes to `approved` or `rejected`. Only pending expenses can be approved or rejected; once approved, an expense is locked from edits.
 
 To mark an approved expense reimbursed:
 
 1. On the Expenses list, find an `approved` row.
-2. Click **Mark reimbursed** in its Actions cell. This is an admin or owner action.
+2. Click **Mark reimbursed** in its Actions cell. This is an admin or owner action, and it must be someone other than the person who submitted the expense.
 3. The status changes to `reimbursed`, the terminal step of the expense lifecycle (`pending` to `approved` to `reimbursed`). Only approved expenses can be marked reimbursed.
 
 Editing an expense, deleting one, and attaching a receipt are supported by the API but have no button in the current UI. To attach a receipt or edit an expense, use the API (`POST /bill/api/v1/expenses/:id/receipt`, `PATCH /bill/api/v1/expenses/:id`) or the matching MCP tools.
@@ -253,6 +253,8 @@ The Settings view at `/bill/settings` is titled **Billing Settings**. It has two
 
 **Invoice Defaults** holds Invoice Prefix, Default Tax Rate (%), Payment Terms (days), Default Payment Instructions, Default Footer Text, and Default Terms & Conditions. New invoices inherit these defaults.
 
+Saving settings requires an admin or owner role; anyone else sees the values but the save is refused.
+
 To update your billing identity and defaults:
 
 1. Open **Bill Settings** in the sidebar.
@@ -284,7 +286,7 @@ The per-row actions depend on status:
 - **Pause** stops generation on an active schedule; **Resume** restarts a paused one.
 - **Cancel** stops all future generation permanently. It is an admin or owner action; existing invoices the schedule already produced are kept. Cancelling prompts for confirmation and cannot be undone.
 
-Creating, updating, pausing, resuming, and generating-now follow the same write permission as drafting an invoice, so any member who can create invoices can run these. Cancelling a schedule is restricted to an admin or owner, mirroring invoice deletion. When a run produces an invoice, Bill emits a `recurring.invoice_generated` event on the `bill` source for Bolt rules to consume.
+Creating, updating, pausing, resuming, and generating-now follow the same write permission as drafting an invoice, so any member who can create invoices can run these on a draft-only schedule. The exception is auto-finalize: because an auto-finalizing schedule finalizes every invoice it generates, only an admin or owner can turn auto-finalize on, edit a schedule that has it on, resume it, or use **Generate now** on it. Cancelling a schedule is restricted to an admin or owner, mirroring invoice deletion. When a run produces an invoice, Bill emits a `recurring.invoice_generated` event on the `bill` source for Bolt rules to consume.
 
 ![Recurring billing](screenshots/light/07-recurring.png)
 
@@ -309,7 +311,7 @@ What agents commonly do:
 - **List and inspect:** `bill_list_invoices`, `bill_get_invoice`, `bill_get_invoice_jobs`, `bill_list_clients`, `bill_get_client`, `bill_list_expenses`, `bill_list_rates`, `bill_get_settings`.
 - **Build a draft:** `bill_create_invoice` (blank draft for a client), then `bill_add_line_item`, `bill_update_line_item`, and `bill_delete_line_item` per line. `bill_update_invoice` adjusts a draft's dates, tax, discount, terms, notes, and footer. For a Bond-deal handoff, `bill_create_invoice_from_deal` pulls the deal value into one line item; in a Bolt rule the deal ID is passed as `{{ event.deal.id }}` from a `deal.*` event, and it must be a UUID.
 - **Bill tracked time:** `bill_create_invoice_from_time` takes a project, a billing client, and a `date_from`/`date_to` range, and the Bill API resolves the matching time entries, groups them by user and task, prices each group with the resolved rate, and builds one line item per group. This is the same range form the in-app wizard uses.
-- **Finish and collect:** `bill_finalize_invoice` to assign the number and lock the invoice, `bill_send_invoice` to mark it sent, `bill_record_payment` to log receipts, and `bill_delete_payment` to reverse one. `bill_void_invoice`, `bill_duplicate_invoice`, and `bill_delete_invoice` cover the rest of the invoice lifecycle.
+- **Finish and collect:** `bill_finalize_invoice` to assign the number and lock the invoice, `bill_send_invoice` to mark it sent, `bill_record_payment` to log receipts, and `bill_delete_payment` to reverse one (admin or owner). `bill_void_invoice`, `bill_duplicate_invoice`, and `bill_delete_invoice` cover the rest of the invoice lifecycle.
 - **Clients:** `bill_create_client`, `bill_update_client`, and `bill_delete_client` manage the recipient records.
 - **Expenses and rates:** `bill_create_expense`, `bill_update_expense`, `bill_delete_expense`, `bill_approve_expense`, and `bill_reject_expense` for costs; `bill_create_rate`, `bill_update_rate`, `bill_delete_rate`, and `bill_resolve_rate` for billing rates (the create tool accepts project, user, and effective-date scoping that the UI form does not). Marking an approved expense reimbursed is a UI and REST action (`POST /bill/api/v1/expenses/:id/reimburse`) with no dedicated MCP tool.
 - **Recurring schedules:** `bill_list_recurring_invoices` and `bill_get_recurring_invoice` to read schedules and their line-item template; `bill_create_recurring_invoice` to stand one up (client, cadence, mode, and template line items); `bill_update_recurring_invoice` to adjust it; `bill_pause_recurring_invoice`, `bill_resume_recurring_invoice`, and `bill_cancel_recurring_invoice` to control its lifecycle (cancel is admin or owner); and `bill_generate_recurring_invoice_now` to materialize an invoice on demand.

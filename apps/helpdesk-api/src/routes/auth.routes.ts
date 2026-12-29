@@ -3,12 +3,13 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import argon2 from 'argon2';
 import { nanoid } from 'nanoid';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { helpdeskUsers } from '../db/schema/helpdesk-users.js';
 import { helpdeskSessions } from '../db/schema/helpdesk-sessions.js';
 import { helpdeskSettings } from '../db/schema/helpdesk-settings.js';
-import { requireHelpdeskAuth } from '../plugins/auth.js';
+import { requireHelpdeskAuth, requireHelpdeskSession } from '../plugins/auth.js';
+import { customerNeedsEmailVerification } from '../lib/customer-portal.js';
 
 /**
  * G7 / HB-44: hash email verification tokens with SHA-256 so an attacker who
@@ -43,12 +44,22 @@ const verifyEmailSchema = z.object({
   token: z.string().min(1),
 });
 
-// HB-17: Toggle to enforce email verification at login.
-// Default false for dev; production deployments should set
-// REQUIRE_EMAIL_VERIFICATION=true so unverified helpdesk users cannot log in
-// (only takes effect when helpdesk_settings.require_email_verification is also true).
-const REQUIRE_EMAIL_VERIFICATION =
-  (process.env.REQUIRE_EMAIL_VERIFICATION ?? 'false').toLowerCase() === 'true';
+/**
+ * The portal a register or login request lands on when it names none (no
+ * X-Org-Slug): the oldest enabled portal, ordered by when its
+ * helpdesk_settings row was created (then by id), so every such request
+ * lands on the same one. The portal SPA always sends X-Org-Slug; only
+ * direct API clients get here, and on a server with several portals they
+ * should name theirs. Undefined when no org has enabled Helpdesk.
+ */
+async function oldestPortalSettings(): Promise<typeof helpdeskSettings.$inferSelect | undefined> {
+  const [row] = await db
+    .select()
+    .from(helpdeskSettings)
+    .orderBy(asc(helpdeskSettings.created_at), asc(helpdeskSettings.id))
+    .limit(1);
+  return row;
+}
 
 // Precomputed dummy Argon2id hash used to equalize wall-clock time on login
 // when the email does not correspond to a real helpdesk user. Prevents
@@ -153,13 +164,10 @@ export default async function authRoutes(fastify: FastifyInstance) {
     const data = registerSchema.parse(request.body);
 
     // D-010: Resolve helpdesk_settings from the X-Org-Slug header (set by
-    // the SPA from the URL path), not `LIMIT 1`. Registrations that arrive
-    // with no org context fall back to the legacy "first settings row"
-    // behavior so direct API clients built before path-based routing
-    // continue to work; the SPA will always supply the header.
+    // the SPA from the URL path). Registrations that arrive with no org
+    // context (direct API clients built before path-based routing) land on
+    // the oldest portal, the same one every time.
     let orgSettings: typeof helpdeskSettings.$inferSelect | undefined;
-    let registrationOrgId: string | null = null;
-
     if (request.tenantContext.orgId) {
       const rows = await db
         .select()
@@ -167,15 +175,23 @@ export default async function authRoutes(fastify: FastifyInstance) {
         .where(eq(helpdeskSettings.org_id, request.tenantContext.orgId))
         .limit(1);
       orgSettings = rows[0];
-      registrationOrgId = request.tenantContext.orgId;
     } else {
-      const rows = await db
-        .select()
-        .from(helpdeskSettings)
-        .limit(1);
-      orgSettings = rows[0];
-      registrationOrgId = orgSettings?.org_id ?? null;
+      orgSettings = await oldestPortalSettings();
     }
+    // A portal exists only for an org with helpdesk settings (the same test
+    // GET /helpdesk/public/orgs/:slug applies). An account in any other org,
+    // or in no org, could never file a ticket.
+    if (!orgSettings) {
+      return reply.status(404).send({
+        error: {
+          code: 'HELPDESK_NOT_CONFIGURED',
+          message: 'Helpdesk is not enabled for this organization',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+    const registrationOrgId: string = orgSettings.org_id;
 
     // G2: scope the existing-email check by org_id so the same customer
     // email can legitimately register under a different BBB org. Migration
@@ -185,12 +201,10 @@ export default async function authRoutes(fastify: FastifyInstance) {
       .select({ id: helpdeskUsers.id })
       .from(helpdeskUsers)
       .where(
-        registrationOrgId
-          ? and(
-              eq(helpdeskUsers.email, data.email.toLowerCase()),
-              eq(helpdeskUsers.org_id, registrationOrgId),
-            )
-          : eq(helpdeskUsers.email, data.email.toLowerCase()),
+        and(
+          eq(helpdeskUsers.email, data.email.toLowerCase()),
+          eq(helpdeskUsers.org_id, registrationOrgId),
+        ),
       )
       .limit(1);
 
@@ -204,7 +218,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
         },
       });
     }
-    if (orgSettings && orgSettings.allowed_email_domains.length > 0) {
+    if (orgSettings.allowed_email_domains.length > 0) {
       const emailDomain = data.email.split('@')[1]?.toLowerCase();
       const allowed = orgSettings.allowed_email_domains.map((d) => d.toLowerCase());
       if (emailDomain && !allowed.includes(emailDomain)) {
@@ -309,34 +323,31 @@ export default async function authRoutes(fastify: FastifyInstance) {
       });
     }
 
-    // D-010: resolve the host org from X-Org-Slug (SPA-set) first; fall
-    // back to "first settings row" only when no tenant header is present
-    // so direct API clients continue working during rollout. When the
-    // header is present, the resolved orgId is authoritative and a
+    // D-010: resolve the host org from X-Org-Slug (SPA-set) first. With no
+    // tenant header (direct API clients) it is the oldest portal, the same
+    // one register uses. Either way the resolved org is authoritative and a
     // same-email account under a different org cannot be logged into.
     let loginOrgId: string | null = null;
     if (request.tenantContext.orgId) {
       loginOrgId = request.tenantContext.orgId;
     } else {
-      const [loginOrgSettings] = await db
-        .select({ org_id: helpdeskSettings.org_id })
-        .from(helpdeskSettings)
-        .limit(1);
-      loginOrgId = loginOrgSettings?.org_id ?? null;
+      loginOrgId = (await oldestPortalSettings())?.org_id ?? null;
     }
 
-    const [user] = await db
-      .select()
-      .from(helpdeskUsers)
-      .where(
-        loginOrgId
-          ? and(
+    // No portal at all: no account can sign in (it would have no portal to
+    // act in), answered like an unknown email below.
+    const [user] = loginOrgId
+      ? await db
+          .select()
+          .from(helpdeskUsers)
+          .where(
+            and(
               eq(helpdeskUsers.email, data.email.toLowerCase()),
               eq(helpdeskUsers.org_id, loginOrgId),
-            )
-          : eq(helpdeskUsers.email, data.email.toLowerCase()),
-      )
-      .limit(1);
+            ),
+          )
+          .limit(1)
+      : [];
 
     if (!user) {
       // Burn the same amount of CPU as a real argon2.verify() would, so that
@@ -383,15 +394,17 @@ export default async function authRoutes(fastify: FastifyInstance) {
     await clearLockout(fastify.redis, data.email);
 
     // HB-17: Enforce email verification at login when both the env-level switch
-    // and the org-level setting are enabled. We leave signup/verify-email flows
-    // alone; email sending remains a TODO tracked with the notification queue.
-    if (REQUIRE_EMAIL_VERIFICATION && !user.email_verified) {
+    // and the setting of the customer's own portal are on
+    // (lib/customer-portal.ts). We leave signup/verify-email flows alone;
+    // email sending remains a TODO tracked with the notification queue.
+    if (!user.email_verified && user.org_id) {
       const [loginSettings] = await db
         .select({ require_email_verification: helpdeskSettings.require_email_verification })
         .from(helpdeskSettings)
+        .where(eq(helpdeskSettings.org_id, user.org_id))
         .limit(1);
 
-      if (loginSettings?.require_email_verification) {
+      if (customerNeedsEmailVerification(user, loginSettings)) {
         return reply.status(403).send({
           error: {
             code: 'EMAIL_NOT_VERIFIED',
@@ -420,7 +433,8 @@ export default async function authRoutes(fastify: FastifyInstance) {
   });
 
   // POST /helpdesk/auth/logout
-  fastify.post('/helpdesk/auth/logout', { preHandler: [requireHelpdeskAuth] }, async (request, reply) => {
+  // Signing out works from any portal: it only ends the caller's own session.
+  fastify.post('/helpdesk/auth/logout', { preHandler: [requireHelpdeskSession] }, async (request, reply) => {
     if (request.helpdeskSessionId) {
       await db
         .delete(helpdeskSessions)

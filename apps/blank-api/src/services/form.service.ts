@@ -1,4 +1,4 @@
-import { eq, and, desc, asc, sql, inArray } from 'drizzle-orm';
+import { eq, and, ne, desc, asc, sql, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   blankForms,
@@ -6,7 +6,7 @@ import {
   blankSubmissions,
   projectMemberships,
 } from '../db/schema/index.js';
-import { notFound, badRequest, forbidden } from '../lib/utils.js';
+import { notFound, badRequest, forbidden, conflict } from '../lib/utils.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -293,29 +293,78 @@ export async function getFormBySlug(slug: string, ctx?: GetFormBySlugContext) {
 // Create form
 // ---------------------------------------------------------------------------
 
+/**
+ * The public link /forms/<slug> resolves by slug alone (getFormBySlug), so a
+ * slug may belong to only one form across ALL orgs, published or not (a
+ * draft holds its slug so nobody else can take it before it is published).
+ * Checked before writing; migration 0416's global unique index on
+ * blank_forms(slug) backs it up against a concurrent create.
+ */
+async function assertSlugAvailable(slug: string, exceptFormId?: string) {
+  const [existing] = await db
+    .select({ id: blankForms.id })
+    .from(blankForms)
+    .where(
+      exceptFormId
+        ? and(eq(blankForms.slug, slug), ne(blankForms.id, exceptFormId))
+        : eq(blankForms.slug, slug),
+    )
+    .limit(1);
+  if (existing) throw slugTaken();
+}
+
+function slugTaken() {
+  return conflict('Slug already in use. Form links are shared by every organization; choose a different slug.');
+}
+
+/** Postgres unique_violation on a slug index (a concurrent write won the slug). */
+function isSlugUniqueViolation(err: unknown): boolean {
+  const e = err as { code?: string; constraint_name?: string; constraint?: string } | null;
+  if (!e || e.code !== '23505') return false;
+  const name = e.constraint_name ?? e.constraint ?? '';
+  return name === '' || name.includes('slug');
+}
+
+/** Run a write and turn a slug unique_violation into a 409. */
+async function withSlugConflict<T>(run: () => PromiseLike<T> | T): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (isSlugUniqueViolation(err)) throw slugTaken();
+    throw err;
+  }
+}
+
+/** blank_forms.slug is VARCHAR(60). */
+const SLUG_MAX = 60;
+
 export async function createForm(input: CreateFormInput, orgId: string, userId: string) {
-  const [form] = await db
-    .insert(blankForms)
-    .values({
-      organization_id: orgId,
-      name: input.name,
-      description: input.description,
-      slug: input.slug,
-      project_id: input.project_id,
-      form_type: input.form_type ?? 'public',
-      visibility: input.visibility ?? 'public',
-      expires_at:
-        typeof input.expires_at === 'string'
-          ? new Date(input.expires_at)
-          : (input.expires_at ?? undefined),
-      requires_login: input.requires_login ?? false,
-      confirmation_type: input.confirmation_type ?? 'message',
-      confirmation_message: input.confirmation_message ?? 'Thank you for your submission!',
-      confirmation_redirect_url: input.confirmation_redirect_url,
-      theme_color: input.theme_color ?? '#3b82f6',
-      created_by: userId,
-    })
-    .returning();
+  await assertSlugAvailable(input.slug);
+
+  const [form] = await withSlugConflict(() =>
+    db
+      .insert(blankForms)
+      .values({
+        organization_id: orgId,
+        name: input.name,
+        description: input.description,
+        slug: input.slug,
+        project_id: input.project_id,
+        form_type: input.form_type ?? 'public',
+        visibility: input.visibility ?? 'public',
+        expires_at:
+          typeof input.expires_at === 'string'
+            ? new Date(input.expires_at)
+            : (input.expires_at ?? undefined),
+        requires_login: input.requires_login ?? false,
+        confirmation_type: input.confirmation_type ?? 'message',
+        confirmation_message: input.confirmation_message ?? 'Thank you for your submission!',
+        confirmation_redirect_url: input.confirmation_redirect_url,
+        theme_color: input.theme_color ?? '#3b82f6',
+        created_by: userId,
+      })
+      .returning(),
+  );
 
   // Create fields if provided
   if (input.fields && input.fields.length > 0) {
@@ -368,11 +417,17 @@ export async function updateForm(
     }
   }
 
-  const [updated] = await db
-    .update(blankForms)
-    .set(updateData)
-    .where(and(eq(blankForms.id, id), eq(blankForms.organization_id, orgId)))
-    .returning();
+  if (typeof input.slug === 'string') {
+    await assertSlugAvailable(input.slug, id);
+  }
+
+  const [updated] = await withSlugConflict(() =>
+    db
+      .update(blankForms)
+      .set(updateData)
+      .where(and(eq(blankForms.id, id), eq(blankForms.organization_id, orgId)))
+      .returning(),
+  );
 
   if (!updated) throw notFound('Form not found');
   return getForm(id, orgId);
@@ -382,7 +437,26 @@ export async function updateForm(
 // Delete form
 // ---------------------------------------------------------------------------
 
-export async function deleteForm(id: string, orgId: string) {
+/**
+ * Delete a form, and with it every field and submission it has. The same
+ * rule as deleting one submission: the form's creator may delete it; anyone
+ * else needs `canDeleteAny` (an org admin or owner, or a SuperUser).
+ */
+export async function deleteForm(
+  id: string,
+  orgId: string,
+  deleter: { id: string; canDeleteAny: boolean },
+) {
+  const [existing] = await db
+    .select({ created_by: blankForms.created_by })
+    .from(blankForms)
+    .where(and(eq(blankForms.id, id), eq(blankForms.organization_id, orgId)))
+    .limit(1);
+  if (!existing) throw notFound('Form not found');
+  if (!deleter.canDeleteAny && existing.created_by !== deleter.id) {
+    throw forbidden('Only the form creator or an org admin or owner can delete this form');
+  }
+
   const [deleted] = await db
     .delete(blankForms)
     .where(and(eq(blankForms.id, id), eq(blankForms.organization_id, orgId)))
@@ -443,25 +517,32 @@ export async function closeForm(id: string, orgId: string) {
 export async function duplicateForm(id: string, orgId: string, userId: string) {
   const source = await getForm(id, orgId);
 
-  const [form] = await db
-    .insert(blankForms)
-    .values({
-      organization_id: orgId,
-      name: `${source.name} (Copy)`,
-      description: source.description,
-      slug: `${source.slug}-copy-${Date.now().toString(36)}`,
-      project_id: source.project_id,
-      form_type: source.form_type,
-      requires_login: source.requires_login,
-      confirmation_type: source.confirmation_type,
-      confirmation_message: source.confirmation_message,
-      confirmation_redirect_url: source.confirmation_redirect_url,
-      theme_color: source.theme_color,
-      show_progress_bar: source.show_progress_bar,
-      status: 'draft',
-      created_by: userId,
-    })
-    .returning();
+  // Fits blank_forms.slug (VARCHAR(60)); the time suffix keeps it unique in
+  // practice, and withSlugConflict answers 409 in the rare collision.
+  const copySuffix = `-copy-${Date.now().toString(36)}`;
+  const copySlug = `${source.slug.slice(0, SLUG_MAX - copySuffix.length)}${copySuffix}`;
+
+  const [form] = await withSlugConflict(() =>
+    db
+      .insert(blankForms)
+      .values({
+        organization_id: orgId,
+        name: `${source.name} (Copy)`,
+        description: source.description,
+        slug: copySlug,
+        project_id: source.project_id,
+        form_type: source.form_type,
+        requires_login: source.requires_login,
+        confirmation_type: source.confirmation_type,
+        confirmation_message: source.confirmation_message,
+        confirmation_redirect_url: source.confirmation_redirect_url,
+        theme_color: source.theme_color,
+        show_progress_bar: source.show_progress_bar,
+        status: 'draft',
+        created_by: userId,
+      })
+      .returning(),
+  );
 
   // Duplicate fields
   for (const field of source.fields) {

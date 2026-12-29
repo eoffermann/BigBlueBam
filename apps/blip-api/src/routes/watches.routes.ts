@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import * as watchService from '../services/watch.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const createWatchSchema = z.object({
   report_type: z.string().min(1).nullable().optional(),
@@ -42,7 +43,7 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/watches — create a watch.
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/watches',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.watch.create')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.watch.create')] },
     async (request, reply) => {
       try {
         const body = createWatchSchema.parse(request.body);
@@ -76,7 +77,8 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/watches/test — dry-run a predicate over recent entries.
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/watches/test',
-    { preHandler: [requireAuth, fastify.requireCan('blip.watch.test')] },
+    // A dry run that writes nothing: 'read' API keys may call it.
+    { preHandler: [requireAuth, fastify.requireCan('blip.watch.test')], config: { readScopeAllowed: true } },
     async (request, reply) => {
       try {
         const body = testSchema.parse(request.body);
@@ -105,7 +107,7 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   // PATCH /watches/:id — edit a watch.
   fastify.patch<{ Params: { id: string } }>(
     '/watches/:id',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.watch.update')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.watch.update')] },
     async (request, reply) => {
       try {
         const body = updateWatchSchema.parse(request.body);
@@ -120,7 +122,7 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   // POST /watches/:id/enabled — enable / disable a watch.
   fastify.post<{ Params: { id: string } }>(
     '/watches/:id/enabled',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.watch.enable')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.watch.enable')] },
     async (request, reply) => {
       try {
         const body = enabledSchema.parse(request.body);
@@ -139,7 +141,7 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   // DELETE /watches/:id — delete a watch (inline confirm_action two-step).
   fastify.delete<{ Params: { id: string } }>(
     '/watches/:id',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.watch.delete')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.watch.delete')] },
     async (request, reply) => {
       try {
         const body = deleteSchema.parse(request.body ?? {});

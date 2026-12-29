@@ -9,10 +9,15 @@ import { organizations } from '../db/schema/organizations.js';
 import { users } from '../db/schema/users.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { accountGroupMemberships } from '../db/schema/permissions.js';
+import { apiKeys } from '../db/schema/api-keys.js';
 import { superuserAuditLog } from '../db/schema/superuser-audit-log.js';
 import { notifications } from '../db/schema/notifications.js';
 import { impersonationSessions } from '../db/schema/impersonation-sessions.js';
-import { resolveOrgUserRoles, resolveUserOrgRole } from '../services/role-resolver.js';
+import {
+  clearOrgScopedGrants,
+  resolveOrgUserRoles,
+  resolveUserOrgRole,
+} from '../services/role-resolver.js';
 import { invalidatePermissionsForUser } from '../services/permissions.service.js';
 import { seedDefaultPriorities } from '../services/priorities.service.js';
 import { requireAuth } from '../plugins/auth.js';
@@ -87,7 +92,7 @@ export default async function platformRoutes(fastify: FastifyInstance) {
       const orgs = await db
         .select({
           org: organizations,
-          member_count: sql<number>`(SELECT count(*)::int FROM users WHERE org_id = ${organizations.id} AND is_active = true)`,
+          member_count: sql<number>`(SELECT count(*)::int FROM organization_memberships om JOIN users u ON u.id = om.user_id WHERE om.org_id = ${organizations.id} AND u.is_active = true)`,
         })
         .from(organizations)
         .where(and(...conds))
@@ -151,8 +156,8 @@ export default async function platformRoutes(fastify: FastifyInstance) {
 
       const memberCount = await db
         .select({ count: sql<number>`count(*)::int` })
-        .from(users)
-        .where(eq(users.org_id, id));
+        .from(organizationMemberships)
+        .where(eq(organizationMemberships.org_id, id));
 
       return reply.send({
         data: { ...toPublicOrg(org), member_count: memberCount[0]?.count ?? 0 },
@@ -248,22 +253,37 @@ export default async function platformRoutes(fastify: FastifyInstance) {
             and(eq(accountGroupMemberships.scope_type, 'org'), eq(accountGroupMemberships.scope_id, id)),
           );
 
-        // Revoke every session belonging to a member of this org so no one
-        // stays logged into a context that's about to disappear.
+        // Revoke every session acting in this org, and every session of a
+        // member who belongs to no other org, so no one stays logged into a
+        // context that's about to disappear. Multi-org members keep their
+        // sessions in their other orgs.
         await tx.execute(
-          sql`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE org_id = ${id})`,
+          sql`DELETE FROM sessions WHERE active_org_id = ${id}
+                OR user_id IN (
+                  SELECT om.user_id FROM organization_memberships om
+                  WHERE om.org_id = ${id}
+                    AND NOT EXISTS (
+                      SELECT 1 FROM organization_memberships other
+                      WHERE other.user_id = om.user_id AND other.org_id <> ${id}
+                    )
+                )`,
         );
+
+        // API keys pinned to this org stop working with it.
+        await tx.delete(apiKeys).where(eq(apiKeys.org_id, id));
 
         // Drop org memberships — members can no longer resolve or switch into
         // this org. Multi-org members keep their other memberships; single-org
-        // members become orgless (the resolveOrgContext fallback rejects a
-        // soft-deleted users.org_id, so they cannot land back in this org).
+        // members become orgless (resolveOrgContext only resolves orgs the
+        // user holds a membership in, so they cannot land back in this org).
         await tx
           .delete(organizationMemberships)
           .where(eq(organizationMemberships.org_id, id));
 
-        // Drop the org-scope group rows that carried each member's role in
-        // this org, so no role survives the membership.
+        // Drop every per-account grant and project-scope group row inside
+        // this org, and the org-scope group rows that carried each member's
+        // role, so no grant survives the membership.
+        await clearOrgScopedGrants(id, null, tx);
         await tx
           .delete(accountGroupMemberships)
           .where(
@@ -313,8 +333,9 @@ export default async function platformRoutes(fastify: FastifyInstance) {
           created_at: users.created_at,
           last_seen_at: users.last_seen_at,
         })
-        .from(users)
-        .where(eq(users.org_id, id))
+        .from(organizationMemberships)
+        .innerJoin(users, eq(users.id, organizationMemberships.user_id))
+        .where(eq(organizationMemberships.org_id, id))
         .orderBy(users.display_name);
 
       // Wave E.F: role is resolved from the org-scope group membership.

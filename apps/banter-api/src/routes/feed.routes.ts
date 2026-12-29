@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { banterChannels } from '../db/schema/index.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
+import { canUsePublicChannelsWithoutMembership } from '../lib/guest-access.js';
 import { FEED_SOURCES } from '@bigbluebam/shared';
 import {
   listSubscriptions,
@@ -132,6 +133,7 @@ export default async function feedRoutes(fastify: FastifyInstance) {
           source: q.source,
           unseen: q.unseen === 'true',
           explain: q.explain === 'true',
+          publicChannelsVisible: await canUsePublicChannelsWithoutMembership(user),
         },
         Date.now(),
       );
@@ -294,7 +296,8 @@ export default async function feedRoutes(fastify: FastifyInstance) {
   // POST /v1/feed/weights/preview — dry-run re-score against proposed weights.
   fastify.post(
     '/v1/feed/weights/preview',
-    { preHandler: [requireAuth] },
+    // A dry run that writes nothing: 'read' API keys may call it.
+    { preHandler: [requireAuth], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const user = request.user!;
       const parsed = previewSchema.safeParse(request.body);

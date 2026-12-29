@@ -1,7 +1,8 @@
 // filterActiveOrgMembers decides who a Bring, ring or force-invite can
 // reach. These tests pin the query it sends: an id counts only when the
-// user is active AND either has the org as home org or holds an
-// organization_memberships row for it. The db mock records the where()
+// user is active AND holds an organization_memberships row for the org.
+// The home org (users.org_id) is not membership and is never checked: a
+// member removed from their home org still carries it. The db mock records the where()
 // argument and drizzle's PgDialect renders it to SQL, so dropping any of
 // those conditions fails here even though the mock returns canned rows.
 
@@ -59,14 +60,12 @@ describe('filterActiveOrgMembers query', () => {
     const normalized = sql.replace(/\s+/g, ' ').toLowerCase();
     expect(normalized).toContain('"users"."id" in (');
     expect(normalized).toMatch(/"users"\."is_active" = \$\d+/);
-    expect(normalized).toMatch(/"users"\."org_id" = \$\d+/);
-    expect(normalized).toContain('exists (select 1 from "organization_memberships"');
-    expect(normalized).toMatch(/"organization_memberships"\."user_id" = "users"\."id"/);
-    expect(normalized).toMatch(/"organization_memberships"\."org_id" = \$\d+/);
-    // The home-org and membership-row conditions are alternatives; the id
-    // list and is_active apply to both.
-    expect(normalized).toMatch(/ and \(.*"users"\."org_id" = \$\d+ or exists \(/);
-    expect(params.filter((p) => p === ORG)).toHaveLength(2);
+    expect(normalized).toContain('exists (select 1 from organization_memberships om_member');
+    expect(normalized).toMatch(/om_member\.user_id = "users"\."id"/);
+    expect(normalized).toMatch(/om_member\.org_id = \$\d+/);
+    // The home org is not consulted.
+    expect(normalized).not.toMatch(/"users"\."org_id"/);
+    expect(params.filter((p) => p === ORG)).toHaveLength(1);
     expect(params).toContain(true);
   });
 

@@ -203,9 +203,11 @@ export async function createLink(params: {
 
   // Preflight BOTH sides. We do not short-circuit on the src preflight so the
   // caller can tell from the returned detail which side failed (better UX).
+  // Both are scoped to the org the link is stored under (the request's
+  // active org), so a link never points at an entity in another org.
   const [srcPre, dstPre]: [PreflightResult, PreflightResult] = await Promise.all([
-    preflightAccess(callerUserId, srcType, srcId),
-    preflightAccess(callerUserId, dstType, dstId),
+    preflightAccess(callerUserId, srcType, srcId, { scopeOrgId: orgId }),
+    preflightAccess(callerUserId, dstType, dstId, { scopeOrgId: orgId }),
   ]);
 
   if (!srcPre.allowed) {
@@ -354,7 +356,7 @@ export async function listLinks(params: {
     // the "reads include types without preflight coverage" policy.
     let allowed = true;
     if (isSupportedType(farType)) {
-      const pre = await preflightAccess(callerUserId, farType, farId);
+      const pre = await preflightAccess(callerUserId, farType, farId, { scopeOrgId: orgId });
       allowed = pre.allowed;
     }
 
@@ -395,10 +397,10 @@ export async function removeLink(params: {
   const normalized = normalizeRow(row);
   const [srcPre, dstPre] = await Promise.all([
     isSupportedType(normalized.src_type)
-      ? preflightAccess(callerUserId, normalized.src_type, normalized.src_id)
+      ? preflightAccess(callerUserId, normalized.src_type, normalized.src_id, { scopeOrgId: orgId })
       : Promise.resolve({ allowed: false, reason: 'unsupported_entity_type' as const }),
     isSupportedType(normalized.dst_type)
-      ? preflightAccess(callerUserId, normalized.dst_type, normalized.dst_id)
+      ? preflightAccess(callerUserId, normalized.dst_type, normalized.dst_id, { scopeOrgId: orgId })
       : Promise.resolve({ allowed: false, reason: 'unsupported_entity_type' as const }),
   ]);
   if (!srcPre.allowed && !dstPre.allowed) {

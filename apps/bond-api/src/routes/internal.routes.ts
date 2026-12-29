@@ -34,7 +34,7 @@ import { and, eq } from 'drizzle-orm';
 import { timingSafeEqual } from 'node:crypto';
 import { db } from '../db/index.js';
 import { env } from '../env.js';
-import { users, organizationMemberships } from '../db/schema/index.js';
+import { organizationMemberships } from '../db/schema/index.js';
 import * as contactUpsertService from '../services/contact-upsert.service.js';
 
 // ─────────────────────────────────────────────────────────────────────
@@ -148,8 +148,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
     // Verify the acting user is a member of the org. created_by is a NOT NULL
     // FK to users.id, so a bogus id would otherwise blow up with a constraint
     // error. Checking membership (not the user's home org_id) keeps this
-    // correct under multi-org membership. Fall back to the user's home org_id
-    // for users that predate the memberships table.
+    // correct under multi-org membership.
     const [membership] = await db
       .select({ org_id: organizationMemberships.org_id })
       .from(organizationMemberships)
@@ -161,15 +160,9 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       )
       .limit(1);
 
-    let actingUser = membership ? { id: acting_user_id } : undefined;
-    if (!actingUser) {
-      const [homeUser] = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(and(eq(users.id, acting_user_id), eq(users.org_id, org_id)))
-        .limit(1);
-      actingUser = homeUser;
-    }
+    // Membership only: users.org_id (the home org) is not membership, and a
+    // member removed from their home org still carries it.
+    const actingUser = membership ? { id: acting_user_id } : undefined;
 
     if (!actingUser) {
       return reply.status(400).send({

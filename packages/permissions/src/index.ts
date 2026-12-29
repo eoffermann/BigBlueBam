@@ -42,6 +42,17 @@ export type {
 };
 
 export {
+  ORG_ROLES,
+  orgRoleRank,
+  hasOrgRole,
+  isOrgAdminOrOwner,
+  orgRoleRequiredBody,
+  requireOrgRole,
+  type OrgRole,
+  type OrgRoleSubject,
+} from './org-role.js';
+
+export {
   PERMISSIONS,
   PERMISSIONS_BY_ID,
   ALWAYS_PERMITTED,
@@ -294,8 +305,15 @@ export interface HttpPermissionsPluginOptions {
   apiInternalUrl: string;
   /** Shared INTERNAL_SERVICE_SECRET. */
   internalSecret: string;
-  /** Pull `user_id` and (optional) `org_id` out of the request. */
-  getCaller: (request: FastifyRequest) => { user_id: string | null; org_id?: string | null };
+  /**
+   * Pull `user_id`, (optional) `org_id` and (optional) the API key scope
+   * out of the request. The scope lets the resolver apply the key ceiling.
+   */
+  getCaller: (request: FastifyRequest) => {
+    user_id: string | null;
+    org_id?: string | null;
+    api_key_scope?: string | null;
+  };
   /** Optional: extract project_id for project-scoped checks. */
   getProjectId?: (request: FastifyRequest) => string | null;
   /**
@@ -337,6 +355,8 @@ export interface DualReadRequest {
   route_method?: string | null;
   route_path?: string | null;
   source?: string | null;
+  /** Scope of the API key the request authenticated with; null for a session. */
+  api_key_scope?: string | null;
 }
 
 /**
@@ -538,6 +558,7 @@ export const httpPermissionsPlugin = fp<HttpPermissionsPluginOptions>(
               route_method: route.method,
               route_path: route.path,
               source: serviceName ?? null,
+              api_key_scope: caller.api_key_scope ?? null,
             });
           } catch (err) {
             outcome = { kind: 'unavailable', reason: 'unreachable', err };

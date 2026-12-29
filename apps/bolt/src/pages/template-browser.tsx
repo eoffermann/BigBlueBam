@@ -3,6 +3,8 @@ import { useTemplates, useInstantiateTemplate, type BoltTemplate } from '@/hooks
 import type { TriggerSource } from '@/hooks/use-automations';
 import { Badge } from '@/components/common/badge';
 import { Button } from '@/components/common/button';
+import { canAuthorAutomations } from '@/lib/roles';
+import { useAuthStore } from '@/stores/auth.store';
 
 interface TemplateBrowserPageProps {
   onNavigate: (path: string) => void;
@@ -25,10 +27,12 @@ const sourceColors: Record<TriggerSource, string> = {
   blank: '#64748b',
 };
 
-function TemplateCard({ template, onInstantiate, isInstantiating }: {
+function TemplateCard({ template, onInstantiate, isInstantiating, canUse }: {
   template: BoltTemplate;
   onInstantiate: () => void;
   isInstantiating: boolean;
+  /** Viewers and guests cannot create automations from a template. */
+  canUse: boolean;
 }) {
   return (
     <div className="rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/50 p-5 flex flex-col hover:border-zinc-300 dark:hover:border-zinc-600 transition-colors">
@@ -50,14 +54,16 @@ function TemplateCard({ template, onInstantiate, isInstantiating }: {
 
       <div className="flex items-center justify-between">
         <span className="text-xs text-zinc-400 font-mono">{template.trigger_event}</span>
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={onInstantiate}
-          loading={isInstantiating}
-        >
-          Use Template
-        </Button>
+        {canUse && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={onInstantiate}
+            loading={isInstantiating}
+          >
+            Use Template
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -66,6 +72,7 @@ function TemplateCard({ template, onInstantiate, isInstantiating }: {
 export function TemplateBrowserPage({ onNavigate }: TemplateBrowserPageProps) {
   const { data: response, isLoading } = useTemplates();
   const instantiate = useInstantiateTemplate();
+  const canUse = canAuthorAutomations(useAuthStore((s) => s.user));
 
   const templates = response?.data ?? [];
 
@@ -103,6 +110,7 @@ export function TemplateBrowserPage({ onNavigate }: TemplateBrowserPageProps) {
               template={template}
               onInstantiate={() => handleInstantiate(template.id)}
               isInstantiating={instantiate.isPending}
+              canUse={canUse}
             />
           ))}
         </div>

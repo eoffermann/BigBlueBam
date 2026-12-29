@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import argon2 from 'argon2';
 import type { Redis } from 'ioredis';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { agentRunners } from '../db/schema/agent-runners.js';
+import { users } from '../db/schema/users.js';
 import { agentWebhookDeliveries } from '../db/schema/agent-webhook-deliveries.js';
-import { agentPolicies } from '../db/schema/agent-policies.js';
 import { validateWebhookUrl } from '../lib/webhook-url-validator.js';
+import { serviceAccountUserAllowed } from './service-account-standing.js';
 
 // The dispatcher worker signs outbound deliveries with the runner's
 // plaintext secret. We stash it in Redis at configure/rotate time so the
@@ -36,13 +37,66 @@ export interface ConfigureInput {
   enabled?: boolean;
 }
 
+/** The signed-in caller of a webhook control-plane operation. */
+export interface WebhookActor {
+  id: string;
+  org_id: string;
+  role: string;
+  is_superuser: boolean;
+}
+
 export type ConfigureResult =
   | { ok: true; runner_id: string; webhook_url: string; event_filter: string[]; enabled: boolean; plaintext_secret: string }
-  | { ok: false; code: 'NOT_AN_AGENT' | 'UNSAFE_URL' | 'CROSS_ORG' | 'RUNNER_NOT_FOUND'; reason?: string };
+  | { ok: false; code: 'NOT_AN_AGENT' | 'UNSAFE_URL' | 'CROSS_ORG' | 'RUNNER_NOT_FOUND' | 'FORBIDDEN'; reason?: string };
 
 export type RotateResult =
   | { ok: true; runner_id: string; plaintext_secret: string }
-  | { ok: false; code: 'RUNNER_NOT_FOUND' | 'CROSS_ORG' | 'WEBHOOK_NOT_CONFIGURED' };
+  | { ok: false; code: 'RUNNER_NOT_FOUND' | 'CROSS_ORG' | 'WEBHOOK_NOT_CONFIGURED' | 'FORBIDDEN' };
+
+const MEMBER_OR_ABOVE: ReadonlySet<string> = new Set(['member', 'admin', 'owner']);
+
+/** Roles allowed to manage any agent runner webhook at all. */
+export function canHoldWebhookControl(actor: Pick<WebhookActor, 'role' | 'is_superuser'>): boolean {
+  return actor.is_superuser || MEMBER_OR_ABOVE.has(actor.role);
+}
+
+/**
+ * Who may configure, rotate, list deliveries for and redeliver a runner's
+ * webhook: the runner itself (its service account), the person who created
+ * that service account while they are a member or above, org admins and
+ * owners, and SuperUsers. A service account acting here (the runner itself,
+ * or one that created another runner's account) must also be in standing:
+ * its creator still a member or above in the org (service-account-standing.ts).
+ * This is the one place that encodes the rule; it holds whatever
+ * BBB_PERMISSIONS_ENFORCE is set to.
+ */
+export function canManageRunnerWebhook(
+  actor: WebhookActor,
+  runner: { user_id: string; creator_id: string | null },
+  actorInStanding: boolean,
+): boolean {
+  if (actor.is_superuser || actor.role === 'admin' || actor.role === 'owner') return true;
+  if (!actorInStanding) return false;
+  if (actor.id === runner.user_id) return true;
+  if (!MEMBER_OR_ABOVE.has(actor.role)) return false;
+  return runner.creator_id !== null && runner.creator_id === actor.id;
+}
+
+/** The creator (users.created_by) of a runner's service account. */
+async function loadRunnerCreator(runnerUserId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ created_by: users.created_by })
+    .from(users)
+    .where(eq(users.id, runnerUserId))
+    .limit(1);
+  return row?.created_by ?? null;
+}
+
+/** Whether the actor may act in its org (service accounts: creator still member or above). */
+function actorInStanding(actor: WebhookActor): Promise<boolean> {
+  if (actor.is_superuser) return Promise.resolve(true);
+  return serviceAccountUserAllowed(actor.id, actor.org_id);
+}
 
 export interface DeliveryListRow {
   id: string;
@@ -76,13 +130,12 @@ function generatePlaintextSecret(): string {
  */
 export async function configureWebhook(
   runnerUserId: string,
-  actor: { org_id: string },
+  actor: WebhookActor,
   input: ConfigureInput,
   redis: Redis | null,
 ): Promise<ConfigureResult> {
-  const urlCheck = validateWebhookUrl(input.webhook_url);
-  if (!urlCheck.safe) {
-    return { ok: false, code: 'UNSAFE_URL', reason: urlCheck.reason };
+  if (!canHoldWebhookControl(actor) && actor.id !== runnerUserId) {
+    return { ok: false, code: 'FORBIDDEN' };
   }
 
   const [runner] = await db
@@ -96,6 +149,21 @@ export async function configureWebhook(
   }
   if (runner.org_id !== actor.org_id) {
     return { ok: false, code: 'CROSS_ORG' };
+  }
+  const creatorId = await loadRunnerCreator(runner.user_id);
+  if (
+    !canManageRunnerWebhook(
+      actor,
+      { user_id: runner.user_id, creator_id: creatorId },
+      await actorInStanding(actor),
+    )
+  ) {
+    return { ok: false, code: 'FORBIDDEN' };
+  }
+
+  const urlCheck = validateWebhookUrl(input.webhook_url);
+  if (!urlCheck.safe) {
+    return { ok: false, code: 'UNSAFE_URL', reason: urlCheck.reason };
   }
 
   const plaintext = generatePlaintextSecret();
@@ -145,9 +213,13 @@ export async function configureWebhook(
  */
 export async function rotateWebhookSecret(
   runnerUserId: string,
-  actor: { org_id: string },
+  actor: WebhookActor,
   redis: Redis | null,
 ): Promise<RotateResult> {
+  if (!canHoldWebhookControl(actor) && actor.id !== runnerUserId) {
+    return { ok: false, code: 'FORBIDDEN' };
+  }
+
   const [runner] = await db
     .select()
     .from(agentRunners)
@@ -159,6 +231,16 @@ export async function rotateWebhookSecret(
   }
   if (runner.org_id !== actor.org_id) {
     return { ok: false, code: 'CROSS_ORG' };
+  }
+  const creatorId = await loadRunnerCreator(runner.user_id);
+  if (
+    !canManageRunnerWebhook(
+      actor,
+      { user_id: runner.user_id, creator_id: creatorId },
+      await actorInStanding(actor),
+    )
+  ) {
+    return { ok: false, code: 'FORBIDDEN' };
   }
   if (!runner.webhook_url) {
     return { ok: false, code: 'WEBHOOK_NOT_CONFIGURED' };
@@ -196,7 +278,7 @@ export async function rotateWebhookSecret(
  * (default 50, max 200).
  */
 export async function listDeliveries(
-  actor: { org_id: string },
+  actor: WebhookActor,
   opts: {
     runner_id?: string;
     status?: 'pending' | 'delivered' | 'failed' | 'dead_lettered';
@@ -206,6 +288,32 @@ export async function listDeliveries(
 ): Promise<DeliveryListRow[]> {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
   const conditions = [eq(agentWebhookDeliveries.org_id, actor.org_id)];
+
+  // Org admins and owners (and SuperUsers) see every runner's deliveries in
+  // the org. Anyone else sees only the runners canManageRunnerWebhook lets
+  // them manage: their own runner, or runners whose service account they
+  // created (while a member or above).
+  const seesAll = actor.is_superuser || actor.role === 'admin' || actor.role === 'owner';
+  if (!seesAll) {
+    // A service account whose creator is no longer a member or above in
+    // the org manages no runner, so it sees no deliveries.
+    if (!(await actorInStanding(actor))) return [];
+    const ownerClause = canHoldWebhookControl(actor)
+      ? or(eq(agentRunners.user_id, actor.id), eq(users.created_by, actor.id))
+      : eq(agentRunners.user_id, actor.id);
+    const manageable = await db
+      .select({ id: agentRunners.id })
+      .from(agentRunners)
+      .innerJoin(users, eq(users.id, agentRunners.user_id))
+      .where(and(eq(agentRunners.org_id, actor.org_id), ownerClause));
+    if (manageable.length === 0) return [];
+    conditions.push(
+      inArray(
+        agentWebhookDeliveries.runner_id,
+        manageable.map((r) => r.id),
+      ),
+    );
+  }
   if (opts.runner_id) {
     conditions.push(eq(agentWebhookDeliveries.runner_id, opts.runner_id));
   }
@@ -241,24 +349,42 @@ export async function listDeliveries(
 
 export type RedeliverResult =
   | { ok: true; id: string; status: 'pending'; enqueued_job_id: string }
-  | { ok: false; code: 'DELIVERY_NOT_FOUND' | 'CROSS_ORG' | 'RUNNER_WEBHOOK_DISABLED' };
+  | {
+      ok: false;
+      code:
+        | 'DELIVERY_NOT_FOUND'
+        | 'CROSS_ORG'
+        | 'RUNNER_WEBHOOK_DISABLED'
+        | 'FORBIDDEN'
+        | 'TARGET_CHANGED';
+    };
 
 /**
  * Redeliver a specific delivery row. Resets attempt_count to 0 and
  * status to `pending`, then enqueues a fresh dispatch job. The caller
  * must supply an enqueue function (the worker queue is not imported
  * here, to avoid a circular dependency between api and worker).
+ *
+ * A delivery is only ever sent to the URL it was made for: when the
+ * runner's webhook URL has changed since (or the row predates target_url
+ * being recorded), redelivery is refused with TARGET_CHANGED.
  */
 export async function redeliver(
   deliveryId: string,
-  actor: { org_id: string },
+  actor: WebhookActor,
   enqueue: (deliveryId: string) => Promise<string>,
 ): Promise<RedeliverResult> {
+  if (!canHoldWebhookControl(actor)) {
+    return { ok: false, code: 'FORBIDDEN' };
+  }
+
   const [row] = await db
     .select({
       delivery: agentWebhookDeliveries,
       runner_enabled: agentRunners.webhook_enabled,
       runner_org: agentRunners.org_id,
+      runner_user_id: agentRunners.user_id,
+      runner_url: agentRunners.webhook_url,
     })
     .from(agentWebhookDeliveries)
     .leftJoin(agentRunners, eq(agentRunners.id, agentWebhookDeliveries.runner_id))
@@ -271,8 +397,24 @@ export async function redeliver(
   if (row.delivery.org_id !== actor.org_id) {
     return { ok: false, code: 'CROSS_ORG' };
   }
+  if (!row.runner_user_id) {
+    return { ok: false, code: 'DELIVERY_NOT_FOUND' };
+  }
+  const creatorId = await loadRunnerCreator(row.runner_user_id);
+  if (
+    !canManageRunnerWebhook(
+      actor,
+      { user_id: row.runner_user_id, creator_id: creatorId },
+      await actorInStanding(actor),
+    )
+  ) {
+    return { ok: false, code: 'FORBIDDEN' };
+  }
   if (!row.runner_enabled) {
     return { ok: false, code: 'RUNNER_WEBHOOK_DISABLED' };
+  }
+  if (!row.delivery.target_url || row.delivery.target_url !== row.runner_url) {
+    return { ok: false, code: 'TARGET_CHANGED' };
   }
 
   await db
@@ -292,79 +434,10 @@ export async function redeliver(
 }
 
 // ---------------------------------------------------------------------------
-// Dispatcher helpers — consumed by the bolt-api webhook-dispatch hook and
-// by the worker. These operate directly on the DB and do not require the
-// actor scope the configure/rotate/list paths enforce.
+// Event filter matching. Runner selection and the visibility check for each
+// event live in the bolt-api dispatch hook (apps/bolt-api/src/services/
+// webhook-dispatch-hook.ts), the only place deliveries are created.
 // ---------------------------------------------------------------------------
-
-export interface MatchedRunner {
-  runner_id: string;
-  user_id: string;
-  org_id: string;
-  webhook_url: string;
-  webhook_enabled: boolean;
-  agent_policy_enabled: boolean;
-}
-
-/**
- * Find every webhook-enabled runner in an org whose event_filter matches
- * the given event, joined with the §15 agent_policies.enabled gate.
- * Runners with an agent policy row set to `enabled = false` are filtered
- * out, matching the requirement that delivery is gated by the kill
- * switch. Runners with NO policy row are kept (fail-open here is safe
- * because configure/rotate already checked cross-org identity).
- *
- * Event matching: an entry of `*` in event_filter matches everything,
- * `bond:*` matches any bond event, `bond:deal.rotting` is exact.
- */
-export async function findSubscribedRunners(
-  orgId: string,
-  source: string,
-  eventType: string,
-): Promise<MatchedRunner[]> {
-  const rows = await db
-    .select({
-      runner_id: agentRunners.id,
-      user_id: agentRunners.user_id,
-      org_id: agentRunners.org_id,
-      webhook_url: agentRunners.webhook_url,
-      webhook_enabled: agentRunners.webhook_enabled,
-      webhook_event_filter: agentRunners.webhook_event_filter,
-      agent_policy_enabled: agentPolicies.enabled,
-    })
-    .from(agentRunners)
-    .leftJoin(agentPolicies, eq(agentPolicies.agent_user_id, agentRunners.user_id))
-    .where(
-      and(
-        eq(agentRunners.org_id, orgId),
-        eq(agentRunners.webhook_enabled, true),
-      ),
-    );
-
-  const matches: MatchedRunner[] = [];
-  for (const r of rows) {
-    if (r.webhook_url == null || r.webhook_url === '') continue;
-    // Policy gate: if a row exists and is disabled, skip. Null means "no
-    // row", which we treat as permissive here (agent simply never had a
-    // policy written yet; the dispatcher is not the place to enforce
-    // fail-closed the way the MCP gate is).
-    if (r.agent_policy_enabled === false) continue;
-
-    const filter = r.webhook_event_filter as unknown;
-    if (!Array.isArray(filter)) continue;
-    if (!eventMatchesFilter(filter as string[], source, eventType)) continue;
-
-    matches.push({
-      runner_id: r.runner_id,
-      user_id: r.user_id,
-      org_id: r.org_id,
-      webhook_url: r.webhook_url,
-      webhook_enabled: r.webhook_enabled,
-      agent_policy_enabled: r.agent_policy_enabled ?? true,
-    });
-  }
-  return matches;
-}
 
 /**
  * Canonical "does this event match this filter list?" check. Exported

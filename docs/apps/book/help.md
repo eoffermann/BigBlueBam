@@ -38,7 +38,8 @@ Prerequisites:
 
 - A BigBlueBam account and an active session (sign in at `/b3/`).
 - No calendar setup is required. Your personal **My Calendar** is provisioned the first time Book reads your calendars.
-- Write actions (creating or editing events, calendars, and booking pages) require the `read_write` scope and the matching per-action permission (for example `book.event.create`). If a write is blocked, you lack the scope or permission for that resource.
+- Write actions (creating or editing events, calendars, and booking pages) require the member role or higher, the `read_write` scope, and the matching per-action permission (for example `book.event.create`). Viewers and guests can read Book, RSVP, set their own working hours, and connect their own external calendars, but cannot create or change calendars, booking pages, or events. If a write is blocked, you lack the role, scope, or permission for that resource.
+- A calendar or booking page belongs to its owner. Only the owner or an org admin or owner can rename, edit, or delete it.
 
 Press **?** anywhere in Book (when you are not typing in a field) to open the in-app Help.
 
@@ -171,7 +172,7 @@ To create a booking page:
 
 1. Click **New Booking Page**.
 2. Enter a **Title** (placeholder "30-Minute Intro Call").
-3. Enter a **URL Slug** after the "/meet/" prefix (placeholder "intro-call"). Slugs use lowercase letters, numbers, and hyphens only, and must be unique within your org. A duplicate slug is rejected with "Slug already in use".
+3. Enter a **URL Slug** after the "/meet/" prefix (placeholder "intro-call"). Slugs use lowercase letters, numbers, and hyphens only, and must be unique on the whole server (every organization shares the `/meet/` links). A slug already used by any booking page, in your org or another, is rejected with "Slug already in use".
 4. Optionally add a **Description** and adjust **Duration (min)**, **Buffer Before (min)**, **Buffer After (min)**, and **Brand Color**.
 5. Click **Create**. Use **Cancel** or **Back to Booking Pages** to leave.
 

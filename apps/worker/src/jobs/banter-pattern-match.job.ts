@@ -446,26 +446,28 @@ async function directChannelAccessCheck(
     SELECT
       bc.id,
       bc.type,
-      bc.org_id AS channel_org_id,
-      u.org_id  AS user_org_id,
+      -- Membership in the channel's org (users.org_id is only the home org).
+      EXISTS (
+        SELECT 1 FROM organization_memberships om
+         WHERE om.org_id = bc.org_id
+           AND om.user_id = ${subscriberUserId}
+      ) AS in_org,
       EXISTS (
         SELECT 1 FROM banter_channel_memberships bm
          WHERE bm.channel_id = bc.id
            AND bm.user_id = ${subscriberUserId}
       ) AS is_member
       FROM banter_channels bc
-      JOIN users u ON u.id = ${subscriberUserId}
      WHERE bc.id = ${channelId}
   `);
   const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
     type: string;
-    channel_org_id: string;
-    user_org_id: string;
+    in_org: boolean;
     is_member: boolean;
   }>;
   if (rows.length === 0) return false;
   const row = rows[0]!;
-  if (row.channel_org_id !== row.user_org_id) return false;
+  if (row.in_org !== true) return false;
   if (row.is_member) return true;
   // Public channels: same-org member can see even without explicit membership.
   return row.type === 'public';

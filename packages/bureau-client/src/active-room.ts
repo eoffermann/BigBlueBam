@@ -11,27 +11,28 @@
  *                 view; room name `bureau-room-{uuid}`. Token comes from
  *                 POST /bureau/api/v1/rooms/:id/token.
  *   - 'surface' — the canonical huddle room for the current URL surface;
- *                 room name `huddle-{app}-{surface_id}`. Token comes from
+ *                 LiveKit room `huddle-{app}-{org_id}-{surface_id}`, named
+ *                 by the server. Token comes from
  *                 POST /bureau/api/v1/surface-huddle/token.
  *   - 'none'    — disconnected; no active call. Buttons disabled.
  *
  * ─────────────────────────────────────────────────────────────────────
  * v2 NAMING CONTRACT (Phase 3 — collapse huddle naming).
  *
- *   `huddle-{app}-{surface_id}` IS the canonical LiveKit room for that
- *   surface. There is no other room name in v1: ring/accept, direct
- *   navigation to the surface URL, and any future "join this huddle from
- *   the chip strip" affordance all funnel into the same room because they
- *   all derive the name the same way. The old per-app names
- *   (`brief-{docId}`, `board-{boardId}`) are deleted in Phase 2; their
+ *   `huddle-{app}-{org_id}-{surface_id}` IS the canonical LiveKit room for
+ *   that surface in an org. There is no other room name in v1: ring/accept,
+ *   direct navigation to the surface URL, and any future "join this huddle
+ *   from the chip strip" affordance all funnel into the same room because
+ *   they all mint the same (surface_app, surface_id) pair. The old per-app
+ *   names (`brief-{docId}`, `board-{boardId}`) are deleted in Phase 2; their
  *   only successor is this naming scheme.
  *
- *   The room name derivation lives in two places that MUST agree:
- *     1. Here (`mintToken` ↦ `huddle-${target.surfaceApp}-${target.surfaceId}`).
- *     2. apps/bureau-api/src/routes/livekit.routes.ts ↦ `buildSurfaceHuddleRoomName`.
- *   If either changes, the other must change in the same commit, or a
- *   bureau-client SDK in the wild will try to join a room the API minted
- *   under a different name.
+ *   The LiveKit room name is decided by the server alone
+ *   (buildSurfaceHuddleRoomName in @bigbluebam/shared, used by
+ *   apps/bureau-api/src/routes/livekit.routes.ts) and travels inside the
+ *   minted token; Room.connect joins whatever room the token grants. The
+ *   `roomName` this SDK keeps on a surface target is only a local key for
+ *   "did the target change", so it does not need to match the server name.
  * ─────────────────────────────────────────────────────────────────────
  *
  * The setTarget(target) call is the single switching point. It compares
@@ -63,9 +64,11 @@ import { BureauAudioSink } from './audio-sink.js';
 
 /**
  * What the manager is currently trying to be connected to. `roomName` is
- * the LiveKit room identifier; for spatial rooms it's `bureau-room-{id}`
- * and for surface rooms it's `huddle-{app}-{id}`. For `kind: 'none'` we
- * carry no room metadata and the manager stays disconnected.
+ * a local identity key for the target; for spatial rooms it's
+ * `bureau-room-{id}` and for surface rooms `huddle-{app}-{id}` (the server
+ * adds the org id to the real LiveKit name, which arrives in the token).
+ * For `kind: 'none'` we carry no room metadata and the manager stays
+ * disconnected.
  */
 export interface ActiveRoomTarget {
   kind: 'spatial' | 'surface' | 'none';

@@ -92,6 +92,14 @@ export const apiKeys = pgTable(
     // Migration 0405: set when someone other than the key's user minted it;
     // apiKeyHolder (@bigbluebam/shared) drops SuperUser powers for such keys.
     minted_by: uuid('minted_by'),
+    // Migration 0412: SHA-256 of the full token (apiKeyLookupHash in
+    // @bigbluebam/shared); how a key is found.
+    key_lookup: varchar('key_lookup', { length: 64 }),
+    // The org the key acts in, and its rotation window (columns owned by
+    // apps/api; read here so the shared key rules apply).
+    org_id: uuid('org_id').notNull(),
+    rotated_at: timestamp('rotated_at', { withTimezone: true }),
+    rotation_grace_expires_at: timestamp('rotation_grace_expires_at', { withTimezone: true }),
   },
   (table) => [
     index('api_keys_user_id_idx').on(table.user_id),

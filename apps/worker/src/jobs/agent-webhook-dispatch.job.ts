@@ -36,6 +36,7 @@ import { eq, sql } from 'drizzle-orm';
 import { pgTable, uuid, text, jsonb, integer, timestamp, boolean } from 'drizzle-orm/pg-core';
 import { getDb } from '../utils/db.js';
 import { publishBoltEvent } from '../utils/bolt-events.js';
+import { safeFetch, readBodyPrefix, OutboundUrlError } from '@bigbluebam/shared/outbound-url';
 
 // ---------------------------------------------------------------------------
 // Local schema stubs (keeps the worker decoupled from apps/api imports).
@@ -63,6 +64,8 @@ const agentWebhookDeliveries = pgTable('agent_webhook_deliveries', {
   event_source: text('event_source').notNull(),
   event_type: text('event_type').notNull(),
   payload: jsonb('payload').notNull(),
+  // Migration 0414: the URL this delivery was made for.
+  target_url: text('target_url'),
   status: text('status').notNull(),
   attempt_count: integer('attempt_count').notNull(),
   last_attempt_at: timestamp('last_attempt_at', { withTimezone: true }),
@@ -175,7 +178,6 @@ export async function processAgentWebhookDispatchJob(
   logger: Logger,
   opts: { fetchImpl?: typeof fetch; nowMs?: () => number } = {},
 ): Promise<void> {
-  const doFetch = opts.fetchImpl ?? fetch;
   const now = opts.nowMs ? new Date(opts.nowMs()) : new Date();
   const db = getDb();
   const deliveryId = job.data.delivery_id;
@@ -217,6 +219,29 @@ export async function processAgentWebhookDispatchJob(
     return;
   }
 
+  // A delivery goes only to the URL it was made for. If the runner has been
+  // pointed somewhere else since, the row is not sent. Rows written before
+  // target_url was recorded (migration 0414) have no URL to compare, so
+  // they are not sent either; every delivery written since records one.
+  if (!row.delivery.target_url || row.delivery.target_url !== row.runner.webhook_url) {
+    logger.warn(
+      { deliveryId, runnerId: row.runner.id, recorded: Boolean(row.delivery.target_url) },
+      'agent-webhook-dispatch: delivery was made for a different (or unrecorded) webhook URL; not sending',
+    );
+    await db
+      .update(agentWebhookDeliveries)
+      .set({
+        status: 'failed',
+        last_error: row.delivery.target_url
+          ? 'Runner webhook URL changed after this delivery was made; not sent'
+          : 'Delivery predates recorded webhook URLs; not sent',
+        last_attempt_at: now,
+        next_retry_at: null,
+      })
+      .where(eq(agentWebhookDeliveries.id, deliveryId));
+    return;
+  }
+
   const secret = await loadSigningSecret(redis, row.runner.id);
   if (!secret) {
     logger.error(
@@ -251,40 +276,50 @@ export async function processAgentWebhookDispatchJob(
   const bodyStr = JSON.stringify(bodyObj);
   const signed = signBody(secret, bodyStr);
 
-  // 4. POST with a hard timeout.
-  const controller = new AbortController();
-  const timeoutHandle = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+  // 4. POST with a hard timeout, under the shared outbound URL rule: the
+  // stored URL is checked again here (the save-time check cannot see DNS
+  // answers), only vetted addresses are dialed, and a 3xx is recorded as a
+  // failed attempt instead of being followed.
   const attemptNumber = row.delivery.attempt_count + 1;
 
   let statusCode: number | null = null;
   let responseText: string | null = null;
   let networkError: string | null = null;
   try {
-    const res = await doFetch(row.runner.webhook_url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-BigBlueBam-Signature': signed.signature,
-        'X-BigBlueBam-Timestamp': signed.timestamp,
-        'X-BigBlueBam-Delivery': row.delivery.id,
-        'X-BigBlueBam-Event': `${row.delivery.event_source}.${row.delivery.event_type}`,
+    const res = await safeFetch(
+      row.runner.webhook_url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-BigBlueBam-Signature': signed.signature,
+          'X-BigBlueBam-Timestamp': signed.timestamp,
+          'X-BigBlueBam-Delivery': row.delivery.id,
+          'X-BigBlueBam-Event': `${row.delivery.event_source}.${row.delivery.event_type}`,
+        },
+        body: bodyStr,
       },
-      body: bodyStr,
-      signal: controller.signal,
-    });
+      {
+        fetchImpl: opts.fetchImpl,
+        maxRedirects: 0,
+        timeoutMs: HTTP_TIMEOUT_MS,
+        operatorExemption: 'webhook',
+        requireHttps: process.env.NODE_ENV === 'production',
+      },
+    );
     statusCode = res.status;
-    if (!res.ok) {
-      try {
-        responseText = (await res.text()).slice(0, 1000);
-      } catch {
-        responseText = null;
-      }
+    if (res.ok) {
+      await res.body?.cancel().catch(() => {});
+    } else {
+      responseText = await readBodyPrefix(res, 1000).catch(() => null);
     }
   } catch (err) {
-    networkError =
-      err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 1000) : 'network error';
-  } finally {
-    clearTimeout(timeoutHandle);
+    if (err instanceof OutboundUrlError) {
+      networkError = `Webhook destination refused: ${err.reason}`.slice(0, 1000);
+    } else {
+      networkError =
+        err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 1000) : 'network error';
+    }
   }
 
   const success = statusCode !== null && statusCode >= 200 && statusCode < 300;

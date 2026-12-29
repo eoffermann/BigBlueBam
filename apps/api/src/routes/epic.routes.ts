@@ -9,7 +9,11 @@ import { phases } from '../db/schema/phases.js';
 import { taskStates } from '../db/schema/task-states.js';
 import { projects } from '../db/schema/projects.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  requireProjectAccess,
+  requireProjectAccessForEntity,
+  requireProjectAdminForEntity,
+} from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import { logActivity } from '../services/activity.service.js';
 import { loadActor, loadOrg, epicUrl } from '../services/bolt-event-enricher.service.js';
@@ -26,6 +30,8 @@ async function getEpicOrgId(projectId: string): Promise<string | null> {
   return row?.org_id ?? null;
 }
 
+// Project members create and edit epics; deleting one is a project admin
+// action.
 export default async function epicRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id/epics',
@@ -354,7 +360,7 @@ export default async function epicRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string } }>(
     '/epics/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.epic.delete'), requireScope('read_write'), requireProjectAccessForEntity('epic')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.epic.delete'), requireScope('read_write'), requireProjectAdminForEntity('epic')] },
     async (request, reply) => {
       const [deleted] = await db
         .delete(epics)

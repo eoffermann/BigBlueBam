@@ -267,11 +267,9 @@ describe('Auth Service', () => {
 
     it('throws NO_ACTIVE_ORG when the only org is soft-deleted and there are no active memberships', async () => {
       mockArgon2.verify.mockResolvedValue(true);
-      // 1) user found  2) no membership in any active org  3) legacy
-      // users.org_id resolves to no active (non-deleted) org.
+      // 1) user found  2) no membership in any active org.
       mockDb.select
         .mockReturnValueOnce(selectChainOnce([fakeUser]))
-        .mockReturnValueOnce(selectChainOnce([]))
         .mockReturnValueOnce(selectChainOnce([]));
 
       await expect(
@@ -279,14 +277,25 @@ describe('Auth Service', () => {
       ).rejects.toMatchObject({ code: 'NO_ACTIVE_ORG', statusCode: 403 });
     });
 
-    it('allows login via the legacy org fallback when users.org_id is still an active org', async () => {
+    it('throws NO_ACTIVE_ORG without a membership even when users.org_id is an active org', async () => {
       mockArgon2.verify.mockResolvedValue(true);
-      // 1) user found  2) no membership rows  3) legacy users.org_id IS an
-      // active org → login proceeds.
+      // 1) user found  2) no membership rows. users.org_id (the home org)
+      // is not membership: a member removed from it still carries it, so
+      // it never lets the account in (fakeUser.org_id is an active org).
       mockDb.select
         .mockReturnValueOnce(selectChainOnce([fakeUser]))
-        .mockReturnValueOnce(selectChainOnce([]))
-        .mockReturnValueOnce(selectChainOnce([fakeOrg]));
+        .mockReturnValueOnce(selectChainOnce([]));
+
+      await expect(
+        login('test@example.com', 'securePassword123!'),
+      ).rejects.toMatchObject({ code: 'NO_ACTIVE_ORG', statusCode: 403 });
+    });
+
+    it('allows login for a user with a membership in an active org', async () => {
+      mockArgon2.verify.mockResolvedValue(true);
+      mockDb.select
+        .mockReturnValueOnce(selectChainOnce([fakeUser]))
+        .mockReturnValueOnce(selectChainOnce([{ org_id: fakeOrg.id }]));
 
       const insertReturning = vi.fn().mockResolvedValue([fakeSession]);
       mockDb.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: insertReturning }) });

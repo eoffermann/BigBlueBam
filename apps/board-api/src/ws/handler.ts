@@ -4,8 +4,11 @@ import Redis from 'ioredis';
 import { eq, and } from 'drizzle-orm';
 import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
-import { boards, boardCollaborators, projectMembers } from '../db/schema/index.js';
+import { boards } from '../db/schema/index.js';
+import { computeBoardAccess } from '../lib/board-access.js';
 import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 import { env } from '../env.js';
 import { saveScene } from './persistence.js';
 import { BoardRedisState } from './redis-state.js';
@@ -22,8 +25,13 @@ interface ConnectedClient {
   boardId: string | null;
   displayName: string;
   color: string;
+  /** Edit right resolved at join; scene_update re-checks it on every write. */
   canEdit: boolean;
-  isAdminOrOwner: boolean;
+  /**
+   * The joined board's own org. Scene writes are stored under it, which is
+   * not the caller's active org when a SuperUser opens another org's board.
+   */
+  boardOrgId: string | null;
   /** Message count in the current rate-limit window */
   msgCount: number;
   /** Timestamp (ms) when the current rate-limit window started */
@@ -216,89 +224,73 @@ export default async function websocketHandler(fastify: FastifyInstance) {
 
   interface BoardAccessResult {
     hasAccess: boolean;
+    /** May send scene updates (lock not applied). */
     canEdit: boolean;
+    /** May still send scene updates while the board is locked. */
+    canEditLocked: boolean;
     locked: boolean;
+    /** The board's own org (null when there is no access). */
+    boardOrgId: string | null;
+  }
+
+  /** Whether the caller may draw right now: edit right, and the lock allows it. */
+  function mayDrawNow(access: BoardAccessResult): boolean {
+    return access.hasAccess && access.canEdit && (!access.locked || access.canEditLocked);
   }
 
   /**
-   * Check if a user has access to a board and determine edit permissions.
-   * Returns access info including whether the user can edit.
+   * Check if a user has access to a board and determine edit permissions,
+   * using the same rule as the REST guards (lib/board-access.ts): board
+   * visibility grants viewing only; editing needs SuperUser, the creator,
+   * org admin/owner, or an 'edit' collaborator. Called on join and again on
+   * every scene_update, so a lowered grant or a new lock applies at once.
    */
   async function checkBoardAccess(
     boardId: string,
     userId: string,
     orgId: string,
     userRole: string,
+    isSuperuser: boolean,
   ): Promise<BoardAccessResult> {
-    const deny: BoardAccessResult = { hasAccess: false, canEdit: false, locked: false };
+    const deny: BoardAccessResult = {
+      hasAccess: false,
+      canEdit: false,
+      canEditLocked: false,
+      locked: false,
+      boardOrgId: null,
+    };
+    if (!UUID_REGEX.test(boardId)) return deny;
 
+    // SuperUsers may open boards in any org (as on REST); everyone else
+    // only sees boards in their active org.
     const [board] = await db
       .select()
       .from(boards)
-      .where(and(eq(boards.id, boardId), eq(boards.organization_id, orgId)))
+      .where(
+        isSuperuser
+          ? eq(boards.id, boardId)
+          : and(eq(boards.id, boardId), eq(boards.organization_id, orgId)),
+      )
       .limit(1);
 
     if (!board) return deny;
     if (board.archived_at) return deny;
 
-    const locked = !!board.locked;
-    const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
-    const roleIdx = ROLE_HIERARCHY.indexOf(userRole as (typeof ROLE_HIERARCHY)[number]);
-    const isOrgAdminOrOwner = roleIdx >= 2; // admin or owner
+    const access = await computeBoardAccess(board, {
+      id: userId,
+      org_id: orgId,
+      role: userRole,
+      is_superuser: isSuperuser,
+    });
+    if (!access.canView) return deny;
 
-    // Org admins/owners always have full access
-    if (isOrgAdminOrOwner) {
-      return { hasAccess: true, canEdit: true, locked };
-    }
-
-    // Creator always has full access
-    if (board.created_by === userId) {
-      return { hasAccess: true, canEdit: true, locked };
-    }
-
-    // Organization-wide visibility: any org member can read and edit
-    if (board.visibility === 'organization') {
-      return { hasAccess: true, canEdit: true, locked };
-    }
-
-    // Project visibility: check project membership
-    if (board.visibility === 'project' && board.project_id) {
-      const [membership] = await db
-        .select()
-        .from(projectMembers)
-        .where(
-          and(
-            eq(projectMembers.project_id, board.project_id),
-            eq(projectMembers.user_id, userId),
-          ),
-        )
-        .limit(1);
-      if (membership) {
-        return { hasAccess: true, canEdit: true, locked };
-      }
-    }
-
-    // Check explicit collaborator
-    const [collab] = await db
-      .select()
-      .from(boardCollaborators)
-      .where(
-        and(
-          eq(boardCollaborators.board_id, boardId),
-          eq(boardCollaborators.user_id, userId),
-        ),
-      )
-      .limit(1);
-
-    if (collab) {
-      return {
-        hasAccess: true,
-        canEdit: collab.permission === 'edit',
-        locked,
-      };
-    }
-
-    return deny;
+    return {
+      hasAccess: true,
+      canEdit: access.canEdit,
+      canEditLocked: access.canEditLocked,
+      locked: !!board.locked,
+      boardOrgId: board.organization_id,
+    };
   }
 
   fastify.get('/ws', { websocket: true }, async (socket, request) => {
@@ -341,10 +333,6 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).
     stopRecheck = startSocketRecheck(socket, request, identity, fastify.log);
 
-    const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
-    const roleIdx = ROLE_HIERARCHY.indexOf(userRole as (typeof ROLE_HIERARCHY)[number]);
-    const isAdminOrOwner = isSuperuser || roleIdx >= 2;
-
     const client: ConnectedClient = {
       ws: socket,
       userId,
@@ -353,7 +341,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       displayName,
       color: DEFAULT_CURSOR_COLOR,
       canEdit: false,
-      isAdminOrOwner,
+      boardOrgId: null,
       msgCount: 0,
       msgWindowStart: Date.now(),
     };
@@ -390,24 +378,19 @@ export default async function websocketHandler(fastify: FastifyInstance) {
             if (!boardId) break;
 
             // Validate access and determine edit permissions
-            let canEdit: boolean;
-            if (isSuperuser) {
-              canEdit = true;
-            } else {
-              const access = await checkBoardAccess(boardId, userId, orgId, userRole);
-              if (!access.hasAccess) {
-                socket.send(
-                  JSON.stringify({
-                    type: 'error',
-                    data: { code: 'FORBIDDEN', message: 'No access to this board' },
-                    timestamp: new Date().toISOString(),
-                  }),
-                );
-                break;
-              }
-              canEdit = access.canEdit;
+            const access = await checkBoardAccess(boardId, userId, orgId, userRole, isSuperuser);
+            if (!access.hasAccess) {
+              socket.send(
+                JSON.stringify({
+                  type: 'error',
+                  data: { code: 'FORBIDDEN', message: 'No access to this board' },
+                  timestamp: new Date().toISOString(),
+                }),
+              );
+              break;
             }
-            client.canEdit = canEdit;
+            client.canEdit = access.canEdit;
+            client.boardOrgId = access.boardOrgId;
 
             // Leave previous board if any
             if (client.boardId && client.boardId !== boardId) {
@@ -436,12 +419,14 @@ export default async function websocketHandler(fastify: FastifyInstance) {
 
             fastify.log.info({ boardId, userId, instanceId }, 'User joined board');
 
-            // Send room_state to the joining user
+            // Send room_state to the joining user. can_edit tells the SPA
+            // whether to open the canvas for drawing or read-only (the
+            // server refuses scene_update from a read-only client anyway).
             const collaborators = getCollaboratorsInRoom(boardId);
             socket.send(
               JSON.stringify({
                 type: 'room_state',
-                data: { collaborators },
+                data: { collaborators, can_edit: mayDrawNow(access), locked: access.locked },
                 timestamp: new Date().toISOString(),
               }),
             );
@@ -486,31 +471,47 @@ export default async function websocketHandler(fastify: FastifyInstance) {
           case 'scene_update': {
             if (!client.boardId) break;
 
-            // Reject scene updates from view-only collaborators
+            // Reject scene updates from view-only collaborators. can_edit:
+            // false tells the SPA to switch the canvas to read-only.
             if (!client.canEdit) {
               socket.send(
                 JSON.stringify({
                   type: 'error',
-                  data: { code: 'FORBIDDEN', message: 'You do not have edit permission on this board' },
+                  data: { code: 'FORBIDDEN', can_edit: false, message: 'You do not have edit permission on this board' },
                   timestamp: new Date().toISOString(),
                 }),
               );
               break;
             }
 
-            // Reject scene updates on locked boards unless user is admin/owner
-            // We re-check lock status from DB to avoid stale cached state
+            // Re-read the board and the caller's rights on every write (not
+            // just at join), so a lowered grant, a removed collaborator or a
+            // new lock applies at once. Locked boards accept edits only from
+            // the creator, org admins/owners and SuperUsers (REST rule).
             {
-              const [currentBoard] = await db
-                .select({ locked: boards.locked })
-                .from(boards)
-                .where(eq(boards.id, client.boardId))
-                .limit(1);
-              if (currentBoard?.locked && !client.isAdminOrOwner) {
+              const current = await checkBoardAccess(
+                client.boardId,
+                userId,
+                orgId,
+                userRole,
+                isSuperuser,
+              );
+              if (!current.hasAccess || !current.canEdit) {
+                client.canEdit = false;
                 socket.send(
                   JSON.stringify({
                     type: 'error',
-                    data: { code: 'FORBIDDEN', message: 'Board is locked. Only the owner or an admin can edit it.' },
+                    data: { code: 'FORBIDDEN', can_edit: false, message: 'You do not have edit permission on this board' },
+                    timestamp: new Date().toISOString(),
+                  }),
+                );
+                break;
+              }
+              if (current.locked && !current.canEditLocked) {
+                socket.send(
+                  JSON.stringify({
+                    type: 'error',
+                    data: { code: 'FORBIDDEN', can_edit: false, locked: true, message: 'Board is locked. Only the owner or an admin can edit it.' },
                     timestamp: new Date().toISOString(),
                   }),
                 );
@@ -582,7 +583,9 @@ export default async function websocketHandler(fastify: FastifyInstance) {
               elements,
               appState: existing?.appState ?? {},
               files: existing?.files ?? {},
-              orgId: client.orgId,
+              // Stored under the board's own org (saveScene filters by it),
+              // so a SuperUser editing another org's board is persisted.
+              orgId: client.boardOrgId ?? client.orgId,
             });
 
             // Append to the per-board event stream so clients

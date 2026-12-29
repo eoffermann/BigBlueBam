@@ -14,6 +14,7 @@ import { db } from '../db/index.js';
 import { users } from '../db/schema/users.js';
 import { sessions } from '../db/schema/sessions.js';
 import { passwordResetTokens } from '../db/schema/password-reset-tokens.js';
+import { currentAddressConfirmedSet } from '../lib/email-confirmation.js';
 
 export const DEFAULT_TTL_MINUTES = 60;
 
@@ -179,6 +180,10 @@ export async function consumeToken(opts: ConsumeTokenOpts): Promise<ConsumedToke
     await tx
       .update(users)
       .set({
+        // Reset and onboarding links are only ever mailed to users.email, so
+        // redeeming one shows the holder receives mail there: the current
+        // address counts as confirmed. A pending email change is untouched.
+        ...currentAddressConfirmedSet(),
         password_hash: passwordHash,
         force_password_change: false,
         updated_at: new Date(),

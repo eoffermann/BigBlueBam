@@ -56,7 +56,7 @@ createRoot(rootElement).render(
 // huddle room for the surface the user is viewing. Channel routes resolve
 // slug → channel.id via window.__banterChannelIndex (published by
 // useChannels() in hooks/use-channels.ts); the bureau-client then joins
-// `huddle-banter-{channel_id}`. Two users on the same channel land in the
+// `huddle-banter-{org_id}-{channel_id}`. Two users on the same channel land in the
 // same LiveKit room with no Banter-side call signaling.
 
 function describeLocation(): LocationDescriptor | undefined {

@@ -6,6 +6,7 @@ import {
   requireAutomationAccess,
   requireAutomationEditAccess,
 } from '../middleware/authorize.js';
+import { requireAutomationAuthor } from '../lib/automation-access.js';
 import * as automationService from '../services/automation.service.js';
 import { validateActionTools, validateActionParameters } from '../services/automation.service.js';
 import { compileGraphToRows, BoltGraphShapeError } from '../services/bolt-graph-compiler.js';
@@ -205,7 +206,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
     '/automations',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bolt.automation.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireAutomationAuthor(), fastify.requireCan('bolt.automation.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const data = createAutomationSchema.parse(request.body);
@@ -477,7 +478,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
     '/automations/:id/duplicate',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireAutomationAccess(), shadowOnly('bolt.automation.duplicate'), requireScope('read_write')],
+      preHandler: [requireAuth, requireAutomationAuthor(), requireAutomationAccess(), shadowOnly('bolt.automation.duplicate'), requireScope('read_write')],
     },
     async (request, reply) => {
       const automation = await automationService.duplicateAutomation(

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ArrowLeft, Activity, Loader2 } from 'lucide-react';
+import { ArrowLeft, Activity, AlertCircle, Loader2 } from 'lucide-react';
+import { runHistoryErrorMessage } from '@/lib/roles';
 import { useAutomation, type ExecutionStatus } from '@/hooks/use-automations';
 import { useExecutions } from '@/hooks/use-executions';
 import { StatusBadge } from '@/components/execution/status-badge';
@@ -23,7 +24,7 @@ export function AutomationExecutionsPage({ automationId, onNavigate }: Automatio
   const [statusFilter, setStatusFilter] = useState<ExecutionStatus | undefined>(undefined);
 
   const { data: automationResponse } = useAutomation(automationId);
-  const { data: executionsResponse, isLoading } = useExecutions(automationId, { status: statusFilter });
+  const { data: executionsResponse, isLoading, error } = useExecutions(automationId, { status: statusFilter });
 
   const automation = automationResponse?.data;
   const executions = executionsResponse?.data ?? [];
@@ -70,6 +71,12 @@ export function AutomationExecutionsPage({ automationId, onNavigate }: Automatio
       {isLoading ? (
         <div className="flex items-center justify-center py-16">
           <Loader2 className="h-6 w-6 animate-spin text-zinc-400" />
+        </div>
+      ) : error ? (
+        <div role="alert" className="flex flex-col items-center justify-center py-16 text-red-600 dark:text-red-400">
+          <AlertCircle className="h-12 w-12 mb-4 opacity-60" />
+          <p className="text-lg font-medium">Couldn&apos;t load this automation&apos;s runs</p>
+          <p className="text-sm mt-1">{runHistoryErrorMessage(error)}</p>
         </div>
       ) : executions.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-zinc-400">

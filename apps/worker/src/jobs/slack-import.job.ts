@@ -29,7 +29,13 @@ import { sql } from 'drizzle-orm';
 import StreamZip from 'node-stream-zip';
 import { Client as MinioClient } from 'minio';
 import crypto from 'node:crypto';
-import { normalizeUploadMime } from '@bigbluebam/shared';
+import {
+  normalizeUploadMime,
+  isSlackBearerToken,
+  isSlackFileHost,
+  SLACK_IMPORT_MAX_FILE_BYTES,
+} from '@bigbluebam/shared';
+import { safeFetch, readBodyCapped } from '@bigbluebam/shared/outbound-url';
 import { getDb } from '../utils/db.js';
 
 // ---------------------------------------------------------------------------
@@ -205,11 +211,13 @@ export async function processSlackImportJob(
     minio: deps.minio ?? getMinioClient(),
     bucket: deps.bucket ?? process.env.S3_BUCKET ?? 'bigbluebam-uploads',
     emailQueue: deps.emailQueue ?? (getEmailQueue() as unknown as EmailQueueLike),
-    slackToken: row.mapping?.options?.slack_bearer_token ?? null,
+    // Only a Slack-shaped token is ever used; anything else disables
+    // downloads (files stay stubs).
+    slackToken: slackTokenOrNull(row.mapping?.options?.slack_bearer_token),
     options: row.mapping?.options ?? {},
     dryRun: Boolean(row.mapping?.options?.dry_run),
     cancelChecker: deps.cancelChecker,
-    fetchImpl: deps.fetchImpl ?? globalThis.fetch,
+    fetchImpl: deps.fetchImpl,
   };
 
   try {
@@ -340,7 +348,8 @@ interface ImportContext {
   options: ImportOptions;
   dryRun: boolean;
   cancelChecker?: (importId: string) => Promise<boolean>;
-  fetchImpl: typeof fetch;
+  /** Test seam; production uses the global fetch inside safeFetch. */
+  fetchImpl?: typeof fetch;
 }
 
 // ---------------------------------------------------------------------------
@@ -1430,17 +1439,37 @@ function findLocalFileEntry(
   return null;
 }
 
+function slackTokenOrNull(value: unknown): string | null {
+  return isSlackBearerToken(value) ? value : null;
+}
+
+/**
+ * Download one archive file from Slack. The URL comes from the uploaded
+ * archive, so it is only fetched when it is an https URL on a Slack file
+ * host (checked again on every redirect hop, together with the shared
+ * public-address rule), and the body is capped while streaming.
+ */
 async function downloadSlackUrl(
   ctx: ImportContext,
   url: string,
 ): Promise<Buffer | null> {
   if (!ctx.slackToken) return null;
-  const resp = await ctx.fetchImpl(url, {
-    headers: { Authorization: `Bearer ${ctx.slackToken}` },
-  });
-  if (!resp.ok) return null;
-  const arr = await resp.arrayBuffer();
-  return Buffer.from(arr);
+  const resp = await safeFetch(
+    url,
+    { headers: { Authorization: `Bearer ${ctx.slackToken}` } },
+    {
+      fetchImpl: ctx.fetchImpl,
+      requireHttps: true,
+      allowHost: isSlackFileHost,
+      maxRedirects: 3,
+      timeoutMs: 120_000,
+    },
+  );
+  if (!resp.ok) {
+    await resp.body?.cancel().catch(() => {});
+    return null;
+  }
+  return readBodyCapped(resp, SLACK_IMPORT_MAX_FILE_BYTES);
 }
 
 // ---------------------------------------------------------------------------

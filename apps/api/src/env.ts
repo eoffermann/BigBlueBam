@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { checkPlaceholderSecrets } from '@bigbluebam/shared';
+import { normalizeConfiguredSetupToken } from './lib/bootstrap-token.js';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -106,6 +108,16 @@ const envSchema = z.object({
   // Internal service-to-service authentication
   INTERNAL_SERVICE_SECRET: z.string().min(32).optional(),
 
+  // Setup token for first-run SuperUser creation through the website
+  // (POST /auth/bootstrap). The deploy script generates it and prints a
+  // setup link that carries it. It works once: after it has created a
+  // SuperUser it is refused (services/bootstrap-setup-token.service.ts).
+  // When unset, website bootstrap is closed and the first SuperUser is
+  // created with `cli create-admin`. Surrounding whitespace is dropped (the
+  // presented token is trimmed too); empty counts as unset (compose passes
+  // ${BOOTSTRAP_TOKEN:-}).
+  BOOTSTRAP_TOKEN: z.preprocess(normalizeConfiguredSetupToken, z.string().min(24).optional()),
+
   // Bolt workflow automation engine URL (fire-and-forget event publishing)
   BOLT_API_INTERNAL_URL: z.string().default('http://bolt-api:4006'),
 
@@ -135,6 +147,18 @@ function loadEnv(): Env {
   if (!result.success) {
     const formatted = result.error.format();
     console.error('Invalid environment variables:', JSON.stringify(formatted, null, 2));
+    process.exit(1);
+  }
+  // Example secrets from .env.example or development defaults are public;
+  // a production process refuses to start with one (warning elsewhere).
+  const placeholderError = checkPlaceholderSecrets({
+    service: 'api',
+    values: result.data,
+    nodeEnv: process.env.NODE_ENV,
+    refuse: ['SESSION_SECRET', 'INTERNAL_HELPDESK_SECRET', 'INTERNAL_SERVICE_SECRET'],
+  });
+  if (placeholderError) {
+    console.error(placeholderError);
     process.exit(1);
   }
   return result.data;

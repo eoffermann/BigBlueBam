@@ -138,7 +138,9 @@ export default async function availabilityRoutes(fastify: FastifyInstance) {
   // unconditionally available (they have no calendars to conflict with).
   fastify.post(
     '/availability/meeting-time-mixed',
-    { preHandler: [requireAuth] },
+    // Only reads calendars: 'read' API keys may call it (MCP
+    // book_find_meeting_time_for_users).
+    { preHandler: [requireAuth], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const body = meetingTimeMixedSchema.parse(request.body);
 

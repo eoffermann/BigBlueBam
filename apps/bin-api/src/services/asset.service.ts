@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, desc, isNull, sql } from 'drizzle-orm';
-import { mimeEssence } from '@bigbluebam/shared';
+import { and, eq, desc, isNull, sql, type SQL } from 'drizzle-orm';
+import {
+  BIN_ASSET_VISIBILITIES,
+  evaluateBinAssetAccess,
+  isBinOrgAdminRole,
+  mimeEssence,
+  type BinAssetViewer,
+} from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { binAssets, binAssetVersions } from '../db/schema/index.js';
 import { getMediaDriver, buildBinObjectKey } from '../lib/storage.js';
@@ -21,6 +27,22 @@ export class StorageError extends Error {
     super(message);
     this.name = 'StorageError';
   }
+}
+
+export class ForbiddenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ForbiddenError';
+  }
+}
+
+/**
+ * Who is hard-deleting. An asset's creator may delete it; anyone else needs
+ * `canDeleteAny` (an org admin or owner, or a SuperUser).
+ */
+export interface AssetDeleter {
+  id: string;
+  canDeleteAny: boolean;
 }
 
 /**
@@ -48,10 +70,61 @@ export interface UpdateAssetInput {
   tags?: string[];
 }
 
-const VISIBILITIES = new Set(['organization', 'project', 'private']);
+export class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ValidationError';
+  }
+}
+
+const VISIBILITIES = new Set<string>(BIN_ASSET_VISIBILITIES);
+
+// ---------------------------------------------------------------------------
+// Visibility (Bin master §9.4). The rule is evaluateBinAssetAccess in
+// @bigbluebam/shared, also used by the platform can_access preflight. Every
+// path that reads, serves or changes an asset resolves it through getAsset or
+// listAssets with the caller as the viewer, so all of them inherit the rule.
+// ---------------------------------------------------------------------------
+
+/** The caller an asset is resolved for: the authenticated user and active org. */
+export type AssetViewer = BinAssetViewer;
+
+/** Build the viewer from an authenticated request user. */
+export function viewerOf(user: { id: string; org_id: string; role: string }): AssetViewer {
+  return { id: user.id, org_id: user.org_id, role: user.role };
+}
+
+/**
+ * SQL form of the visibility rule, for WHERE clauses over bin_assets. Kept
+ * in lockstep with evaluateBinAssetAccess; rows are re-checked in JS after
+ * the read (assertVisible / filterVisible) so the two must agree.
+ */
+export function assetVisibleTo(viewer: AssetViewer): SQL {
+  const notPrivate = sql`${binAssets.visibility} <> 'private'`;
+  const ownPrivate = sql`(${binAssets.visibility} = 'private' AND ${binAssets.created_by} = ${viewer.id})`;
+  if (isBinOrgAdminRole(viewer.role)) {
+    return sql`(${ownPrivate} OR ${notPrivate})`;
+  }
+  return sql`(${ownPrivate} OR (${notPrivate} AND (${binAssets.project_id} IS NULL OR EXISTS (
+    SELECT 1 FROM project_memberships pm
+    WHERE pm.project_id = ${binAssets.project_id} AND pm.user_id = ${viewer.id}
+  ))))`;
+}
+
+type AccessFacts = Parameters<typeof evaluateBinAssetAccess>[0];
+
+/**
+ * Re-check a row the visibility WHERE clause already admitted. The SQL
+ * answered project membership; this confirms the org and private parts of the
+ * rule on the row itself.
+ */
+async function isVisibleRow(row: AccessFacts, viewer: AssetViewer): Promise<boolean> {
+  const decision = await evaluateBinAssetAccess(row, viewer, () => true);
+  return decision.allowed;
+}
 
 export async function listAssets(
-  orgId: string,
+  viewer: AssetViewer,
   opts: {
     folder_id?: string | null;
     project_id?: string;
@@ -59,7 +132,7 @@ export async function listAssets(
     tag?: string;
   } = {},
 ) {
-  const conditions = [eq(binAssets.org_id, orgId)];
+  const conditions: SQL[] = [eq(binAssets.org_id, viewer.org_id), assetVisibleTo(viewer)];
   if (opts.folder_id === null) {
     conditions.push(isNull(binAssets.folder_id));
   } else if (typeof opts.folder_id === 'string') {
@@ -74,24 +147,70 @@ export async function listAssets(
   if (!opts.include_archived) {
     conditions.push(isNull(binAssets.archived_at));
   }
-  return db
+  const rows = await db
     .select()
     .from(binAssets)
     .where(and(...conditions))
     .orderBy(desc(binAssets.created_at));
+  const visible: typeof rows = [];
+  for (const row of rows) {
+    if (await isVisibleRow(row, viewer)) visible.push(row);
+  }
+  return visible;
 }
 
-export async function getAsset(id: string, orgId: string) {
+/**
+ * Resolve one asset for `viewer`. An asset in another org, or one the viewer
+ * may not see under the visibility rule, is reported as not found so its
+ * existence does not leak.
+ */
+export async function getAsset(id: string, viewer: AssetViewer) {
   const rows = await db
     .select()
     .from(binAssets)
-    .where(and(eq(binAssets.id, id), eq(binAssets.org_id, orgId)))
+    .where(and(eq(binAssets.id, id), eq(binAssets.org_id, viewer.org_id), assetVisibleTo(viewer)))
     .limit(1);
-  if (rows.length === 0) throw new NotFoundError('Asset not found');
-  return rows[0]!;
+  const row = rows[0];
+  if (!row || !(await isVisibleRow(row, viewer))) throw new NotFoundError('Asset not found');
+  return row;
 }
 
-export async function createAsset(input: CreateAssetInput, orgId: string, userId: string) {
+/**
+ * A project-scoped asset must name a project in the caller's org that the
+ * caller can work in (a member, or an org admin/owner), and 'project'
+ * visibility needs a project to be scoped to.
+ */
+async function assertProjectPlacement(
+  input: Pick<CreateAssetInput, 'project_id' | 'visibility'>,
+  viewer: AssetViewer,
+): Promise<void> {
+  if (input.visibility === 'project' && !input.project_id) {
+    throw new ValidationError("visibility 'project' requires a project_id");
+  }
+  if (!input.project_id) return;
+  const raw = await db.execute(sql`
+    SELECT EXISTS (
+      SELECT 1 FROM project_memberships pm
+      WHERE pm.project_id = p.id AND pm.user_id = ${viewer.id}
+    ) AS member
+    FROM projects p
+    WHERE p.id = ${input.project_id} AND p.org_id = ${viewer.org_id}
+    LIMIT 1
+  `);
+  const list = (Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] })?.rows ?? [])) as {
+    member: boolean;
+  }[];
+  const project = list[0];
+  if (!project) throw new ValidationError('Project not found in this organization');
+  if (!project.member && !isBinOrgAdminRole(viewer.role)) {
+    throw new ValidationError('You are not a member of that project');
+  }
+}
+
+export async function createAsset(input: CreateAssetInput, viewer: AssetViewer) {
+  const orgId = viewer.org_id;
+  const userId = viewer.id;
+  await assertProjectPlacement(input, viewer);
   const visibility = input.visibility && VISIBILITIES.has(input.visibility) ? input.visibility : 'organization';
   // An asset is created with no version yet; the first POST /assets/:id/versions
   // + complete mints version 1 and advances current_version_id. object_key on
@@ -121,14 +240,17 @@ export async function createAsset(input: CreateAssetInput, orgId: string, userId
  * the asset back to root. Throws NotFoundError if the asset does not exist in
  * this org.
  */
-export async function updateAsset(id: string, orgId: string, input: UpdateAssetInput) {
+export async function updateAsset(id: string, viewer: AssetViewer, input: UpdateAssetInput) {
+  const orgId = viewer.org_id;
+  // Only an asset the caller can see may be changed.
+  const current = await getAsset(id, viewer);
   const updates: Partial<typeof binAssets.$inferInsert> = {};
   if (input.name !== undefined) updates.name = input.name;
   if (input.folder_id !== undefined) updates.folder_id = input.folder_id;
   if (input.tags !== undefined) updates.tags = input.tags;
   if (Object.keys(updates).length === 0) {
-    // Nothing to change — return the current row (still org-scoped).
-    return getAsset(id, orgId);
+    // Nothing to change: return the current row.
+    return current;
   }
   const rows = await db
     .update(binAssets)
@@ -143,9 +265,9 @@ export async function updateAsset(id: string, orgId: string, input: UpdateAssetI
  * Distinct tags applied across all non-archived assets in the org, sorted
  * alphabetically. Powers tag-filter pickers.
  */
-export async function listTags(orgId: string): Promise<string[]> {
+export async function listTags(viewer: AssetViewer): Promise<string[]> {
   const result = await db.execute<{ t: string }>(
-    sql`SELECT DISTINCT unnest(tags) AS t FROM bin_assets WHERE org_id = ${orgId} AND archived_at IS NULL ORDER BY t`,
+    sql`SELECT DISTINCT unnest(tags) AS t FROM bin_assets WHERE org_id = ${viewer.org_id} AND archived_at IS NULL AND ${assetVisibleTo(viewer)} ORDER BY t`,
   );
   // db.execute returns an array-like RowList directly (postgres-js); fall back to
   // a { rows } envelope defensively to match the rest of the codebase.
@@ -155,15 +277,15 @@ export async function listTags(orgId: string): Promise<string[]> {
   return rows.map((r) => r.t);
 }
 
-export async function archiveAsset(id: string, orgId: string) {
+export async function archiveAsset(id: string, viewer: AssetViewer) {
+  const orgId = viewer.org_id;
+  await getAsset(id, viewer); // 404 unless the caller can see it
   const rows = await db
     .update(binAssets)
     .set({ archived_at: new Date() })
     .where(and(eq(binAssets.id, id), eq(binAssets.org_id, orgId), isNull(binAssets.archived_at)))
     .returning();
   if (rows.length === 0) {
-    // Either not found or already archived — disambiguate.
-    await getAsset(id, orgId);
     throw new ConflictError('Asset is already archived');
   }
   return rows[0]!;
@@ -193,8 +315,16 @@ export interface DeleteAssetResult {
  * Bin asset under Bay review can be deleted and leaves a dangling link. That
  * is accepted and intentional.
  */
-export async function deleteAsset(id: string, orgId: string): Promise<DeleteAssetResult> {
-  const asset = await getAsset(id, orgId); // 404 if not in this org
+export async function deleteAsset(
+  id: string,
+  viewer: AssetViewer,
+  deleter: AssetDeleter,
+): Promise<DeleteAssetResult> {
+  const orgId = viewer.org_id;
+  const asset = await getAsset(id, viewer); // 404 unless the caller can see it
+  if (!deleter.canDeleteAny && asset.created_by !== deleter.id) {
+    throw new ForbiddenError('Only the asset creator or an org admin or owner can delete this asset');
+  }
 
   // Gather every object key this asset owns: each version's bytes plus the
   // asset's active/derived keys. De-dupe and drop empties.
@@ -235,11 +365,15 @@ export async function deleteAsset(id: string, orgId: string): Promise<DeleteAsse
  * that id is reported with deleted:false and an error string so the caller
  * (and UI) can surface partial outcomes.
  */
-export async function deleteAssets(ids: string[], orgId: string): Promise<DeleteAssetResult[]> {
+export async function deleteAssets(
+  ids: string[],
+  viewer: AssetViewer,
+  deleter: AssetDeleter,
+): Promise<DeleteAssetResult[]> {
   const results: DeleteAssetResult[] = [];
   for (const id of ids) {
     try {
-      results.push(await deleteAsset(id, orgId));
+      results.push(await deleteAsset(id, viewer, deleter));
     } catch (err) {
       results.push({
         id,
@@ -253,8 +387,8 @@ export async function deleteAssets(ids: string[], orgId: string): Promise<Delete
   return results;
 }
 
-export async function listVersions(assetId: string, orgId: string) {
-  await getAsset(assetId, orgId);
+export async function listVersions(assetId: string, viewer: AssetViewer) {
+  await getAsset(assetId, viewer);
   return db
     .select()
     .from(binAssetVersions)
@@ -262,7 +396,7 @@ export async function listVersions(assetId: string, orgId: string) {
     .orderBy(desc(binAssetVersions.version_number));
 }
 
-export async function getVersion(versionId: string, orgId: string) {
+export async function getVersion(versionId: string, viewer: AssetViewer) {
   const rows = await db
     .select({ version: binAssetVersions, asset_org: binAssets.org_id })
     .from(binAssetVersions)
@@ -270,7 +404,14 @@ export async function getVersion(versionId: string, orgId: string) {
     .where(eq(binAssetVersions.id, versionId))
     .limit(1);
   const row = rows[0];
-  if (!row || row.asset_org !== orgId) throw new NotFoundError('Version not found');
+  if (!row || row.asset_org !== viewer.org_id) throw new NotFoundError('Version not found');
+  // A version is visible exactly when its asset is.
+  try {
+    await getAsset(row.version.asset_id, viewer);
+  } catch (err) {
+    if (err instanceof NotFoundError) throw new NotFoundError('Version not found');
+    throw err;
+  }
   return row.version;
 }
 
@@ -294,11 +435,12 @@ export interface PresignedVersionUpload {
  */
 export async function presignVersionUpload(
   assetId: string,
-  orgId: string,
-  userId: string,
+  viewer: AssetViewer,
   opts: { filename?: string; content_type?: string } = {},
 ): Promise<PresignedVersionUpload> {
-  const asset = await getAsset(assetId, orgId);
+  const orgId = viewer.org_id;
+  const userId = viewer.id;
+  const asset = await getAsset(assetId, viewer);
   const driver = getMediaDriver();
   if (!driver.presignPut) {
     throw new StorageError('Active media provider does not support presigned uploads');
@@ -349,8 +491,8 @@ async function nextVersionNumber(assetId: string): Promise<number> {
  * current_version_id + active reference shape, and (re)set scan_status='pending'
  * so the (net-new, later slice) AV scan job gates serving.
  */
-export async function completeVersion(versionId: string, orgId: string) {
-  const version = await getVersion(versionId, orgId);
+export async function completeVersion(versionId: string, viewer: AssetViewer) {
+  const version = await getVersion(versionId, viewer);
   const driver = getMediaDriver();
   const stat = await driver.stat(version.object_key);
   if (!stat) {
@@ -407,12 +549,13 @@ export async function completeVersion(versionId: string, orgId: string) {
  */
 export async function uploadVersionBytes(
   assetId: string,
-  orgId: string,
-  userId: string,
+  viewer: AssetViewer,
   body: Buffer,
   opts: { filename?: string; content_type?: string } = {},
 ) {
-  const asset = await getAsset(assetId, orgId);
+  const orgId = viewer.org_id;
+  const userId = viewer.id;
+  const asset = await getAsset(assetId, viewer);
   const driver = getMediaDriver();
   const contentType = storedContentType(opts.content_type ?? asset.content_type);
   const filename = opts.filename ?? asset.name;
@@ -541,11 +684,11 @@ function resolveServeTarget(
  */
 export async function streamAssetDownload(
   assetId: string,
-  orgId: string,
+  viewer: AssetViewer,
   variant: ServeVariant = 'original',
   opts: ServeOpts = {},
 ): Promise<{ stream: NodeJS.ReadableStream; contentType: string; size: number; filename: string }> {
-  const asset = await getAsset(assetId, orgId);
+  const asset = await getAsset(assetId, viewer);
   assertServable(asset, opts);
   const { objectKey, contentType } = resolveServeTarget(asset, variant);
   const r = await getMediaDriver().getStream(objectKey);
@@ -561,11 +704,11 @@ export function hasRangeSupport(): boolean {
  *  Range windows without buffering the object. */
 export async function statServable(
   assetId: string,
-  orgId: string,
+  viewer: AssetViewer,
   variant: ServeVariant = 'original',
   opts: ServeOpts = {},
 ): Promise<{ total: number; contentType: string; filename: string }> {
-  const asset = await getAsset(assetId, orgId);
+  const asset = await getAsset(assetId, viewer);
   assertServable(asset, opts);
   const { objectKey, contentType } = resolveServeTarget(asset, variant);
   const stat = await getMediaDriver().stat(objectKey);
@@ -580,13 +723,13 @@ export async function statServable(
  */
 export async function streamAssetRange(
   assetId: string,
-  orgId: string,
+  viewer: AssetViewer,
   start: number,
   end: number,
   variant: ServeVariant = 'original',
   opts: ServeOpts = {},
 ): Promise<{ stream: NodeJS.ReadableStream; contentType: string; size: number; total: number; filename: string }> {
-  const asset = await getAsset(assetId, orgId);
+  const asset = await getAsset(assetId, viewer);
   assertServable(asset, opts);
   const { objectKey, contentType } = resolveServeTarget(asset, variant);
   const driver = getMediaDriver();
@@ -610,10 +753,10 @@ export interface PresignedDownload {
  */
 export async function presignAssetDownload(
   assetId: string,
-  orgId: string,
+  viewer: AssetViewer,
   opts: ServeOpts = {},
 ): Promise<PresignedDownload> {
-  const asset = await getAsset(assetId, orgId);
+  const asset = await getAsset(assetId, viewer);
   if (!asset.current_version_id || !asset.object_key) {
     throw new NotFoundError('Asset has no uploaded content yet');
   }

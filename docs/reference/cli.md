@@ -196,6 +196,36 @@ Errors:
 - `no user found with email <email>` — the email does not exist in the `users` table. Run `list-orgs` and then verify the user exists in your target org.
 - `--password must be at least 12 characters` — bump the password length or omit the flag.
 
+A CLI or admin password reset does not confirm the user's email address. Only
+the confirmation, onboarding or reset link mailed to the address does, or
+`verify-email` below.
+
+### `verify-email`
+
+Mark a user's current email address as confirmed. For installs that cannot
+deliver the confirmation email (no SMTP): until the address is confirmed, the
+account cannot see or accept org invitations sent to it. Do this only after
+checking that the person really uses that address. A pending email change is
+left as it is.
+
+SuperUsers can do the same from the web: SuperUser, People, open the user,
+then **Mark as confirmed** next to the "Unverified" badge.
+
+```
+cli verify-email --email <email>
+```
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `--email` | yes | The user whose current address is confirmed (matched case-insensitively). |
+
+Output:
+```
+Email address confirmed:
+  User ID:  20daae27-cd86-41c5-a64c-1113ba6bd750
+  Email:    user@example.com
+```
+
 ### `--help` / no command
 
 Prints a usage summary identical to the one above. When in doubt, run it.
@@ -210,6 +240,11 @@ docker compose exec api node dist/cli.js create-admin \
   --email me@example.com --password 'BootstrapPw1!' \
   --name "Eddie" --org "Acme" --superuser
 ```
+
+The website alternative (`/b3/bootstrap`) only works when the api has a
+`BOOTSTRAP_TOKEN` and the visitor opens the setup link that carries it
+(`/b3/bootstrap#setup_token=<token>`). The deploy script generates the token
+and prints the link when you defer admin creation.
 
 ### Operator-side password rescue
 

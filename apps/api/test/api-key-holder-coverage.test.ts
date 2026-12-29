@@ -14,7 +14,11 @@ function authPluginsThatReadApiKeys(): string[] {
   for (const app of readdirSync(APPS)) {
     const file = join(APPS, app, 'src', 'plugins', 'auth.ts');
     if (!existsSync(file)) continue;
-    if (readFileSync(file, 'utf8').includes('.from(apiKeys)')) out.push(`${app}/src/plugins/auth.ts`);
+    const src = readFileSync(file, 'utf8');
+    // apps/api looks keys up through lib/api-key-lookup.ts (findApiKeyForToken).
+    if (src.includes('.from(apiKeys)') || src.includes('findApiKeyForToken(')) {
+      out.push(`${app}/src/plugins/auth.ts`);
+    }
   }
   return out;
 }

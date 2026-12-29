@@ -53,6 +53,7 @@ function chainable(result: unknown[]) {
 
 const ORG_ID = '00000000-0000-0000-0000-000000000001';
 const USER_ID = '00000000-0000-0000-0000-000000000003';
+const OTHER_USER_ID = '00000000-0000-0000-0000-000000000004';
 const EXPENSE_ID = '00000000-0000-0000-0000-000000000300';
 
 function makeExpense(overrides: Record<string, unknown> = {}) {
@@ -131,12 +132,22 @@ describe('approveExpense', () => {
   });
 
   it('should approve a pending expense', async () => {
-    const exp = makeExpense({ status: 'pending' });
+    const exp = makeExpense({ status: 'pending', submitted_by: OTHER_USER_ID });
     mockSelect.mockReturnValue(chainable([exp]));
     mockUpdate.mockReturnValue(chainable([{ ...exp, status: 'approved', approved_by: USER_ID }]));
 
     const result = await approveExpense(EXPENSE_ID, ORG_ID, USER_ID);
     expect(result.status).toBe('approved');
+  });
+
+  it('refuses to let the submitter approve their own expense', async () => {
+    const exp = makeExpense({ status: 'pending', submitted_by: USER_ID });
+    mockSelect.mockReturnValue(chainable([exp]));
+
+    await expect(approveExpense(EXPENSE_ID, ORG_ID, USER_ID)).rejects.toMatchObject({
+      statusCode: 403,
+    });
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it('should reject approving non-pending expense', async () => {
@@ -146,6 +157,36 @@ describe('approveExpense', () => {
     await expect(approveExpense(EXPENSE_ID, ORG_ID, USER_ID)).rejects.toThrow(
       'Only pending expenses can be approved',
     );
+  });
+});
+
+describe('reimburseExpense', () => {
+  let reimburseExpense: Function;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.resetModules();
+    const mod = await import('../src/services/expense.service.js');
+    reimburseExpense = mod.reimburseExpense;
+  });
+
+  it('marks an approved expense reimbursed when someone else submitted it', async () => {
+    const exp = makeExpense({ status: 'approved', submitted_by: OTHER_USER_ID });
+    mockSelect.mockReturnValue(chainable([exp]));
+    mockUpdate.mockReturnValue(chainable([{ ...exp, status: 'reimbursed' }]));
+
+    const result = await reimburseExpense(EXPENSE_ID, ORG_ID, USER_ID);
+    expect(result.status).toBe('reimbursed');
+  });
+
+  it('refuses to let the submitter reimburse their own expense', async () => {
+    const exp = makeExpense({ status: 'approved', submitted_by: USER_ID });
+    mockSelect.mockReturnValue(chainable([exp]));
+
+    await expect(reimburseExpense(EXPENSE_ID, ORG_ID, USER_ID)).rejects.toMatchObject({
+      statusCode: 403,
+    });
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 });
 

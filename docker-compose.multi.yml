@@ -60,8 +60,8 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       SESSION_SECRET: ${SESSION_SECRET}
       BBB_API_INTERNAL_URL: http://api:4000
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required (see .env.example)}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required (see .env.example)}
       LIVEKIT_URL: ${LIVEKIT_WS_URL:-ws://localhost:7880}
       NODE_ENV: production
       PORT: 4008

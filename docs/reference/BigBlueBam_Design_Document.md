@@ -2439,10 +2439,17 @@ networks:
 
 ```bash
 # ─── Required ────────────────────────────────────────────────
-DB_PASSWORD=change-me-in-production
-REDIS_PASSWORD=change-me-in-production
-MINIO_ROOT_PASSWORD=change-me-in-production
-SESSION_SECRET=generate-with-openssl-rand-hex-32
+# Every secret ships empty. Fill each with its own `openssl rand -hex 32`
+# (the deploy script generates them). Services refuse to start with
+# NODE_ENV=production while a secret holds a known example value.
+POSTGRES_PASSWORD=
+REDIS_PASSWORD=
+MINIO_ROOT_PASSWORD=
+SESSION_SECRET=
+INTERNAL_HELPDESK_SECRET=
+INTERNAL_SERVICE_SECRET=
+LIVEKIT_API_KEY=
+LIVEKIT_API_SECRET=
 
 # ─── Optional Overrides ─────────────────────────────────────
 # DB_USER=bigbluebam

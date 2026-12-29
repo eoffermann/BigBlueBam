@@ -4,10 +4,10 @@
  * Banter no longer owns its own per-channel calling stack. All live audio/
  * video for a Banter channel is handled by the suite-wide Bureau docked-box
  * (the single LiveKit endpoint each user has on every page). The docked
- * box derives the canonical room name `huddle-banter-{channel_id}` from
- * the user's current surface, mints a token via
- * `POST /bureau/api/v1/surface-huddle/token`, and connects directly to
- * LiveKit. Two users viewing the same channel land in the same room with
+ * box mints a token for the user's current surface via
+ * `POST /bureau/api/v1/surface-huddle/token`; bureau-api names the room
+ * `huddle-banter-{org_id}-{channel_id}` (buildSurfaceHuddleRoomName in
+ * @bigbluebam/shared) and the box connects directly to LiveKit. Two users viewing the same channel land in the same room with
  * no Banter-side signaling.
  *
  * What's still here:
@@ -67,8 +67,9 @@ function gone(reply: FastifyReply, request: FastifyRequest) {
       message:
         'Banter no longer owns voice/video calls. The suite-wide Bureau ' +
         'docked-box now handles audio for whichever channel you are ' +
-        'viewing — see `huddle-banter-{channel_id}` and ' +
-        'POST /bureau/api/v1/surface-huddle/token.',
+        'viewing. Mint a token with POST /bureau/api/v1/surface-huddle/token ' +
+        '(surface_app "banter", surface_id = the channel id); Bureau names ' +
+        'the room, which is scoped to your organization.',
       details: [],
       request_id: request.id,
     },

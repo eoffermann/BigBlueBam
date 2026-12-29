@@ -7,6 +7,8 @@ import { Input } from '@/components/common/input';
 import { Badge } from '@/components/common/badge';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from '@/components/common/dropdown-menu';
 import { formatDate, cn } from '@/lib/utils';
+import { isOrgAdminOrOwner } from '@/lib/org-role';
+import { useAuthStore } from '@/stores/auth.store';
 import type { BearingPeriod } from '@/stores/period.store';
 
 interface PeriodListPageProps {
@@ -33,6 +35,8 @@ export function PeriodListPage({ onNavigate: _onNavigate }: PeriodListPageProps)
   const activateMutation = useActivatePeriod();
   const completeMutation = useCompletePeriod();
   const deleteMutation = useDeletePeriod();
+  // Periods are org-wide: only an org admin or owner may change them.
+  const canManage = isOrgAdminOrOwner(useAuthStore((s) => s.user));
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editingPeriod, setEditingPeriod] = useState<BearingPeriod | null>(null);
@@ -44,11 +48,18 @@ export function PeriodListPage({ onNavigate: _onNavigate }: PeriodListPageProps)
         <div>
           <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">Periods</h1>
           <p className="text-sm text-zinc-500 mt-1">Manage time periods for organizing goals and OKRs.</p>
+          {!canManage && (
+            <p className="text-sm text-zinc-500 mt-1">
+              Only an org admin or owner can create or change periods.
+            </p>
+          )}
         </div>
-        <Button onClick={() => setCreateOpen(true)}>
-          <Plus className="h-4 w-4" />
-          New Period
-        </Button>
+        {canManage && (
+          <Button onClick={() => setCreateOpen(true)}>
+            <Plus className="h-4 w-4" />
+            New Period
+          </Button>
+        )}
       </div>
 
       {/* Period table */}
@@ -60,11 +71,17 @@ export function PeriodListPage({ onNavigate: _onNavigate }: PeriodListPageProps)
         <div className="flex flex-col items-center justify-center py-16 text-zinc-400">
           <Calendar className="h-12 w-12 mb-4 opacity-30" />
           <p className="text-lg font-medium">No periods yet</p>
-          <p className="text-sm mt-1">Create your first period to start tracking goals.</p>
-          <Button className="mt-4" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-4 w-4" />
-            Create Period
-          </Button>
+          {canManage ? (
+            <>
+              <p className="text-sm mt-1">Create your first period to start tracking goals.</p>
+              <Button className="mt-4" onClick={() => setCreateOpen(true)}>
+                <Plus className="h-4 w-4" />
+                Create Period
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm mt-1">Ask an org admin or owner to create the first period.</p>
+          )}
         </div>
       ) : (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-700 overflow-hidden">
@@ -105,6 +122,7 @@ export function PeriodListPage({ onNavigate: _onNavigate }: PeriodListPageProps)
                     <span className="text-zinc-600 dark:text-zinc-400">{period.goal_count ?? 0}</span>
                   </td>
                   <td className="px-4 py-3">
+                    {canManage && (
                     <DropdownMenu
                       trigger={
                         <button className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors">
@@ -141,6 +159,7 @@ export function PeriodListPage({ onNavigate: _onNavigate }: PeriodListPageProps)
                         Delete
                       </DropdownMenuItem>
                     </DropdownMenu>
+                    )}
                   </td>
                 </tr>
               ))}

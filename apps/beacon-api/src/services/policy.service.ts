@@ -1,7 +1,36 @@
 import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { beaconExpiryPolicies } from '../db/schema/index.js';
+import { beaconExpiryPolicies, projectMemberships, projects } from '../db/schema/index.js';
 import { BeaconError } from './beacon.service.js';
+
+// ---------------------------------------------------------------------------
+// Org scoping
+// ---------------------------------------------------------------------------
+
+/**
+ * A Project-scope policy is always read and written inside one org: the
+ * project must belong to that org, and the policy row carries the same
+ * organization_id. Throws 404 (the same answer as a missing project)
+ * otherwise.
+ */
+export async function assertProjectInOrg(projectId: string, orgId: string): Promise<void> {
+  const [project] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId)))
+    .limit(1);
+  if (!project) throw new BeaconError('NOT_FOUND', 'Project not found', 404);
+}
+
+/** True when the user holds the admin role on the given project. */
+export async function isProjectAdmin(projectId: string, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ role: projectMemberships.role })
+    .from(projectMemberships)
+    .where(and(eq(projectMemberships.project_id, projectId), eq(projectMemberships.user_id, userId)))
+    .limit(1);
+  return row?.role === 'admin';
+}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -96,6 +125,7 @@ export async function resolveExpiryPolicy(
         and(
           eq(beaconExpiryPolicies.scope, 'Project'),
           eq(beaconExpiryPolicies.project_id, projectId),
+          eq(beaconExpiryPolicies.organization_id, orgId),
         ),
       )
       .limit(1);
@@ -221,10 +251,16 @@ export async function validatePolicySave(
       }
     }
   } else if (scope === 'Organization' && orgId) {
+    // Only this org's project policies are its children.
     const children = await db
       .select()
       .from(beaconExpiryPolicies)
-      .where(eq(beaconExpiryPolicies.scope, 'Project'));
+      .where(
+        and(
+          eq(beaconExpiryPolicies.scope, 'Project'),
+          eq(beaconExpiryPolicies.organization_id, orgId),
+        ),
+      );
     for (const child of children) {
       if (
         child.min_expiry_days < newPolicy.min_expiry_days ||
@@ -252,10 +288,14 @@ export async function getPolicy(
 ) {
   const conditions = [eq(beaconExpiryPolicies.scope, scope)];
 
-  if (scope === 'Organization' && orgId) {
+  if (scope === 'Organization' || scope === 'Project') {
+    // Org and Project rows are only ever looked up inside one org; without
+    // an org (or, for Project, a project) there is no row to return.
+    if (!orgId) return null;
     conditions.push(eq(beaconExpiryPolicies.organization_id, orgId));
   }
-  if (scope === 'Project' && projectId) {
+  if (scope === 'Project') {
+    if (!projectId) return null;
     conditions.push(eq(beaconExpiryPolicies.project_id, projectId));
   }
 
@@ -279,6 +319,16 @@ export async function setPolicy(
   data: PolicyInput,
   userId: string,
 ) {
+  if (scope === 'Organization' && !orgId) {
+    throw new BeaconError('VALIDATION_ERROR', 'Organization policies need an organization', 400);
+  }
+  if (scope === 'Project') {
+    if (!orgId || !projectId) {
+      throw new BeaconError('VALIDATION_ERROR', 'project_id is required for Project policies', 400);
+    }
+    await assertProjectInOrg(projectId, orgId);
+  }
+
   const warnings = await validatePolicySave(data, scope, orgId, projectId);
 
   const existing = await getPolicy(scope, orgId, projectId);
@@ -302,8 +352,10 @@ export async function setPolicy(
       .insert(beaconExpiryPolicies)
       .values({
         scope,
-        organization_id: orgId ?? null,
-        project_id: projectId ?? null,
+        // System rows belong to no org or project; Organization rows to no
+        // project. This matches how the resolvers and the sweep read them.
+        organization_id: scope === 'System' ? null : (orgId ?? null),
+        project_id: scope === 'Project' ? (projectId ?? null) : null,
         min_expiry_days: data.min_expiry_days,
         max_expiry_days: data.max_expiry_days,
         default_expiry_days: data.default_expiry_days,

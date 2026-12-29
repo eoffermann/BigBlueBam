@@ -6,8 +6,13 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { users } from '../db/schema/users.js';
 import * as orgService from '../services/org.service.js';
 import * as passwordResetService from '../services/password-reset.service.js';
-import { checkOrgPermission, isOrgPrivileged } from '../services/org-permissions.js';
+import {
+  checkOrgPermission,
+  isOrgPrivileged,
+  orgMemberSettingApplies,
+} from '../services/org-permissions.js';
 import { resolveOrgUserRoles } from '../services/role-resolver.js';
+import { orgMemberCondition } from '../services/org-membership.js';
 import { requireAuth, requireScope, requireWebSession } from '../plugins/auth.js';
 import { requireOrgAdmin } from '../middleware/require-org-admin.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -671,7 +676,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
           .from(users)
           .where(
             and(
-              eq(users.org_id, request.user!.org_id),
+              orgMemberCondition(users.id, request.user!.org_id),
               inArray(users.id, sharedUserIds),
             ),
           )
@@ -734,7 +739,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { userId: string } }>(
     '/org/members/:userId',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member.get'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member.get'), requireScope('admin')] },
     async (request, reply) => {
       const detail = await orgService.getOrgMemberDetail(
         request.user!.org_id,
@@ -756,7 +761,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { userId: string } }>(
     '/org/members/:userId/profile',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_profile.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_profile.update'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({
         display_name: z.string().max(100).optional(),
@@ -807,6 +812,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         fastify.requireCan('bam.org_member_profile.update'),
         requireScope('admin'),
       ],
@@ -929,7 +935,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { userId: string } }>(
     '/org/members/:userId/active',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_active.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_active.update'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({
         is_active: z.boolean(),
@@ -980,7 +986,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { userId: string } }>(
     '/org/members/:userId/transfer-ownership',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_transfer_ownership.create'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_transfer_ownership.create'), requireScope('admin')] },
     async (request, reply) => {
       try {
         const result = await orgService.transferOwnership({
@@ -1031,7 +1037,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { userId: string } }>(
     '/org/members/:userId/projects',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_project.get'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_project.get'), requireScope('admin')] },
     async (request, reply) => {
       const rows = await orgService.getMemberProjectsInOrg(
         request.user!.org_id,
@@ -1053,7 +1059,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { userId: string } }>(
     '/org/members/:userId/projects',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_project.create'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_project.create'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({
         assignments: z
@@ -1100,7 +1106,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { userId: string; projectId: string } }>(
     '/org/members/:userId/projects/:projectId',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_project.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_project.update'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({ role: z.enum(['admin', 'member', 'viewer']) });
       const data = schema.parse(request.body);
@@ -1136,7 +1142,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { userId: string; projectId: string } }>(
     '/org/members/:userId/projects/:projectId',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_project.delete'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_project.delete'), requireScope('admin')] },
     async (request, reply) => {
       try {
         const removed = await orgService.removeMemberFromProject(
@@ -1168,7 +1174,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { userId: string } }>(
     '/org/members/:userId/force-password-change',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_force_password_change.create'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_force_password_change.create'), requireScope('admin')] },
     async (request, reply) => {
       try {
         const result = await orgService.forcePasswordChange(
@@ -1209,7 +1215,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { userId: string } }>(
     '/org/members/:userId/reset-ftue',
-    { preHandler: [requireAuth, requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, requireScope('admin')] },
     async (request, reply) => {
       try {
         const result = await orgService.resetMemberFtue(
@@ -1250,7 +1256,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { userId: string } }>(
     '/org/members/:userId/sign-out-everywhere',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_sign_out_everywhere.create'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_sign_out_everywhere.create'), requireScope('admin')] },
     async (request, reply) => {
       try {
         const result = await orgService.signOutMemberEverywhere(
@@ -1292,7 +1298,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { userId: string } }>(
     '/org/members/:userId/api-keys',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_api_key.get'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_api_key.get'), requireScope('admin')] },
     async (request, reply) => {
       try {
         const rows = await orgService.listMemberApiKeys(
@@ -1326,6 +1332,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         requireWebSession,
         fastify.requireCan('bam.org_member_api_key.create'),
         requireScope('admin'),
@@ -1400,7 +1407,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { userId: string; keyId: string } }>(
     '/org/members/:userId/api-keys/:keyId',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_api_key.delete'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_api_key.delete'), requireScope('admin')] },
     async (request, reply) => {
       try {
         const removed = await orgService.deleteMemberApiKey(
@@ -1445,7 +1452,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     Querystring: { limit?: string; cursor?: string };
   }>(
     '/org/members/:userId/activity',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member_activity.get'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member_activity.get'), requireScope('admin')] },
     async (request, reply) => {
       const limit = Math.min(
         Math.max(Number.parseInt(request.query.limit ?? '50', 10) || 50, 1),
@@ -1481,29 +1488,50 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     },
   );
 
+  /**
+   * Who may invite: org admins, owners and SuperUsers always; members only
+   * when the org enables `members_can_invite_members`; viewers and guests
+   * never. Sends the 403 and returns false when the caller may not invite.
+   * Shared by the single and bulk invite routes.
+   */
+  const ensureCallerMayInvite = async (request: FastifyRequest, reply: FastifyReply): Promise<boolean> => {
+    const caller = request.user!;
+    if (caller.is_superuser || isOrgPrivileged(caller.role)) return true;
+    if (!orgMemberSettingApplies(caller.role)) {
+      reply.status(403).send({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Your role in this organization does not allow inviting members',
+          details: [],
+          request_id: request.id,
+        },
+      });
+      return false;
+    }
+    const org = await orgService.getOrganizationCached(fastify.redis, caller.org_id);
+    const allowed = checkOrgPermission(
+      org?.settings as Record<string, unknown> | null,
+      'members_can_invite_members',
+    );
+    if (!allowed) {
+      reply.status(403).send({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Your organization does not allow members to invite other members',
+          details: [],
+          request_id: request.id,
+        },
+      });
+      return false;
+    }
+    return true;
+  };
+
   fastify.post(
     '/org/members/invite',
     { preHandler: [requireAuth, requireScope('admin'), shadowOnly('bam.org_member.invite')] },
     async (request, reply) => {
-      // Allow org admins/owners/superusers, OR members if the org permission
-      // `members_can_invite_members` is enabled.
-      if (!request.user!.is_superuser && !isOrgPrivileged(request.user!.role)) {
-        const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
-        const allowed = checkOrgPermission(
-          org?.settings as Record<string, unknown> | null,
-          'members_can_invite_members',
-        );
-        if (!allowed) {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message: 'Your organization does not allow members to invite other members',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      }
+      if (!(await ensureCallerMayInvite(request, reply))) return;
 
       const schema = z.object({
         email: z.string().email().max(320),
@@ -1512,6 +1540,18 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         project_ids: z.array(z.string().uuid()).optional(),
       });
       const data = schema.parse(request.body);
+
+      // The invited role may not be above the inviter's own role.
+      if (!orgService.inviteRoleAllowed(data.role, request.user!.role, request.user!.is_superuser)) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You cannot invite someone with a role above your own',
+            details: [{ field: 'role', issue: 'above_inviter_role' }],
+            request_id: request.id,
+          },
+        });
+      }
 
       try {
         const result = await orgService.inviteMember(
@@ -1568,6 +1608,16 @@ export default async function orgRoutes(fastify: FastifyInstance) {
             },
           });
         }
+        if (err instanceof orgService.ProjectGrantNotAllowedError) {
+          return reply.status(403).send({
+            error: {
+              code: 'FORBIDDEN',
+              message: err.message,
+              details: err.projectIds.map((id) => ({ field: 'project_ids', issue: id })),
+              request_id: request.id,
+            },
+          });
+        }
         if (err?.code === '23505') {
           // Residual unique-constraint race (two concurrent invites for the
           // same email). The second caller should retry and pick up the
@@ -1598,23 +1648,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
     },
     async (request, reply) => {
-      if (!request.user!.is_superuser && !isOrgPrivileged(request.user!.role)) {
-        const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
-        const allowed = checkOrgPermission(
-          org?.settings as Record<string, unknown> | null,
-          'members_can_invite_members',
-        );
-        if (!allowed) {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message: 'Your organization does not allow members to invite other members',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      }
+      if (!(await ensureCallerMayInvite(request, reply))) return;
 
       const schema = z.object({
         invites: z
@@ -1665,6 +1699,15 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         }
         seen.add(normalized);
 
+        if (!orgService.inviteRoleAllowed(row.role, request.user!.role, request.user!.is_superuser)) {
+          failed.push({
+            email: row.email,
+            code: 'ROLE_NOT_ALLOWED',
+            message: 'You cannot invite someone with a role above your own',
+          });
+          continue;
+        }
+
         try {
           const projectIds = row.project_ids ?? data.default_project_ids ?? [];
           const result = await orgService.inviteMember(
@@ -1699,6 +1742,14 @@ export default async function orgRoutes(fastify: FastifyInstance) {
           }
           if (err instanceof orgService.InviteRoleNotAllowedError) {
             failed.push({ email: row.email, code: 'ROLE_NOT_ALLOWED', message: err.message });
+            continue;
+          }
+          if (err instanceof orgService.ProjectGrantNotAllowedError) {
+            failed.push({
+              email: row.email,
+              code: 'PROJECT_NOT_ALLOWED',
+              message: `${err.message}: ${err.projectIds.join(', ')}`,
+            });
             continue;
           }
           if (err?.code === '23505') {
@@ -1737,6 +1788,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         requireWebSession,
         fastify.requireCan('bam.org_member_reset_password.create'),
         requireScope('admin'),
@@ -1807,6 +1859,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         fastify.requireCan('bam.org_member_reset_password.create'),
         requireScope('admin'),
       ],
@@ -1937,7 +1990,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { userId: string } }>(
     '/org/members/:userId',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member.update'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({
         role: z.enum(['member', 'admin', 'viewer']),
@@ -1985,7 +2038,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
   // logic as the action endpoint below.
   fastify.get<{ Params: { userId: string } }>(
     '/org/members/:userId/deletion-eligibility',
-    { preHandler: [requireAuth, requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, requireScope('admin')] },
     async (request, reply) => {
       const result = await checkAdminDeletionEligibility(
         request.user!.id,
@@ -2005,7 +2058,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
   // Banter messages, …) keeps a valid FK.
   fastify.post<{ Params: { userId: string }; Body: { reason?: string } }>(
     '/org/members/:userId/delete-account',
-    { preHandler: [requireAuth, requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, requireScope('admin')] },
     async (request, reply) => {
       const eligibility = await checkAdminDeletionEligibility(
         request.user!.id,
@@ -2095,7 +2148,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { userId: string } }>(
     '/org/members/:userId',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_member.delete'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_member.delete'), requireScope('admin')] },
     async (request, reply) => {
       if (request.params.userId === request.user!.id) {
         return reply.status(400).send({

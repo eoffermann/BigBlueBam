@@ -188,7 +188,7 @@ describe('deleteCalendar', () => {
     mockSelect.mockReturnValue(chainable([cal]));
     mockDelete.mockReturnValue(chainable([{ id: CALENDAR_ID }]));
 
-    const result = await deleteCalendar(CALENDAR_ID, ORG_ID);
+    const result = await deleteCalendar(CALENDAR_ID, ORG_ID, { id: USER_ID, canManageAny: false });
     expect(result.id).toBe(CALENDAR_ID);
   });
 
@@ -196,7 +196,7 @@ describe('deleteCalendar', () => {
     const cal = makeCalendar({ is_default: true });
     mockSelect.mockReturnValue(chainable([cal]));
 
-    await expect(deleteCalendar(CALENDAR_ID, ORG_ID)).rejects.toThrow(
+    await expect(deleteCalendar(CALENDAR_ID, ORG_ID, { id: USER_ID, canManageAny: false })).rejects.toThrow(
       'Cannot delete default calendar',
     );
   });

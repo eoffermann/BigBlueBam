@@ -10,6 +10,7 @@ import {
 } from '../db/schema/bureau.js';
 import { requireAuth } from '../plugins/auth.js';
 import { layoutZoneIds } from '../services/floor-layout.service.js';
+import { loadFloor } from '../lib/floor-access.js';
 
 const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
 
@@ -272,18 +273,9 @@ export default async function roomsRoutes(fastify: FastifyInstance) {
         }
       }
 
-      // Verify the floor exists and belongs to this org
-      const [floor] = await db
-        .select({ id: bureauFloors.id, layout: bureauFloors.layout })
-        .from(bureauFloors)
-        .where(
-          and(
-            eq(bureauFloors.id, body.floor_id),
-            eq(bureauFloors.org_id, user.org_id),
-            isNull(bureauFloors.archived_at),
-          ),
-        )
-        .limit(1);
+      // Verify the floor exists, belongs to this org and is not archived
+      // (shared lookup, lib/floor-access.ts).
+      const floor = await loadFloor(body.floor_id, user.org_id);
 
       if (!floor) {
         return reply.status(404).send({

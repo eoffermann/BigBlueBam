@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as decisionService from '../services/decision.service.js';
 import { NotFoundError, ConflictError } from '../services/errors.js';
@@ -45,7 +46,7 @@ export default async function decisionRoutes(fastify: FastifyInstance) {
   // PUT /versions/:id/decision — upsert the caller's review decision
   fastify.put<{ Params: { id: string } }>(
     '/versions/:id/decision',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.version_decision.update')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.version_decision.update')] },
     async (request, reply) => {
       const body = setDecisionSchema.parse(request.body);
       try {

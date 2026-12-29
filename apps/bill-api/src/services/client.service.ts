@@ -40,9 +40,37 @@ export interface UpdateClientInput {
   postal_code?: string;
   country?: string;
   tax_id?: string;
+  bond_company_id?: string;
   default_payment_terms_days?: number;
   default_payment_instructions?: string;
   notes?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Bond company link validation
+// ---------------------------------------------------------------------------
+
+/**
+ * A Bill client may only be linked to a live Bond company in the same org.
+ * bond_companies lives in the shared database but has no Drizzle model in
+ * bill-api, so this reads it with a parameterized raw query.
+ *
+ * allowDeleted keeps a link the client already has when the company has
+ * since been soft-deleted, so re-sending a full record does not fail an
+ * unrelated edit. The org must match either way.
+ */
+export async function assertBondCompanyInOrg(
+  companyId: string,
+  orgId: string,
+  opts: { allowDeleted?: boolean } = {},
+): Promise<void> {
+  const liveOnly = opts.allowDeleted ? sql`` : sql` AND deleted_at IS NULL`;
+  const rows = (await db.execute(sql`
+    SELECT id FROM bond_companies
+    WHERE id = ${companyId} AND organization_id = ${orgId}${liveOnly}
+    LIMIT 1
+  `)) as unknown as Array<{ id: string }>;
+  if (!rows[0]) throw notFound('Bond company not found');
 }
 
 // ---------------------------------------------------------------------------
@@ -102,7 +130,7 @@ export async function listClients(filters: ClientFilters) {
     .from(billClients)
     .leftJoin(
       sql`bond_companies`,
-      sql`bond_companies.id = ${billClients.bond_company_id}`,
+      sql`bond_companies.id = ${billClients.bond_company_id} AND bond_companies.organization_id = ${billClients.organization_id}`,
     )
     .where(and(...conditions))
     .orderBy(desc(billClients.created_at));
@@ -135,6 +163,8 @@ export async function getClient(id: string, orgId: string) {
 // ---------------------------------------------------------------------------
 
 export async function createClient(input: CreateClientInput, orgId: string, userId: string) {
+  if (input.bond_company_id) await assertBondCompanyInOrg(input.bond_company_id, orgId);
+
   const [client] = await db
     .insert(billClients)
     .values({
@@ -165,7 +195,14 @@ export async function createClient(input: CreateClientInput, orgId: string, user
 // ---------------------------------------------------------------------------
 
 export async function updateClient(id: string, orgId: string, input: UpdateClientInput) {
-  await getClient(id, orgId);
+  const current = await getClient(id, orgId);
+  // A new link must point at a live same-org company. Re-sending the link
+  // the client already has only needs the org to match.
+  if (input.bond_company_id) {
+    await assertBondCompanyInOrg(input.bond_company_id, orgId, {
+      allowDeleted: current.bond_company_id === input.bond_company_id,
+    });
+  }
 
   const [updated] = await db
     .update(billClients)

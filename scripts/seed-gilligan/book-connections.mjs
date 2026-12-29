@@ -26,6 +26,15 @@
  * bundles the `minio` client used to host the fixture. The book-api container
  * is what fetches the feed during sync, and it can reach http://minio:9000 on
  * the same compose network. The two are wired by the shared MinIO host.
+ *
+ * book-api fetches ICS feeds only from public internet hosts, plus the exact
+ * URL prefixes an operator lists in BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES.
+ * docker-compose.yml defaults that list to http://minio:9000/gilligan-feeds/
+ * (this script's bucket, and nothing else on MinIO). On a stack created
+ * before that default existed, recreate book-api once so it picks it up:
+ *   docker compose up -d --force-recreate book-api
+ * If S3_ENDPOINT points somewhere other than http://minio:9000, set the
+ * variable on book-api to `<S3_ENDPOINT>/gilligan-feeds/`.
  */
 
 import * as Minio from 'minio';
@@ -46,6 +55,12 @@ const FEED_BUCKET = 'gilligan-feeds';
 const FEED_KEY = 'rescue-watch-rota.ics';
 
 const CONN_NAME = 'Rescue Watch Rota';
+
+// book-api accepts an internal feed only under an exact URL prefix the
+// operator lists in BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES (docker-compose.yml
+// defaults it to http://minio:9000/gilligan-feeds/).
+const FEED_PREFIX = `${S3_ENDPOINT.replace(/\/$/, '')}/${FEED_BUCKET}/`;
+const PREFIX_HINT = `Set BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES=${FEED_PREFIX} on book-api (docker compose up -d --force-recreate book-api) and run this seed again.`;
 
 function H(who) {
   return { Authorization: `Bearer ${KEYS[who]}`, 'Content-Type': 'application/json' };
@@ -201,11 +216,18 @@ function buildIcs() {
   const existing = asArr(await book(OWNER, 'GET', '/connections'));
   let conn = existing.find((c) => c.provider === 'ics' && c.name === CONN_NAME);
   if (!conn) {
-    conn = await book(OWNER, 'POST', '/connections/ics', {
-      feed_url: feedUrl,
-      name: CONN_NAME,
-      calendar_id: island.id,
-    });
+    try {
+      conn = await book(OWNER, 'POST', '/connections/ics', {
+        feed_url: feedUrl,
+        name: CONN_NAME,
+        calendar_id: island.id,
+      });
+    } catch (e) {
+      if (/not an allowed destination/.test(e.message)) {
+        throw new Error(`${e.message}\nbook-api does not accept ${feedUrl}. ${PREFIX_HINT}`);
+      }
+      throw e;
+    }
     console.log(`connection: created "${CONN_NAME}" (${conn.id})`);
   } else {
     console.log(`connection exists: "${CONN_NAME}" (${conn.id})`);
@@ -230,6 +252,9 @@ function buildIcs() {
 
   if (result.status !== 'active') {
     console.error('Connection did not reach active status.');
+    if (/not an allowed destination/.test(result.error ?? '')) {
+      console.error(`book-api refused the feed URL. ${PREFIX_HINT}`);
+    }
     process.exit(1);
   }
   console.log('\nBook Connections seed done.');

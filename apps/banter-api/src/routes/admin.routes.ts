@@ -3,10 +3,12 @@ import { z } from 'zod';
 import { eq, and, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { banterSettings, banterChannelGroups } from '../db/schema/index.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { broadcastToOrg } from '../services/realtime.js';
 import { logAudit } from '../services/audit.js';
 import { invalidateBanterSettingsCache } from '../services/settings-cache.js';
+import { checkOutboundUrl, safeFetch } from '@bigbluebam/shared/outbound-url';
 
 // ── Schemas ──────────────────────────────────────────────────────
 
@@ -71,64 +73,26 @@ const reorderGroupsSchema = z.object({
 // ── SSRF protection ─────────────────────────────────────────────
 
 /**
- * Validate that a URL is safe for server-side requests (no private/internal IPs).
- * Rejects private IPv4 ranges (10.x, 172.16-31.x, 192.168.x, 127.x, 169.254.x, 0.x),
- * IPv6 loopback/link-local, and non-http(s) schemes.
+ * Parse-time check for a provider health-check URL: the shared outbound
+ * URL rule (@bigbluebam/shared/outbound-url). The request itself goes
+ * through safeFetch, which also checks DNS answers and redirect hops.
+ * STT/TTS providers are AI model providers configured by Banter admins, so
+ * they share the LLM exemption list (BBB_OUTBOUND_ALLOWED_LLM_HOSTS).
  */
 function validateExternalUrl(url: string): { valid: boolean; reason?: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return { valid: false, reason: 'Invalid URL' };
-  }
+  const r = checkOutboundUrl(url, { operatorExemption: 'llm' });
+  return r.ok ? { valid: true } : { valid: false, reason: r.reason };
+}
 
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { valid: false, reason: 'Only http and https URLs are allowed' };
-  }
-
-  const hostname = parsed.hostname.toLowerCase();
-
-  // Block localhost variants
-  if (hostname === 'localhost' || hostname === '[::1]') {
-    return { valid: false, reason: 'Localhost URLs are not allowed' };
-  }
-
-  // Block private/reserved IPv4 ranges
-  const ipv4Match = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const [, a, b] = ipv4Match.map(Number);
-    if (
-      a === 10 ||
-      a === 127 ||
-      a === 0 ||
-      (a === 172 && b! >= 16 && b! <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 169 && b === 254)
-    ) {
-      return { valid: false, reason: 'Private/internal IP addresses are not allowed' };
-    }
-  }
-
-  // Block common internal hostnames
-  const internalPatterns = [
-    /^.*\.local$/,
-    /^.*\.internal$/,
-    /^.*\.svc\.cluster\.local$/,
-    /^metadata\.google\.internal$/,
-  ];
-  for (const pattern of internalPatterns) {
-    if (pattern.test(hostname)) {
-      return { valid: false, reason: 'Internal hostnames are not allowed' };
-    }
-  }
-
-  // Block cloud metadata endpoints (AWS, GCP, Azure)
-  if (hostname === '169.254.169.254' || hostname === 'metadata.google.internal') {
-    return { valid: false, reason: 'Cloud metadata endpoints are not allowed' };
-  }
-
-  return { valid: true };
+/** GET a provider health-check URL under the shared outbound rule; body discarded. */
+async function probeProviderUrl(url: string): Promise<Response> {
+  const res = await safeFetch(
+    url,
+    { method: 'GET' },
+    { timeoutMs: 10_000, maxRedirects: 3, operatorExemption: 'llm' },
+  );
+  await res.body?.cancel().catch(() => {});
+  return res;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────
@@ -156,11 +120,36 @@ function normalizeChannelCreation<T extends Record<string, unknown>>(settings: T
   return settings;
 }
 
+/** Provider config objects whose secret-named keys are masked on the way out. */
+const PROVIDER_CONFIG_FIELDS = [
+  'stt_provider_config',
+  'tts_provider_config',
+  'ai_voice_agent_llm_config',
+] as const;
+
 /**
- * Deep-clone settings and mask sensitive fields so they are never
- * returned in full to the client, even for admins.
+ * Keys inside a provider config that hold credentials: api_key, api_secret,
+ * and any key ending in key, secret, token or password.
  */
-function maskSensitiveFields<T extends Record<string, unknown>>(settings: T): T {
+function isSecretConfigKey(key: string): boolean {
+  return /(^|_)(api_?key|key|secret|token|password)$/i.test(key);
+}
+
+/**
+ * A value the client got back from a masked read. maskSecret always starts
+ * its output with '*', and the admin UI treats the same prefix as masked.
+ */
+function isMaskedValue(value: unknown): boolean {
+  return typeof value === 'string' && value.startsWith('*');
+}
+
+/**
+ * The one serializer for settings that leave the server. It masks the
+ * LiveKit API secret and every credential inside the provider configs, so
+ * no response carries a secret in full, even for admins. Every route that
+ * returns a settings row uses it.
+ */
+export function maskSensitiveFields<T extends Record<string, unknown>>(settings: T): T {
   const masked = normalizeChannelCreation({ ...settings });
 
   // Mask top-level secret fields
@@ -168,15 +157,14 @@ function maskSensitiveFields<T extends Record<string, unknown>>(settings: T): T 
     (masked as Record<string, unknown>).livekit_api_secret = maskSecret(masked.livekit_api_secret as string);
   }
 
-  // Mask api_key inside provider config objects
-  for (const field of ['stt_provider_config', 'tts_provider_config', 'ai_voice_agent_llm_config'] as const) {
+  // Mask credentials inside provider config objects
+  for (const field of PROVIDER_CONFIG_FIELDS) {
     if (field in masked && masked[field] && typeof masked[field] === 'object') {
       const config = { ...(masked[field] as Record<string, unknown>) };
-      if ('api_key' in config && typeof config.api_key === 'string') {
-        config.api_key = maskSecret(config.api_key);
-      }
-      if ('api_secret' in config && typeof config.api_secret === 'string') {
-        config.api_secret = maskSecret(config.api_secret);
+      for (const [key, value] of Object.entries(config)) {
+        if (isSecretConfigKey(key) && typeof value === 'string') {
+          config[key] = maskSecret(value);
+        }
       }
       (masked as Record<string, unknown>)[field] = config;
     }
@@ -185,21 +173,92 @@ function maskSensitiveFields<T extends Record<string, unknown>>(settings: T): T 
   return masked;
 }
 
+/**
+ * Keys inside a provider config that say where its credentials are sent.
+ * A stored key belongs to the endpoint it was entered for.
+ */
+const PROVIDER_ENDPOINT_KEYS = ['endpoint_url', 'endpoint', 'url', 'base_url', 'api_base', 'host'] as const;
+
+function normalizeEndpoint(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  return v.length > 0 ? v : null;
+}
+
+/** True when the incoming config names a different endpoint than the stored one. */
+function providerEndpointChanged(
+  incoming: Record<string, unknown>,
+  stored: Record<string, unknown>,
+): boolean {
+  return PROVIDER_ENDPOINT_KEYS.some(
+    (key) => normalizeEndpoint(incoming[key]) !== normalizeEndpoint(stored[key]),
+  );
+}
+
+/**
+ * Keep stored secrets when a save sends back the masked value it was shown.
+ * A masked livekit_api_secret is dropped from the update, and a masked
+ * credential inside a provider config is replaced with the stored one, so
+ * saving an unrelated field never overwrites a secret with its mask.
+ *
+ * A stored provider credential is kept only while the config still points
+ * at the same endpoint. When a save changes endpoint_url (or url, base_url,
+ * ...), a masked credential is dropped instead of merged, so the key must
+ * be entered again for the new endpoint.
+ */
+export function keepStoredSecrets<B extends Record<string, unknown>>(
+  body: B,
+  existing: Record<string, unknown> | undefined,
+): B {
+  const out: Record<string, unknown> = { ...body };
+
+  if (isMaskedValue(out.livekit_api_secret)) {
+    delete out.livekit_api_secret;
+  }
+
+  for (const field of PROVIDER_CONFIG_FIELDS) {
+    const incoming = out[field];
+    if (!incoming || typeof incoming !== 'object') continue;
+    const stored = (existing?.[field] ?? {}) as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...(incoming as Record<string, unknown>) };
+    const sameEndpoint = !providerEndpointChanged(merged, stored);
+    for (const [key, value] of Object.entries(merged)) {
+      if (!isSecretConfigKey(key) || !isMaskedValue(value)) continue;
+      if (sameEndpoint && typeof stored[key] === 'string') {
+        merged[key] = stored[key];
+      } else {
+        delete merged[key];
+      }
+    }
+    out[field] = merged;
+  }
+
+  return out as B;
+}
+
 // ── Routes ───────────────────────────────────────────────────────
 
 export default async function adminRoutes(fastify: FastifyInstance) {
-  // Wave D Phase 3: factory wraps the org admin/owner role gate with the
-  // dual-read resolver for each route's specific permission_id.
+  // Org admin/owner role gate plus the resolver check for each route's
+  // specific permission_id. The role gate decides on its own, whatever
+  // BBB_PERMISSIONS_ENFORCE is set to.
   const adminPreHandler = (permission: string) => [
     requireAuth,
+    requireOrgRole('admin'),
     fastify.requireCan(permission),
     requireScope('admin'),
   ];
 
+  // Org settings hold the LiveKit secret and the speech/LLM provider keys,
+  // so every settings route checks the org role directly: owners, admins
+  // and SuperUsers only, whatever mode requireCan runs in. That is the same
+  // gate as adminPreHandler.
+  const settingsPreHandler = adminPreHandler;
+
   // GET /v1/admin/settings
   fastify.get(
     '/v1/admin/settings',
-    { preHandler: adminPreHandler('banter.admin_setting.list') },
+    { preHandler: settingsPreHandler('banter.admin_setting.list') },
     async (request, reply) => {
       const user = request.user!;
 
@@ -235,10 +294,10 @@ export default async function adminRoutes(fastify: FastifyInstance) {
   // PATCH /v1/admin/settings
   fastify.patch(
     '/v1/admin/settings',
-    { preHandler: adminPreHandler('banter.admin_setting.update') },
+    { preHandler: settingsPreHandler('banter.admin_setting.update') },
     async (request, reply) => {
       const user = request.user!;
-      const body = updateSettingsSchema.parse(request.body);
+      const parsedBody = updateSettingsSchema.parse(request.body);
 
       // Upsert settings
       const [existing] = await db
@@ -246,6 +305,10 @@ export default async function adminRoutes(fastify: FastifyInstance) {
         .from(banterSettings)
         .where(eq(banterSettings.org_id, user.org_id))
         .limit(1);
+
+      // The admin UI shows masked secrets; a save that sends one back keeps
+      // the stored value instead of writing the mask over it.
+      const body = keepStoredSecrets(parsedBody, existing);
 
       let settings;
       if (!existing) {
@@ -266,9 +329,12 @@ export default async function adminRoutes(fastify: FastifyInstance) {
       // wait out their 30s TTL — acceptable for low-churn settings).
       invalidateBanterSettingsCache(user.org_id);
 
+      // Every org member's socket is in this room, guests included, so the
+      // event names the changed fields and carries no values. A client that
+      // needs the new settings fetches them through the admin-only GET.
       broadcastToOrg(user.org_id, {
         type: 'settings.updated',
-        data: { settings },
+        data: { changed_fields: Object.keys(body) },
         timestamp: new Date().toISOString(),
       });
 
@@ -315,14 +381,14 @@ export default async function adminRoutes(fastify: FastifyInstance) {
         });
       }
 
-      return reply.send({ data: settings });
+      return reply.send({ data: settings ? maskSensitiveFields(settings) : settings });
     },
   );
 
   // POST /v1/admin/settings/test-livekit
   fastify.post(
     '/v1/admin/settings/test-livekit',
-    { preHandler: adminPreHandler('banter.admin_setting_test_livekit.create') },
+    { preHandler: settingsPreHandler('banter.admin_setting_test_livekit.create') },
     async (request, reply) => {
       const user = request.user!;
 
@@ -380,7 +446,7 @@ export default async function adminRoutes(fastify: FastifyInstance) {
   // POST /v1/admin/settings/test-stt — test STT provider connectivity
   fastify.post(
     '/v1/admin/settings/test-stt',
-    { preHandler: adminPreHandler('banter.admin_setting_test_stt.create') },
+    { preHandler: settingsPreHandler('banter.admin_setting_test_stt.create') },
     async (request, reply) => {
       const user = request.user!;
 
@@ -435,7 +501,7 @@ export default async function adminRoutes(fastify: FastifyInstance) {
                 },
               });
             }
-            const res = await fetch(url);
+            const res = await probeProviderUrl(url);
             if (!res.ok) throw new Error(`Provider responded with status ${res.status}`);
           } else {
             return reply.send({
@@ -471,7 +537,7 @@ export default async function adminRoutes(fastify: FastifyInstance) {
   // POST /v1/admin/settings/test-tts — test TTS provider connectivity
   fastify.post(
     '/v1/admin/settings/test-tts',
-    { preHandler: adminPreHandler('banter.admin_setting_test_tt.create') },
+    { preHandler: settingsPreHandler('banter.admin_setting_test_tt.create') },
     async (request, reply) => {
       const user = request.user!;
 
@@ -524,7 +590,7 @@ export default async function adminRoutes(fastify: FastifyInstance) {
                 },
               });
             }
-            const res = await fetch(url);
+            const res = await probeProviderUrl(url);
             if (!res.ok) throw new Error(`Provider responded with status ${res.status}`);
           } else {
             return reply.send({
@@ -560,7 +626,7 @@ export default async function adminRoutes(fastify: FastifyInstance) {
   // POST /v1/admin/settings/push-voice-config — push STT/TTS/LLM config to voice agent
   fastify.post(
     '/v1/admin/settings/push-voice-config',
-    { preHandler: adminPreHandler('banter.admin_setting_push_voice_config.create') },
+    { preHandler: settingsPreHandler('banter.admin_setting_push_voice_config.create') },
     async (request, reply) => {
       const user = request.user!;
 

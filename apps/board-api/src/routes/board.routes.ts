@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isOrgAdminOrOwner } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import {
   requireBoardAccess,
@@ -345,11 +346,23 @@ export default async function boardRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /boards/:id/lock — Toggle lock on board (admin/owner only)
+  // POST /boards/:id/lock: toggle lock on board (board creator or org
+  // admin/owner only; an edit collaborator may edit but not lock or unlock)
   fastify.post<{ Params: { id: string } }>(
     '/boards/:id/lock',
     { preHandler: [requireAuth, requireBoardEditAccess(), shadowOnly('board.board.lock'), requireScope('read_write')] },
     async (request, reply) => {
+      const lockTarget = (request as any).board as { created_by: string };
+      if (lockTarget.created_by !== request.user!.id && !isOrgAdminOrOwner(request.user)) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Only the board creator or an org admin or owner can lock or unlock this board',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
       const { board, previousLocked } = await boardService.toggleLock(
         (request as any).board.id,
         request.user!.id,

@@ -267,4 +267,41 @@ describe('system settings routes are SuperUser-only (requireCan as a no-op)', ()
       expect(res.statusCode, key).toBe(200);
     }
   });
+
+  it('lets a SuperUser point the voice agent at its in-deployment service URL', async () => {
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/system-settings/calling.voice_agent_url',
+      headers: as('superuser'),
+      payload: { value: 'http://voice-agent:4003' },
+    });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('refuses a non-http voice agent URL', async () => {
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/system-settings/calling.voice_agent_url',
+      headers: as('superuser'),
+      payload: { value: 'file:///etc/passwd' },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('applies the public-host rule to the client-facing LiveKit host', async () => {
+    const internal = await app.inject({
+      method: 'PUT',
+      url: '/system-settings/calling.livekit_host',
+      headers: as('superuser'),
+      payload: { value: 'http://minio:9000' },
+    });
+    expect(internal.statusCode).toBe(400);
+    const pub = await app.inject({
+      method: 'PUT',
+      url: '/system-settings/calling.livekit_host',
+      headers: as('superuser'),
+      payload: { value: 'https://livekit.example.com' },
+    });
+    expect(pub.statusCode).toBe(200);
+  });
 });

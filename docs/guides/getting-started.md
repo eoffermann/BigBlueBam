@@ -75,13 +75,15 @@ REDIS_PASSWORD=your-strong-redis-password-here
 MINIO_ROOT_USER=minioadmin
 MINIO_ROOT_PASSWORD=your-strong-minio-password-here
 SESSION_SECRET=your-random-64-char-session-secret
+INTERNAL_HELPDESK_SECRET=your-random-64-char-helpdesk-secret
+INTERNAL_SERVICE_SECRET=your-random-64-char-service-secret
 
 # Optional -- defaults work for local development
 CORS_ORIGIN=http://localhost
 LOG_LEVEL=info
 ```
 
-> **Tip:** Generate a session secret with `openssl rand -hex 32`.
+> **Tip:** Generate each secret with `openssl rand -hex 32`. `.env.example` ships every secret empty, and the services refuse to start in production while a secret still holds an example value (including the `your-...` placeholders above).
 
 ### Step 3: Start the Stack
 

@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { helpdeskSessions } from '../db/schema/helpdesk-sessions.js';
 import { helpdeskUsers } from '../db/schema/helpdesk-users.js';
+import { customerPortalOrg } from '../lib/customer-portal.js';
 
 export interface HelpdeskUser {
   id: string;
@@ -11,7 +12,10 @@ export interface HelpdeskUser {
   display_name: string;
   email_verified: boolean;
   is_active: boolean;
-  /** Owning org. Null only for customers created before org scoping. */
+  /**
+   * The portal (org) this customer belongs to and acts in. Null only for
+   * customers created before org scoping; those act in no portal.
+   */
   org_id: string | null;
 }
 
@@ -60,12 +64,39 @@ export default fp(helpdeskAuthPlugin, {
   dependencies: ['@fastify/cookie'],
 });
 
-export async function requireHelpdeskAuth(request: FastifyRequest, reply: FastifyReply) {
+/**
+ * A signed-in customer, on any portal. Only for routes that act on the
+ * session itself (logout), never on tickets or account data.
+ */
+export async function requireHelpdeskSession(request: FastifyRequest, reply: FastifyReply) {
   if (!request.helpdeskUser) {
     return reply.status(401).send({
       error: {
         code: 'UNAUTHORIZED',
         message: 'Authentication required',
+        details: [],
+        request_id: request.id,
+      },
+    });
+  }
+}
+
+/**
+ * A signed-in customer acting on their own portal: 401 without a session,
+ * 403 when the request names another org's portal (X-Org-Slug) or the
+ * account has no portal (lib/customer-portal.ts).
+ */
+export async function requireHelpdeskAuth(request: FastifyRequest, reply: FastifyReply) {
+  const user = request.helpdeskUser;
+  if (!user) {
+    return requireHelpdeskSession(request, reply);
+  }
+  const decision = customerPortalOrg(user, request.tenantContext?.orgId ?? null);
+  if (!decision.ok) {
+    return reply.status(decision.status).send({
+      error: {
+        code: decision.code,
+        message: decision.message,
         details: [],
         request_id: request.id,
       },

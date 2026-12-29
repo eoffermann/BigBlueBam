@@ -5,10 +5,14 @@
  * their uploaded attachments for real:
  *
  *   1. Each attachment descriptor (written by the blank-api public upload
- *      endpoint) carries a `storage_key` pointing at an object in MinIO.
- *   2. We stat the object to confirm it actually landed and read its real size.
- *   3. We validate the filename extension + declared content-type against the
- *      allowlist (SVG and unknown types are rejected).
+ *      endpoint) carries a `storage_key` pointing at an object in MinIO. The
+ *      key must be one the upload route stored for the submission's own form
+ *      (blank/<org>/<form>/<file>, isBlankUploadKey); any other key is
+ *      rejected without being read.
+ *   2. We validate the filename extension + declared content-type against the
+ *      allowlist (SVG and unknown types are rejected; a missing type is too).
+ *   3. We stat the object to confirm it actually landed, read its real size,
+ *      and check its stored type against the extension.
  *   4. We record the canonical object key, an app-served download path, and a
  *      24h presigned URL on `processed_files` so the responses UI can link to
  *      the stored file.
@@ -21,6 +25,7 @@
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
+import { isBlankUploadKey, mimeEssence } from '@bigbluebam/shared';
 import { getDb } from '../utils/db.js';
 import { statObject, presignedGetUrl } from '../utils/storage.js';
 
@@ -38,6 +43,8 @@ export interface BlankFileProcessJobData {
 
 interface PendingSubmissionRow {
   id: string;
+  form_id: string;
+  organization_id: string;
   attachments: unknown;
 }
 
@@ -100,10 +107,11 @@ function str(v: unknown): string | undefined {
  * the allowlist, and produces the processed-file record (with download URLs).
  */
 async function processAttachment(
-  submissionId: string,
+  row: PendingSubmissionRow,
   entry: AttachmentDescriptor,
   idx: number,
 ): Promise<ProcessedFile> {
+  const submissionId = row.id;
   const name = str(entry.filename) ?? `attachment_${idx}`;
   const fieldKey = str(entry.field_key) ?? null;
   const declaredType = str(entry.content_type) ?? str(entry.mimetype) ?? null;
@@ -123,6 +131,18 @@ async function processAttachment(
     scanned_at: scannedAt,
   });
 
+  // The object must be one the Blank upload route stored for this form
+  // (blank/<org>/<form>/<file>). A descriptor without a storage_key is
+  // metadata-only (legacy / filename-only submissions) and cannot be served;
+  // reject it so operators notice the gap. Any other key is never touched:
+  // no stat, no presigned URL.
+  if (!storageKey) {
+    return reject('No stored object for this attachment (storage_key missing)');
+  }
+  if (!isBlankUploadKey(storageKey, row.organization_id, row.form_id)) {
+    return reject('Attachment is not a file uploaded to this form');
+  }
+
   // Extension allowlist check.
   const dotIdx = name.lastIndexOf('.');
   const ext = dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : '';
@@ -131,21 +151,25 @@ async function processAttachment(
     return reject(`Unsupported file extension: ${ext || '(none)'}`);
   }
 
-  // Declared MIME cross-check.
-  if (declaredType && !allowedMimes.includes(declaredType.split(';')[0]!.trim().toLowerCase())) {
-    return reject(`MIME type mismatch: declared ${declaredType} but extension is ${ext}`);
+  // Declared MIME cross-check. The upload route always returns the type it
+  // stored, so a descriptor without one is refused.
+  const declaredEssence = declaredType ? mimeEssence(declaredType) : null;
+  if (!declaredEssence) {
+    return reject('Attachment has no content type');
   }
-
-  // The object must actually exist in storage. A descriptor without a
-  // storage_key is metadata-only (legacy / filename-only submissions) and
-  // cannot be served — reject it so operators notice the gap.
-  if (!storageKey) {
-    return reject('No stored object for this attachment (storage_key missing)');
+  if (!allowedMimes.includes(declaredEssence)) {
+    return reject(`MIME type mismatch: declared ${declaredType} but extension is ${ext}`);
   }
 
   const stat = await statObject(storageKey);
   if (!stat) {
     return reject(`Stored object not found in storage: ${storageKey}`);
+  }
+  // The type recorded on the stored object (set by the upload route) must
+  // agree with the extension as well.
+  const storedEssence = stat.contentType ? mimeEssence(stat.contentType) : null;
+  if (storedEssence && !allowedMimes.includes(storedEssence)) {
+    return reject(`Stored type ${stat.contentType} does not match extension ${ext}`);
   }
 
   const downloadUrl = await presignedGetUrl(storageKey);
@@ -159,7 +183,7 @@ async function processAttachment(
     url: `/blank/api/v1/submissions/${submissionId}/files/${idx}`,
     download_url: downloadUrl,
     size_bytes: stat.size,
-    content_type: stat.contentType ?? declaredType ?? allowedMimes[0]!,
+    content_type: storedEssence ?? declaredEssence,
     scan_result: 'clean',
     rejection_reason: null,
     scanned_at: scannedAt,
@@ -167,19 +191,17 @@ async function processAttachment(
 }
 
 async function processAttachments(
-  submissionId: string,
-  attachments: unknown,
+  row: PendingSubmissionRow,
 ): Promise<{ files: ProcessedFile[]; scanned_at: string; all_clean: boolean }> {
   const scanned_at = new Date().toISOString();
+  const attachments = row.attachments;
   if (!Array.isArray(attachments) || attachments.length === 0) {
     return { files: [], scanned_at, all_clean: true };
   }
 
   const files: ProcessedFile[] = [];
   for (let idx = 0; idx < attachments.length; idx += 1) {
-    files.push(
-      await processAttachment(submissionId, attachments[idx] as AttachmentDescriptor, idx),
-    );
+    files.push(await processAttachment(row, attachments[idx] as AttachmentDescriptor, idx));
   }
   const all_clean = files.every((f) => f.scan_result === 'clean');
   return { files, scanned_at, all_clean };
@@ -192,7 +214,7 @@ async function advanceSubmission(
 ): Promise<'completed' | 'failed'> {
   const db = getDb();
 
-  const result = await processAttachments(row.id, row.attachments);
+  const result = await processAttachments(row);
 
   if (!result.all_clean) {
     const rejectedFiles = result.files.filter((f) => f.scan_result === 'rejected');
@@ -241,7 +263,7 @@ export async function processBlankFileProcessJob(
   let rows: PendingSubmissionRow[];
   if (submission_id) {
     const rowsRaw = await db.execute(sql`
-      SELECT id, attachments FROM blank_submissions
+      SELECT id, form_id, organization_id, attachments FROM blank_submissions
       WHERE id = ${submission_id} AND file_processing_status = 'pending'
       LIMIT 1
     `);
@@ -250,7 +272,7 @@ export async function processBlankFileProcessJob(
     ) as PendingSubmissionRow[];
   } else {
     const rowsRaw = await db.execute(sql`
-      SELECT id, attachments FROM blank_submissions
+      SELECT id, form_id, organization_id, attachments FROM blank_submissions
       WHERE file_processing_status = 'pending'
       ORDER BY submitted_at ASC
       LIMIT ${cap}

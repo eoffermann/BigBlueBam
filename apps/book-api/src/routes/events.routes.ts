@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as eventService from '../services/event.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -85,7 +86,7 @@ export default async function eventRoutes(fastify: FastifyInstance) {
     '/events',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('book.event.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.event.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const body = createEventSchema.parse(request.body);
@@ -135,7 +136,7 @@ export default async function eventRoutes(fastify: FastifyInstance) {
   // PATCH /events/:id
   fastify.patch<{ Params: { id: string } }>(
     '/events/:id',
-    { preHandler: [requireAuth, fastify.requireCan('book.event.update'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.event.update'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateEventSchema.parse(request.body);
       const event = await eventService.updateEvent(
@@ -172,7 +173,7 @@ export default async function eventRoutes(fastify: FastifyInstance) {
   // DELETE /events/:id
   fastify.delete<{ Params: { id: string } }>(
     '/events/:id',
-    { preHandler: [requireAuth, fastify.requireCan('book.event.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.event.delete'), requireScope('read_write')] },
     async (request, reply) => {
       const event = await eventService.deleteEvent(
         request.params.id,

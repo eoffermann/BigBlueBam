@@ -20,11 +20,19 @@ DECLARE
   -- Booking page
   bp1 UUID;
 
+  -- Public slugs are unique across orgs (migration 0416). When another
+  -- org already holds one of the demo slugs, suffix them with this org.
+  v_slug_sfx TEXT := '';
+
 BEGIN
   -- Idempotency guard
   IF EXISTS (SELECT 1 FROM book_calendars WHERE organization_id = v_org LIMIT 1) THEN
     RAISE NOTICE 'Book seed: calendars already exist for this org, skipping.';
     RETURN;
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM book_booking_pages WHERE slug IN ('eddie-intro')) THEN
+    v_slug_sfx := '-' || left(replace(v_org::text, '-', ''), 8);
   END IF;
 
   -- ══════════════════════════════════════════════════════════════
@@ -70,7 +78,7 @@ BEGIN
   -- ══════════════════════════════════════════════════════════════
 
   INSERT INTO book_booking_pages (organization_id, owner_user_id, slug, title, description, duration_minutes, buffer_before_min, buffer_after_min, max_advance_days, min_notice_hours, color, enabled)
-  VALUES (v_org, v_u1, 'eddie-intro', '30-Minute Intro Call with Eddie', 'Book a quick intro call to discuss your project needs.', 30, 5, 15, 60, 4, '#3b82f6', true)
+  VALUES (v_org, v_u1, 'eddie-intro' || v_slug_sfx, '30-Minute Intro Call with Eddie', 'Book a quick intro call to discuss your project needs.', 30, 5, 15, 60, 4, '#3b82f6', true)
   RETURNING id INTO bp1;
 
   -- ══════════════════════════════════════════════════════════════

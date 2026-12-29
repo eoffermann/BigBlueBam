@@ -50,7 +50,7 @@ createRoot(rootElement).render(
 // Unified call model (Phase 1+): for any /documents/:id(/edit)? route we
 // advertise `app: 'brief'` plus the document id as `surface_id`. The
 // docked-box ActiveCallManager derives the canonical huddle room name
-// (`huddle-brief-{id}`) from that pair, so Brief no longer needs its own
+// (`huddle-brief-{orgId}-{id}`) from that pair, so Brief no longer needs its own
 // LiveKit stack or `?lkRoom=` plumbing.
 function describeLocation(): LocationDescriptor | undefined {
   const path = window.location.pathname;

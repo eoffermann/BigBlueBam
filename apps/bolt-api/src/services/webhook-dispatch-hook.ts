@@ -9,6 +9,10 @@
  * (apps/worker/src/jobs/agent-webhook-dispatch.job.ts) picks up the row
  * and performs the actual outbound POST.
  *
+ * Visibility gating: a runner only receives events its service account may
+ * read (services/event-visibility.ts, the same check automations use).
+ * Each delivery row records the URL it was made for (target_url).
+ *
  * Policy gating: the join against `agent_policies.enabled` filters out
  * runners whose policy row has been flipped off. Runners with NO policy
  * row pass (fail-open at the dispatcher level — the MCP tool gate is
@@ -35,9 +39,14 @@ import {
   boolean,
 } from 'drizzle-orm/pg-core';
 import { db } from '../db/index.js';
+import {
+  createEventVisibilityChecker,
+  type EventVisibilityChecker,
+} from './event-visibility.js';
 
 // ---------------------------------------------------------------------------
-// Local schema stubs. Mirror the columns owned by migration 0140 so this
+// Local schema stubs. Mirror the columns owned by migration 0140 (and
+// target_url from 0414) so this
 // service can read from / write to agent_runners and
 // agent_webhook_deliveries without importing from apps/api.
 // ---------------------------------------------------------------------------
@@ -64,6 +73,7 @@ const agentWebhookDeliveries = pgTable('agent_webhook_deliveries', {
   event_source: text('event_source').notNull(),
   event_type: text('event_type').notNull(),
   payload: jsonb('payload').notNull(),
+  target_url: text('target_url'),
   status: text('status').notNull(),
   attempt_count: integer('attempt_count').notNull(),
   last_attempt_at: timestamp('last_attempt_at', { withTimezone: true }),
@@ -121,6 +131,12 @@ export interface DispatchToSubscribedRunnersInput {
   source: string;
   eventType: string;
   payload: Record<string, unknown>;
+  projectId?: string | null;
+  /**
+   * Shared per-event checker from the ingest route. When omitted the hook
+   * builds its own, so a delivery is never made without the check.
+   */
+  visibility?: EventVisibilityChecker;
 }
 
 /**
@@ -156,16 +172,43 @@ export async function dispatchToSubscribedRunners(
 
     if (rows.length === 0) return 0;
 
+    const visibility =
+      input.visibility ??
+      createEventVisibilityChecker({
+        orgId: input.orgId,
+        event: {
+          source: input.source,
+          eventType: input.eventType,
+          payload: input.payload,
+          projectId: input.projectId ?? null,
+        },
+        logger,
+      });
+
     const queue = getDispatchQueue(redis);
     let enqueued = 0;
 
-    for (const r of rows) {
-      if (!r.webhook_url) continue;
-      if (r.agent_policy_enabled === false) continue; // §15 kill-switch
-
+    const subscribed = rows.filter((r) => {
+      if (!r.webhook_url) return false;
+      if (r.agent_policy_enabled === false) return false; // §15 kill-switch
       const filter = r.webhook_event_filter as unknown;
-      if (!Array.isArray(filter)) continue;
-      if (!eventMatchesFilter(filter as string[], input.source, input.eventType)) {
+      if (!Array.isArray(filter)) return false;
+      return eventMatchesFilter(filter as string[], input.source, input.eventType);
+    });
+    if (subscribed.length === 0) return 0;
+
+    // Check every subscribed runner's account up front, a few at a time.
+    await visibility.prewarm(subscribed.map((r) => r.user_id));
+
+    for (const r of subscribed) {
+      if (!r.webhook_url) continue;
+
+      // Only deliver events the runner's service account may read (private
+      // channels and DMs it is not in, private projects it is not a member
+      // of, and so on, are never sent), and only while that account may act
+      // in the org at all: a service account whose creator is no longer a
+      // member or above there gets nothing.
+      if (!(await visibility.userCanSeeEvent(r.user_id))) {
         continue;
       }
 
@@ -179,6 +222,9 @@ export async function dispatchToSubscribedRunners(
           event_source: input.source,
           event_type: input.eventType,
           payload: input.payload,
+          // The URL this delivery is for. The worker and redeliver refuse
+          // to send it anywhere else if the runner is repointed later.
+          target_url: r.webhook_url,
           status: 'pending',
           attempt_count: 0,
           created_at: new Date(),

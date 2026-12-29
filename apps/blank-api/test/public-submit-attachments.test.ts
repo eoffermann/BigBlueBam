@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { createErrorHandler } from '@bigbluebam/logging';
 
 // POST /forms/:slug/submit records attachment descriptors for the worker to
 // process. Each descriptor must name a file uploaded to this same form
@@ -56,6 +57,8 @@ describe('POST /forms/:slug/submit attachment descriptors', () => {
   beforeAll(async () => {
     app = Fastify({ logger: false });
     app.decorateRequest('user', null);
+    // The service-wide handler the real server installs (schema errors -> 400).
+    app.setErrorHandler(createErrorHandler({ serviceName: 'blank-api-test' }));
     await app.register(publicRoutes);
     await app.ready();
   });
@@ -83,6 +86,20 @@ describe('POST /forms/:slug/submit attachment descriptors', () => {
     expect(createSubmission).toHaveBeenCalledOnce();
     const payload = (createSubmission.mock.calls[0] as unknown[])[2] as { attachments: Array<{ storage_key: string }> };
     expect(payload.attachments[0]!.storage_key).toBe(key);
+  });
+
+  it('refuses an attachment without the content_type the upload route returned', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/forms/intake/submit',
+      payload: {
+        response_data: { name: 'Mary Ann' },
+        email: 'maryann@example.com',
+        attachments: [{ filename: 'a.pdf', size: 3, storage_key: `blank/${ORG}/${FORM}/1-a.pdf` }],
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(createSubmission).not.toHaveBeenCalled();
   });
 
   for (const [label, key] of [

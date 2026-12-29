@@ -65,6 +65,7 @@ vi.mock('../src/plugins/auth.js', () => ({
     };
   },
   requireWebSession: async () => {},
+  requireScope: () => async () => {},
 }));
 
 const { default: apiKeyRoutes } = await import('../src/routes/api-key.routes.js');

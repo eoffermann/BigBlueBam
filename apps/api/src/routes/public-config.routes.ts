@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db } from '../db/index.js';
+import { env } from '../env.js';
 import { betaSignupNotifications } from '../db/schema/beta-signup-notifications.js';
 import { getPlatformSettings } from '../services/platform-settings.service.js';
 import { isBootstrapRequired } from '../services/bootstrap-status.service.js';
@@ -52,6 +53,9 @@ export default async function publicConfigRoutes(fastify: FastifyInstance) {
       data: {
         public_signup_disabled: settings.public_signup_disabled === true,
         bootstrap_required: bootstrapRequired,
+        // Whether first-run setup through the website is possible at all
+        // (a BOOTSTRAP_TOKEN is configured). The token itself is never sent.
+        bootstrap_setup_enabled: Boolean(env.BOOTSTRAP_TOKEN),
       },
     };
   });

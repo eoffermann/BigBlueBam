@@ -78,9 +78,9 @@ function tryStoreInKeychain(service, account, password) {
  *   a running service container and returns stdout.
  * @param {{ skip?: boolean }} [opts]
  *   Short-circuit knobs. Pass `skip: true` (or set BBB_SKIP_ADMIN_SETUP=1, or
- *   run with --skip-admin) to defer account creation entirely — the caller is
- *   expected to tell the operator that the first visitor will be routed to
- *   the SuperUser sign-up page on the website.
+ *   run with --skip-admin) to defer account creation entirely. The caller
+ *   prints the one-time setup link (/b3/bootstrap#setup_token=<BOOTSTRAP_TOKEN>);
+ *   the website refuses to create the SuperUser without that token.
  */
 export async function createSuperUser(platform, opts = {}) {
   const envSkip =
@@ -98,13 +98,13 @@ export async function createSuperUser(platform, opts = {}) {
   console.log('This will be the first user -- a SuperUser with full access to everything.');
   console.log('');
   console.log(dim('  You can also defer this and create the account from the website after launch.'));
-  console.log(dim('  The first visitor will be routed to the SuperUser sign-up page until an'));
-  console.log(dim('  account exists.'));
+  console.log(dim('  You will get a one-time setup link; only someone holding that link can create'));
+  console.log(dim('  the SuperUser account.'));
   console.log('');
 
   const choice = await select('How do you want to create the first admin?', [
     { label: 'Create it now (enter email, password, etc.)', value: 'now' },
-    { label: 'Defer -- I\'ll set it up via the website after the stack is running', value: 'defer' },
+    { label: 'Defer -- I\'ll set it up via the website with a one-time setup link', value: 'defer' },
   ]);
 
   if (choice === 'defer') {

@@ -444,8 +444,8 @@ To view and set policy:
    Policies resolve in order: Project, then Organization, then System.
 3. Edit a policy in the appropriate editor:
    - **System Policy** (SuperUser only).
-   - **Organization Policy**.
-   - **Project Policy** (pick a project first, then edit its per-project policy).
+   - **Organization Policy** (org Admin or Owner).
+   - **Project Policy** (org Admin or Owner; pick a project first, then edit its per-project policy).
 4. In an editor, set Min, Max, and Default expiry (in days) plus the Grace
    period. Client validation enforces min <= default <= max and keeps values
    within the parent scope's bounds.

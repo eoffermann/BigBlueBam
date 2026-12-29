@@ -388,10 +388,15 @@ async function locateAttachment(
  * visible to the caller, we return NOT_FOUND rather than FORBIDDEN for
  * cross-org denials (to match the visibility service's disclosure rules)
  * and FORBIDDEN for within-org denials with a specific reason.
+ *
+ * `scopeOrgId` is the org the request is acting in (request.user.
+ * active_org_id). An attachment whose parent is in any other org is
+ * NOT_FOUND, even when the caller is also a member of that org.
  */
 export async function getAttachmentMetaById(
   callerUserId: string,
   attachmentId: string,
+  scopeOrgId: string | null,
 ): Promise<AttachmentFetchResult> {
   const located = await locateAttachment(attachmentId);
   if (!located) {
@@ -402,6 +407,7 @@ export async function getAttachmentMetaById(
     callerUserId,
     located.parent_type,
     located.parent_id,
+    { scopeOrgId },
   );
   if (!preflight.allowed) {
     if (preflight.reason === 'not_found') {
@@ -448,7 +454,8 @@ export async function getAttachmentMetaById(
 /**
  * attachment_list: per-entity enumeration. Preflights the parent first,
  * then reads the attachment table with an optional scan_status filter.
- * `limit` is clamped to [1, MAX_LIST_LIMIT]; default 50.
+ * `limit` is clamped to [1, MAX_LIST_LIMIT]; default 50. `scopeOrgId` is
+ * the org the request is acting in: a parent in any other org is NOT_FOUND.
  */
 export const MAX_LIST_LIMIT = 50;
 export const DEFAULT_LIST_LIMIT = 50;
@@ -457,7 +464,7 @@ export async function listAttachmentsForParent(
   callerUserId: string,
   parentType: string,
   parentId: string,
-  opts: { limit?: number; scanStatus?: string } = {},
+  opts: { limit?: number; scanStatus?: string; scopeOrgId: string | null },
 ): Promise<AttachmentListResult> {
   if (!isSupportedParentType(parentType)) {
     return {
@@ -469,7 +476,9 @@ export async function listAttachmentsForParent(
     };
   }
 
-  const preflight = await preflightAccess(callerUserId, parentType, parentId);
+  const preflight = await preflightAccess(callerUserId, parentType, parentId, {
+    scopeOrgId: opts.scopeOrgId,
+  });
   if (!preflight.allowed) {
     if (preflight.reason === 'not_found') {
       return { ok: false, error: { code: 'NOT_FOUND' } };

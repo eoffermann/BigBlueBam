@@ -16,6 +16,7 @@ import {
   getCachedGoalProgress,
   invalidateGoalProgressCache,
 } from './progress-engine.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -29,7 +30,7 @@ async function validateOwnerInOrg(ownerId: string, orgId: string): Promise<void>
   const [user] = await db
     .select({ id: users.id })
     .from(users)
-    .where(and(eq(users.id, ownerId), eq(users.org_id, orgId), eq(users.is_active, true)))
+    .where(and(eq(users.id, ownerId), orgMemberCondition(users.id, orgId), eq(users.is_active, true)))
     .limit(1);
 
   if (!user) {
@@ -459,7 +460,7 @@ async function resolveUserRefInOrg(ref: string, orgId: string): Promise<{ id: st
   const [user] = await db
     .select({ id: users.id, display_name: users.display_name, avatar_url: users.avatar_url })
     .from(users)
-    .where(and(condition, eq(users.org_id, orgId), eq(users.is_active, true)))
+    .where(and(condition, orgMemberCondition(users.id, orgId), eq(users.is_active, true)))
     .limit(1);
 
   if (!user) {

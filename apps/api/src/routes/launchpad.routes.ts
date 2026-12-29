@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { organizations } from '../db/schema/organizations.js';
 import { systemSettings } from '../db/schema/system-settings.js';
 import { requireAuth } from '../plugins/auth.js';
+import { requireOrgAdmin } from '../middleware/require-org-admin.js';
 import * as orgService from '../services/org.service.js';
 import {
   LAUNCHPAD_APP_IDS,
@@ -100,7 +101,7 @@ export default async function launchpadRoutes(fastify: FastifyInstance) {
   // checkbox list without a second round-trip.
   fastify.get(
     '/org/launchpad-apps',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_launchpad_app.list')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_launchpad_app.list')] },
     async (request, reply) => {
       const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
       if (!org) {
@@ -127,7 +128,7 @@ export default async function launchpadRoutes(fastify: FastifyInstance) {
   // `launchpad_apps` key is touched.
   fastify.put(
     '/org/launchpad-apps',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org_launchpad_app.update')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org_launchpad_app.update')] },
     async (request, reply) => {
       const schema = z.object({ apps: appsArraySchema.nullable() });
       const parsed = schema.safeParse(request.body);

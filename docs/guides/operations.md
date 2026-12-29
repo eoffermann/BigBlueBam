@@ -37,6 +37,13 @@ REDIS_PASSWORD=<generate-strong-password>
 MINIO_ROOT_USER=bigbluebam
 MINIO_ROOT_PASSWORD=<generate-strong-password>
 SESSION_SECRET=<generate-with: openssl rand -hex 32>
+INTERNAL_HELPDESK_SECRET=<generate-with: openssl rand -hex 32>
+INTERNAL_SERVICE_SECRET=<generate-with: openssl rand -hex 32>
+LIVEKIT_API_KEY=<generate-with: echo API$(openssl rand -hex 8)>
+LIVEKIT_API_SECRET=<generate-with: openssl rand -hex 32>
+# Services refuse to start with NODE_ENV=production while the session or
+# internal secrets, or the LiveKit pair, still hold an example value from
+# .env.example, this page, or LiveKit's development pair (devkey/secret).
 
 # OPTIONAL — adjust as needed
 # API_PORT=4000
@@ -167,6 +174,33 @@ Read this before deploying the release that adds migration `0407_slack_integrati
 - The settings page and API no longer display the stored incoming webhook URL, verification token or signing secret; leave a field blank to keep the saved value.
 
 **Recommended after upgrading:** have each project admin regenerate the Slack incoming webhook URL and slash-command verification token in the Slack app and save the new values, add the signing secret, and use **Regenerate Secret** on each GitHub integration (then update the secret on the GitHub repository's webhook).
+
+### Upgrade notes: LLM providers, Banter settings and LiveKit keys
+
+**LLM providers stay in the creator's org.** Creating an org-scope provider now always uses the caller's org (SuperUsers may still name another), and a project-scope provider must use a project in the caller's org. Rows written before this release are not changed automatically. After deploying, list any org- or project-scope provider that sits outside its creator's org or its project's org, then turn those off:
+
+```bash
+docker compose exec api node dist/cli.js audit-llm-providers            # report only
+docker compose exec api node dist/cli.js audit-llm-providers --disable  # enabled=false, is_default=false
+```
+
+`--disable` keeps the rows, so an org admin can review them in Settings > AI Providers and re-create what they want. The same check as SQL, for a read-only look:
+
+```bash
+docker compose exec -T postgres psql -U bigbluebam -d bigbluebam -c \
+  "SELECT p.id, p.scope, p.organization_id, p.project_id, p.is_default, p.created_by
+     FROM llm_providers p JOIN users u ON u.id = p.created_by
+     LEFT JOIN projects pr ON pr.id = p.project_id
+    WHERE p.scope <> 'system'
+      AND ((NOT u.is_superuser AND u.org_id IS DISTINCT FROM p.organization_id
+            AND NOT EXISTS (SELECT 1 FROM organization_memberships m
+                             WHERE m.user_id = p.created_by AND m.org_id = p.organization_id))
+           OR (p.scope = 'project' AND pr.org_id IS DISTINCT FROM p.organization_id));"
+```
+
+**An LLM provider key stays with its endpoint.** Changing a provider's base URL (or a type change that moves it to another vendor's host) now needs the API key entered again, and **Test** always calls the stored endpoint. The same rule applies to the speech and voice-agent provider keys in Banter admin settings: changing a provider's endpoint URL drops the saved key.
+
+**LiveKit needs a real key pair.** docker compose no longer falls back to LiveKit's public development pair (`devkey` / `secret`): `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` must be set in `.env` or every `docker compose` command stops with `LIVEKIT_API_KEY is required`. The deploy script generates them, including when LiveKit is skipped. The `livekit-config` renderer refuses a missing or development pair, and banter-api and bureau-api refuse to start with `NODE_ENV=production` when either holds a development value. A local stack that is not reachable from other machines may set `LIVEKIT_ALLOW_DEV_KEYS=1` (with `LIVEKIT_API_KEY=devkey` and `LIVEKIT_API_SECRET=secret`) to keep using the development pair. After setting new keys, re-render and restart: `docker compose up -d --force-recreate livekit-config livekit banter-api bureau-api board-api voice-agent`.
 
 ---
 
@@ -305,6 +339,16 @@ docker compose exec postgres psql -U bigbluebam -c "
   ORDER BY created_at DESC;
 "
 ```
+
+### Review Role Grants After the Role-Check Release
+
+The release that made Bam check org and project roles on every write also limits what service-account creators and guests can hand out. Grants made before it stay in place until someone reviews them. Run the read-only review once after deploying:
+
+```bash
+docker compose exec -T postgres psql -U bigbluebam -d bigbluebam -f - < scripts/audit/role-grant-review.sql
+```
+
+It lists (1) service accounts whose role or key scope is above what their creator could create today, (2) project memberships held by people with no role in the project's org, and (3) every project membership held by an org guest. The comments at the top of the file say how to clean up each kind. Empty result sets mean nothing needs attention.
 
 ---
 

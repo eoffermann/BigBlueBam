@@ -18,6 +18,28 @@ interface Project {
   id: string;
   name: string;
   slug: string;
+  /** The caller's role in the project, from GET /projects. */
+  membership_role?: string | null;
+}
+
+/**
+ * Whether the caller may save a policy at this scope. Mirrors the checks
+ * PUT /policies makes (beacon-api policy.routes.ts):
+ *   System        SuperUsers
+ *   Organization  org admins/owners and SuperUsers
+ *   Project       org admins/owners, SuperUsers and admins of that project
+ */
+export function canEditPolicyScope(
+  scope: PolicyScope,
+  user: { is_superuser?: boolean; role?: string | null } | null | undefined,
+  projectRole?: string | null,
+): boolean {
+  if (!user) return false;
+  if (user.is_superuser) return true;
+  if (scope === 'System') return false;
+  const isOrgAdmin = user.role === 'admin' || user.role === 'owner';
+  if (scope === 'Organization') return isOrgAdmin;
+  return isOrgAdmin || projectRole === 'admin';
 }
 
 interface PaginatedResponse<T> {
@@ -104,17 +126,20 @@ function PolicyValue({ label, value }: { label: string; value: string }) {
 
 // ── Policy Editor ────────────────────────────────────────────────────
 
-function PolicyEditor({
+export function PolicyEditor({
   scope,
   title,
   icon: Icon,
   projectId,
+  projectRole,
   parentPolicy,
 }: {
   scope: PolicyScope;
   title: string;
   icon: React.ComponentType<{ className?: string }>;
   projectId?: string;
+  /** The caller's role in projectId (Project scope only). */
+  projectRole?: string | null;
   parentPolicy?: EffectivePolicy | null;
 }) {
   const { user } = useAuthStore();
@@ -128,10 +153,7 @@ function PolicyEditor({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
 
-  const isReadOnly =
-    (scope === 'System' && !user?.is_superuser) ||
-    (scope === 'Organization' && !['admin', 'owner'].includes(user?.role ?? '')) ||
-    false;
+  const isReadOnly = !canEditPolicyScope(scope, user, projectRole);
 
   // Load existing effective policy for this scope to pre-fill the form
   const { data: effective } = useEffectivePolicy(projectId);
@@ -352,6 +374,7 @@ function ProjectPolicySection() {
           title={projectsData?.find((p) => p.id === selectedProjectId)?.name ?? 'Project'}
           icon={FolderKanban}
           projectId={selectedProjectId}
+          projectRole={projectsData?.find((p) => p.id === selectedProjectId)?.membership_role ?? null}
           parentPolicy={orgPolicy ?? null}
         />
       )}

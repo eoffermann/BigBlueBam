@@ -92,6 +92,7 @@ async function resolveDefaultExpiryDays(
         and(
           eq(beaconExpiryPolicies.scope, 'Project'),
           eq(beaconExpiryPolicies.project_id, projectId),
+          eq(beaconExpiryPolicies.organization_id, orgId),
         ),
       )
       .limit(1);

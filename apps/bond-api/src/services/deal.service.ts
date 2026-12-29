@@ -217,13 +217,19 @@ export async function getDeal(id: string, orgId: string, visibilityOwnerId?: str
     .where(eq(bondPipelineStages.id, deal.stage_id))
     .limit(1);
 
-  // Fetch company details if linked
+  // Fetch company details if linked. Only a company in the caller's org is
+  // ever returned, even if an older row points somewhere else.
   let company = null;
   if (deal.company_id) {
     const [c] = await db
       .select()
       .from(bondCompanies)
-      .where(eq(bondCompanies.id, deal.company_id))
+      .where(
+        and(
+          eq(bondCompanies.id, deal.company_id),
+          eq(bondCompanies.organization_id, orgId),
+        ),
+      )
       .limit(1);
     company = c ?? null;
   }
@@ -236,6 +242,33 @@ export async function getDeal(id: string, orgId: string, visibilityOwnerId?: str
     stage_history: stageHistory,
     recent_activities: activities,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Company link validation
+// ---------------------------------------------------------------------------
+
+/**
+ * A deal may only be linked to a live company in the same org. Throws 404
+ * (the same answer as for a company id that does not exist) otherwise.
+ *
+ * allowDeleted keeps a link the deal already has when the company has since
+ * been soft-deleted, so re-sending a full record does not fail an unrelated
+ * edit. The org must match either way.
+ */
+export async function assertCompanyInOrg(
+  companyId: string,
+  orgId: string,
+  opts: { allowDeleted?: boolean } = {},
+): Promise<void> {
+  const conditions = [eq(bondCompanies.id, companyId), eq(bondCompanies.organization_id, orgId)];
+  if (!opts.allowDeleted) conditions.push(isNull(bondCompanies.deleted_at));
+  const [company] = await db
+    .select({ id: bondCompanies.id })
+    .from(bondCompanies)
+    .where(and(...conditions))
+    .limit(1);
+  if (!company) throw notFound('Company not found');
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +301,8 @@ export async function createDeal(
     .limit(1);
 
   if (!stage) throw notFound('Stage not found in this pipeline');
+
+  if (input.company_id) await assertCompanyInOrg(input.company_id, orgId);
 
   const [deal] = await db
     .insert(bondDeals)
@@ -389,6 +424,26 @@ export async function updateDeal(
   input: UpdateDealInput,
   userId?: string,
 ) {
+  if (input.company_id) {
+    // A new link must point at a live same-org company. Re-sending the link
+    // the deal already has only needs the org to match.
+    const [current] = await db
+      .select({ company_id: bondDeals.company_id })
+      .from(bondDeals)
+      .where(
+        and(
+          eq(bondDeals.id, id),
+          eq(bondDeals.organization_id, orgId),
+          isNull(bondDeals.deleted_at),
+        ),
+      )
+      .limit(1);
+    if (!current) throw notFound('Deal not found');
+    await assertCompanyInOrg(input.company_id, orgId, {
+      allowDeleted: current.company_id === input.company_id,
+    });
+  }
+
   const [updated] = await db
     .update(bondDeals)
     .set({

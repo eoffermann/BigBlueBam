@@ -44,6 +44,9 @@ export const bookBookingPages = pgTable(
   },
   (table) => [
     uniqueIndex('book_booking_pages_org_slug_idx').on(table.organization_id, table.slug),
+    // /meet/<slug> resolves by slug alone, so slugs are unique across orgs
+    // (migration 0416).
+    uniqueIndex('book_booking_pages_slug_key').on(table.slug),
     index('idx_book_pages_org').on(table.organization_id),
     index('idx_book_pages_owner').on(table.owner_user_id),
   ],

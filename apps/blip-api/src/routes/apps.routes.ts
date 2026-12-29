@@ -1,7 +1,8 @@
 /**
  * Tracked-app REST surface (Blip §15). Reads are member-level (requireAuth);
- * writes are admin-level (requireScope('admin') + requireCan). DELETE uses the
- * inline two-step confirm convention: call without confirmation for a preview,
+ * writes are admin-level (requireOrgRole('admin') + requireScope('admin') +
+ * requireCan) and DELETE is owner-level. DELETE uses the inline two-step
+ * confirm convention: call without confirmation for a preview,
  * again with ?confirm=true or { confirm_action: true } to execute.
  */
 import type { FastifyInstance } from 'fastify';
@@ -9,6 +10,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import * as appService from '../services/app.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const rateLimitSchema = z
   .object({
@@ -44,7 +46,7 @@ export default async function appsRoutes(fastify: FastifyInstance) {
   // POST /apps — declare a tracked app (admin)
   fastify.post(
     '/apps',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.app.create')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.app.create')] },
     async (request, reply) => {
       try {
         const body = createAppSchema.parse(request.body);
@@ -85,7 +87,7 @@ export default async function appsRoutes(fastify: FastifyInstance) {
   // PATCH /apps/:id — edit app config (admin)
   fastify.patch<{ Params: { id: string } }>(
     '/apps/:id',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.app.update')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.app.update')] },
     async (request, reply) => {
       try {
         const body = updateAppSchema.parse(request.body ?? {});
@@ -100,7 +102,7 @@ export default async function appsRoutes(fastify: FastifyInstance) {
   // DELETE /apps/:id — delete app + its data (owner; inline two-step confirm)
   fastify.delete<{ Params: { id: string } }>(
     '/apps/:id',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.app.delete')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('owner'), fastify.requireCan('blip.app.delete')] },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;
@@ -132,7 +134,7 @@ export default async function appsRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/collection — start/stop collection (admin)
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/collection',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.collection.toggle')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.collection.toggle')] },
     async (request, reply) => {
       try {
         const { enabled } = collectionSchema.parse(request.body);
@@ -152,7 +154,7 @@ export default async function appsRoutes(fastify: FastifyInstance) {
   // PUT /apps/:id/rate-limit — set the app-default rate limit (admin)
   fastify.put<{ Params: { id: string } }>(
     '/apps/:id/rate-limit',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.ratelimit.manage')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.ratelimit.manage')] },
     async (request, reply) => {
       try {
         const { rate_limit } = rateLimitBodySchema.parse(request.body);

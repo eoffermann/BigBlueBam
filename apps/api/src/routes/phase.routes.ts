@@ -5,10 +5,17 @@ import { db } from '../db/index.js';
 import { phases } from '../db/schema/phases.js';
 import { tasks } from '../db/schema/tasks.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  requireProjectAccess,
+  requireProjectAdmin,
+  requireProjectAdminForEntity,
+} from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import { findForeignTaskReferences } from '../services/task-references.service.js';
 
+// Phases are project configuration: every project member reads them, and
+// only project admins create, change, reorder or delete them
+// (docs/reference/permissions.md, section 3).
 export default async function phaseRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id/phases',
@@ -26,7 +33,7 @@ export default async function phaseRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/phases',
-    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_phase.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAdmin(), fastify.requireCan('bam.project_phase.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = createPhaseSchema.parse(request.body);
 
@@ -57,7 +64,7 @@ export default async function phaseRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { id: string } }>(
     '/phases/:id',
-    { preHandler: [requireAuth, requireProjectAccessForEntity('phase'), shadowOnly('bam.phase.update')] },
+    { preHandler: [requireAuth, requireProjectAdminForEntity('phase'), shadowOnly('bam.phase.update'), requireScope('read_write')] },
     async (request, reply) => {
       const data = updatePhaseSchema.parse(request.body);
 
@@ -94,7 +101,7 @@ export default async function phaseRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string }; Querystring: { migrate_to?: string } }>(
     '/phases/:id',
-    { preHandler: [requireAuth, requireProjectAccessForEntity('phase'), fastify.requireCan('bam.phase.delete')] },
+    { preHandler: [requireAuth, requireProjectAdminForEntity('phase'), fastify.requireCan('bam.phase.delete'), requireScope('read_write')] },
     async (request, reply) => {
       const migrateTo = request.query.migrate_to;
 
@@ -160,7 +167,7 @@ export default async function phaseRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/phases/reorder',
-    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_phase_reorder.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAdmin(), fastify.requireCan('bam.project_phase_reorder.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = reorderPhasesSchema.parse(request.body);
 

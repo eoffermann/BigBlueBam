@@ -72,14 +72,8 @@ export async function deleteFile(key: string): Promise<void> {
 /**
  * Build the MinIO object key for a Blank submission upload. The submission id
  * is not known at upload time (the file is uploaded before the response is
- * submitted), so we namespace by org + form + a fresh uuid.
+ * submitted), so we namespace by org + form + a fresh uuid. The key shape is
+ * defined once in @bigbluebam/shared next to isBlankUploadKey, which the
+ * submit route and the worker check attachments against.
  */
-export function buildBlankStorageKey(
-  orgId: string,
-  formId: string,
-  uuid: string,
-  filename: string,
-): string {
-  const safe = filename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200);
-  return `blank/${orgId}/${formId}/${uuid}-${safe}`;
-}
+export { buildBlankStorageKey } from '@bigbluebam/shared';

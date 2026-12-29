@@ -19,7 +19,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../env.js';
-import { preflightAccess } from '../services/visibility.service.js';
+import {
+  askerCanActInOrg,
+  askerIsOrgAdmin,
+  preflightAccess,
+} from '../services/visibility.service.js';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -76,6 +80,10 @@ const canAccessBody = z.object({
   asker_user_id: z.string().uuid(),
   entity_type: z.string().min(1).max(64),
   entity_id: z.string().min(1).max(128),
+  // Optional: the org the asker is acting in (their active org). When set,
+  // the asker is evaluated as a member of that org (membership required)
+  // and an entity from any other org is refused.
+  org_id: z.string().uuid().optional(),
 });
 
 /**
@@ -125,11 +133,15 @@ export default async function internalCanReadRoutes(fastify: FastifyInstance) {
         return reply.send({ allowed: true, can_share: false, reason: 'no_resource' });
       }
 
-      const result = await preflightAccess(body.user_id, entity.type, entity.id);
+      // Scoped to the summon's org: an entity in another org the user also
+      // belongs to is not_found.
+      const result = await preflightAccess(body.user_id, entity.type, entity.id, {
+        scopeOrgId: body.org_id,
+      });
 
-      // Belt-and-braces org pin: the preflight enforces asker.org ===
-      // entity.org; also refuse when the SUMMON's org doesn't match the
-      // entity's org (a cross-org summon should never leak existence).
+      // Belt-and-braces org pin: also refuse when the SUMMON's org doesn't
+      // match the entity's org (a cross-org summon should never leak
+      // existence).
       if (
         result.allowed &&
         result.entity_org_id &&
@@ -154,11 +166,43 @@ export default async function internalCanReadRoutes(fastify: FastifyInstance) {
     { preHandler: [requireInternalSecret] },
     async (request, reply) => {
       const body = canAccessBody.parse(request.body);
+
+      // entity_type 'org' (entity_id = the org id): may the asker act in
+      // this org at all? bolt-api asks this before delivering any event to
+      // an automation or agent runner, including events that name no
+      // entity. Internal callers only; not part of the public can_access
+      // allowlist.
+      // entity_type 'org.admin': is the asker an admin or owner of this org
+      // (or a SuperUser)? Used for events about particular people, which go
+      // only to them and to org admins.
+      if (body.entity_type === 'org' || body.entity_type === 'org.admin') {
+        const check = body.entity_type === 'org' ? askerCanActInOrg : askerIsOrgAdmin;
+        const allowed =
+          UUID_REGEX.test(body.entity_id) &&
+          (!body.org_id || body.org_id === body.entity_id) &&
+          (await check(body.asker_user_id, body.entity_id));
+        return reply.send({
+          allowed,
+          reason: allowed ? 'ok' : 'not_found',
+          ...(allowed ? { entity_org_id: body.entity_id } : {}),
+        });
+      }
+
       const result = await preflightAccess(
         body.asker_user_id,
         body.entity_type,
         body.entity_id,
+        // Scoped to the caller's org when one is named.
+        { scopeOrgId: body.org_id },
       );
+      if (
+        body.org_id &&
+        result.allowed &&
+        result.entity_org_id &&
+        result.entity_org_id !== body.org_id
+      ) {
+        return reply.send({ allowed: false, reason: 'cross_org' });
+      }
       return reply.send({
         allowed: result.allowed,
         reason: result.reason,

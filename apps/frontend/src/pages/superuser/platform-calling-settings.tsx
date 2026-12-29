@@ -304,14 +304,17 @@ const META: Record<CallingKey, CardMeta> = {
   'calling.voice_agent_url': {
     title: 'Voice agent service URL',
     description:
-      'Public URL of the voice-agent service that joins LiveKit rooms on behalf of an AI agent. Must be a publicly reachable https URL.',
+      'Address of the voice-agent service that joins LiveKit rooms on behalf of an AI agent. Usually the internal service address inside your deployment (for example http://voice-agent:4003). Any http or https URL is accepted.',
     icon: Bot,
     iconBg: 'bg-purple-100 dark:bg-purple-900/30',
     iconColor: 'text-purple-600 dark:text-purple-400',
     kind: 'string',
-    placeholder: 'https://voice-agent.example.com',
+    placeholder: 'http://voice-agent:4003',
   },
 };
+
+/** Card text for each key; exported so tests can check it against the api's validators. */
+export const CALLING_SETTING_META: Readonly<Record<CallingKey, CardMeta>> = META;
 
 function SettingCard({
   settingKey,

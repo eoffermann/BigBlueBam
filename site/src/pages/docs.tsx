@@ -2660,7 +2660,12 @@ function DeploymentContent() {
                 git clone https://github.com/your-org/BigBlueBam.git<br />
                 cd BigBlueBam<br />
                 cp .env.example .env<br />
-                # Edit .env with your secrets
+                # Every secret ships empty: fill each one with<br />
+                # its own `openssl rand -hex 32` (POSTGRES_PASSWORD,<br />
+                # REDIS_PASSWORD, MINIO_ROOT_PASSWORD, SESSION_SECRET,<br />
+                # INTERNAL_HELPDESK_SECRET, INTERNAL_SERVICE_SECRET,<br />
+                # BLIP_INGEST_PEPPER, LIVEKIT_API_KEY, LIVEKIT_API_SECRET)<br />
+                # or run ./scripts/deploy.sh, which generates them
               </code>
             </div>
             <div className="rounded-md bg-zinc-50 p-3">

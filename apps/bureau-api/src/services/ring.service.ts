@@ -22,7 +22,7 @@
  * The ring is a one-shot push:
  *   - The recipient sees the overlay and chooses accept / decline / mute.
  *   - On accept, the SDK navigates to the surface URL; the unified-call
- *     manager joins LiveKit room `huddle-{app}-{id}` automatically. The
+ *     manager joins LiveKit room `huddle-{app}-{org_id}-{id}` automatically. The
  *     explicit token POST on accept is now redundant — navigation is
  *     sufficient.
  *   - There is no `bureau_rings` table; if the recipient misses the ring
