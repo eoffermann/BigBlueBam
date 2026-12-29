@@ -59,6 +59,34 @@ describe('BureauWsClient close codes', () => {
     client.disconnect();
   });
 
+  it('falls back to backoff after more than 3 RECONNECT closes within 60 s', () => {
+    const { client } = openClient();
+    const latest = () => FakeWebSocket.instances[FakeWebSocket.instances.length - 1] as FakeWebSocket;
+    // Three 4012s: each reconnects at the 1 s base delay.
+    for (let i = 1; i <= 3; i++) {
+      latest().emit('close', { code: 4012, reason: 'ROLE_CHANGED' });
+      vi.advanceTimersByTime(1_000);
+      expect(FakeWebSocket.instances).toHaveLength(i + 1);
+      latest().readyState = FakeWebSocket.OPEN;
+      latest().emit('open');
+    }
+    // The fourth within the window backs off: nothing after 1 s, a new
+    // socket after 2 s.
+    latest().emit('close', { code: 4012, reason: 'ROLE_CHANGED' });
+    vi.advanceTimersByTime(1_000);
+    expect(FakeWebSocket.instances).toHaveLength(4);
+    vi.advanceTimersByTime(1_000);
+    expect(FakeWebSocket.instances).toHaveLength(5);
+    latest().readyState = FakeWebSocket.OPEN;
+    latest().emit('open');
+    // Once the window has passed, 4012 is honoured at the base delay again.
+    vi.advanceTimersByTime(60_000);
+    latest().emit('close', { code: 4012, reason: 'ROLE_CHANGED' });
+    vi.advanceTimersByTime(1_000);
+    expect(FakeWebSocket.instances).toHaveLength(6);
+    client.disconnect();
+  });
+
   it.each([4001, 4003, 4401])('does not reconnect on %i', (code) => {
     const { client, ws, connected } = openClient();
     ws.emit('close', { code, reason: code === 4003 ? 'NOT_A_MEMBER' : 'Unauthorized' });

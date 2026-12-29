@@ -27,6 +27,9 @@ import type {
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_CAP_MS = 30_000;
+/** 4012 RECONNECT closes honoured at the base delay per window (mobile guard). */
+const RECONNECT_REQUEST_LIMIT = 3;
+const RECONNECT_REQUEST_WINDOW_MS = 60_000;
 
 /**
  * Resolve the default /bureau/ws URL from `window.location`. SSR hosts must
@@ -73,6 +76,8 @@ export class BureauWsClient {
   private status: BureauConnectionStatus = 'idle';
   private explicitlyClosed = false;
   private retries = 0;
+  /** When recent 4012 RECONNECT closes arrived (see the close handler). */
+  private reconnectRequests: number[] = [];
 
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -263,9 +268,18 @@ export class BureauWsClient {
       }
       // 4012 (WS_CLOSE.RECONNECT, e.g. reason ROLE_CHANGED): the server asks
       // for a fresh connection, so reconnect at the base delay rather than
-      // the backed-off one.
+      // the backed-off one. Like the mobile client, more than
+      // RECONNECT_REQUEST_LIMIT of them within RECONNECT_REQUEST_WINDOW_MS
+      // fall back to exponential backoff, so a server that keeps asking
+      // cannot hold the client in a tight reconnect loop.
       if (event.code === 4012) {
-        this.retries = 0;
+        const now = Date.now();
+        this.reconnectRequests = this.reconnectRequests.filter(
+          (t) => now - t < RECONNECT_REQUEST_WINDOW_MS,
+        );
+        this.reconnectRequests.push(now);
+        const excess = this.reconnectRequests.length - RECONNECT_REQUEST_LIMIT;
+        this.retries = excess > 0 ? Math.max(this.retries, excess) : 0;
         this.scheduleReconnect();
         return;
       }
