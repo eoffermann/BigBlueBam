@@ -91,10 +91,12 @@ function addCatalogId(root, id, file, body) {
 }
 
 test('a catalog delta merged after the back-fill delta must ship its own defaults', () => {
-  // 0404 sorts before 0411 but is not in its frozen input: in production it
-  // can apply after 0411 has run, so 0411 cannot be what grants its ids.
+  // A delta that sorts before 0411 but is not in its frozen input: in
+  // production it can apply after 0411 has run, so 0411 cannot be what
+  // grants its ids. The name is unused, so the copy keeps every real
+  // migration (0404 among them) intact.
   const id = 'bam.demo_widget.create';
-  const lateFile = '0404_permissions_seed_actions_delta_022.sql';
+  const lateFile = '0399_permissions_seed_actions_delta_demo.sql';
   const without = copyRepo();
   const withOwn = copyRepo();
   try {
@@ -105,7 +107,7 @@ test('a catalog delta merged after the back-fill delta must ship its own default
     // Defaults granted by a different, later file are flagged too.
     writeFileSync(join(without, 'infra', 'postgres', 'migrations', '0412_later_grants.sql'), GRANTS_SQL(ALL(id)));
     const textLater = checkPermissionGrants(without).errors.join('\n');
-    assert.match(textLater, /bam\.demo_widget\.create: inserted by 0404_permissions_seed_actions_delta_022\.sql but its built-in defaults/);
+    assert.match(textLater, /bam\.demo_widget\.create: inserted by 0399_permissions_seed_actions_delta_demo\.sql but its built-in defaults/);
 
     addCatalogId(withOwn, id, lateFile, `${CATALOG_SQL([id])}\n${GRANTS_SQL(ALL(id))}`);
     assert.deepEqual(checkPermissionGrants(withOwn).errors, []);
