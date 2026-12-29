@@ -329,7 +329,7 @@ describe('Bureau /bureau/ws auth (#518)', () => {
     expect(await s.closed()).toEqual({ code: 4003, reason: 'NOT_A_MEMBER' });
   });
 
-  it('closes a device socket 4003 ROLE_CHANGED at the next recheck once its role changes', async () => {
+  it('closes a device socket 4012 RECONNECT (ROLE_CHANGED), not 4003, at the next recheck once its role changes', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     state.executeQueue.push([deviceRow({ active_org_id: OTHER_ORG })]); // upgrade
     const s = await open(bearer);
@@ -337,6 +337,6 @@ describe('Bureau /bureau/ws auth (#518)', () => {
     state.memberships = state.memberships.map((m) => (m.org_id === OTHER_ORG ? { ...m, role: 'viewer' } : m));
     state.executeQueue.push([deviceRow({ active_org_id: OTHER_ORG })]); // recheck
     await vi.advanceTimersByTimeAsync(60);
-    expect(await s.closed()).toEqual({ code: 4003, reason: 'ROLE_CHANGED' });
+    expect(await s.closed()).toEqual({ code: 4012, reason: 'ROLE_CHANGED' });
   });
 });

@@ -138,9 +138,9 @@ export async function resolveSocketIdentity(request: FastifyRequest): Promise<So
  * Re-validate an open device-token socket. Returns a refusal when the device
  * session is gone (4001 with the device reason), when the user is no longer
  * a member of the socket's org or the org would now resolve differently
- * (4003 NOT_A_MEMBER), or when the user's role in it changed (4003
- * ROLE_CHANGED, so the client reconnects with fresh rights). Null when the
- * socket may stay open.
+ * (4003 NOT_A_MEMBER, final), or when the user's role in it changed (4012
+ * RECONNECT with reason ROLE_CHANGED, so the client reconnects with fresh
+ * rights). Null when the socket may stay open.
  */
 export async function recheckSocketIdentity(
   request: FastifyRequest,
@@ -167,7 +167,7 @@ export async function recheckSocketIdentity(
     return { ok: false, code: WS_CLOSE.NOT_A_MEMBER, reason: WS_REASON_NOT_A_MEMBER };
   }
   if (ctx.activeRole !== current.role) {
-    return { ok: false, code: WS_CLOSE.NOT_A_MEMBER, reason: WS_REASON_ROLE_CHANGED };
+    return { ok: false, code: WS_CLOSE.RECONNECT, reason: WS_REASON_ROLE_CHANGED };
   }
   return null;
 }
