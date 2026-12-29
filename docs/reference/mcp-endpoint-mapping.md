@@ -284,7 +284,7 @@ Notes:
 | `GET /tasks/:id/attachments` | — _(skip: covered by cross-app `attachment_list`)_ | List a task's attachments | `apps/frontend/src/components/tasks/task-detail-drawer.tsx` |
 | `DELETE /attachments/:id` | — _(skip: binary/attachment lifecycle)_ | Delete an attachment | `apps/frontend/src/components/tasks/task-detail-drawer.tsx` |
 | `POST /upload` | — _(skip: multipart binary upload)_ | Multipart upload to MinIO | `apps/frontend/src/components/common/image-upload.tsx` |
-| `GET /files/*` | — _(skip: binary download proxy)_ | Proxy file download from MinIO; serves only key prefixes the caller's org owns (never backups), with user-content headers (`apps/api/src/services/file-access.service.ts`) | `apps/frontend/src/components/common/image-upload.tsx` |
+| `GET /files/*` | — _(skip: binary download proxy)_ | Proxy file download from MinIO; serves an object only to members of the org that owns it (from the key, or from the records that use an older key without an org), with user-content headers (`apps/api/src/services/file-access.service.ts`) | `apps/frontend/src/components/common/image-upload.tsx` |
 | `GET /version` | — _(skip: build/version probe, not agent surface)_ | Public version info | `apps/frontend/src/hooks/use-version.ts` |
 | `POST /version/check` | — _(skip: SuperUser break-glass)_ | Force version check (SuperUser) | — |
 
