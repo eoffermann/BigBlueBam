@@ -6,7 +6,7 @@
 import fp from 'fastify-plugin';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
-import { resolve, can } from './resolver.js';
+import { resolve, can, matchesAllowedToolPattern } from './resolver.js';
 import { PermissionsCache, CACHE_KEYS, DEFAULT_TTL_SECONDS, INVALIDATION_CHANNELS } from './cache.js';
 import type {
   AccountGroupMembership,
@@ -15,6 +15,7 @@ import type {
   Decision,
   PermissionContext,
   PermissionScope,
+  ResolveOptions,
   ResolveResult,
   ScopeType,
 } from './types.js';
@@ -22,6 +23,7 @@ import type {
 export {
   resolve,
   can,
+  matchesAllowedToolPattern,
   PermissionsCache,
   CACHE_KEYS,
   DEFAULT_TTL_SECONDS,
@@ -34,6 +36,7 @@ export type {
   Decision,
   PermissionContext,
   PermissionScope,
+  ResolveOptions,
   ResolveResult,
   ScopeType,
 };

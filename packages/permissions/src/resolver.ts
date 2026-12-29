@@ -2,13 +2,14 @@
 // See docs/permissions-overhaul-plan.md "Resolution algorithm" for the
 // full prose specification.
 
-import { ALWAYS_PERMITTED, PERMISSIONS_BY_ID } from './generated/permissions.js';
+import { ALWAYS_PERMITTED, PERMISSIONS_BY_ID, TOOL_TO_PERMISSION } from './generated/permissions.js';
 import type {
   AccountGroupMembership,
   AccountPermissionRow,
   Decision,
   PermissionContext,
   PermissionScope,
+  ResolveOptions,
   ResolveResult,
   ScopeType,
 } from './types.js';
@@ -42,22 +43,68 @@ const FALLBACK_DESTRUCTIVE_VERBS: ReadonlySet<string> = new Set([
 const HELPDESK_NAMESPACE_PREFIX = 'helpdesk.';
 
 /**
- * Glob-prefix match used for agent_policies allowed_tools. Mirrors the
- * semantics in apps/api/src/services/agent-policy.service.ts so the
- * resolver decision stays consistent with the §15 outer gate.
+ * Glob-prefix match used for agent_policies allowed_tools. Same semantics
+ * as matchesAllowlist in apps/api/src/services/agent-policy.service.ts so
+ * the resolver decision stays consistent with the §15 outer gate:
+ *   '*'         matches everything
+ *   'banter.*'  matches 'banter', 'banter_<rest>' and 'banter.<rest>'
+ *   'banter_*'  matches 'banter' and 'banter_<rest>'
+ *   'create_*'  any other trailing '*' is a plain prefix match
+ *   otherwise   exact match
  */
-function matchesGlob(toolName: string, pattern: string): boolean {
+export function matchesAllowedToolPattern(pattern: string, name: string): boolean {
   if (pattern === '*') return true;
-  if (pattern.endsWith('.*') || pattern.endsWith('_*')) {
+  if (pattern.endsWith('.*')) {
     const prefix = pattern.slice(0, -2);
-    return toolName === prefix
-        || toolName.startsWith(prefix + '.')
-        || toolName.startsWith(prefix + '_');
+    return name === prefix || name.startsWith(prefix + '_') || name.startsWith(prefix + '.');
+  }
+  if (pattern.endsWith('_*')) {
+    const prefix = pattern.slice(0, -2);
+    return name === prefix || name.startsWith(prefix + '_');
   }
   if (pattern.endsWith('*')) {
-    return toolName.startsWith(pattern.slice(0, -1));
+    return name.startsWith(pattern.slice(0, -1));
   }
-  return toolName === pattern;
+  return name === pattern;
+}
+
+// Reverse of TOOL_TO_PERMISSION, built on first use. Several tools can map
+// to the same permission id.
+let permissionToTools: Map<string, string[]> | null = null;
+function toolsForPermission(permissionId: string): readonly string[] {
+  if (!permissionToTools) {
+    permissionToTools = new Map();
+    for (const [tool, perm] of TOOL_TO_PERMISSION) {
+      const list = permissionToTools.get(perm);
+      if (list) list.push(tool);
+      else permissionToTools.set(perm, [tool]);
+    }
+  }
+  return permissionToTools.get(permissionId) ?? [];
+}
+
+/**
+ * Does the agent policy's allowed_tools list cover this action?
+ *
+ * allowed_tools holds MCP tool-name globs (the §15 contract). When the
+ * caller names the tool being invoked (the MCP path), the globs are matched
+ * against that tool name only, exactly as the §15 outer gate does. When no
+ * tool name is known (a REST request made directly with an agent's key),
+ * the action is covered if a glob matches the permission id itself or any
+ * MCP tool that maps to the permission.
+ */
+function agentPolicyCovers(
+  allowedTools: readonly string[],
+  permissionId: string,
+  toolName: string | null | undefined,
+): boolean {
+  if (toolName) {
+    return allowedTools.some((p) => matchesAllowedToolPattern(p, toolName));
+  }
+  const tools = toolsForPermission(permissionId);
+  return allowedTools.some(
+    (p) => matchesAllowedToolPattern(p, permissionId) || tools.some((t) => matchesAllowedToolPattern(p, t)),
+  );
 }
 
 function isReadVerb(permissionId: string): boolean {
@@ -167,6 +214,7 @@ export function resolve(
   ctx: PermissionContext,
   permissionId: string,
   scope: PermissionScope,
+  options: ResolveOptions = {},
 ): ResolveResult {
   // 1. SuperUser short-circuit.
   if (ctx.subject.is_superuser) {
@@ -215,8 +263,7 @@ export function resolve(
     if (!policy || !policy.enabled) {
       return { decision: 'deny', reason: 'agent_disabled' };
     }
-    const allowed = policy.allowed_tools.some((p) => matchesGlob(permissionId, p));
-    if (!allowed) {
+    if (!agentPolicyCovers(policy.allowed_tools, permissionId, options.tool_name)) {
       return { decision: 'deny', reason: 'agent_tool_not_allowed' };
     }
   }
@@ -247,6 +294,7 @@ export function can(
   ctx: PermissionContext,
   permissionId: string,
   scope: PermissionScope,
+  options: ResolveOptions = {},
 ): boolean {
-  return resolve(ctx, permissionId, scope).decision === 'allow';
+  return resolve(ctx, permissionId, scope, options).decision === 'allow';
 }
