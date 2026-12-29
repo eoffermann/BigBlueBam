@@ -320,7 +320,12 @@ function dualReadUrl(apiInternalUrl: string): string {
 
 export type ResolverOutcome =
   | { kind: 'decision'; decision: Decision }
-  | { kind: 'unavailable'; reason: 'missing_secret' | 'secret_rejected' | 'http_error' | 'bad_response' | 'unreachable'; status?: number; err?: unknown };
+  | {
+      kind: 'unavailable';
+      reason: 'missing_secret' | 'secret_rejected' | 'rate_limited' | 'http_error' | 'bad_response' | 'unreachable';
+      status?: number;
+      err?: unknown;
+    };
 
 export interface DualReadRequest {
   user_id: string;
@@ -353,6 +358,7 @@ export async function callDualRead(
       signal: AbortSignal.timeout(cfg.timeoutMs ?? DEFAULT_RESOLVER_TIMEOUT_MS),
     });
     if (res.status === 401) return { kind: 'unavailable', reason: 'secret_rejected', status: 401 };
+    if (res.status === 429) return { kind: 'unavailable', reason: 'rate_limited', status: 429 };
     if (!res.ok) return { kind: 'unavailable', reason: 'http_error', status: res.status };
     const json = (await res.json()) as { data?: { decision?: string } };
     const d = json?.data?.decision;

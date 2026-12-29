@@ -472,6 +472,7 @@ export function buildPermissionUnavailableResult(
 export type ResolverUnavailableReason =
   | 'missing_secret'
   | 'secret_rejected'
+  | 'rate_limited'
   | 'http_error'
   | 'bad_response'
   | 'unreachable';
@@ -526,6 +527,9 @@ export async function checkPermissionViaResolver(
     });
     if (res.status === 401) {
       return { decision: 'unavailable', permissionId, reason: 'secret_rejected', status: 401 };
+    }
+    if (res.status === 429) {
+      return { decision: 'unavailable', permissionId, reason: 'rate_limited', status: 429 };
     }
     if (!res.ok) return { decision: 'unavailable', permissionId, reason: 'http_error', status: res.status };
     const json = (await res.json()) as { data?: { decision?: string } };

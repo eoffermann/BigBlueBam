@@ -41,20 +41,41 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-async function requireInternalAuth(request: FastifyRequest, reply: FastifyReply) {
+function providedInternalSecret(request: FastifyRequest): string | null {
   const secretHeader = request.headers['x-internal-secret'];
   const tokenHeader = request.headers['x-internal-token'];
   const provided =
     (Array.isArray(secretHeader) ? secretHeader[0] : secretHeader) ??
     (Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader);
-  if (!provided || typeof provided !== 'string') {
+  return provided && typeof provided === 'string' ? provided : null;
+}
+
+function matchesInternalSecret(provided: string): boolean {
+  const secrets = [env.INTERNAL_HELPDESK_SECRET];
+  if (env.INTERNAL_SERVICE_SECRET) secrets.push(env.INTERNAL_SERVICE_SECRET);
+  return secrets.some((s) => typeof s === 'string' && s.length > 0 && timingSafeStringEqual(provided, s));
+}
+
+/**
+ * True when the request carries a valid internal service secret. Used to
+ * exempt trusted in-cluster callers from the rate limit: internal calls
+ * carry no Authorization header, so every check from one service would
+ * otherwise share a single per-IP bucket, and a busy service would have
+ * its permission checks refused once that bucket filled.
+ */
+export function hasValidInternalSecret(request: FastifyRequest): boolean {
+  const provided = providedInternalSecret(request);
+  return provided !== null && matchesInternalSecret(provided);
+}
+
+async function requireInternalAuth(request: FastifyRequest, reply: FastifyReply) {
+  const provided = providedInternalSecret(request);
+  if (!provided) {
     return reply.status(401).send({
       error: { code: 'UNAUTHORIZED', message: 'Missing internal service token' },
     });
   }
-  const secrets = [env.INTERNAL_HELPDESK_SECRET];
-  if (env.INTERNAL_SERVICE_SECRET) secrets.push(env.INTERNAL_SERVICE_SECRET);
-  if (!secrets.some((s) => timingSafeStringEqual(provided, s))) {
+  if (!matchesInternalSecret(provided)) {
     return reply.status(401).send({
       error: { code: 'UNAUTHORIZED', message: 'Invalid internal service token' },
     });
@@ -222,7 +243,16 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
     '/internal/permissions/dual-read',
     {
       preHandler: requireInternalAuth,
-      config: { rateLimit: { max: 10000, timeWindow: '1 minute' } },
+      // Callers presenting a valid internal secret are not rate limited
+      // (see hasValidInternalSecret). The ceiling still applies to anything
+      // else that reaches this route.
+      config: {
+        rateLimit: {
+          max: 10000,
+          timeWindow: '1 minute',
+          allowList: (req: FastifyRequest) => hasValidInternalSecret(req),
+        },
+      },
     },
     async (request, reply) => {
       const parsed = dualReadBodySchema.safeParse(request.body);

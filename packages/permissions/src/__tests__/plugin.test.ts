@@ -196,6 +196,18 @@ describe('httpPermissionsPlugin (satellite)', () => {
     }
   });
 
+  it('on: a rate-limited check (429) refuses with 503 and the log names the rate limit', async () => {
+    const built = await buildHttp('on', async () => jsonResponse(429, { error: { code: 'RATE_LIMITED' } }));
+    app = built.app;
+    const res = await app.inject({ method: 'GET', url: '/items/1' });
+    expect(res.statusCode).toBe(503);
+    expect(
+      built.logs.lines.some(
+        (l) => l.event === 'permissions.check_unavailable' && l.reason === 'rate_limited' && l.status === 429,
+      ),
+    ).toBe(true);
+  });
+
   it('on: a missing internal secret refuses with 503 without calling the api', async () => {
     const built = await buildHttp('on', async () => jsonResponse(200, { data: { decision: 'allow' } }), {
       internalSecret: '',
