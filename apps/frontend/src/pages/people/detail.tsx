@@ -409,7 +409,9 @@ export function PersonDetailPage({ userId, onNavigate }: PersonDetailPageProps) 
                           ? 'SuperUser accounts must be demoted first.'
                           : deletionEligibility.data?.data.reason === 'self'
                             ? 'Cannot delete your own account here.'
-                            : `You only administer ${deletionEligibility.data?.data.caller_admin_orgs.length ?? 0} of the ${deletionEligibility.data?.data.target_orgs.length ?? 0} org${
+                            : deletionEligibility.data?.data.reason === 'insufficient_rank'
+                              ? 'This person holds a role at or above yours in one of their organizations.'
+                              : `You only administer ${deletionEligibility.data?.data.caller_admin_orgs.length ?? 0} of the ${deletionEligibility.data?.data.target_orgs.length ?? 0} org${
                                 (deletionEligibility.data?.data.target_orgs.length ?? 0) === 1
                                   ? ''
                                   : 's'

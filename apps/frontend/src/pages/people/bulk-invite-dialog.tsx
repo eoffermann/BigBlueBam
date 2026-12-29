@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/common/button';
 import { Dialog } from '@/components/common/dialog';
-import { peopleApi, type PersonListItem } from '@/lib/api/people';
+import { peopleApi, type InviteOutcome } from '@/lib/api/people';
 
 interface BulkInviteRow {
   id: string;
@@ -18,7 +18,9 @@ interface BulkInviteDialogProps {
 }
 
 type InviteResult = {
-  succeeded: Array<PersonListItem & { was_existing: boolean }>;
+  // Existing accounts come back as pending invitations: no `id`, only
+  // `invitation_id` (they join when they accept).
+  succeeded: InviteOutcome[];
   failed: Array<{ email: string; code: string; message: string }>;
   total_requested: number;
   total_succeeded: number;
@@ -137,7 +139,7 @@ export function BulkInviteDialog({ open, onOpenChange }: BulkInviteDialogProps) 
               <ul className="rounded-md border border-green-200 dark:border-green-900 divide-y divide-green-200 dark:divide-green-900 overflow-hidden">
                 {result.succeeded.map((s) => (
                   <li
-                    key={s.id}
+                    key={s.id ?? s.invitation_id ?? s.email}
                     className="flex items-center justify-between px-3 py-2 bg-green-50/60 dark:bg-green-950/40 text-sm"
                   >
                     <span className="text-zinc-900 dark:text-zinc-100">
@@ -145,7 +147,7 @@ export function BulkInviteDialog({ open, onOpenChange }: BulkInviteDialogProps) 
                     </span>
                     <span className="text-xs text-zinc-500 dark:text-zinc-400">
                       {s.email}
-                      {s.was_existing ? ' · existing user, added to org' : ''}
+                      {s.pending ? ' · existing account, invitation sent (joins when they accept)' : ''}
                     </span>
                   </li>
                 ))}
