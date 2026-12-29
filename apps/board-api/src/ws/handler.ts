@@ -50,6 +50,7 @@ const CURSOR_COLORS = [
   '#98D8C8', // mint
   '#F7DC6F', // gold
 ];
+const DEFAULT_CURSOR_COLOR = '#FF6B6B';
 
 const clients = new Map<WebSocket, ConnectedClient>();
 // Dirty scene state used to live in this Map, but multi-instance setups
@@ -106,7 +107,7 @@ function assignColor(boardId: string): string {
     if (!usedColors.has(color)) return color;
   }
   // All colors taken, cycle based on count
-  return CURSOR_COLORS[usedColors.size % CURSOR_COLORS.length]!;
+  return CURSOR_COLORS[usedColors.size % CURSOR_COLORS.length] ?? DEFAULT_CURSOR_COLOR;
 }
 
 export default async function websocketHandler(fastify: FastifyInstance) {
@@ -362,7 +363,7 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       orgId,
       boardId: null,
       displayName,
-      color: CURSOR_COLORS[0]!,
+      color: DEFAULT_CURSOR_COLOR,
       canEdit: false,
       isAdminOrOwner,
       msgCount: 0,

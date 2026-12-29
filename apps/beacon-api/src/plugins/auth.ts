@@ -154,17 +154,16 @@ export async function resolveOrgContext(
   if (!active && sessionActiveOrgId) {
     active = memberships.find((m) => m.org_id === sessionActiveOrgId);
   }
-  if (!active) {
-    active = memberships.find((m) => m.is_default);
-  }
-  if (!active) {
-    active = memberships[0];
+  const chosen = active ?? memberships.find((m) => m.is_default) ?? memberships[0];
+  if (!chosen) {
+    // Unreachable: rows.length > 0 was checked above.
+    throw new OrgMembershipError('User has no organization memberships');
   }
 
   return {
     memberships,
-    activeOrgId: active!.org_id,
-    activeRole: active!.role,
+    activeOrgId: chosen.org_id,
+    activeRole: chosen.role,
   };
 }
 
