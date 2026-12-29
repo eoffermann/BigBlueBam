@@ -119,6 +119,12 @@ async function resolveOrgContext(
     is_default: r.is_default,
   }));
 
+  // Deliberately no SuperUser exception here or for the session org below:
+  // unlike banter-api and apps/api, the satellites do not honour a
+  // SuperUser's X-Org-Id or session org (Bam's /superuser/context/switch)
+  // for an org they are not a member of, so SuperUser rights do not widen to
+  // owner across every satellite. Same in every satellite copy (#518;
+  // apps/api/test/session-org-coverage.test.ts keeps the copies identical).
   let active: OrgMembership | undefined;
   if (requestedOrgId) {
     active = memberships.find((m) => m.org_id === requestedOrgId);
