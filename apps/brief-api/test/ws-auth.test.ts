@@ -156,11 +156,11 @@ function clientSyncStep1(): Buffer {
   return Buffer.from(encoding.toUint8Array(enc));
 }
 
-async function open(headers: Record<string, string>, onOpenSend?: Buffer[]) {
+async function open(headers: Record<string, string>, onOpenSend?: Buffer[], docId = DOC_ID) {
   const frames: Frame[] = [];
   let close: { code: number; reason: string } | undefined;
   // The handler parses request.url against request.hostname: send a Host.
-  const ws = await app.injectWS(`/ws/${DOC_ID}`, { headers: { host: 'localhost', ...headers } }, {
+  const ws = await app.injectWS(`/ws/${docId}`, { headers: { host: 'localhost', ...headers } }, {
     onInit(socket) {
       socket.on('message', (raw) => {
         const d = decoding.createDecoder(new Uint8Array(raw as Buffer));
@@ -192,6 +192,14 @@ async function open(headers: Record<string, string>, onOpenSend?: Buffer[]) {
     step2: () => wait(() => frames.find(([t, s]) => t === 0 && s === 1), 'sync step 2'),
     closed: () => wait(() => close, 'close'),
   };
+}
+
+async function until(cond: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`timed out waiting for ${what}`);
 }
 
 const web = { cookie: 'session=web' };
@@ -290,6 +298,33 @@ describe('Brief /ws auth (#518)', () => {
     await new Promise((r) => setTimeout(r, 50));
     // Only the Yjs permission-denied frame; no sync reply.
     expect(s.frames).toEqual([[2, 1]]);
+  });
+
+  it('does not keep a client that left during the access check in the room', async () => {
+    const { loadYjsState } = await import('../src/services/yjs-persistence.service.js');
+    const load = vi.mocked(loadYjsState);
+    let release: (v: unknown) => void = () => {};
+    access.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    // A room no other test uses: injected sockets from earlier tests can
+    // linger in the shared one.
+    const ROOM = '99999999-9999-4999-8999-999999999999';
+    const a = await open(web, [], ROOM);
+    await until(() => access.mock.calls.length > 0, 'access check');
+    a.ws.close(); // a close frame: the server's socket leaves OPEN at once
+    await new Promise((r) => setTimeout(r, 50));
+    release({ hasAccess: true, canEdit: true });
+    await new Promise((r) => setTimeout(r, 50)); // A's setup finishes
+    const loadsBefore = load.mock.calls.length;
+    const b = await open(web, [], ROOM);
+    await b.joined();
+    // The room has no live client, so B is its first client and loads it.
+    expect(load.mock.calls.length).toBe(loadsBefore + 1);
+    b.ws.terminate();
   });
 
   it('closes a device socket 4003 at the next recheck once its membership is removed', async () => {

@@ -260,6 +260,11 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       socket.close(1011, 'Redis unavailable');
       return;
     }
+    // Gone while the subscriber connected: no presence session exists yet.
+    if (socket.readyState !== socket.OPEN) {
+      await subscriber.quit().catch(() => {});
+      return;
+    }
 
     const client: ConnectedClient = {
       ws: socket,
@@ -1853,22 +1858,6 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       }
     };
 
-    // Swap the early buffering listener for the real handler, then replay
-    // anything that arrived during setup — in arrival order, sequentially,
-    // so e.g. subscribe_floor → enter_room keeps its semantics. (D-13.)
-    socket.off('message', earlyMessageListener);
-    socket.on('message', (raw: Buffer | string) => {
-      void handleMessage(raw);
-    });
-    if (preInitFrames.length > 0) {
-      const buffered = preInitFrames.splice(0);
-      void (async () => {
-        for (const raw of buffered) {
-          await handleMessage(raw);
-        }
-      })();
-    }
-
     // ── Connection close (graceful or not): tear down presence state,
     //    publish leave events, unsubscribe the per-socket subscriber.
     const cleanup = async () => {
@@ -1960,6 +1949,15 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       }
     };
 
+    // The client may have gone during setup (presence session, subscribe,
+    // bring resume). Its close event has already fired and the listeners
+    // below would never run, so tear down the presence session and the
+    // subscriber now.
+    if (socket.readyState !== socket.OPEN) {
+      void cleanup();
+      return;
+    }
+
     socket.on('close', () => {
       void cleanup();
     });
@@ -1967,5 +1965,21 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       fastify.log.warn({ err, userId }, 'Bureau WS socket error');
       void cleanup();
     });
+
+    // Swap the early buffering listener for the real handler, then replay
+    // anything that arrived during setup — in arrival order, sequentially,
+    // so e.g. subscribe_floor → enter_room keeps its semantics. (D-13.)
+    socket.off('message', earlyMessageListener);
+    socket.on('message', (raw: Buffer | string) => {
+      void handleMessage(raw);
+    });
+    if (preInitFrames.length > 0) {
+      const buffered = preInitFrames.splice(0);
+      void (async () => {
+        for (const raw of buffered) {
+          await handleMessage(raw);
+        }
+      })();
+    }
   });
 }

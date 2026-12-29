@@ -18,7 +18,9 @@ vi.mock('ioredis', () => ({
     async subscribe() {}
     async unsubscribe() {}
     on() {}
-    async quit() {}
+    async quit() {
+      state.subscriberQuits += 1;
+    }
   },
 }));
 vi.mock('argon2', () => ({ default: { verify: vi.fn(), hash: vi.fn() } }));
@@ -28,19 +30,21 @@ vi.mock('@bigbluebam/shared', async (orig) => ({
   WS_EARLY_FRAME_LIMIT: 3,
 }));
 
-const { state, createSession } = vi.hoisted(() => ({
+const { state, createSession, endSession } = vi.hoisted(() => ({
   state: {
     executeQueue: [] as unknown[][],
     sessionOrg: null as string | null,
     selectDelayMs: 0,
     memberships: [] as { org_id: string; role: string; is_default: boolean; joined_at: Date }[],
+    subscriberQuits: 0,
   },
   createSession: vi.fn(async () => {}),
+  endSession: vi.fn(async () => null),
 }));
 vi.mock('../src/services/presence.service.js', async (orig) => ({
   ...(await orig<typeof import('../src/services/presence.service.js')>()),
   createSession,
-  endSession: vi.fn(async () => null),
+  endSession,
 }));
 vi.mock('../src/services/presence-publisher.service.js', async (orig) => ({
   ...(await orig<typeof import('../src/services/presence-publisher.service.js')>()),
@@ -185,6 +189,14 @@ async function open(headers: Record<string, string>, onOpenSend?: unknown[]) {
   };
 }
 
+async function until(cond: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
 const web = { cookie: 'session=web' };
 const bearer = { authorization: `Bearer ${TOKEN}` };
 
@@ -279,6 +291,30 @@ describe('Bureau /bureau/ws auth (#518)', () => {
     await new Promise((r) => setTimeout(r, 50));
     // A handled frame of an unknown type would be answered with an error frame.
     expect(s.frames).toEqual([]);
+  });
+
+  it('ends the presence session and the subscriber when the client leaves during setup', async () => {
+    let release: () => void = () => {};
+    createSession.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    endSession.mockClear();
+    state.subscriberQuits = 0;
+    const s = await open(web);
+    await until(() => createSession.mock.calls.length > 0, 'createSession');
+    const args = createSession.mock.calls[0] as unknown as [unknown, { sessionId: string }];
+    const sessionId = args[1].sessionId;
+    s.ws.terminate();
+    await new Promise((r) => setTimeout(r, 50)); // the server sees the close
+    release();
+    await until(
+      () => endSession.mock.calls.some((c) => (c as unknown[])[1] === sessionId),
+      'endSession for this socket',
+    );
+    await until(() => state.subscriberQuits > 0, 'subscriber.quit');
   });
 
   it('closes a device socket 4003 at the next recheck once its membership is removed', async () => {

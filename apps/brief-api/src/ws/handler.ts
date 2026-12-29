@@ -322,6 +322,14 @@ export default async function websocketHandler(fastify: FastifyInstance) {
       await loadDocIntoRoom(room, docId, orgId);
     }
 
+    // The client may have gone during the access check or the load. Its
+    // close event has already fired, so it must not join the room (it would
+    // stay there for good and keep the room from being cleaned up).
+    if (socket.readyState !== socket.OPEN) {
+      if (room.clients.size === 0) setTimeout(() => cleanupRoom(docId), 5_000);
+      return;
+    }
+
     room.clients.add(client);
     room.lastOrgId = orgId;
 
