@@ -5,11 +5,13 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { createErrorHandler } from '@bigbluebam/logging';
 
 // Agent routes that accept a Bam session cookie next to an agent key scope
-// tickets to the session's org (#518). The org must follow the same order as
-// apps/api and the other services: X-Org-Id (member only, else 403), then
-// sessions.active_org_id (Bam's switch-org), then the default membership,
-// then the first, then users.org_id. Exercised through GET /tickets with the
-// real route and agent-key check; only the database (and argon2) is mocked.
+// tickets to an org (#518). The cookie refines the key's identity only when
+// its user IS the key's user; the org then follows the suite order
+// (X-Org-Id member-checked, else 403; sessions.active_org_id; the default
+// membership; the first; users.org_id). A cookie for anyone else is ignored
+// and the key user's own org is used. Exercised through GET /tickets with
+// the real route and agent-key check; only the database (and argon2) is
+// mocked.
 
 vi.mock('../src/env.js', () => ({
   env: {
@@ -31,35 +33,36 @@ vi.mock('../src/services/realtime.js', () => ({
   broadcastTicketUpdated: vi.fn(async () => {}),
 }));
 
-const HOME_ORG = '11111111-1111-4111-8111-111111111111'; // default membership
-const OTHER_ORG = '22222222-2222-4222-8222-222222222222'; // second membership
-const STRANGER_ORG = '33333333-3333-4333-8333-333333333333'; // not a member
-const KEY_ORG = '55555555-5555-4555-8555-555555555555'; // the agent key user's org
-const USER_ID = '44444444-4444-4444-8444-444444444444';
-const AGENT_USER_ID = '66666666-6666-4666-8666-666666666666';
+const HOME_ORG = '11111111-1111-4111-8111-111111111111';
+const OTHER_ORG = '22222222-2222-4222-8222-222222222222';
+const STRANGER_ORG = '33333333-3333-4333-8333-333333333333';
+const KEY_USER = '66666666-6666-4666-8666-666666666666'; // the agent key's user
+const SOMEONE_ELSE = '44444444-4444-4444-8444-444444444444';
+
+type Membership = { org_id: string; is_default: boolean };
 
 const { state } = vi.hoisted(() => ({
   state: {
+    cookieUser: '' as string,
+    cookieUserActive: true,
     sessionOrg: null as string | null,
-    memberships: [] as { org_id: string; is_default: boolean }[],
+    memberships: {} as Record<string, Membership[]>,
+    usersOrg: {} as Record<string, string>,
     ticketWhere: [] as unknown[],
   },
 }));
 
-// Literal SQL text of a drizzle sql`` object.
-function sqlText(q: unknown): string {
-  const chunks = (q as { queryChunks?: unknown[] }).queryChunks ?? [];
-  return chunks
-    .map((c) => {
-      const v = (c as { value?: unknown }).value;
-      return Array.isArray(v) ? v.join('') : '';
-    })
-    .join('?');
+const dialect = new PgDialect();
+function textOf(q: unknown): string {
+  return dialect.sqlToQuery(q as never).sql;
+}
+function paramsOf(q: unknown): unknown[] {
+  return dialect.sqlToQuery(q as never).params;
 }
 
-// db.select: the agent-key candidates (ends in .limit), the agent user's
-// org (.limit after .where on users) and the ticket list (ends in .orderBy,
-// whose .where condition is recorded).
+// db.select: the agent-key candidates and the key user's users.org_id (both
+// end in .limit) and the ticket list (ends in .orderBy, whose .where
+// condition is recorded).
 function selectChain() {
   let whereArg: unknown;
   const c: Record<string, unknown> = {
@@ -73,12 +76,12 @@ function selectChain() {
     limit: async () => [
       {
         id: 'key',
-        bbb_user_id: AGENT_USER_ID,
+        bbb_user_id: KEY_USER,
         key_hash: 'hash',
         expires_at: null,
         revoked_at: null,
         user_is_active: true,
-        org_id: KEY_ORG,
+        org_id: state.usersOrg[KEY_USER],
       },
     ],
     orderBy: async () => {
@@ -94,32 +97,34 @@ vi.mock('../src/db/index.js', () => ({
     select: () => selectChain(),
     update: () => ({ set: () => ({ where: () => Promise.resolve() }) }),
     execute: async (q: unknown) => {
-      const text = sqlText(q);
+      const text = textOf(q);
       if (text.includes('FROM sessions')) {
+        if (!state.cookieUserActive && text.includes('is_active = true')) return [];
         return [
           {
-            user_id: USER_ID,
+            user_id: state.cookieUser,
             display_name: 'U',
-            org_id: HOME_ORG,
+            org_id: state.usersOrg[state.cookieUser],
             active_org_id: state.sessionOrg,
           },
         ];
       }
-      if (text.includes('organization_memberships')) return state.memberships;
+      if (text.includes('organization_memberships')) {
+        const userId = paramsOf(q).find((p) => typeof p === 'string') as string;
+        return state.memberships[userId] ?? [];
+      }
       return [];
     },
   },
   connection: { end: vi.fn() },
 }));
 
-const dialect = new PgDialect();
 function scopedOrg(): unknown {
   const where = state.ticketWhere.at(-1);
   if (!where) return undefined;
   // The list is always filtered by projects.org_id = <org>; it is the
   // condition's only UUID parameter.
-  const { params } = dialect.sqlToQuery(where as never);
-  return params.find((p) => typeof p === 'string' && /^[0-9a-f-]{36}$/.test(p));
+  return paramsOf(where).find((p) => typeof p === 'string' && /^[0-9a-f-]{36}$/.test(p));
 }
 
 let app: FastifyInstance;
@@ -138,18 +143,24 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  state.cookieUser = KEY_USER; // the human agent behind the key, signed in to Bam
+  state.cookieUserActive = true;
   state.sessionOrg = null;
   state.ticketWhere.length = 0;
-  state.memberships = [
-    { org_id: HOME_ORG, is_default: true },
-    { org_id: OTHER_ORG, is_default: false },
-  ];
+  state.memberships = {
+    [KEY_USER]: [
+      { org_id: HOME_ORG, is_default: true },
+      { org_id: OTHER_ORG, is_default: false },
+    ],
+    [SOMEONE_ELSE]: [{ org_id: STRANGER_ORG, is_default: true }],
+  };
+  state.usersOrg = { [KEY_USER]: HOME_ORG, [SOMEONE_ELSE]: STRANGER_ORG };
 });
 
 const headers = { 'x-agent-key': 'hdag_abcdefghijkl', cookie: 'session=web' };
 
-async function listTickets(extra: Record<string, string> = {}) {
-  return app.inject({ method: 'GET', url: '/helpdesk/agents/tickets', headers: { ...headers, ...extra } });
+async function listTickets(extra: Record<string, string> = {}, base: Record<string, string> = headers) {
+  return app.inject({ method: 'GET', url: '/helpdesk/agents/tickets', headers: { ...base, ...extra } });
 }
 
 describe('helpdesk agent routes: Bam session org order (#518)', () => {
@@ -167,7 +178,7 @@ describe('helpdesk agent routes: Bam session org order (#518)', () => {
   });
 
   it('prefers the default membership over users.org_id', async () => {
-    state.memberships = [
+    state.memberships[KEY_USER] = [
       { org_id: HOME_ORG, is_default: false },
       { org_id: OTHER_ORG, is_default: true },
     ];
@@ -183,7 +194,7 @@ describe('helpdesk agent routes: Bam session org order (#518)', () => {
     expect(scopedOrg()).toBe(HOME_ORG);
   });
 
-  it('lets X-Org-Id choose a member org over the session org', async () => {
+  it("lets X-Org-Id choose one of the key user's orgs over the session org", async () => {
     state.sessionOrg = HOME_ORG;
     const res = await listTickets({ 'x-org-id': OTHER_ORG });
     expect(res.statusCode).toBe(200);
@@ -197,8 +208,38 @@ describe('helpdesk agent routes: Bam session org order (#518)', () => {
     expect(state.ticketWhere).toHaveLength(0);
   });
 
+  it("ignores a cookie for someone other than the key's user, and its session org", async () => {
+    state.cookieUser = SOMEONE_ELSE;
+    state.sessionOrg = STRANGER_ORG;
+    const res = await listTickets();
+    expect(res.statusCode).toBe(200);
+    expect(scopedOrg()).toBe(HOME_ORG);
+  });
+
+  it("cannot reach another user's org through X-Org-Id with their cookie", async () => {
+    state.cookieUser = SOMEONE_ELSE;
+    const res = await listTickets({ 'x-org-id': STRANGER_ORG });
+    expect(res.statusCode).toBe(200);
+    expect(scopedOrg()).toBe(HOME_ORG);
+  });
+
+  it('ignores the cookie of an inactive user', async () => {
+    state.cookieUserActive = false;
+    state.sessionOrg = OTHER_ORG;
+    const res = await listTickets();
+    expect(res.statusCode).toBe(200);
+    expect(scopedOrg()).toBe(HOME_ORG);
+  });
+
+  it("uses the key user's default membership over users.org_id without a cookie", async () => {
+    state.usersOrg[KEY_USER] = STRANGER_ORG; // stale users.org_id
+    const res = await listTickets({}, { 'x-agent-key': 'hdag_abcdefghijkl' });
+    expect(res.statusCode).toBe(200);
+    expect(scopedOrg()).toBe(HOME_ORG);
+  });
+
   it('uses users.org_id when the user has no memberships yet', async () => {
-    state.memberships = [];
+    state.memberships[KEY_USER] = [];
     const res = await listTickets();
     expect(res.statusCode).toBe(200);
     expect(scopedOrg()).toBe(HOME_ORG);

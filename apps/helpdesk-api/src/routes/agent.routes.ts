@@ -24,7 +24,7 @@ import {
 import { mirrorTicketMessageToTask, mirrorTicketClosedToTask } from '../lib/task-sync.js';
 import { logTicketActivity } from '../lib/ticket-activity.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
-import { resolveBamSessionIdentity } from '../lib/bam-session.js';
+import { resolveBamSessionIdentity, resolveKeyUserOrgId } from '../lib/bam-session.js';
 
 const updateTicketSchema = z.object({
   status: z.enum(['open', 'in_progress', 'waiting_on_customer', 'resolved', 'closed']).optional(),
@@ -153,9 +153,11 @@ async function tryInternalProxyAuth(request: FastifyRequest, reply: FastifyReply
  * order (X-Org-Id, then the session's active org, then the default
  * membership; see lib/bam-session.ts). A non-member X-Org-Id throws
  * OrgMembershipError, which the error handler answers with 403 FORBIDDEN.
+ * The cookie counts only when its user is the agent key's user
+ * (request.agentUserId); a cookie for anyone else is ignored.
  */
 async function resolveSessionIdentity(request: FastifyRequest): Promise<AgentIdentity | null> {
-  const identity = await resolveBamSessionIdentity(request);
+  const identity = await resolveBamSessionIdentity(request, request.agentUserId);
   if (!identity) return null;
   return {
     userId: identity.userId,
@@ -299,7 +301,9 @@ async function resolveAgentDisplayName(agentUserId: string | null): Promise<stri
 /**
  * Resolve the org_id for the agent user associated with the authenticated
  * agent API key. The agent key's bbb_user_id is set on request.agentUserId
- * by requireAgentAuth. Returns null if the user cannot be found.
+ * by requireAgentAuth. The org is one the user is a member of (default
+ * membership, then first), or users.org_id when they have no memberships
+ * yet. Returns null if the user cannot be found.
  */
 async function resolveAgentOrgId(agentUserId: string | null): Promise<string | null> {
   if (!agentUserId) return null;
@@ -309,7 +313,8 @@ async function resolveAgentOrgId(agentUserId: string | null): Promise<string | n
       .from(users)
       .where(eq(users.id, agentUserId))
       .limit(1);
-    return (row?.org_id as string) ?? null;
+    if (!row) return null;
+    return resolveKeyUserOrgId(agentUserId, (row.org_id as string) ?? null);
   } catch {
     return null;
   }
@@ -317,8 +322,9 @@ async function resolveAgentOrgId(agentUserId: string | null): Promise<string | n
 
 /**
  * Determine the effective org_id for an agent request. Prefers the org a
- * Bam-proxied call acts in, then the session cookie's org (if present),
- * then the agent key user's org. Returns null only if no source yields one.
+ * Bam-proxied call acts in, then the session cookie's org (if present and
+ * its user is the key's user), then the agent key user's org. Returns null
+ * only if no source yields one.
  */
 async function resolveRequestOrgId(request: FastifyRequest): Promise<string | null> {
   if (request.agentOrgId) return request.agentOrgId;
