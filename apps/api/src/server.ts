@@ -28,6 +28,8 @@ import sprintRoutes from './routes/sprint.routes.js';
 import taskRoutes from './routes/task.routes.js';
 import commentRoutes from './routes/comment.routes.js';
 import orgRoutes from './routes/org.routes.js';
+// Pending invitations for existing accounts (accepted by the invitee)
+import orgInvitationRoutes from './routes/org-invitation.routes.js';
 // People Manager v2 (M1): scoped, permission-graded, multi-org people list
 import peopleRoutes from './routes/people.routes.js';
 import launchpadRoutes from './routes/launchpad.routes.js';
@@ -257,6 +259,7 @@ await fastify.register(sprintRoutes);
 await fastify.register(taskRoutes);
 await fastify.register(commentRoutes);
 await fastify.register(orgRoutes);
+await fastify.register(orgInvitationRoutes);
 // People Manager v2 (M1): GET /people scoped multi-org people list
 await fastify.register(peopleRoutes);
 await fastify.register(launchpadRoutes);

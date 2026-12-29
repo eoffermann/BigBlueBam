@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { eq, and, isNull, gt } from 'drizzle-orm';
+import { eq, and, isNull, gt, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { randomBytes } from 'crypto';
 import { db } from '../db/index.js';
@@ -10,7 +10,9 @@ import { notifications } from '../db/schema/notifications.js';
 import { organizations } from '../db/schema/organizations.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
-import { setUserOrgRole } from '../services/role-resolver.js';
+import { setUserOrgRole, clearUserOrgRole } from '../services/role-resolver.js';
+import { checkGlobalAccountAuthority } from '../services/org.service.js';
+import { projects } from '../db/schema/projects.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendGuestInvitationEmail, isSmtpConfigured } from '../lib/email-queue.js';
 import { env } from '../env.js';
@@ -681,6 +683,48 @@ export default async function guestRoutes(fastify: FastifyInstance) {
             request_id: request.id,
           },
         });
+      }
+
+      // users.is_active is global. If the guest account has since joined an
+      // org the caller does not fully administer, deactivating it would
+      // reach beyond this org; remove only this org's access instead.
+      const authority = await checkGlobalAccountAuthority({
+        orgId: request.user!.org_id,
+        targetUserId: guestUser.id,
+        callerUserId: request.user!.id,
+        callerRole: request.user!.role,
+        callerIsSuperuser: request.user!.is_superuser,
+      });
+      if (!authority.allowed) {
+        const orgId = request.user!.org_id;
+        await db.transaction(async (tx) => {
+          const orgProjectIds = (
+            await tx
+              .select({ id: projects.id })
+              .from(projects)
+              .where(eq(projects.org_id, orgId))
+          ).map((p) => p.id);
+          if (orgProjectIds.length > 0) {
+            await tx
+              .delete(projectMemberships)
+              .where(
+                and(
+                  eq(projectMemberships.user_id, guestUser.id),
+                  inArray(projectMemberships.project_id, orgProjectIds),
+                ),
+              );
+          }
+          await clearUserOrgRole(guestUser.id, orgId, tx);
+          await tx
+            .delete(organizationMemberships)
+            .where(
+              and(
+                eq(organizationMemberships.user_id, guestUser.id),
+                eq(organizationMemberships.org_id, orgId),
+              ),
+            );
+        });
+        return reply.send({ data: { success: true, scope: 'org' } });
       }
 
       // (P2-18) Atomically deactivate the guest and remove all project

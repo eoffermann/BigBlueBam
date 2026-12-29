@@ -29,6 +29,7 @@ import { db } from '../db/index.js';
 import { organizations } from '../db/schema/organizations.js';
 import { users } from '../db/schema/users.js';
 import { listOrgMembers, checkRankAbove } from './org.service.js';
+import { outranksInEveryOrg } from './role-rank.js';
 import { listOrgsAdministeredBy, listOrgsUserBelongsTo } from './user-deletion.service.js';
 
 /** Roles that confer org-admin authority (rank ≥ admin). */
@@ -397,21 +398,29 @@ export async function listScopedPeople(
   for (const acc of page) {
     const isSelf = acc.user.id === caller.id;
 
-    // delete_account eligibility.
-    let deleteAccount = false;
+    // Authority over the person's whole account (same rule as
+    // checkAdminDeletionEligibility): never self, never a SuperUser target,
+    // SU bypasses; otherwise admin in EVERY org the target belongs to and
+    // outranking them in each. Drives delete_account and the caps for
+    // actions on the global account (reset_password, disable).
+    let accountAuthority = false;
     if (!isSelf) {
       const targetIsSuperuser = await dataAccess.isSuperuser(acc.user.id);
       if (!targetIsSuperuser) {
         if (caller.isSuperuser) {
-          deleteAccount = true;
+          accountAuthority = true;
         } else if (callerAdminOrgs) {
           const targetOrgs = await dataAccess.listOrgsUserBelongsTo(acc.user.id);
-          deleteAccount =
+          // Admin everywhere means every target org is in the caller's
+          // scope, so acc.rolesByOrg holds the target's role in each.
+          accountAuthority =
             targetOrgs.length > 0 &&
-            targetOrgs.every((orgId) => callerAdminOrgs.has(orgId));
+            targetOrgs.every((orgId) => callerAdminOrgs.has(orgId)) &&
+            outranksInEveryOrg(targetOrgs, callerRoleByOrg, acc.rolesByOrg);
         }
       }
     }
+    const deleteAccount = accountAuthority;
 
     const memberships: PersonMembership[] = [];
     // Emit one membership row per org IN the caller's visible scope, sorted
@@ -436,7 +445,13 @@ export async function listScopedPeople(
         org_id: orgId,
         org_name: orgNames.get(orgId) ?? '',
         role: targetRoleInOrg,
-        caps: { ...baseCaps, delete_account: deleteAccount },
+        caps: {
+          ...baseCaps,
+          // The password and the active flag belong to the global account.
+          reset_password: baseCaps.reset_password && accountAuthority,
+          disable: baseCaps.disable && accountAuthority,
+          delete_account: deleteAccount,
+        },
       });
     }
 

@@ -39,6 +39,129 @@ import {
   UserNotFoundError,
 } from '../services/user-deletion.service.js';
 
+/**
+ * One invite outcome as returned to the inviter (single and bulk invite).
+ * A brand-new account carries its public profile (`id`, `display_name`, ...).
+ * An existing account is only sent an invitation (`pending: true`): the
+ * response names the invitation, not the account, and carries no profile
+ * fields of an account the inviter has no relationship with yet.
+ */
+interface InviteResponseRow {
+  id?: string;
+  invitation_id?: string;
+  email: string;
+  display_name?: string;
+  avatar_url?: string | null;
+  role: string;
+  is_active?: boolean;
+  created_at?: Date;
+  expires_at?: Date;
+  was_existing: boolean;
+  pending: boolean;
+  email_sent: boolean;
+  projects_added: string[];
+  projects_skipped: string[];
+  /** Pending invitations only: projects that will be added on acceptance. */
+  projects_pending?: string[];
+}
+
+/**
+ * Send the email for one invite outcome and build its response row.
+ *  - New account: mint a 7-day onboarding (set-your-password) token and send
+ *    it. The token is a credential, so that mail always goes through the
+ *    platform relay (email-queue enforces this per job name).
+ *  - Existing account: send an "accept your invitation" notice that links to
+ *    the invitee's own invitations page. No token, no account details.
+ * Email failures never undo the invite.
+ */
+async function deliverInvite(
+  request: FastifyRequest,
+  result: orgService.InviteMemberResult,
+  ctx: { orgName: string; inviterName: string },
+): Promise<InviteResponseRow> {
+  const caller = request.user!;
+  let email_sent = false;
+  const to = result.kind === 'created' ? result.user.email : result.invitee.email;
+  try {
+    if (result.kind === 'created') {
+      let onboardingToken: string | undefined;
+      let onboardingTtl: number | undefined;
+      if (result.user.needs_onboarding) {
+        // Longer TTL for the very first onboarding link (people may not
+        // check email immediately).
+        const minted = await passwordResetService.mintToken({
+          userId: result.user.id,
+          createdBy: caller.id,
+          ipAddress: request.ip,
+          purpose: 'invite',
+          ttlMinutes: 60 * 24 * 7, // 7 days
+        });
+        onboardingToken = minted.token;
+        onboardingTtl = 60 * 24 * 7;
+      }
+      email_sent = await sendMemberInvitationEmail({
+        to,
+        orgName: ctx.orgName,
+        inviterName: ctx.inviterName,
+        invitedUserName: result.user.display_name || to,
+        isNewUser: result.user.needs_onboarding,
+        onboardingToken,
+        onboardingExpiresInMinutes: onboardingTtl,
+        orgId: caller.org_id,
+      });
+    } else {
+      email_sent = await sendMemberInvitationEmail({
+        to,
+        orgName: ctx.orgName,
+        inviterName: ctx.inviterName,
+        invitedUserName: result.invitee.display_name || to,
+        isNewUser: false,
+        orgId: caller.org_id,
+      });
+    }
+    if (!email_sent) {
+      const smtpReady = await isSmtpConfigured();
+      request.log.warn(
+        { event: 'invite.email_not_sent', target_email: to, smtp_configured: smtpReady },
+        smtpReady
+          ? 'Invitation email job failed to enqueue'
+          : 'SMTP not configured, invitation email not sent',
+      );
+    } else {
+      request.log.info(
+        { event: 'invite.email_enqueued', target_email: to },
+        'Invitation email enqueued for delivery',
+      );
+    }
+  } catch (emailErr) {
+    request.log.error({ err: emailErr, target_email: to }, 'Invitation email enqueue threw');
+  }
+
+  if (result.kind === 'created') {
+    const { needs_onboarding: _n, ...user } = result.user;
+    return {
+      ...user,
+      was_existing: false,
+      pending: false,
+      email_sent,
+      projects_added: result.projects_added,
+      projects_skipped: result.projects_skipped,
+    };
+  }
+  return {
+    invitation_id: result.invitation.id,
+    email: result.invitation.email,
+    role: result.invitation.role,
+    expires_at: result.invitation.expires_at,
+    was_existing: true,
+    pending: true,
+    email_sent,
+    projects_added: [],
+    projects_skipped: [],
+    projects_pending: result.invitation.project_ids,
+  };
+}
+
 export default async function orgRoutes(fastify: FastifyInstance) {
   fastify.get('/org', { preHandler: [requireAuth, shadowOnly('bam.org.list')] }, async (request, reply) => {
     const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
@@ -617,35 +740,23 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // Rank check for non-superusers: caller must outrank the target and the
-      // target must be a member of the caller's org.
+      // The email address is global (it is the login for every org the
+      // member belongs to), so a non-SuperUser caller needs authority over
+      // the whole account, not just rank in this org.
       if (!request.user!.is_superuser && targetUserId !== request.user!.id) {
-        const targetRole = await orgService.getMembershipRole(
-          request.user!.org_id,
+        const authority = await orgService.checkGlobalAccountAuthority({
+          orgId: request.user!.org_id,
           targetUserId,
-        );
-        if (!targetRole) {
-          return reply.status(404).send({
+          callerUserId: request.user!.id,
+          callerRole: request.user!.role,
+          callerIsSuperuser: false,
+        });
+        if (!authority.allowed) {
+          const notFound = authority.reason === 'target_not_found';
+          return reply.status(notFound ? 404 : 403).send({
             error: {
-              code: 'NOT_FOUND',
-              message: 'Target user is not a member of this org',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-        const rank = orgService.checkRankAbove(
-          request.user!.role,
-          targetRole,
-          request.user!.is_superuser,
-        );
-        if (!rank.allowed) {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message:
-                rank.reason ??
-                'You cannot change the email for a user at or above your own role',
+              code: notFound ? 'NOT_FOUND' : 'FORBIDDEN',
+              message: notFound ? 'Target user is not a member of this org' : authority.message,
               details: [],
               request_id: request.id,
             },
@@ -955,6 +1066,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
           request.user!.org_id,
           request.params.userId,
           {
+            callerUserId: request.user!.id,
             callerRole: request.user!.role,
             callerIsSuperuser: request.user!.is_superuser,
           },
@@ -1036,6 +1148,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
           request.user!.org_id,
           request.params.userId,
           {
+            callerUserId: request.user!.id,
             callerRole: request.user!.role,
             callerIsSuperuser: request.user!.is_superuser,
           },
@@ -1135,6 +1248,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
           request.params.userId,
           data,
           {
+            callerUserId: request.user!.id,
             callerRole: request.user!.role,
             callerIsSuperuser: request.user!.is_superuser,
           },
@@ -1284,95 +1398,25 @@ export default async function orgRoutes(fastify: FastifyInstance) {
       const data = schema.parse(request.body);
 
       try {
-        const { user, was_existing, projects_added, projects_skipped } =
-          await orgService.inviteMember(
-            request.user!.org_id,
-            data.email,
-            data.role,
-            data.display_name,
-            data.project_ids,
-          );
-
-        // Send the invitation email. For brand-new users (no password yet),
-        // mint a password-reset token so they can set their own password
-        // via the standard /password-reset page. For users who already
-        // had an account elsewhere we just announce the new org access.
-        const needsOnboarding = user.password_hash == null;
-        let email_sent = false;
-        try {
-          const org = await orgService.getOrganizationCached(
-            fastify.redis,
-            request.user!.org_id,
-          );
-          const orgName = org?.name ?? 'BigBlueBam';
-          const inviterName =
-            request.user!.display_name || request.user!.email || 'A teammate';
-
-          let onboardingToken: string | undefined;
-          let onboardingTtl: number | undefined;
-          if (needsOnboarding) {
-            // Longer TTL for the very first onboarding link (people may not
-            // check email immediately).
-            const minted = await passwordResetService.mintToken({
-              userId: user.id,
-              createdBy: request.user!.id,
-              ipAddress: request.ip,
-              purpose: 'invite',
-              ttlMinutes: 60 * 24 * 7, // 7 days
-            });
-            onboardingToken = minted.token;
-            onboardingTtl = 60 * 24 * 7;
-          }
-
-          email_sent = await sendMemberInvitationEmail({
-            to: user.email,
-            orgName,
-            inviterName,
-            invitedUserName: user.display_name || user.email,
-            isNewUser: needsOnboarding,
-            onboardingToken,
-            onboardingExpiresInMinutes: onboardingTtl,
-            orgId: request.user!.org_id,
-          });
-          if (!email_sent) {
-            const smtpReady = await isSmtpConfigured();
-            request.log.warn(
-              {
-                event: 'invite.email_not_sent',
-                target_email: user.email,
-                smtp_configured: smtpReady,
-              },
-              smtpReady
-                ? 'Invitation email job failed to enqueue'
-                : 'SMTP not configured — invitation email not sent',
-            );
-          } else {
-            request.log.info(
-              { event: 'invite.email_enqueued', target_email: user.email },
-              'Invitation email enqueued for delivery',
-            );
-          }
-        } catch (emailErr) {
-          // Never let a flaky email pipeline roll back a successful invite.
-          request.log.error(
-            { err: emailErr, target_email: user.email },
-            'Invitation email enqueue threw',
-          );
-        }
-
-        // Drop password_hash from the response — clients should never see it.
-        const { password_hash: _omit, ...safe } = user;
-        // 201 CREATED for a brand-new user, 200 OK when we added an
-        // existing user to this org as an additional membership.
-        return reply.status(was_existing ? 200 : 201).send({
-          data: {
-            ...safe,
-            was_existing,
-            email_sent,
-            projects_added,
-            projects_skipped,
-          },
+        const result = await orgService.inviteMember(
+          request.user!.org_id,
+          data.email,
+          data.role,
+          data.display_name,
+          data.project_ids,
+          { invitedBy: request.user!.id },
+        );
+        const org = await orgService.getOrganizationCached(
+          fastify.redis,
+          request.user!.org_id,
+        );
+        const row = await deliverInvite(request, result, {
+          orgName: org?.name ?? 'BigBlueBam',
+          inviterName: request.user!.display_name || request.user!.email || 'A teammate',
         });
+        // 201 CREATED for a brand-new account; 202 ACCEPTED when an existing
+        // account was sent an invitation it still has to accept.
+        return reply.status(row.pending ? 202 : 201).send({ data: row });
       } catch (err: any) {
         if (err instanceof orgService.CrossOrgProjectError) {
           return reply.status(400).send({
@@ -1461,17 +1505,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
       });
       const data = schema.parse(request.body);
 
-      type SafeUser = Omit<
-        Awaited<ReturnType<typeof orgService.inviteMember>>['user'],
-        'password_hash'
-      >;
-      type Succeeded = SafeUser & {
-        was_existing: boolean;
-        email_sent: boolean;
-        projects_added: string[];
-        projects_skipped: string[];
-      };
-      const succeeded: Succeeded[] = [];
+      const succeeded: InviteResponseRow[] = [];
       const failed: { email: string; code: string; message: string }[] = [];
 
       // Resolve the inviter's display name and org name once for the batch.
@@ -1503,54 +1537,15 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
         try {
           const projectIds = row.project_ids ?? data.default_project_ids ?? [];
-          const { user, was_existing, projects_added, projects_skipped } =
-            await orgService.inviteMember(
-              request.user!.org_id,
-              row.email,
-              row.role,
-              row.display_name,
-              projectIds,
-            );
-          const needsOnboarding = user.password_hash == null;
-          let email_sent = false;
-          try {
-            let onboardingToken: string | undefined;
-            let onboardingTtl: number | undefined;
-            if (needsOnboarding) {
-              const minted = await passwordResetService.mintToken({
-                userId: user.id,
-                createdBy: request.user!.id,
-                ipAddress: request.ip,
-                purpose: 'invite',
-                ttlMinutes: 60 * 24 * 7,
-              });
-              onboardingToken = minted.token;
-              onboardingTtl = 60 * 24 * 7;
-            }
-            email_sent = await sendMemberInvitationEmail({
-              to: user.email,
-              orgName,
-              inviterName,
-              invitedUserName: user.display_name || user.email,
-              isNewUser: needsOnboarding,
-              onboardingToken,
-              onboardingExpiresInMinutes: onboardingTtl,
-              orgId: request.user!.org_id,
-            });
-          } catch (emailErr) {
-            request.log.error(
-              { err: emailErr, target_email: user.email },
-              'Bulk invitation email enqueue threw',
-            );
-          }
-          const { password_hash: _omit, ...safe } = user;
-          succeeded.push({
-            ...safe,
-            was_existing,
-            email_sent,
-            projects_added,
-            projects_skipped,
-          });
+          const result = await orgService.inviteMember(
+            request.user!.org_id,
+            row.email,
+            row.role,
+            row.display_name,
+            projectIds,
+            { invitedBy: request.user!.id },
+          );
+          succeeded.push(await deliverInvite(request, result, { orgName, inviterName }));
         } catch (err: any) {
           if (err instanceof orgService.CrossOrgProjectError) {
             failed.push({
@@ -1713,40 +1708,29 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         });
       }
 
-      if (!request.user!.is_superuser) {
-        // Reuse the rank logic from the direct-reset endpoint by attempting
-        // it indirectly: read the target's membership role and compare.
-        const targetRole = await orgService.getMembershipRole(
-          request.user!.org_id,
+      // Same authorization as the direct reset (the link sets the GLOBAL
+      // password): authority over the whole account, SuperUsers exempt.
+      try {
+        await orgService.assertCanResetMemberPassword({
+          orgId: request.user!.org_id,
           targetUserId,
-        );
-        if (!targetRole) {
-          return reply.status(404).send({
+          callerUserId: request.user!.id,
+          callerIsSuperuser: request.user!.is_superuser,
+          callerRole: request.user!.role,
+        });
+      } catch (err) {
+        if (err instanceof orgService.PasswordResetForbiddenError) {
+          const notFound = err.code === 'TARGET_NOT_FOUND';
+          return reply.status(notFound ? 404 : 403).send({
             error: {
-              code: 'NOT_FOUND',
-              message: 'Target user is not a member of this org',
+              code: notFound ? 'NOT_FOUND' : 'FORBIDDEN',
+              message: notFound ? 'Target user is not a member of this org' : err.message,
               details: [],
               request_id: request.id,
             },
           });
         }
-        const rank = orgService.checkRankAbove(
-          request.user!.role,
-          targetRole,
-          request.user!.is_superuser,
-        );
-        if (!rank.allowed) {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message:
-                rank.reason ??
-                'You cannot send a password reset for a user at or above your own role',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
+        throw err;
       }
 
       const minted = await passwordResetService.mintToken({
@@ -1763,12 +1747,13 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
       let email_sent = false;
       try {
+        // Account-security mail: always the platform relay, never the org's
+        // own SMTP override (see PLATFORM_RELAY_ONLY_EMAIL_JOBS).
         email_sent = await sendPasswordResetEmail({
           to: target.email,
           token: minted.token,
           userName: target.display_name || target.email,
           expiresInMinutes: ttlMinutes,
-          orgId: request.user!.org_id,
         });
       } catch (emailErr) {
         request.log.error(
@@ -1894,7 +1879,9 @@ export default async function orgRoutes(fastify: FastifyInstance) {
                   ? 'CANNOT_DELETE_SUPERUSER'
                   : eligibility.reason === 'target_not_found'
                     ? 'NOT_FOUND'
-                    : 'NOT_ADMIN_EVERYWHERE',
+                    : eligibility.reason === 'insufficient_rank'
+                      ? 'INSUFFICIENT_RANK'
+                      : 'NOT_ADMIN_EVERYWHERE',
             message:
               eligibility.reason === 'self'
                 ? 'You cannot delete your own account through this endpoint'
@@ -1902,7 +1889,9 @@ export default async function orgRoutes(fastify: FastifyInstance) {
                   ? 'SuperUser accounts can only be deleted by another SuperUser'
                   : eligibility.reason === 'target_not_found'
                     ? 'User not found'
-                    : 'You can only delete an account whose every org membership is one you manage',
+                    : eligibility.reason === 'insufficient_rank'
+                      ? 'This person holds a role at or above yours in one of their organizations'
+                      : 'You can only delete an account whose every org membership is one you manage',
             details:
               eligibility.reason === 'not_admin_everywhere'
                 ? [
