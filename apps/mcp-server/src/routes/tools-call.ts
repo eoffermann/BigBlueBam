@@ -1,21 +1,27 @@
 /**
  * Internal HTTP route: POST /tools/call
  *
- * This route is the restoration of the Wave 0.2 direct-invocation path that
- * bolt-api's action runner (and other internal service callers) use to invoke
- * MCP tools without establishing a Streamable-HTTP or SSE session. The public
- * /mcp transport is intended for real MCP clients; /tools/call is a local
- * shortcut for service-to-service tool invocation inside the cluster.
+ * The direct-invocation path the worker's Bolt executor uses to run an
+ * automation's MCP-tool actions without establishing a Streamable-HTTP or
+ * SSE session. The public /mcp transport is for real MCP clients; this is a
+ * service-to-service shortcut inside the cluster.
  *
- * Authentication: shared-secret header X-Internal-Secret (timing-safe compare).
- * The secret is provisioned via INTERNAL_SERVICE_SECRET and is shared across
- * api, worker, bolt-api, and this mcp-server.
+ * Authentication, two layers, both required:
+ *   1. X-Internal-Secret (timing-safe compare against INTERNAL_SERVICE_SECRET)
+ *      proves the caller is an internal service.
+ *   2. Authorization: Bearer <run credential> is the identity the tool acts
+ *      as. The worker obtains it per execution from the api
+ *      (POST /internal/bolt/run-credential): a short-lived key for the
+ *      automation owner, pinned to the automation org, with no more rights
+ *      than the owner has in that org.
  *
- * Org/actor scoping: comes from the service account's bearer token that
- * this route uses to construct the per-request ApiClient. Callers may also
- * pass X-Org-Id and X-Actor-Id as advisory headers which the route records
- * for audit purposes only (the real authorization always flows through
- * the bearer token bound to the service account).
+ * Org binding: X-Org-Id (the automation org) is required. Before any tool
+ * runs, the route asks the api who the credential is (GET /auth/me) and
+ * refuses unless it resolves to the X-Org-Id org (and to X-Actor-Id when
+ * that is sent). The per-request ApiClient then carries both the credential
+ * and X-Org-Id, and every satellite client builds its headers from the same
+ * ApiClient (outboundAuthHeaders), so the api and every satellite act in
+ * the automation org and nowhere else.
  *
  * Returns the raw MCP CallToolResult as JSON 200 (see @modelcontextprotocol/sdk).
  */
@@ -30,9 +36,10 @@ export interface ToolsCallDeps {
   logger: Logger;
   internalSecret: string;
   apiInternalUrl: string;
-  mcpInternalApiToken: string;
   createMcpServer: (apiClient: ApiClient, sessionId: string) => McpServer;
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -58,6 +65,19 @@ function safeEqual(provided: string, expected: string): boolean {
   }
 }
 
+function headerValue(req: IncomingMessage, name: string): string | undefined {
+  const raw = req.headers[name];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function bearerFrom(req: IncomingMessage): string | undefined {
+  const auth = headerValue(req, 'authorization');
+  if (!auth || !auth.startsWith('Bearer ')) return undefined;
+  const token = auth.slice(7).trim();
+  return token.length > 0 ? token : undefined;
+}
+
 type ToolsCallHandler = (
   // `method` is required: the SDK's tools/call handler validates the request
   // against CallToolRequestSchema (method: z.literal('tools/call')). Typing it
@@ -72,7 +92,7 @@ export async function handleToolsCall(
   res: ServerResponse,
   deps: ToolsCallDeps,
 ): Promise<void> {
-  const { logger, internalSecret, apiInternalUrl, mcpInternalApiToken } = deps;
+  const { logger, internalSecret, apiInternalUrl } = deps;
 
   if (!internalSecret) {
     logger.error(
@@ -87,21 +107,7 @@ export async function handleToolsCall(
     return;
   }
 
-  if (!mcpInternalApiToken) {
-    logger.error(
-      'handleToolsCall: MCP_INTERNAL_API_TOKEN is not configured; refusing /tools/call',
-    );
-    sendJson(res, 503, {
-      error: {
-        code: 'INTERNAL_NOT_CONFIGURED',
-        message: 'MCP internal API token is not configured on this mcp-server',
-      },
-    });
-    return;
-  }
-
-  const providedSecret =
-    (req.headers['x-internal-secret'] as string | undefined) ?? '';
+  const providedSecret = headerValue(req, 'x-internal-secret') ?? '';
   if (!safeEqual(providedSecret, internalSecret)) {
     logger.warn(
       { headers: { hasSecret: Boolean(providedSecret) } },
@@ -109,6 +115,36 @@ export async function handleToolsCall(
     );
     sendJson(res, 401, {
       error: { code: 'UNAUTHORIZED', message: 'Invalid or missing X-Internal-Secret' },
+    });
+    return;
+  }
+
+  // The org every call made by this tool invocation acts in. Required: a
+  // call that does not name its org has nothing to be checked against.
+  const orgId = headerValue(req, 'x-org-id');
+  if (!orgId || !UUID_RE.test(orgId)) {
+    sendJson(res, 400, {
+      error: { code: 'ORG_REQUIRED', message: 'X-Org-Id must name the automation org (UUID)' },
+    });
+    return;
+  }
+  const actorIdHeader = headerValue(req, 'x-actor-id');
+  if (actorIdHeader !== undefined && !UUID_RE.test(actorIdHeader)) {
+    sendJson(res, 400, {
+      error: { code: 'BAD_REQUEST', message: 'X-Actor-Id must be a UUID when provided' },
+    });
+    return;
+  }
+
+  // The identity the tool acts as: the run credential minted for this
+  // execution. There is no shared fallback credential.
+  const runToken = bearerFrom(req);
+  if (!runToken) {
+    sendJson(res, 401, {
+      error: {
+        code: 'RUN_CREDENTIAL_REQUIRED',
+        message: 'Authorization: Bearer <run credential> is required',
+      },
     });
     return;
   }
@@ -160,17 +196,43 @@ export async function handleToolsCall(
     return;
   }
 
-  const orgId = (req.headers['x-org-id'] as string | undefined) ?? null;
-  const actorId = (req.headers['x-actor-id'] as string | undefined) ?? null;
   const sessionId = `internal-${randomUUID()}`;
   const requestId = randomUUID();
 
+  const apiClient = new ApiClient(apiInternalUrl, runToken, logger, { orgId });
+
+  // Confirm, at the api, that the credential acts in the requested org (and
+  // as the requested actor) before any tool code runs.
+  const me = await apiClient.get<{ data?: { id?: string; active_org_id?: string } }>('/auth/me');
+  const resolvedOrg = me.ok ? me.data?.data?.active_org_id : undefined;
+  const resolvedActor = me.ok ? me.data?.data?.id : undefined;
+  if (!resolvedOrg || resolvedOrg !== orgId || (actorIdHeader && resolvedActor !== actorIdHeader)) {
+    logger.warn(
+      {
+        tool: name,
+        requestId,
+        orgId,
+        actorId: actorIdHeader ?? null,
+        apiStatus: me.status,
+        resolvedOrg: resolvedOrg ?? null,
+        resolvedActor: resolvedActor ?? null,
+      },
+      'handleToolsCall: run credential does not match X-Org-Id / X-Actor-Id; refusing',
+    );
+    sendJson(res, 403, {
+      error: {
+        code: 'ORG_MISMATCH',
+        message: 'The run credential does not act in the requested org as the requested actor',
+      },
+    });
+    return;
+  }
+
   logger.info(
-    { tool: name, sessionId, requestId, orgId, actorId },
+    { tool: name, sessionId, requestId, orgId, actorId: resolvedActor },
     'handleToolsCall: invoking tool',
   );
 
-  const apiClient = new ApiClient(apiInternalUrl, mcpInternalApiToken, logger);
   const mcpServer = deps.createMcpServer(apiClient, sessionId);
 
   // Microtask-ordering guard: the McpServer constructor installs the

@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 
 /**
  * Bureau MCP tools. Bureau is BigBlueBam's spatial-office product: floors,
@@ -35,10 +36,7 @@ function createBureauClient(bureauApiUrl: string, api: ApiClient) {
     // Forward the bearer token from the main API client. ApiClient holds the
     // token in a private field; the rest of the MCP tools cast through
     // `unknown` to read it, so this stays consistent across modules.
-    const token = (api as unknown as { token?: string }).token;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
+    Object.assign(headers, outboundAuthHeaders(api));
 
     const init: RequestInit = { method, headers };
     if (body !== undefined) {

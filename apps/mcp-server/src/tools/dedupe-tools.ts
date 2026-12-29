@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { registerTool } from '../lib/register-tool.js';
 
 /**
@@ -38,9 +39,7 @@ const priorDecisionShape = z
 function createServiceClient(baseUrl: string, api: ApiClient) {
   const base = baseUrl.replace(/\/$/, '');
   async function request(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>) {
-    const token = (api as unknown as { token?: string }).token;
-    const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const headers: Record<string, string> = { ...(extraHeaders ?? {}), ...outboundAuthHeaders(api) };
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';

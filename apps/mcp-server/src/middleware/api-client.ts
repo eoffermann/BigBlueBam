@@ -6,15 +6,27 @@ export interface ApiResult<T = unknown> {
   data: T;
 }
 
+export interface ApiClientOptions {
+  /**
+   * The org every request acts in. Set by the internal /tools/call route
+   * (Bolt automation actions) so the api and every satellite resolve the
+   * same org as the run credential. Left unset for ordinary MCP sessions,
+   * where the caller's own token decides the org.
+   */
+  orgId?: string;
+}
+
 export class ApiClient {
   private baseUrl: string;
   private token: string;
+  private orgId: string | undefined;
   private logger: Logger;
 
-  constructor(baseUrl: string, token: string, logger: Logger) {
+  constructor(baseUrl: string, token: string, logger: Logger, options: ApiClientOptions = {}) {
     // Remove trailing slash
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.token = token;
+    this.orgId = options.orgId;
     this.logger = logger;
   }
 
@@ -27,9 +39,7 @@ export class ApiClient {
 
     this.logger.debug({ method, url }, 'API request');
 
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.token}`,
-    };
+    const headers: Record<string, string> = this.credentialHeaders();
 
     const init: RequestInit = { method, headers };
 
@@ -82,4 +92,27 @@ export class ApiClient {
   getBaseUrl(): string {
     return this.baseUrl;
   }
+
+  /** Bearer token plus X-Org-Id when this client is bound to an org. */
+  credentialHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`;
+    if (this.orgId) headers['X-Org-Id'] = this.orgId;
+    return headers;
+  }
+}
+
+/**
+ * The credential headers for any outbound call made on behalf of an
+ * ApiClient: the bearer token and, when the client is bound to an org,
+ * X-Org-Id. Every tool module that talks to a satellite service (bench,
+ * bond, beacon, ...) builds its headers from this one function, so a
+ * satellite call always acts in the same org as the api call next to it.
+ *
+ * A test double without credentialHeaders() yields no headers instead of
+ * throwing.
+ */
+export function outboundAuthHeaders(api: ApiClient): Record<string, string> {
+  const fn = (api as Partial<ApiClient>).credentialHeaders;
+  return typeof fn === 'function' ? fn.call(api) : {};
 }

@@ -16,6 +16,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { registerTool } from '../lib/register-tool.js';
 
 interface BanterRequestResult<T = unknown> {
@@ -26,15 +27,13 @@ interface BanterRequestResult<T = unknown> {
 
 function makeBanterClient(banterApiUrl: string, api: ApiClient) {
   const baseUrl = banterApiUrl.replace(/\/$/, '');
-  const token = (api as unknown as { token?: string }).token;
 
   async function request<T>(
     method: string,
     path: string,
     body?: unknown,
   ): Promise<BanterRequestResult<T>> {
-    const headers: Record<string, string> = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const headers: Record<string, string> = outboundAuthHeaders(api);
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';

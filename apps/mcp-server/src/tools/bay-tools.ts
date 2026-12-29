@@ -2,6 +2,7 @@ import { registerTool } from '../lib/register-tool.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 
 /**
  * Bay MCP tools. Bay is BigBlueBam's media review & approval product, and its
@@ -17,8 +18,7 @@ function createBayClient(bayApiUrl: string, api: ApiClient) {
   const baseUrl = bayApiUrl.replace(/\/$/, '');
   async function request(method: string, path: string, body?: unknown) {
     const headers: Record<string, string> = {};
-    const token = (api as unknown as { token?: string }).token;
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+    Object.assign(headers, outboundAuthHeaders(api));
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';

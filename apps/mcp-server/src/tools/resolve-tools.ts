@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { extractPinnedMentions, stripPinnedMentions, type MentionKind } from '@bigbluebam/shared';
 import type { ApiClient } from '../middleware/api-client.js';
+import { outboundAuthHeaders } from '../middleware/api-client.js';
 import { registerTool } from '../lib/register-tool.js';
 
 /**
@@ -79,8 +80,7 @@ function createAppClient(apiBaseUrl: string, api: ApiClient) {
   ): Promise<{ ok: boolean; status: number; data: T }> {
     const url = `${baseUrl}${path}`;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const token = (api as unknown as { token?: string }).token;
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+    Object.assign(headers, outboundAuthHeaders(api));
     try {
       const res = await fetch(url, { method, headers });
       const data = (await res.json()) as T;
