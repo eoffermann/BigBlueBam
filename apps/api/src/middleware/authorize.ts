@@ -404,37 +404,22 @@ export function requireProjectOrOrgAdmin(paramName = 'id') {
       });
     }
 
-    const notFound = () =>
-      reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Project not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
+    if (isOrgPrivileged(request.user.role)) {
+      // Org owners and admins need no project membership, only a project
+      // in their active org.
+      const [project] = await db
+        .select({ org_id: projects.org_id })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .limit(1);
+      if (!project || project.org_id !== request.user.org_id) return projectNotFound(request, reply);
+      return;
+    }
 
-    const [project] = await db
-      .select({ org_id: projects.org_id })
-      .from(projects)
-      .where(eq(projects.id, projectId))
-      .limit(1);
-    if (!project || project.org_id !== request.user.org_id) return notFound();
-
-    if (isOrgPrivileged(request.user.role)) return;
-
-    const [membership] = await db
-      .select({ role: projectMemberships.role })
-      .from(projectMemberships)
-      .where(
-        and(
-          eq(projectMemberships.project_id, projectId),
-          eq(projectMemberships.user_id, request.user.id),
-        ),
-      )
-      .limit(1);
-    if (!membership) return notFound();
-    if (membership.role !== 'admin') {
+    // Everyone else follows the single project access rule.
+    const role = await resolveProjectRole(request.user, projectId);
+    if (role === null) return projectNotFound(request, reply);
+    if (role !== PROJECT_ADMIN_ROLE) {
       return reply.status(403).send({
         error: {
           code: 'FORBIDDEN',

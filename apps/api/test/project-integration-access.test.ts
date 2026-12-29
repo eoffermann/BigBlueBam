@@ -7,7 +7,8 @@ import { ZodError } from 'zod';
 // (BBB_PERMISSIONS_ENFORCE=off), so the route-level project checks must
 // hold on their own:
 //   - a project in another org is never reachable (404);
-//   - webhooks and imports need membership in the project;
+//   - imports need membership in the project, and creating a webhook needs
+//     the project admin role;
 //   - the integrations need an org owner/admin or a project admin.
 
 const { fakeDb, dbState } = vi.hoisted(() => {
@@ -203,16 +204,22 @@ describe('a project in the caller\'s org', () => {
     }
   });
 
-  it('webhooks and imports need membership in the project', async () => {
+  it('imports need membership in the project; creating a webhook needs the project admin role', async () => {
+    const WEBHOOK_ROUTE = `/projects/${PROJECT}/webhooks`;
     dbState.projectOrg = ORG_A;
     for (const [method, url] of MEMBER_ROUTES) {
       expect((await call(method, url, 'member')).statusCode, `${method} ${url}`).toBe(404);
     }
-    // A project member passes the check and reaches body validation.
+    // A project member passes the import check and reaches body validation,
+    // but may not create a webhook.
     dbState.membershipRole = 'member';
     for (const [method, url] of MEMBER_ROUTES) {
-      expect((await call(method, url, 'member')).statusCode, `${method} ${url}`).toBe(400);
+      const expected = url === WEBHOOK_ROUTE ? 403 : 400;
+      expect((await call(method, url, 'member')).statusCode, `${method} ${url}`).toBe(expected);
     }
+    // A project admin reaches body validation on the webhook route.
+    dbState.membershipRole = 'admin';
+    expect((await call('POST', WEBHOOK_ROUTE, 'member')).statusCode).toBe(400);
   });
 });
 
@@ -245,7 +252,8 @@ describe('the Slack webhook URL and token are write-only', () => {
     const data = res.json().data;
     expect(data).not.toHaveProperty('webhook_url');
     expect(data).not.toHaveProperty('slash_command_token');
-    expect(data.webhook_url_hint).toBe('https://hooks.slack.com/…WXYZ');
+    expect(data.webhook_url_hint).toBe('https://hooks.slack.com/...WXYZ');
+    expect(data.has_webhook_url).toBe(true);
     expect(data.has_slash_command_token).toBe(true);
   });
 

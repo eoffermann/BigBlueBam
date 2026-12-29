@@ -171,7 +171,11 @@ for (const [label, projectOrg] of [
     for (const [method, url, body] of PROJECT_ROUTES) {
       it(`${method} ${url.replace(PROJECT, ':id')} is refused with 404 and changes nothing`, async () => {
         seedProject(projectOrg, null);
-        const app = await buildApp(caller());
+        // Org owners and admins manage a project's Slack and GitHub
+        // integrations without a project membership (see 'org admin'
+        // below), so the integration routes are checked with an org member.
+        const sameOrgIntegration = projectOrg === ORG && /integration/.test(url);
+        const app = await buildApp(sameOrgIntegration ? caller({ role: 'member' }) : caller());
         const res = await app.inject({ method, url, payload: body as object | undefined });
         expect(res.statusCode).toBe(404);
         expect(writeCalls()).toHaveLength(0);
@@ -186,10 +190,11 @@ for (const [label, projectOrg] of [
 }
 
 describe('project member without the admin role', () => {
+  // Integration config, reads included, is for org and project admins.
   const adminOnly = PROJECT_ROUTES.filter(
     ([method, u]) =>
-      method !== 'GET' &&
-      (/integration/.test(u) || u === P || u === `${P}/members` || u === `${P}/webhooks`),
+      /integration/.test(u) ||
+      (method !== 'GET' && (u === P || u === `${P}/members` || u === `${P}/webhooks`)),
   );
   for (const [method, url, body] of adminOnly) {
     it(`${method} ${url.replace(PROJECT, ':id')} needs project admin (403, nothing written)`, async () => {
@@ -248,8 +253,27 @@ describe('project member without the admin role', () => {
     await app.close();
   });
 
+});
+
+describe('org admin without a project membership', () => {
+  for (const role of ['owner', 'admin']) {
+    it(`an org ${role} reads the Slack integration with the stored values masked`, async () => {
+      seedProject(ORG, null);
+      const app = await buildApp(caller({ role }));
+      const res = await app.inject({ method: 'GET', url: `${P}/slack-integration` });
+      expect(res.statusCode).toBe(200);
+      expect(res.body).not.toContain(STORED_WEBHOOK);
+      expect(res.body).not.toContain(STORED_SLASH_TOKEN);
+      expect(res.body).not.toContain(STORED_SIGNING_SECRET);
+      expect(res.json().data.has_webhook_url).toBe(true);
+      await app.close();
+    });
+  }
+});
+
+describe('project admin who is an org member', () => {
   it('reads the Slack integration with the stored values masked', async () => {
-    seedProject(ORG, 'member');
+    seedProject(ORG, 'admin');
     const app = await buildApp(caller({ role: 'member' }));
     const res = await app.inject({ method: 'GET', url: `${P}/slack-integration` });
     expect(res.statusCode).toBe(200);
