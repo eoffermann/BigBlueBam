@@ -1786,15 +1786,19 @@ async function invalidateGroup(
       // Best-effort; TTL cleanup is the fallback.
     }
   }
-  for (const m of affectedUsers) {
+  // invalidatePermissionsForUser clears every org's cached context for the
+  // user, so one call per distinct user is enough (a user can hold several
+  // memberships in the same group, and scope_id may be a project id).
+  const userIds = new Set(affectedUsers.map((m) => m.user_id));
+  for (const userId of userIds) {
     try {
-      await invalidatePermissionsForUser(m.user_id, m.scope_id ?? undefined);
+      await invalidatePermissionsForUser(userId);
     } catch {
       // Cache misses heal in <5 min via TTL.
     }
     if (redis?.publish) {
       try {
-        await redis.publish(INVALIDATION_CHANNELS.user(m.user_id), m.scope_id ?? '');
+        await redis.publish(INVALIDATION_CHANNELS.user(userId), '');
       } catch {
         // Best-effort.
       }

@@ -31,29 +31,49 @@ interface RecordDivergenceArgs {
   logger?: LoggerLike;
 }
 
+/**
+ * Records one check. Never throws and never rejects: every failure (log
+ * call, insert, unexpected input) is logged and swallowed, so a telemetry
+ * problem can never change the response of the request being measured.
+ */
 export async function recordDivergence(args: RecordDivergenceArgs): Promise<void> {
-  const isDivergent =
-    args.legacy_decision !== 'unknown' && args.legacy_decision !== args.resolved.decision;
+  const log = (obj: unknown, msg: string) => {
+    try {
+      if (args.logger) args.logger.warn(obj, msg);
+      else console.warn(msg, obj);
+    } catch {
+      // Logging itself failed; nothing more to do.
+    }
+  };
 
-  // Pino structured log line — operator-readable and grep-able even when
-  // the DB write is silently dropped (e.g. table is read-only during a
-  // maintenance window).
-  if (isDivergent) {
-    args.logger?.warn(
-      {
-        event: 'permissions.divergence',
-        permission_id: args.permission_id,
-        legacy: args.legacy_decision,
-        resolved: args.resolved.decision,
-        reason: args.resolved.reason,
-        scope_type: args.scope_type,
-        scope_id: args.scope_id,
-        route: args.route_method && args.route_path ? `${args.route_method} ${args.route_path}` : null,
-        user_id: args.user_id,
-        request_id: args.request_id,
-      },
-      'permissions.divergence',
-    );
+  let isDivergent = false;
+  try {
+    isDivergent =
+      args.legacy_decision !== 'unknown' && args.legacy_decision !== args.resolved.decision;
+
+    // Pino structured log line — operator-readable and grep-able even when
+    // the DB write is silently dropped (e.g. table is read-only during a
+    // maintenance window).
+    if (isDivergent) {
+      log(
+        {
+          event: 'permissions.divergence',
+          permission_id: args.permission_id,
+          legacy: args.legacy_decision,
+          resolved: args.resolved.decision,
+          reason: args.resolved.reason,
+          scope_type: args.scope_type,
+          scope_id: args.scope_id,
+          route: args.route_method && args.route_path ? `${args.route_method} ${args.route_path}` : null,
+          user_id: args.user_id,
+          request_id: args.request_id,
+        },
+        'permissions.divergence',
+      );
+    }
+  } catch (err) {
+    log({ err }, 'permissions-telemetry: failed to evaluate divergence (best-effort)');
+    return;
   }
 
   try {
@@ -72,6 +92,9 @@ export async function recordDivergence(args: RecordDivergenceArgs): Promise<void
       is_divergent: isDivergent,
     });
   } catch (err) {
-    args.logger?.warn({ err }, 'permissions-telemetry: failed to insert divergence row (best-effort)');
+    log(
+      { err, permission_id: args.permission_id },
+      'permissions-telemetry: failed to insert divergence row (best-effort)',
+    );
   }
 }

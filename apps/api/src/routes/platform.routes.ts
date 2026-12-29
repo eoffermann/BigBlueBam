@@ -13,6 +13,7 @@ import { superuserAuditLog } from '../db/schema/superuser-audit-log.js';
 import { notifications } from '../db/schema/notifications.js';
 import { impersonationSessions } from '../db/schema/impersonation-sessions.js';
 import { resolveOrgUserRoles, resolveUserOrgRole } from '../services/role-resolver.js';
+import { invalidatePermissionsForUser } from '../services/permissions.service.js';
 import { seedDefaultPriorities } from '../services/priorities.service.js';
 import { requireAuth } from '../plugins/auth.js';
 import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
@@ -234,7 +235,19 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         });
       }
 
-      await db.transaction(async (tx) => {
+      const affectedUserIds = await db.transaction(async (tx) => {
+        // Everyone whose cached permission context could name this org.
+        const affected = await tx
+          .select({ user_id: organizationMemberships.user_id })
+          .from(organizationMemberships)
+          .where(eq(organizationMemberships.org_id, id));
+        const grouped = await tx
+          .select({ user_id: accountGroupMemberships.user_id })
+          .from(accountGroupMemberships)
+          .where(
+            and(eq(accountGroupMemberships.scope_type, 'org'), eq(accountGroupMemberships.scope_id, id)),
+          );
+
         // Revoke every session belonging to a member of this org so no one
         // stays logged into a context that's about to disappear.
         await tx.execute(
@@ -248,21 +261,30 @@ export default async function platformRoutes(fastify: FastifyInstance) {
         await tx
           .delete(organizationMemberships)
           .where(eq(organizationMemberships.org_id, id));
-        // Org-scope role rows go with the memberships.
+
+        // Drop the org-scope group rows that carried each member's role in
+        // this org, so no role survives the membership.
         await tx
           .delete(accountGroupMemberships)
           .where(
-            and(
-              eq(accountGroupMemberships.scope_type, 'org'),
-              eq(accountGroupMemberships.scope_id, id),
-            ),
+            and(eq(accountGroupMemberships.scope_type, 'org'), eq(accountGroupMemberships.scope_id, id)),
           );
 
         await tx
           .update(organizations)
           .set({ deleted_at: new Date(), deleted_by: user.id, updated_at: new Date() })
           .where(eq(organizations.id, id));
+
+        return new Set([...affected, ...grouped].map((r) => r.user_id));
       });
+
+      // After commit: clear each affected user's cached permission context,
+      // including the entry for this org (no longer found by the lookup).
+      for (const uid of affectedUserIds) {
+        await invalidatePermissionsForUser(uid, id).catch((err: unknown) => {
+          request.log.warn({ err, user_id: uid }, 'org delete: permission cache invalidation failed');
+        });
+      }
 
       await logSuperuserAction(user.id, 'org.deleted', request.ip, {
         org_name: org.name,

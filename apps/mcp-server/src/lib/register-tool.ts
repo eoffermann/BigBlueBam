@@ -140,6 +140,8 @@ export interface PolicyGate {
    * Redis PubSub listener when a policy row changes.
    */
   invalidate(agent_user_id: string): void;
+  /** Session logger, used by the register-tool wrapper for permission-check failures. */
+  log?: Pick<Logger, 'warn' | 'error'>;
 }
 
 // Module-level attachment: we key by McpServer identity so register-tool can
@@ -168,6 +170,18 @@ interface CachedCallerKind {
   /** Active org reported by /auth/me (active_org_id, falling back to org_id). */
   org_id: string | null;
   cachedAt: number;
+}
+
+/** Identity the per-action permission check runs against. */
+export interface PolicyGateCaller {
+  kind: 'human' | 'agent' | 'service' | 'unknown';
+  id: string | null;
+  /**
+   * The caller's active org (from /auth/me). Sent as the check's scope so
+   * the resolver reads the caller's org-scope group (Owner, Admin, Member,
+   * Viewer, Guest). Without it the resolver has no org grant to read.
+   */
+  org_id?: string | null;
 }
 
 interface CachedPolicyDecision {
@@ -562,9 +576,9 @@ function readInternalSecret(): string | undefined {
 }
 
 /**
- * Built when the per-action check cannot be made because of a configuration
- * problem (no internal secret, or the api refused the internal call). Under
- * 'on' this blocks the tool rather than letting it run unchecked.
+ * Built when the per-action check cannot be completed (no internal secret,
+ * the api refused the internal call, timed out, rate limited or failed).
+ * Under 'on' this blocks the tool rather than letting it run unchecked.
  */
 export function buildPermissionCheckUnavailableResult(
   toolName: string,
@@ -578,7 +592,7 @@ export function buildPermissionCheckUnavailableResult(
             error: {
               code: 'PERMISSION_CHECK_UNAVAILABLE',
               tool_name: toolName,
-              message: `The permission check for tool '${toolName}' could not be made, so the tool was not run. Contact a platform administrator.`,
+              message: `The permission check for tool '${toolName}' could not be made, so the tool was not run. Try again shortly; if it keeps failing, contact a platform administrator.`,
             },
           },
           null,
@@ -599,11 +613,18 @@ export function buildPermissionCheckUnavailableResult(
  */
 export type UnknownDecisionReason = 'unmapped' | 'no_secret' | 'rejected' | 'unavailable';
 
-/** Reasons that are configuration errors; 'on' fails closed on these. */
+/**
+ * Reasons that are configuration errors (logged as such). Under 'on' every
+ * reason except 'unmapped' refuses the tool, these and transient failures
+ * alike.
+ */
 export const CONFIG_ERROR_REASONS: ReadonlySet<UnknownDecisionReason> = new Set([
   'no_secret',
   'rejected',
 ]);
+
+/** How long the per-action check waits for the api before giving up. */
+const RESOLVER_TIMEOUT_MS = 5000;
 
 export interface ResolverCheckResult {
   decision: 'allow' | 'deny' | 'unknown';
@@ -623,9 +644,7 @@ export interface ResolverCheckResult {
  * configuration errors block under 'on'.
  *
  * Reuses `/internal/permissions/dual-read` because the endpoint already
- * runs the resolver AND writes the divergence row. In Wave D Phase 2 this
- * call goes from fire-and-forget (Wave B telemetry) to synchronous so the
- * decision can gate the handler.
+ * runs the resolver AND writes the divergence row.
  */
 export async function checkPermissionViaResolver(
   toolName: string,
@@ -654,6 +673,7 @@ export async function checkPermissionViaResolver(
           project_id: asUuid(scope.project_id),
         },
       }),
+      signal: AbortSignal.timeout(RESOLVER_TIMEOUT_MS),
     });
     if (!res.ok) {
       const unknownReason: UnknownDecisionReason =
@@ -693,9 +713,16 @@ function reportUnknownDecision(
     warnedUnmappedTools.add(toolName);
   }
   const msg = failClosed
-    ? 'permission check could not be made (configuration error); tool blocked'
+    ? 'permission check could not be made; tool blocked'
     : 'permission check returned no decision; tool allowed without a per-action check';
-  const fields = { toolName, reason, status: result.status, permissionId: result.permissionId };
+  const fields = {
+    event: 'permissions.check_unavailable',
+    toolName,
+    reason,
+    configError: CONFIG_ERROR_REASONS.has(reason),
+    status: result.status,
+    permissionId: result.permissionId,
+  };
   if (failClosed) logger.error(fields, msg);
   else logger.warn(fields, msg);
 }
@@ -728,7 +755,21 @@ export function registerTool<TInput extends ZodRawShape, TReturn extends ZodType
       // the call runs in and, when the input names one, the project.
       const enforce = readPermissionsEnforceMode();
       if (enforce !== 'off' && !ALWAYS_PERMITTED_TOOLS.has(opts.name)) {
-        const caller = await gate.getCaller();
+        let caller: CallerIdentity;
+        try {
+          caller = await gate.getCaller();
+        } catch (err) {
+          const unresolved: ResolverCheckResult = {
+            decision: 'unknown',
+            permissionId: TOOL_TO_PERMISSION.get(opts.name) ?? null,
+            unknownReason: 'unavailable',
+          };
+          gate.logger?.warn({ err, toolName: opts.name }, 'permission check: caller lookup failed');
+          const failClosed = enforce === 'on' && unresolved.permissionId !== null;
+          reportUnknownDecision(gate.logger, opts.name, unresolved, failClosed);
+          if (failClosed) return buildPermissionCheckUnavailableResult(opts.name);
+          return opts.handler(args);
+        }
         if (caller.org_conflict) {
           // The session was told to run in one org, but the downstream api
           // will run the call in the org the bearer token is pinned to.
@@ -744,15 +785,17 @@ export function registerTool<TInput extends ZodRawShape, TReturn extends ZodType
             org_id: caller.org_id,
             project_id: projectIdFromArgs(args),
           });
-          if (enforce === 'on') {
-            if (result.decision === 'deny' && result.permissionId) {
-              return buildPermissionDenialResult(opts.name, result.permissionId);
-            }
-            if (result.decision === 'unknown') {
-              const failClosed = CONFIG_ERROR_REASONS.has(result.unknownReason ?? 'unavailable');
-              reportUnknownDecision(gate.logger, opts.name, result, failClosed);
-              if (failClosed) return buildPermissionCheckUnavailableResult(opts.name);
-            }
+          if (result.decision === 'deny' && result.permissionId && enforce === 'on') {
+            return buildPermissionDenialResult(opts.name, result.permissionId);
+          }
+          if (result.decision === 'unknown') {
+            // A mapped tool whose check could not be completed (missing or
+            // rejected secret, timeout, rate limit, network or server error)
+            // is refused under 'on': an unanswered check is never a grant.
+            // Unmapped tools have no per-action check and pass through.
+            const failClosed = enforce === 'on' && result.unknownReason !== 'unmapped';
+            reportUnknownDecision(gate.logger, opts.name, result, failClosed);
+            if (failClosed) return buildPermissionCheckUnavailableResult(opts.name);
           }
         }
       }

@@ -3,7 +3,7 @@
 // resolver now has actual data to chew on. Decisions are still advisory
 // in mode='warn' (the legacy gate is canonical until Wave C flips to 'on').
 
-import { eq, and, isNull, or, inArray } from 'drizzle-orm';
+import { eq, and, isNull, or, inArray, sql, type SQL } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type {
   AccountGroupMembership,
@@ -266,16 +266,104 @@ export async function loadPermissionContext(
   return ctx;
 }
 
-/** Invalidation entry point — call after writing account_permissions /
- *  account_group_memberships / permission_group_defaults. */
-export async function invalidatePermissionsForUser(userId: string, orgId?: string): Promise<void> {
+/**
+ * Invalidation entry point: call after writing account_permissions,
+ * account_group_memberships or permission_group_defaults for a user.
+ *
+ * Contexts are cached per (user, active org) under
+ * `perms:ctx:<user>:<org|global>`, and every cached context carries the
+ * user's global and project memberships and all of their overrides. A
+ * change at any scope can therefore affect the context cached for every
+ * org the user can be active in, so this clears the context and matrix
+ * entries for each of them (plus the no-active-org 'global' entry), not
+ * only the org named by the caller. `orgId` is kept for callers that know
+ * the org; it is cleared too even if the lookup below misses it.
+ */
+export async function invalidatePermissionsForUser(
+  userId: string,
+  orgId?: string,
+  dbInstance: OrgLookupDb = db,
+): Promise<void> {
   if (!cache) return;
-  const keys: string[] = [
-    CACHE_KEYS.context(userId, orgId ?? 'global'),
-    matrixCacheKey(userId, orgId ?? 'global', 'su'),
-    matrixCacheKey(userId, orgId ?? 'global', 'std'),
-  ];
+  const orgKeys = new Set<string>(['global']);
+  if (orgId) orgKeys.add(orgId);
+  try {
+    for (const id of await orgIdsForUser(userId, dbInstance)) orgKeys.add(id);
+  } catch {
+    // Database lookup failed: still clear what we know about; the TTL
+    // covers anything missed.
+  }
+  const keys: string[] = [];
+  for (const o of orgKeys) {
+    keys.push(
+      CACHE_KEYS.context(userId, o),
+      matrixCacheKey(userId, o, 'su'),
+      matrixCacheKey(userId, o, 'std'),
+    );
+  }
   await cache.del(keys).catch(() => {});
+}
+
+/** Invalidate several users at once (group default edits, bulk changes). */
+export async function invalidatePermissionsForUsers(userIds: Iterable<string>): Promise<void> {
+  for (const id of new Set(userIds)) {
+    await invalidatePermissionsForUser(id);
+  }
+}
+
+/** How long after a write the cache is cleared a second time. */
+export const POST_COMMIT_REINVALIDATE_MS = 1500;
+
+/**
+ * Anything that can run the org lookup: the pool, or the caller's open
+ * transaction (so the lookup reuses the connection the caller already
+ * holds instead of taking a second one from the pool, and sees the
+ * caller's uncommitted rows).
+ */
+export type OrgLookupDb = { execute: (query: SQL) => PromiseLike<unknown> };
+
+/**
+ * Invalidate now and once more shortly after. For writes made inside a
+ * transaction: the transaction commits after this returns, and a request
+ * that reloads the context between the first delete and the commit would
+ * cache the old state. The second delete removes that entry.
+ *
+ * Pass the transaction as `dbInstance` when calling from inside one; the
+ * immediate pass then runs on that transaction's connection. The delayed
+ * pass is a backstop: call sites that own the transaction should also
+ * call invalidatePermissionsForUser once it has committed.
+ */
+export async function invalidatePermissionsAfterWrite(
+  userId: string,
+  orgId?: string,
+  dbInstance: OrgLookupDb = db,
+): Promise<void> {
+  if (!cache) return;
+  const timer = setTimeout(() => {
+    void invalidatePermissionsForUser(userId, orgId).catch(() => {});
+  }, POST_COMMIT_REINVALIDATE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  await invalidatePermissionsForUser(userId, orgId, dbInstance);
+}
+
+/**
+ * Every org a user can be active in: org memberships, org-scope group
+ * memberships, and the legacy users.org_id home org.
+ */
+async function orgIdsForUser(userId: string, dbInstance: OrgLookupDb = db): Promise<string[]> {
+  const rows = (await dbInstance.execute(sql`
+    SELECT org_id::text AS org_id FROM organization_memberships WHERE user_id = ${userId}
+    UNION
+    SELECT scope_id::text AS org_id FROM account_group_memberships
+      WHERE user_id = ${userId} AND scope_type = 'org' AND scope_id IS NOT NULL
+    UNION
+    SELECT org_id::text AS org_id FROM users WHERE id = ${userId} AND org_id IS NOT NULL
+  `)) as unknown as Array<{ org_id: string | null }>;
+  const out: string[] = [];
+  for (const r of Array.from(rows ?? [])) {
+    if (r?.org_id) out.push(r.org_id);
+  }
+  return out;
 }
 
 /**

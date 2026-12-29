@@ -98,6 +98,37 @@ declare module 'fastify' {
   }
 }
 
+/** Error code returned (HTTP 503) when a permission check cannot be completed in 'on' mode. */
+export const PERMISSION_CHECK_UNAVAILABLE = 'PERMISSION_CHECK_UNAVAILABLE';
+
+/**
+ * Sends the fail-closed response used whenever enforcement is 'on' and the
+ * permission check itself could not be completed (context loader error,
+ * resolver unreachable, misconfigured secret). The request is refused rather
+ * than allowed: an unanswered check is never treated as a grant.
+ */
+function sendCheckUnavailable(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  permissionId: string,
+): FastifyReply {
+  return reply.code(503).send({
+    error: {
+      code: PERMISSION_CHECK_UNAVAILABLE,
+      message: 'The permission check could not be completed. Try again shortly.',
+      details: [{ permission_id: permissionId }],
+      request_id: request.id,
+    },
+  });
+}
+
+/** Route method and path for telemetry, without query strings. */
+function routeOf(request: FastifyRequest): { method: string; path: string | null } {
+  const url = (request.routeOptions as unknown as { url?: string } | undefined)?.url;
+  const raw = typeof url === 'string' && url.length > 0 ? url : (request.url ?? '').split('?')[0];
+  return { method: request.method, path: raw ? raw : null };
+}
+
 export const permissionsPlugin = fp<PermissionsPluginOptions>(
   async (fastify: FastifyInstance, opts) => {
     if (opts.mode === 'off') {
@@ -117,13 +148,40 @@ export const permissionsPlugin = fp<PermissionsPluginOptions>(
       'requireCan',
       (permissionId: string) =>
         async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-          const ctx = await opts.contextLoader(request);
+          // Loading the context and resolving can fail (database outage,
+          // malformed cached payload). In 'warn' mode that must never turn
+          // the request into an error; in 'on' mode the check is refused
+          // with a 503 instead of being treated as an allow.
+          let ctx: PermissionContext | null;
+          let result: ResolveResult | null = null;
+          try {
+            ctx = await opts.contextLoader(request);
+            if (ctx) {
+              const scope = opts.scopeLoader
+                ? opts.scopeLoader(request)
+                : { org_id: null };
+              result = resolve(ctx, permissionId, scope);
+            }
+          } catch (err) {
+            if (opts.mode === 'on') {
+              request.log.error(
+                { err, permission_id: permissionId, event: 'permissions.check_unavailable' },
+                'permissions: could not load the permission context; request refused',
+              );
+              return sendCheckUnavailable(request, reply, permissionId);
+            }
+            request.log.error(
+              { err, permission_id: permissionId, event: 'permissions.check_unavailable' },
+              'permissions: could not load the permission context; continuing (warn mode)',
+            );
+            return;
+          }
 
           // Warn mode is 100% non-blocking: if context can't load (e.g.
           // unauthenticated request reaching a route that doesn't require
           // auth, or contextLoader returning null), record nothing and
           // return. The legacy gate is canonical at this stage.
-          if (!ctx) {
+          if (!ctx || !result) {
             if (opts.mode === 'on') {
               return reply.code(401).send({
                 error: { code: 'UNAUTHENTICATED', message: 'Authentication required.' },
@@ -131,21 +189,27 @@ export const permissionsPlugin = fp<PermissionsPluginOptions>(
             }
             return;
           }
-          const scope = opts.scopeLoader
-            ? opts.scopeLoader(request)
-            : { org_id: null };
-          const result = resolve(ctx, permissionId, scope);
           request.permissionsResolution = result;
 
           if (opts.mode === 'warn') {
-            // Don't enforce; just log if a legacy decision was supplied.
+            // Don't enforce; just record. Telemetry failures are logged and
+            // never change the response.
             if (opts.reportDivergence) {
-              opts.reportDivergence({
-                permission_id: permissionId,
-                request,
-                legacy: request.legacyPermissionDecision,
-                resolved: result,
-              });
+              try {
+                const maybe = opts.reportDivergence({
+                  permission_id: permissionId,
+                  request,
+                  legacy: request.legacyPermissionDecision,
+                  resolved: result,
+                }) as unknown;
+                if (maybe && typeof (maybe as Promise<unknown>).catch === 'function') {
+                  (maybe as Promise<unknown>).catch((err: unknown) => {
+                    request.log.warn({ err, permission_id: permissionId }, 'permissions: divergence report failed');
+                  });
+                }
+              } catch (err) {
+                request.log.warn({ err, permission_id: permissionId }, 'permissions: divergence report failed');
+              }
             }
             return;
           }
@@ -173,10 +237,20 @@ export const permissionsPlugin = fp<PermissionsPluginOptions>(
         permissionId: string,
         scope?: PermissionScope,
       ): Promise<boolean> => {
-        const ctx = await opts.contextLoader(request);
-        if (!ctx) return false;
-        const finalScope = scope ?? (opts.scopeLoader ? opts.scopeLoader(request) : { org_id: null });
-        return can(ctx, permissionId, finalScope);
+        // A failed check answers "not allowed" rather than throwing; callers
+        // treat false as the safe default.
+        try {
+          const ctx = await opts.contextLoader(request);
+          if (!ctx) return false;
+          const finalScope = scope ?? (opts.scopeLoader ? opts.scopeLoader(request) : { org_id: null });
+          return can(ctx, permissionId, finalScope);
+        } catch (err) {
+          request.log.error(
+            { err, permission_id: permissionId, event: 'permissions.check_unavailable' },
+            'permissions: canResolve could not complete; answering false',
+          );
+          return false;
+        }
       },
     );
   },
@@ -209,8 +283,10 @@ declare module 'fastify' {
 // runs the resolver, and writes the divergence row.
 //
 // Mirrors the MCP wrapper pattern from apps/mcp-server/src/lib/register
-// -tool.ts:checkPermissionViaResolver — same endpoint, same internal-
-// secret auth, same pass-through-on-error semantics.
+// -tool.ts:checkPermissionViaResolver: same endpoint, same internal-
+// secret auth. When the resolver cannot answer (unreachable, wrong secret,
+// non-2xx, timeout), 'on' mode refuses the request with a 503
+// PERMISSION_CHECK_UNAVAILABLE and 'warn' mode logs and continues.
 
 export interface HttpPermissionsPluginOptions {
   mode: EnforcementMode;
@@ -222,6 +298,174 @@ export interface HttpPermissionsPluginOptions {
   getCaller: (request: FastifyRequest) => { user_id: string | null; org_id?: string | null };
   /** Optional: extract project_id for project-scoped checks. */
   getProjectId?: (request: FastifyRequest) => string | null;
+  /**
+   * Service name recorded with each check in the divergence log (for
+   * example 'banter-api'). Defaults to the `service` binding on the
+   * Fastify logger, which every satellite sets.
+   */
+  serviceName?: string;
+  /** Per-call timeout for the resolver request. Default 5000 ms. */
+  timeoutMs?: number;
+  /**
+   * Run the startup self-check (can this service reach the resolver with
+   * its secret?) when the server is ready. Default: on, except under
+   * NODE_ENV=test.
+   */
+  selfCheck?: boolean;
+}
+
+const DEFAULT_RESOLVER_TIMEOUT_MS = 5000;
+const SELF_CHECK_USER_ID = '00000000-0000-0000-0000-000000000000';
+
+function dualReadUrl(apiInternalUrl: string): string {
+  return apiInternalUrl.replace(/\/$/, '') + '/internal/permissions/dual-read';
+}
+
+export type ResolverOutcome =
+  | { kind: 'decision'; decision: Decision }
+  | {
+      kind: 'unavailable';
+      reason: 'missing_secret' | 'secret_rejected' | 'rate_limited' | 'http_error' | 'bad_response' | 'unreachable';
+      status?: number;
+      err?: unknown;
+    };
+
+export interface DualReadRequest {
+  user_id: string;
+  permission_id: string;
+  scope: { org_id: string | null; project_id: string | null };
+  route_method?: string | null;
+  route_path?: string | null;
+  source?: string | null;
+}
+
+/**
+ * POST one check to the api's /internal/permissions/dual-read endpoint.
+ * Never throws: anything other than an explicit allow/deny comes back as
+ * `{ kind: 'unavailable' }` with the reason, so the caller decides how to
+ * fail.
+ */
+export async function callDualRead(
+  cfg: { apiInternalUrl: string; internalSecret: string; timeoutMs?: number },
+  body: DualReadRequest,
+): Promise<ResolverOutcome> {
+  if (!cfg.internalSecret) return { kind: 'unavailable', reason: 'missing_secret' };
+  try {
+    const res = await fetch(dualReadUrl(cfg.apiInternalUrl), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Secret': cfg.internalSecret,
+      },
+      body: JSON.stringify({ ...body, agent_policy_decision: 'allow' }),
+      signal: AbortSignal.timeout(cfg.timeoutMs ?? DEFAULT_RESOLVER_TIMEOUT_MS),
+    });
+    if (res.status === 401) return { kind: 'unavailable', reason: 'secret_rejected', status: 401 };
+    if (res.status === 429) return { kind: 'unavailable', reason: 'rate_limited', status: 429 };
+    if (!res.ok) return { kind: 'unavailable', reason: 'http_error', status: res.status };
+    const json = (await res.json()) as { data?: { decision?: string } };
+    const d = json?.data?.decision;
+    if (d === 'allow' || d === 'deny') return { kind: 'decision', decision: d };
+    return { kind: 'unavailable', reason: 'bad_response', status: res.status };
+  } catch (err) {
+    return { kind: 'unavailable', reason: 'unreachable', err };
+  }
+}
+
+export interface ResolverSelfCheckResult {
+  ok: boolean;
+  problem?: 'missing_secret' | 'secret_rejected' | 'unreachable' | 'unexpected_status';
+  status?: number;
+  err?: unknown;
+}
+
+/**
+ * Startup probe: can this service reach the resolver, and does the api
+ * accept its internal secret? Posts a check for the all-zero user id; the
+ * api authenticates the secret first, then answers 404 (no such user)
+ * without running the resolver or writing a telemetry row. 2xx, 400 and
+ * 404 therefore all prove reachability plus a valid secret.
+ */
+export async function checkResolverReachable(cfg: {
+  apiInternalUrl: string;
+  internalSecret: string;
+  timeoutMs?: number;
+}): Promise<ResolverSelfCheckResult> {
+  if (!cfg.internalSecret) return { ok: false, problem: 'missing_secret' };
+  try {
+    const res = await fetch(dualReadUrl(cfg.apiInternalUrl), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Secret': cfg.internalSecret,
+      },
+      body: JSON.stringify({
+        user_id: SELF_CHECK_USER_ID,
+        permission_id: 'platform.permissions.self_check',
+        agent_policy_decision: 'allow',
+        scope: { org_id: null, project_id: null },
+      }),
+      signal: AbortSignal.timeout(cfg.timeoutMs ?? DEFAULT_RESOLVER_TIMEOUT_MS),
+    });
+    if (res.status === 401) return { ok: false, problem: 'secret_rejected', status: 401 };
+    if (res.ok) return { ok: true, status: res.status };
+    if (res.status === 400 || res.status === 404) {
+      // Only the api's own answers count. A 404 from something else at
+      // that URL (a proxy, the wrong service) means the URL is wrong.
+      let code: unknown;
+      try {
+        code = ((await res.json()) as { error?: { code?: unknown } })?.error?.code;
+      } catch {
+        code = undefined;
+      }
+      if (code === 'USER_NOT_FOUND' || code === 'VALIDATION_ERROR') {
+        return { ok: true, status: res.status };
+      }
+    }
+    return { ok: false, problem: 'unexpected_status', status: res.status };
+  } catch (err) {
+    return { ok: false, problem: 'unreachable', err };
+  }
+}
+
+/** Logs the self-check result: an error line when the resolver is not usable, info otherwise. */
+export function logResolverSelfCheck(
+  logger: { info: (obj: object, msg: string) => void; error: (obj: object, msg: string) => void },
+  result: ResolverSelfCheckResult,
+  context: { mode: EnforcementMode; apiInternalUrl: string; service?: string },
+): void {
+  if (result.ok) {
+    logger.info(
+      { event: 'permissions.resolver_self_check', ok: true, mode: context.mode, service: context.service },
+      'permissions: resolver reachable and internal secret accepted',
+    );
+    return;
+  }
+  const hint =
+    result.problem === 'missing_secret'
+      ? 'INTERNAL_SERVICE_SECRET is not set on this service'
+      : result.problem === 'secret_rejected'
+        ? 'the api rejected INTERNAL_SERVICE_SECRET; it must match the api value'
+        : result.problem === 'unreachable'
+          ? 'the api could not be reached; check BBB_API_INTERNAL_URL'
+          : `the api answered HTTP ${result.status ?? '?'}`;
+  const effect =
+    context.mode === 'on'
+      ? 'every permission-gated request will be refused with 503 PERMISSION_CHECK_UNAVAILABLE until this is fixed'
+      : 'warn-mode measurements from this service will be missing until this is fixed';
+  logger.error(
+    {
+      event: 'permissions.resolver_self_check',
+      ok: false,
+      problem: result.problem,
+      status: result.status,
+      err: result.err,
+      mode: context.mode,
+      api_internal_url: context.apiInternalUrl,
+      service: context.service,
+    },
+    `PERMISSIONS RESOLVER SELF-CHECK FAILED: ${hint}; ${effect}`,
+  );
 }
 
 export const httpPermissionsPlugin = fp<HttpPermissionsPluginOptions>(
@@ -236,63 +480,87 @@ export const httpPermissionsPlugin = fp<HttpPermissionsPluginOptions>(
       return;
     }
 
-    async function callResolver(
-      userId: string,
-      permissionId: string,
-      scope: { org_id: string | null; project_id: string | null },
-      logger: { warn: (obj: object, msg: string) => void },
-    ): Promise<'allow' | 'deny' | 'unknown'> {
-      try {
-        const res = await fetch(
-          opts.apiInternalUrl.replace(/\/$/, '') + '/internal/permissions/dual-read',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Internal-Secret': opts.internalSecret,
-            },
-            body: JSON.stringify({
-              user_id: userId,
-              permission_id: permissionId,
-              agent_policy_decision: 'allow',
-              scope,
+    const serviceName =
+      opts.serviceName ??
+      ((fastify.log as unknown as { bindings?: () => Record<string, unknown> }).bindings?.()?.service as
+        | string
+        | undefined);
+    const resolverCfg = {
+      apiInternalUrl: opts.apiInternalUrl,
+      internalSecret: opts.internalSecret,
+      timeoutMs: opts.timeoutMs,
+    };
+
+    const runSelfCheck = opts.selfCheck ?? process.env.NODE_ENV !== 'test';
+    if (runSelfCheck) {
+      fastify.addHook('onReady', async () => {
+        // Not awaited: a slow or absent api must not delay this service's
+        // startup. The result lands in the log a moment later.
+        void checkResolverReachable(resolverCfg)
+          .then((result) =>
+            logResolverSelfCheck(fastify.log, result, {
+              mode: opts.mode,
+              apiInternalUrl: opts.apiInternalUrl,
+              service: serviceName,
             }),
-          },
-        );
-        if (!res.ok) return 'unknown';
-        const json = (await res.json()) as { data?: { decision?: string } };
-        const d = json?.data?.decision;
-        if (d === 'allow' || d === 'deny') return d;
-        return 'unknown';
-      } catch (err) {
-        logger.warn({ err, permissionId }, 'httpPermissionsPlugin: resolver POST failed; pass-through');
-        return 'unknown';
-      }
+          )
+          .catch((err) => fastify.log.error({ err }, 'permissions: resolver self-check crashed'));
+      });
     }
 
     fastify.decorate(
       'requireCan',
       (permissionId: string) =>
         async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-          const caller = opts.getCaller(request);
-          // Unauthenticated → can't resolve. In 'on' mode the legacy
-          // requireAuth gate should have already rejected; if it didn't,
-          // fail closed.
-          if (!caller.user_id) {
-            if (opts.mode === 'on') {
-              return reply.code(401).send({
-                error: { code: 'UNAUTHENTICATED', message: 'Authentication required.' },
-              });
+          let outcome: ResolverOutcome;
+          try {
+            const caller = opts.getCaller(request);
+            // Unauthenticated → can't resolve. In 'on' mode the legacy
+            // requireAuth gate should have already rejected; if it didn't,
+            // fail closed.
+            if (!caller.user_id) {
+              if (opts.mode === 'on') {
+                return reply.code(401).send({
+                  error: { code: 'UNAUTHENTICATED', message: 'Authentication required.' },
+                });
+              }
+              return;
             }
+            const scope = {
+              org_id: caller.org_id ?? null,
+              project_id: opts.getProjectId ? opts.getProjectId(request) : null,
+            };
+            const route = routeOf(request);
+            outcome = await callDualRead(resolverCfg, {
+              user_id: caller.user_id,
+              permission_id: permissionId,
+              scope,
+              route_method: route.method,
+              route_path: route.path,
+              source: serviceName ?? null,
+            });
+          } catch (err) {
+            outcome = { kind: 'unavailable', reason: 'unreachable', err };
+          }
+
+          if (outcome.kind === 'unavailable') {
+            const logObj = {
+              event: 'permissions.check_unavailable',
+              permission_id: permissionId,
+              reason: outcome.reason,
+              status: outcome.status,
+              err: outcome.err,
+            };
+            if (opts.mode === 'on') {
+              request.log.error(logObj, 'permissions: resolver did not answer; request refused');
+              return sendCheckUnavailable(request, reply, permissionId);
+            }
+            request.log.warn(logObj, 'permissions: resolver did not answer; continuing (warn mode)');
             return;
           }
-          const scope = {
-            org_id: caller.org_id ?? null,
-            project_id: opts.getProjectId ? opts.getProjectId(request) : null,
-          };
-          const decision = await callResolver(caller.user_id, permissionId, scope, request.log as { warn: (obj: object, msg: string) => void });
+
           if (opts.mode === 'warn') return; // resolver call already recorded divergence
-          if (decision === 'deny') {
+          if (outcome.decision === 'deny') {
             // Return the reply so Fastify knows the response is done; otherwise
             // a stray FST_ERR_REP_ALREADY_SENT warning fires when the route's
             // own handler runs after this preHandler.

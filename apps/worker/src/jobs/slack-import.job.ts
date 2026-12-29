@@ -598,6 +598,10 @@ async function mapUsers(ctx: ImportContext): Promise<UserMap> {
             ? BUILTIN_GROUP_IDS.member
             : BUILTIN_GROUP_IDS.viewer,
         );
+        // The upsert can change an existing user's role. Ask the api to
+        // drop that user's cached permission context (its listener on
+        // perms:invalidate:user:<id> clears every org's entry).
+        await publishPermissionsInvalidation(ctx, userId, orgId);
 
         // Fire the invite email exactly once per stub by looking at
         // notification_prefs.invite_sent_at. If a re-run hits an existing
@@ -705,6 +709,19 @@ async function createStubUser(
   const rows = normalizeRows<{ id: string }>(result);
   if (!rows[0]) throw new Error(`Failed to create stub user for ${entry.slack_user_id}`);
   return rows[0].id;
+}
+
+async function publishPermissionsInvalidation(
+  ctx: ImportContext,
+  userId: string,
+  orgId: string,
+): Promise<void> {
+  if (!ctx.redis) return;
+  try {
+    await ctx.redis.publish(`perms:invalidate:user:${userId}`, orgId);
+  } catch {
+    // Best-effort: the cached context expires within 5 minutes anyway.
+  }
 }
 
 async function ensureMembership(

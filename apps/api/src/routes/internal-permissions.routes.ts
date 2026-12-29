@@ -47,20 +47,41 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-async function requireInternalAuth(request: FastifyRequest, reply: FastifyReply) {
+function providedInternalSecret(request: FastifyRequest): string | null {
   const secretHeader = request.headers['x-internal-secret'];
   const tokenHeader = request.headers['x-internal-token'];
   const provided =
     (Array.isArray(secretHeader) ? secretHeader[0] : secretHeader) ??
     (Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader);
-  if (!provided || typeof provided !== 'string') {
+  return provided && typeof provided === 'string' ? provided : null;
+}
+
+function matchesInternalSecret(provided: string): boolean {
+  const secrets = [env.INTERNAL_HELPDESK_SECRET];
+  if (env.INTERNAL_SERVICE_SECRET) secrets.push(env.INTERNAL_SERVICE_SECRET);
+  return secrets.some((s) => typeof s === 'string' && s.length > 0 && timingSafeStringEqual(provided, s));
+}
+
+/**
+ * True when the request carries a valid internal service secret. Used to
+ * exempt trusted in-cluster callers from the rate limit: internal calls
+ * carry no Authorization header, so every check from one service would
+ * otherwise share a single per-IP bucket, and a busy service would have
+ * its permission checks refused once that bucket filled.
+ */
+export function hasValidInternalSecret(request: FastifyRequest): boolean {
+  const provided = providedInternalSecret(request);
+  return provided !== null && matchesInternalSecret(provided);
+}
+
+async function requireInternalAuth(request: FastifyRequest, reply: FastifyReply) {
+  const provided = providedInternalSecret(request);
+  if (!provided) {
     return reply.status(401).send({
       error: { code: 'UNAUTHORIZED', message: 'Missing internal service token' },
     });
   }
-  const secrets = [env.INTERNAL_HELPDESK_SECRET];
-  if (env.INTERNAL_SERVICE_SECRET) secrets.push(env.INTERNAL_SERVICE_SECRET);
-  if (!secrets.some((s) => timingSafeStringEqual(provided, s))) {
+  if (!matchesInternalSecret(provided)) {
     return reply.status(401).send({
       error: { code: 'UNAUTHORIZED', message: 'Invalid internal service token' },
     });
@@ -79,9 +100,15 @@ const dualReadBodySchema = z.object({
     .default({ org_id: null, project_id: null }),
   request_id: z.string().optional(),
   tool_name: z.string().optional(),
+  // Satellite route context (sent by @bigbluebam/permissions'
+  // httpPermissionsPlugin). Optional so older callers keep working.
+  route_method: z.string().max(16).nullish(),
+  route_path: z.string().max(512).nullish(),
+  source: z.string().max(64).nullish(),
 });
 
 /**
+<<<<<<< HEAD
  * Keep a project in the scope only when it belongs to the scope's org. A
  * project-scope membership on a project in another org must not decide a
  * check for a call that runs in this org. With no org in the scope there is
@@ -96,6 +123,30 @@ async function scopeWithinOrg(scope: PermissionScope): Promise<PermissionScope> 
     .limit(1);
   if (project && project.org_id === scope.org_id) return scope;
   return { ...scope, project_id: null };
+}
+
+/**
+ * Route columns for the divergence row.
+ *  - MCP tool checks:    method 'MCP', path 'tool:<tool_name>'.
+ *  - Satellite routes:   method 'GET' etc., path '<service>:<route path>'
+ *                        (for example 'banter-api:/v1/channels/:id').
+ *  - Older satellites that send no route: method 'MCP', path NULL.
+ */
+export function divergenceRouteColumns(body: {
+  tool_name?: string;
+  route_method?: string | null;
+  route_path?: string | null;
+  source?: string | null;
+}): { route_method: string; route_path: string | null } {
+  if (body.tool_name) return { route_method: 'MCP', route_path: `tool:${body.tool_name}` };
+  if (body.route_method || body.route_path) {
+    const service = body.source || 'satellite';
+    return {
+      route_method: body.route_method || 'UNKNOWN',
+      route_path: body.route_path ? `${service}:${body.route_path}` : `${service}:`,
+    };
+  }
+  return { route_method: 'MCP', route_path: null };
 }
 
 /**
@@ -219,7 +270,16 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
     '/internal/permissions/dual-read',
     {
       preHandler: requireInternalAuth,
-      config: { rateLimit: { max: 10000, timeWindow: '1 minute' } },
+      // Callers presenting a valid internal secret are not rate limited
+      // (see hasValidInternalSecret). The ceiling still applies to anything
+      // else that reaches this route.
+      config: {
+        rateLimit: {
+          max: 10000,
+          timeWindow: '1 minute',
+          allowList: (req: FastifyRequest) => hasValidInternalSecret(req),
+        },
+      },
     },
     async (request, reply) => {
       const parsed = dualReadBodySchema.safeParse(request.body);
@@ -239,6 +299,7 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
 
       const { user_id, permission_id, agent_policy_decision, request_id, tool_name } = parsed.data;
       const scope = await scopeWithinOrg(parsed.data.scope);
+      const routeColumns = divergenceRouteColumns(parsed.data);
       const ctx = await buildContextForUser(user_id, scope);
       if (!ctx) {
         return reply.status(404).send({
@@ -260,8 +321,8 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
         scope_id: scope.project_id ?? scope.org_id ?? null,
         legacy_decision: agent_policy_decision,
         resolved: result,
-        route_method: 'MCP',
-        route_path: tool_name ? `tool:${tool_name}` : null,
+        route_method: routeColumns.route_method,
+        route_path: routeColumns.route_path,
         logger: { warn: (obj, msg) => fastify.log.warn(obj, msg) },
       });
 

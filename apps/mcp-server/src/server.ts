@@ -4,13 +4,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import pino from 'pino';
-import { loadEnv } from './env.js';
+import { loadEnv, readPermissionsApiUrl, readPermissionsEnforceMode } from './env.js';
 import { ApiClient } from './middleware/api-client.js';
 import { RateLimiter } from './middleware/rate-limiter.js';
 import { AuditLogger } from './middleware/audit-logger.js';
 // §15 Wave 5 agent policies
 import { attachPolicyGate, createPolicyGate } from './lib/register-tool.js';
 import Redis from 'ioredis';
+import { checkResolverReachable, logResolverSelfCheck } from '@bigbluebam/permissions';
 import { registerProjectTools } from './tools/project-tools.js';
 import { registerBoardTools } from './tools/board-tools.js';
 import { registerTaskTools } from './tools/task-tools.js';
@@ -514,6 +515,22 @@ httpServer.listen(env.MCP_PORT, () => {
     { port: env.MCP_PORT, transport: env.MCP_TRANSPORT, authRequired: env.MCP_AUTH_REQUIRED },
     'BigBlueBam MCP server started',
   );
+
+  // Startup self-check: can the per-action permission check reach the api's
+  // resolver with this service's secret? Uses the same effective mode and
+  // secret lookup as the register-tool wrapper. Not awaited.
+  const permissionsMode = readPermissionsEnforceMode();
+  if (permissionsMode !== 'off') {
+    const apiInternalUrl = readPermissionsApiUrl();
+    void checkResolverReachable({
+      apiInternalUrl,
+      internalSecret: process.env.INTERNAL_SERVICE_SECRET || process.env.INTERNAL_HELPDESK_SECRET || '',
+    })
+      .then((result) =>
+        logResolverSelfCheck(logger, result, { mode: permissionsMode, apiInternalUrl, service: 'mcp-server' }),
+      )
+      .catch((err) => logger.error({ err }, 'permissions: resolver self-check crashed'));
+  }
 });
 
 // Graceful shutdown
