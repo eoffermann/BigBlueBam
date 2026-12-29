@@ -2,7 +2,8 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 
 /**
  * Plugin-scoped guard for the SuperUser-only route files (platform,
- * superuser, permissions admin/divergences, deploy settings).
+ * superuser, permissions admin/divergences, deploy settings, and system
+ * settings except its unauthenticated GET /root-redirect).
  *
  * The per-route `requireCan(...)` gates on those routes only block when
  * BBB_PERMISSIONS_ENFORCE=on. In the default posture ('off' or 'warn') they

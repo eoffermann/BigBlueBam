@@ -244,9 +244,10 @@ describe('resolveSmtpHierarchy (org → platform → env)', () => {
     expect(r).toMatchObject({ host: 'env-relay', layer: 'env' });
   });
 
-  it('org host inherits platform from-address and user when org leaves them blank', () => {
-    // Realistic: the platform has a full relay (host+user+from); the org
-    // only redirects to its own host and inherits the rest.
+  it('org host inherits the platform from-address but not the platform credentials', () => {
+    // The platform has a full relay (host+user+from); the org points at its
+    // own host. The From address is inherited; the platform user/password
+    // belong to the platform host and are not.
     const r = resolveSmtpHierarchy(
       { host: 'mail.acme.test' },
       {
@@ -260,8 +261,8 @@ describe('resolveSmtpHierarchy (org → platform → env)', () => {
     expect(r).toMatchObject({
       host: 'mail.acme.test',
       from: 'noreply@platform.test',
-      user: 'platformuser',
-      pass: 'pw',
+      user: null,
+      pass: null,
       layer: 'org',
     });
   });

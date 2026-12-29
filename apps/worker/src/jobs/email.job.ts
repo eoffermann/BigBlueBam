@@ -7,6 +7,9 @@ import { getDb } from '../utils/db.js';
 import {
   getSmtpConfig,
   getSmtpConfigForOrg,
+  orgSendTransportKey,
+  orgSendTransportOptions,
+  type OrgSendSmtpConfig,
   type ResolvedSmtpConfig,
 } from '../utils/smtp-config.js';
 
@@ -32,21 +35,23 @@ export interface EmailJobData {
 // per fingerprint so different orgs' relays don't thrash a single slot.
 const transportCache = new Map<string, nodemailer.Transporter>();
 
-function fingerprintConfig(cfg: ResolvedSmtpConfig): string {
-  return [cfg.host, cfg.port, cfg.user ?? '', cfg.pass ?? '', cfg.secure].join('|');
+/**
+ * Platform-level jobs have no connect address of their own; treat the
+ * configured host as the connect host so both kinds of job share one
+ * transport builder. Org-scoped jobs carry the checked connect address
+ * from getSmtpConfigForOrg.
+ */
+function asSendConfig(cfg: ResolvedSmtpConfig | OrgSendSmtpConfig): OrgSendSmtpConfig {
+  if ('connectHost' in cfg) return cfg;
+  return { ...cfg, layer: cfg.source === 'env' ? 'env' : 'platform', connectHost: cfg.host, tlsServername: undefined };
 }
 
-function transportFor(cfg: ResolvedSmtpConfig): nodemailer.Transporter {
-  const fp = fingerprintConfig(cfg);
-  const existing = transportCache.get(fp);
+function transportFor(cfg: OrgSendSmtpConfig): nodemailer.Transporter {
+  const key = orgSendTransportKey(cfg);
+  const existing = transportCache.get(key);
   if (existing) return existing;
-  const transport = nodemailer.createTransport({
-    host: cfg.host,
-    port: cfg.port,
-    secure: cfg.secure,
-    auth: cfg.user && cfg.pass ? { user: cfg.user, pass: cfg.pass } : undefined,
-  });
-  transportCache.set(fp, transport);
+  const transport = nodemailer.createTransport(orgSendTransportOptions(cfg));
+  transportCache.set(key, transport);
   return transport;
 }
 
@@ -66,9 +71,13 @@ export async function processEmailJob(
 
   // Org-scoped jobs resolve org → platform → env; platform-level jobs use
   // the platform → env resolver. Both share the same env fallback.
-  const cfg = org_id
+  // getSmtpConfigForOrg throws OrgSmtpRelayRefusedError (not retried) or
+  // OrgSmtpRelayUnresolvedError when the org's own relay cannot be used;
+  // the job fails and the queue's failed listener records it.
+  const resolved = org_id
     ? await getSmtpConfigForOrg(getDb(), org_id, env)
     : await getSmtpConfig(getDb(), env);
+  const cfg = resolved ? asSendConfig(resolved) : null;
   const transport = cfg ? transportFor(cfg) : null;
 
   if (!transport || !cfg) {
@@ -97,6 +106,7 @@ export async function processEmailJob(
       port: cfg.port,
       secure: cfg.secure,
       source: cfg.source,
+      layer: cfg.layer,
     };
     throw err;
   }

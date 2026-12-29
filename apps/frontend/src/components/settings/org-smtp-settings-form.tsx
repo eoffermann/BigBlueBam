@@ -11,6 +11,11 @@
  * Backed by organizations.settings.smtp via dedicated, password-masked routes
  * (GET/PUT/DELETE /org/smtp-settings) so the relay password never leaks on the
  * member-readable GET /org. Gated to org admins/owners via bam.org.update.
+ *
+ * The server only accepts a public mail server on port 25, 465, 587, 2465,
+ * 2525 or 2587,
+ * and an org relay authenticates only with the username/password entered
+ * here (it never borrows the platform relay's credentials).
  */
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -73,6 +78,8 @@ export function OrgSmtpSettingsForm({ canEdit }: { canEdit: boolean }) {
   const { data, isLoading } = useQuery({
     queryKey: ['org-smtp-settings'],
     queryFn: () => api.get<{ data: OrgSmtpData }>('/org/smtp-settings'),
+    // The SMTP routes answer only org admins, owners and SuperUsers.
+    enabled: canEdit,
   });
 
   useEffect(() => {
@@ -213,7 +220,9 @@ export function OrgSmtpSettingsForm({ canEdit }: { canEdit: boolean }) {
                 placeholder="587"
                 className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
               />
-              <p className="text-xs text-zinc-400 mt-1">587 for STARTTLS, 465 for TLS-only.</p>
+              <p className="text-xs text-zinc-400 mt-1">
+                587 for STARTTLS, 465 for TLS-only. Allowed ports: 25, 465, 587, 2465, 2525, 2587.
+              </p>
             </div>
             <div>
               <label htmlFor="org-smtp-user" className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">

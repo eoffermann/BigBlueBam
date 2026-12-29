@@ -9,6 +9,7 @@ import * as passwordResetService from '../services/password-reset.service.js';
 import { checkOrgPermission, isOrgPrivileged } from '../services/org-permissions.js';
 import { resolveOrgUserRoles } from '../services/role-resolver.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
+import { requireOrgAdmin } from '../middleware/require-org-admin.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import {
   sendMemberInvitationEmail,
@@ -24,10 +25,13 @@ import {
 } from '../services/superuser-users.service.js';
 import {
   SMTP_SETTING_KEYS,
+  checkOrgSmtpRelay,
   clearOrgSmtpConfigCache,
+  resolveOrgSmtpConnection,
   resolveSmtpHierarchy,
   type OrgSmtpOverride,
 } from '@bigbluebam/smtp-resolver';
+import { lookup } from 'node:dns/promises';
 import nodemailer from 'nodemailer';
 import { systemSettings } from '../db/schema/system-settings.js';
 import { env } from '../env.js';
@@ -162,6 +166,52 @@ async function deliverInvite(
   };
 }
 
+/** Every address a relay host resolves to, for the org relay destination check. */
+const lookupAllAddresses = (hostname: string) => lookup(hostname, { all: true, verbatim: true });
+
+/**
+ * Map a nodemailer failure to a fixed category and message for the org relay
+ * test. The raw error text and server reply are logged but never returned:
+ * they can carry whatever the remote end sent.
+ */
+function describeOrgSmtpFailure(
+  err: Error & { code?: string; responseCode?: number },
+  stage: 'verify' | 'send',
+): { category: string; message: string } {
+  const code = err.code ?? '';
+  const msg = err.message ?? '';
+  if (code === 'EAUTH' || err.responseCode === 535) {
+    return {
+      category: 'auth',
+      message:
+        'The relay rejected the username or password. Many providers need an app password or API key.',
+    };
+  }
+  if (code === 'ETIMEDOUT' || code === 'ETIME') {
+    return { category: 'timeout', message: 'The connection to the relay timed out.' };
+  }
+  if (code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
+    return { category: 'connection', message: 'Could not connect to the relay. Check the host and port.' };
+  }
+  if (code === 'EDNS' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return { category: 'dns', message: 'The relay host name does not resolve.' };
+  }
+  if (code === 'ETLS' || /wrong version number|ssl|tls|certificate/i.test(msg)) {
+    return {
+      category: 'tls',
+      message:
+        'The TLS handshake failed. Use TLS (secure) on for port 465 and off for 587 or 25 (STARTTLS), and check the certificate matches the host.',
+    };
+  }
+  if (code === 'EPROTOCOL') {
+    return { category: 'protocol', message: 'The server at this host and port did not respond as an SMTP relay.' };
+  }
+  if (stage === 'send' && (code === 'EENVELOPE' || code === 'EMESSAGE')) {
+    return { category: 'rejected', message: 'The relay did not accept the test message. Check the From address.' };
+  }
+  return { category: 'failed', message: 'The relay test failed.' };
+}
+
 export default async function orgRoutes(fastify: FastifyInstance) {
   fastify.get('/org', { preHandler: [requireAuth, shadowOnly('bam.org.list')] }, async (request, reply) => {
     const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
@@ -192,7 +242,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.patch(
     '/org',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({
         name: z.string().max(255).optional(),
@@ -200,6 +250,21 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         settings: z.record(z.unknown()).optional(),
       });
       const data = schema.parse(request.body);
+
+      // settings.smtp is owned by the dedicated /org/smtp-settings routes,
+      // which mask the password and check the relay destination. A generic
+      // settings write keeps whatever is stored there (clients send back the
+      // settings object they read, so this also stops a stale or masked copy
+      // from overwriting the stored relay).
+      if (data.settings !== undefined) {
+        const current = await orgService.getOrganization(request.user!.org_id);
+        const currentSettings = (current?.settings ?? {}) as Record<string, unknown>;
+        const { smtp: _ignored, ...incoming } = data.settings;
+        void _ignored;
+        data.settings = Object.prototype.hasOwnProperty.call(currentSettings, 'smtp')
+          ? { ...incoming, smtp: currentSettings.smtp }
+          : incoming;
+      }
 
       const org = await orgService.updateOrganization(request.user!.org_id, data);
       // Drop the Redis-cached copy so the next reader picks up new settings.
@@ -230,7 +295,11 @@ export default async function orgRoutes(fastify: FastifyInstance) {
   // dedicated routes are used INSTEAD of the generic PATCH /org so the
   // password never leaks on GET /org (which every member can read): the
   // password is masked on read and write-through here, behind the same
-  // admin guard.
+  // admin guard. PATCH /org leaves settings.smtp untouched.
+  //
+  // The org relay must be a public mail server on a mail port
+  // (checkOrgSmtpRelay), and it only ever authenticates with the org's own
+  // user/password; blank credentials are never filled from the platform relay.
 
   // The mask sentinel echoed back on read; a PUT that sends this back
   // verbatim means "keep the stored password unchanged".
@@ -238,7 +307,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/org/smtp-settings',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
       if (!org) {
@@ -274,7 +343,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.put(
     '/org/smtp-settings',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const schema = z.object({
         host: z.string().max(255),
@@ -317,6 +386,24 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         secure: data.secure,
       };
 
+      // An org relay must be a public mail server on a mail port. A blank
+      // host is "no override" and needs no check. A hostname that does not
+      // resolve yet is accepted here; the relay test and the worker check it
+      // again before connecting.
+      if (nextSmtp.host.length > 0) {
+        const destination = await checkOrgSmtpRelay(nextSmtp.host, nextSmtp.port, lookupAllAddresses);
+        if (!destination.ok) {
+          return reply.status(400).send({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: destination.reason,
+              details: [{ field: destination.field, issue: destination.reason }],
+              request_id: request.id,
+            },
+          });
+        }
+      }
+
       await orgService.updateOrganization(request.user!.org_id, {
         settings: { ...existingSettings, smtp: nextSmtp },
       });
@@ -346,7 +433,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/org/smtp-settings',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const org = await orgService.getOrganizationCached(fastify.redis, request.user!.org_id);
       if (!org) {
@@ -376,7 +463,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
   // pass `{ to }` to also send a one-line test message.
   fastify.post(
     '/org/smtp-settings/test',
-    { preHandler: [requireAuth, fastify.requireCan('bam.org.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.org.update'), requireScope('admin')] },
     async (request, reply) => {
       const bodySchema = z.object({ to: z.string().email().max(320).optional() });
       const parsed = bodySchema.safeParse(request.body ?? {});
@@ -425,11 +512,35 @@ export default async function orgRoutes(fastify: FastifyInstance) {
         });
       }
 
+      const resolved = { host: cfg.host, port: cfg.port, secure: cfg.secure, layer: cfg.layer };
+
+      // The org relay is org-chosen: check it again right before connecting
+      // (its DNS may have changed since it was saved, and rows saved before
+      // the check existed are not trusted), then connect to the exact address
+      // that was checked. The platform relay is SuperUser-configured and is
+      // used as-is. cfg only ever carries the org's own credentials for the
+      // org layer (see resolveSmtpHierarchy).
+      let connectHost = cfg.host;
+      let tlsServername: string | undefined;
+      if (cfg.layer === 'org') {
+        // Same connection target the worker uses for org-scoped sends.
+        const target = await resolveOrgSmtpConnection(cfg.host, cfg.port, lookupAllAddresses);
+        if (!target.ok) {
+          return reply.send({
+            data: { ok: false, stage: 'config', error_code: target.code, error: target.reason, resolved },
+          });
+        }
+        connectHost = target.connectHost;
+        // Keep certificate verification and SNI pinned to the relay name.
+        tlsServername = target.tlsServername;
+      }
+
       const transport = nodemailer.createTransport({
-        host: cfg.host,
+        host: connectHost,
         port: cfg.port,
         secure: cfg.secure,
         auth: cfg.user && cfg.pass ? { user: cfg.user, pass: cfg.pass } : undefined,
+        ...(tlsServername ? { tls: { servername: tlsServername } } : {}),
         connectionTimeout: 10_000,
         greetingTimeout: 10_000,
         socketTimeout: 10_000,
@@ -440,14 +551,10 @@ export default async function orgRoutes(fastify: FastifyInstance) {
       } catch (err) {
         const e = err as Error & { code?: string };
         request.log.warn({ err: e, stage: 'verify', smtp_layer: cfg.layer }, 'Org SMTP test failed (verify)');
+        transport.close();
+        const failure = describeOrgSmtpFailure(e, 'verify');
         return reply.send({
-          data: {
-            ok: false,
-            stage: 'verify',
-            error_code: e.code ?? null,
-            error: e.message,
-            resolved: { host: cfg.host, port: cfg.port, secure: cfg.secure, layer: cfg.layer },
-          },
+          data: { ok: false, stage: 'verify', error_code: failure.category, error: failure.message, resolved },
         });
       }
 
@@ -458,7 +565,7 @@ export default async function orgRoutes(fastify: FastifyInstance) {
             ok: true,
             stage: 'verify',
             message: `Connected to ${cfg.host}:${cfg.port} (${cfg.secure ? 'TLS' : 'STARTTLS'}) via the ${cfg.layer} relay.`,
-            resolved: { host: cfg.host, port: cfg.port, secure: cfg.secure, layer: cfg.layer },
+            resolved,
           },
         });
       }
@@ -477,21 +584,15 @@ export default async function orgRoutes(fastify: FastifyInstance) {
             ok: true,
             stage: 'send',
             message: `Test email accepted by ${cfg.host} for delivery to ${to}. Message id: ${info.messageId}`,
-            resolved: { host: cfg.host, port: cfg.port, secure: cfg.secure, layer: cfg.layer },
+            resolved,
           },
         });
       } catch (err) {
         const e = err as Error & { code?: string; response?: string };
         request.log.warn({ err: e, stage: 'send', smtp_layer: cfg.layer }, 'Org SMTP test failed (send)');
+        const failure = describeOrgSmtpFailure(e, 'send');
         return reply.send({
-          data: {
-            ok: false,
-            stage: 'send',
-            error_code: e.code ?? null,
-            error: e.message,
-            server_response: e.response ?? null,
-            resolved: { host: cfg.host, port: cfg.port, secure: cfg.secure, layer: cfg.layer },
-          },
+          data: { ok: false, stage: 'send', error_code: failure.category, error: failure.message, resolved },
         });
       } finally {
         transport.close();
