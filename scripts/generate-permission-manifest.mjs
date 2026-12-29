@@ -60,6 +60,14 @@ const REQUIRES_SUPERUSER_IDS = new Set([
   'platform.system.list_beta_signups',
   'platform.system.test_slack_webhook',
   'bam.context.switch',
+  // Platform system settings (apps/api/src/routes/system-settings.routes.ts,
+  // guarded by requirePlatformSuperuser). Delta: migration
+  // 0401_permissions_system_settings_requires_superuser.sql.
+  'bam.system_setting.list',
+  'bam.system_setting.get',
+  'bam.system_setting.update',
+  'bam.system_setting_smtp_test.create',
+  'bam.system_setting_password_policy_preview.create',
 ]);
 
 function computeRequiresSuperuser(id, resource) {
