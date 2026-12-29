@@ -1,4 +1,4 @@
--- 0228_slack_integration_signing_secret.sql
+-- 0294_slack_integration_signing_secret.sql
 -- Why: Slack slash-command requests can be verified with the Slack app
 --      signing secret (HMAC over the request body, X-Slack-Signature header).
 --      Each project integration may store its own signing secret; when set,
