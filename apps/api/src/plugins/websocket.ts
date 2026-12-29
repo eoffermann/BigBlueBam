@@ -25,6 +25,14 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { projects } from '../db/schema/projects.js';
 import { env } from '../env.js';
 import { buildAuthUser, OrgMembershipError, type AuthUser } from './auth.js';
+import {
+  DEVICE_SOCKET_RECHECK_MS,
+  WS_CLOSE,
+  WS_EARLY_FRAME_LIMIT,
+  WS_REASON_NOT_A_MEMBER,
+  WS_REASON_UNAUTHORIZED,
+} from '@bigbluebam/shared';
+import { authenticateDeviceToken } from '../services/device-session.service.js';
 
 const REDIS_CHANNEL = 'bigbluebam:events';
 
@@ -110,11 +118,31 @@ function sendToRoom(room: string, message: string) {
   }
 }
 
-async function authenticateRequest(request: FastifyRequest): Promise<AuthUser | null> {
+type SocketAuth =
+  | { ok: true; user: AuthUser; deviceToken: string | null }
+  | { ok: false; code: number; reason: string };
+
+/**
+ * Who is opening this socket. The auth plugin's preHandler has already run on
+ * the upgrade: it authenticated a device (bbs_) token, or recorded why it
+ * refused one (deviceAuthError, wsRefusal). A cookie session is resolved here.
+ */
+async function authenticateRequest(request: FastifyRequest): Promise<SocketAuth> {
+  if (request.wsRefusal) return { ok: false, ...request.wsRefusal };
+  if (request.user && request.authMethod === 'device') {
+    const token = (request.headers.authorization ?? '').slice('Bearer '.length);
+    return { ok: true, user: request.user, deviceToken: token };
+  }
+
   // The browser sends cookies automatically on the WebSocket upgrade request.
   // Parse the session cookie the same way the auth plugin does.
+  const unauthorized: SocketAuth = {
+    ok: false,
+    code: WS_CLOSE.UNAUTHORIZED,
+    reason: request.deviceAuthError ?? WS_REASON_UNAUTHORIZED,
+  };
   const sessionId = request.cookies?.session;
-  if (!sessionId) return null;
+  if (!sessionId) return unauthorized;
 
   const result = await db
     .select({
@@ -133,19 +161,28 @@ async function authenticateRequest(request: FastifyRequest): Promise<AuthUser | 
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.user_id, users.id))
-    .where(eq(sessions.id, sessionId))
+    // Device rows authenticate only by Bearer token hash, never by id.
+    .where(and(eq(sessions.id, sessionId), eq(sessions.kind, 'web')))
     .limit(1);
 
   const row = result[0];
-  if (!row) return null;
-  if (!(new Date(row.session.expires_at).getTime() + 30_000 > Date.now())) return null;
-  if (!row.user.is_active) return null;
+  if (!row) return unauthorized;
+  if (!(new Date(row.session.expires_at).getTime() + 30_000 > Date.now())) return unauthorized;
+  if (!row.user.is_active) return unauthorized;
 
   // Same org precedence as REST (X-Org-Id, then the session's active org from
   // switch-org, then the default membership). Without the session's active
   // org, a multi-org user's socket stayed in the default org and every
   // project subscribe in the org they had switched to was refused.
-  return await buildAuthUser(row.user, null, request, row.session.active_org_id ?? null);
+  try {
+    const user = await buildAuthUser(row.user, null, request, row.session.active_org_id ?? null);
+    return { ok: true, user, deviceToken: null };
+  } catch (err) {
+    if (err instanceof OrgMembershipError) {
+      return { ok: false, code: WS_CLOSE.NOT_A_MEMBER, reason: WS_REASON_NOT_A_MEMBER };
+    }
+    throw err;
+  }
 }
 
 // ── Plugin ───────────────────────────────────────────────────
@@ -186,13 +223,44 @@ async function websocketPlugin(fastify: FastifyInstance) {
       return;
     }
 
+    // Frames can arrive while the async auth below runs. Hold them (bounded)
+    // and handle them in order once `connected` has been sent.
+    const early: (Buffer | string)[] = [];
+    let onFrame: ((raw: Buffer | string) => Promise<void>) | null = null;
+    socket.on('message', (raw: Buffer | string) => {
+      if (onFrame) {
+        void onFrame(raw);
+      } else if (early.length < WS_EARLY_FRAME_LIMIT) {
+        early.push(raw);
+      }
+    });
+
     // Authenticate
     authenticateRequest(request)
-      .then((user) => {
-        if (!user) {
-          socket.close(4001, 'Unauthorized');
+      .then(async (auth) => {
+        if (!auth.ok) {
+          socket.close(auth.code, auth.reason);
           return;
         }
+        const { user, deviceToken } = auth;
+
+        // A device-token socket re-validates its session, so a signed-out or
+        // revoked device loses its live sockets within DEVICE_SOCKET_RECHECK_MS.
+        let recheck: ReturnType<typeof setInterval> | null = null;
+        if (deviceToken) {
+          recheck = setInterval(() => {
+            authenticateDeviceToken(deviceToken)
+              .then((r) => {
+                if (!r.ok) socket.close(WS_CLOSE.UNAUTHORIZED, r.code);
+              })
+              .catch((err) => fastify.log.warn({ err }, '[ws] device socket recheck failed'));
+          }, DEVICE_SOCKET_RECHECK_MS);
+          recheck.unref?.();
+        }
+        const stopRecheck = () => {
+          if (recheck) clearInterval(recheck);
+          recheck = null;
+        };
 
         const conn: WsConnection = {
           socket,
@@ -232,7 +300,7 @@ async function websocketPlugin(fastify: FastifyInstance) {
         }));
 
         // Handle incoming messages
-        socket.on('message', async (raw: Buffer | string) => {
+        const handleFrame = async (raw: Buffer | string) => {
           try {
             const msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')) as {
               type: string;
@@ -300,27 +368,32 @@ async function websocketPlugin(fastify: FastifyInstance) {
           } catch {
             // Ignore malformed messages
           }
-        });
+        };
 
         // Handle disconnection
         socket.on('close', () => {
           fastify.log.info({ userId: user.id }, '[ws] Client disconnected');
+          stopRecheck();
           removeConnection(conn);
         });
 
         socket.on('error', (err: unknown) => {
           fastify.log.error({ err, userId: user.id }, '[ws] Socket error');
+          stopRecheck();
           removeConnection(conn);
         });
+
+        // Frames that arrived during auth, in order. Frames arriving meanwhile
+        // keep queuing until the queue is drained; only then go live.
+        while (early.length > 0) {
+          const raw = early.shift();
+          if (raw !== undefined) await handleFrame(raw);
+        }
+        onFrame = handleFrame;
       })
       .catch((err) => {
-        if (err instanceof OrgMembershipError) {
-          fastify.log.warn({ err: err.message }, '[ws] Org not allowed');
-          socket.close(4003, 'Not a member of the requested organization');
-          return;
-        }
         fastify.log.error({ err }, '[ws] Auth error');
-        socket.close(4001, 'Unauthorized');
+        socket.close(WS_CLOSE.UNAUTHORIZED, WS_REASON_UNAUTHORIZED);
       });
   });
 

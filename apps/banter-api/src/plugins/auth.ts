@@ -2,6 +2,9 @@ import fp from 'fastify-plugin';
 import {
   type DeviceAuthErrorCode,
   SESSION_EXPIRES_HEADER,
+  WS_CLOSE,
+  WS_REASON_NOT_A_MEMBER,
+  type WsRefusal,
   deviceAuthErrorBody,
   deviceAuthThrottledBody,
   isDeviceToken,
@@ -57,6 +60,10 @@ declare module 'fastify' {
     deviceAuthError: DeviceAuthErrorCode | null;
     /** Expiry of the device session that authenticated this request. */
     deviceExpiresAt: Date | null;
+    /** The device token that authenticated this request (sockets re-check it). */
+    deviceToken: string | null;
+    /** On a WebSocket upgrade: a refusal for the socket handler to close with. */
+    wsRefusal: WsRefusal | null;
     user: AuthUser | null;
     sessionId: string | null;
     impersonator: AuthUser | null;
@@ -240,6 +247,8 @@ async function authPlugin(fastify: FastifyInstance) {
   fastify.decorateRequest('user', null);
   fastify.decorateRequest('deviceAuthError', null);
   fastify.decorateRequest('deviceExpiresAt', null);
+  fastify.decorateRequest('deviceToken', null);
+  fastify.decorateRequest('wsRefusal', null);
   fastify.addHook('onSend', async (request: FastifyRequest, reply: FastifyReply) => {
     if (request.deviceExpiresAt) {
       reply.header(SESSION_EXPIRES_HEADER, request.deviceExpiresAt.toISOString());
@@ -294,6 +303,12 @@ async function authPlugin(fastify: FastifyInstance) {
       // API-key path. A refused token records why, for requireAuth's 401.
       if (isDeviceToken(token)) {
         if (deviceAuthFailures.isBlocked(request.ip)) {
+          // On a WebSocket upgrade, leave the refusal to the socket handler so
+          // it closes with the contract code instead of failing the handshake.
+          if (request.ws) {
+            request.wsRefusal = { code: WS_CLOSE.RATE_LIMITED, reason: 'RATE_LIMITED' };
+            return;
+          }
           return reply.status(429).send(deviceAuthThrottledBody(request.id));
         }
         const device = await authenticateDeviceToken(token, (err) => {
@@ -308,6 +323,7 @@ async function authPlugin(fastify: FastifyInstance) {
         request.user = await buildAuthUser({ ...device.user, is_superuser: false }, null, request, device.activeOrgId);
         request.sessionId = device.sessionId;
         request.deviceExpiresAt = device.expiresAt;
+        request.deviceToken = token;
         return;
       }
       const prefix = token.slice(0, 8);
@@ -372,6 +388,10 @@ async function authPlugin(fastify: FastifyInstance) {
     }
     } catch (err) {
       if (err instanceof OrgMembershipError) {
+        if (request.ws) {
+          request.wsRefusal = { code: WS_CLOSE.NOT_A_MEMBER, reason: WS_REASON_NOT_A_MEMBER };
+          return;
+        }
         return reply.status(403).send({
           error: {
             code: 'FORBIDDEN',

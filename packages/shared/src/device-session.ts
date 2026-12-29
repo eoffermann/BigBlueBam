@@ -167,6 +167,33 @@ export class DeviceAuthFailureLimiter {
   }
 }
 
+/**
+ * WebSocket close codes shared by every socket (contract with the mobile
+ * clients). 4001 carries a reason: one of the DeviceAuthErrorCode values, or
+ * 'Unauthorized' when no credential was sent.
+ */
+export const WS_CLOSE = {
+  UNAUTHORIZED: 4001,
+  NOT_A_MEMBER: 4003,
+  RATE_LIMITED: 4029,
+} as const;
+export const WS_REASON_NOT_A_MEMBER = 'NOT_A_MEMBER';
+export const WS_REASON_UNAUTHORIZED = 'Unauthorized';
+/** How often a socket opened with a device token re-validates it. */
+export const DEVICE_SOCKET_RECHECK_MS = 5 * 60 * 1000;
+/** Client frames held while a socket is still authenticating. */
+export const WS_EARLY_FRAME_LIMIT = 100;
+
+/**
+ * A refusal the auth plugin records for a WebSocket upgrade instead of
+ * replying, so the socket handler can close with the contract code (an HTTP
+ * reply from a preHandler would fail the handshake with no close code).
+ */
+export interface WsRefusal {
+  code: number;
+  reason: string;
+}
+
 /** The 429 body when an IP has too many failed device-token checks. */
 export function deviceAuthThrottledBody(requestId: string) {
   return {
