@@ -37,6 +37,21 @@ export default async function helpdeskUploadRoutes(fastify: FastifyInstance) {
     '/helpdesk/upload',
     { preHandler: [requireHelpdeskAuth] },
     async (request, reply) => {
+      // Every stored file belongs to the customer's org. A customer account
+      // with no org (created before org scoping) cannot upload until it is
+      // linked to one.
+      const orgId = request.helpdeskUser!.org_id;
+      if (!orgId) {
+        return reply.status(403).send({
+          error: {
+            code: 'ORG_REQUIRED',
+            message: 'Your helpdesk account is not linked to an organization, so files cannot be attached. Please contact support.',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
       const file = await request.file();
 
       if (!file) {
@@ -79,12 +94,8 @@ export default async function helpdeskUploadRoutes(fastify: FastifyInstance) {
       const uuid = randomUUID();
       const safeFilename = file.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
       // Keys carry the customer's org so the api's GET /files/* serves the
-      // object only to that org. Customers created before org scoping have
-      // no org and keep the old unscoped layout.
-      const orgId = request.helpdeskUser!.org_id;
-      const key = orgId
-        ? `helpdesk/${orgId}/${uuid}-${safeFilename}`
-        : `helpdesk/${uuid}-${safeFilename}`;
+      // object only to that org (orgId was checked above).
+      const key = `helpdesk/${orgId}/${uuid}-${safeFilename}`;
 
       await uploadFile(env.S3_BUCKET, key, buffer, contentType);
 
