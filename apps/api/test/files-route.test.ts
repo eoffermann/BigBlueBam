@@ -16,16 +16,17 @@ const UUID_1 = '11111111-1111-4111-8111-111111111111';
 const UUID_2 = '22222222-2222-4222-8222-222222222222';
 const UUID_3 = '33333333-3333-4333-8333-333333333333';
 
-const { stored, currentUser, dbRows, getFileStream } = vi.hoisted(() => {
+const { stored, currentUser, dbRows, dbExecute, getFileStream } = vi.hoisted(() => {
   const stored = { contentType: 'image/png', body: 'FILE-BYTES' };
   const currentUser: { value: Record<string, unknown> } = { value: {} };
   const dbRows: { value: Array<Record<string, unknown>> } = { value: [] };
+  const dbExecute = vi.fn(async () => dbRows.value);
   const getFileStream = vi.fn(async () => ({
     stream: Readable.from([Buffer.from(stored.body)]),
     contentType: stored.contentType,
     size: Buffer.byteLength(stored.body),
   }));
-  return { stored, currentUser, dbRows, getFileStream };
+  return { stored, currentUser, dbRows, dbExecute, getFileStream };
 });
 
 vi.mock('../src/env.js', () => ({
@@ -37,7 +38,7 @@ vi.mock('../src/env.js', () => ({
   },
 }));
 vi.mock('../src/db/index.js', () => ({
-  db: { execute: vi.fn(async () => dbRows.value) },
+  db: { execute: (...a: unknown[]) => dbExecute(...(a as [])) },
   connection: { end: vi.fn() },
 }));
 vi.mock('../src/services/upload.service.js', () => ({
@@ -59,6 +60,7 @@ vi.mock('../src/plugins/auth.js', () => ({
 }));
 
 import uploadRoutes from '../src/routes/upload.routes.js';
+import { clearLegacyOwnerCache } from '../src/services/file-access.service.js';
 
 function member(orgId: string, extra: Record<string, unknown> = {}) {
   return {
@@ -102,7 +104,9 @@ describe('GET /files/*', () => {
     stored.body = 'FILE-BYTES';
     currentUser.value = member(ORG_A);
     dbRows.value = [];
+    dbExecute.mockClear();
     getFileStream.mockClear();
+    clearLegacyOwnerCache();
   });
 
   describe('response headers', () => {
@@ -254,10 +258,85 @@ describe('GET /files/*', () => {
       expect(res.statusCode).toBe(200);
     });
 
-    it('keeps serving uploads stored before keys carried an org', async () => {
+    it('serves an upload stored before keys carried an org only to members of the org whose records use it', async () => {
+      dbRows.value = [{ kind: 'org', org_id: ORG_A }];
+      for (const key of [`uploads/${UUID_1}-old.png`, `banter/uploads/${UUID_1}-old.png`, `helpdesk/${UUID_1}-old.png`]) {
+        clearLegacyOwnerCache();
+        currentUser.value = member(ORG_A);
+        const allowed = await app.inject({ method: 'GET', url: `/files/${key}` });
+        expect(allowed.statusCode).toBe(200);
+
+        currentUser.value = member(ORG_B);
+        const denied = await app.inject({ method: 'GET', url: `/files/${key}` });
+        expect(denied.statusCode).toBe(404);
+      }
+    });
+
+    it('refuses an upload stored before keys carried an org when no record uses it', async () => {
+      dbRows.value = [];
+      currentUser.value = member(ORG_A);
+      const res = await app.inject({ method: 'GET', url: `/files/uploads/${UUID_2}-unused.png` });
+      expect(res.statusCode).toBe(404);
+      expect(getFileStream).not.toHaveBeenCalled();
+    });
+
+    it('serves an older profile picture stored under uploads/ to any signed-in user', async () => {
+      dbRows.value = [{ kind: 'avatar', org_id: null }];
       currentUser.value = member(ORG_B);
-      const res = await app.inject({ method: 'GET', url: `/files/uploads/${UUID_1}-old.png` });
+      const res = await app.inject({ method: 'GET', url: `/files/uploads/${UUID_3}-me.png` });
       expect(res.statusCode).toBe(200);
+    });
+
+    it('refuses an upload stored before keys carried an org when the owner lookup fails', async () => {
+      dbExecute.mockRejectedValueOnce(new Error('lookup failed'));
+      currentUser.value = member(ORG_A);
+      const res = await app.inject({ method: 'GET', url: `/files/uploads/${UUID_1}-lookup.png` });
+      expect(res.statusCode).toBe(404);
+    });
+  });
+
+  describe('callers who belong to more than one org', () => {
+    const twoOrgs = (extra: Record<string, unknown> = {}) =>
+      member(ORG_B, {
+        org_memberships: [
+          { org_id: ORG_A, role: 'member', is_default: true },
+          { org_id: ORG_B, role: 'member', is_default: false },
+        ],
+        ...extra,
+      });
+
+    it("serves org A's files to a member of A and B while the request acts in B", async () => {
+      currentUser.value = twoOrgs();
+      for (const key of [
+        `uploads/${ORG_A}/${UUID_1}-pic.png`,
+        `banter/uploads/${ORG_A}/${UUID_1}-pic.png`,
+        `helpdesk/${ORG_A}/${UUID_1}-pic.png`,
+        `attachments/${ORG_A}/slack-imports/${UUID_2}/F1`,
+      ]) {
+        const res = await app.inject({ method: 'GET', url: `/files/${key}` });
+        expect(res.statusCode).toBe(200);
+      }
+    });
+
+    it('serves a Bill receipt to a member of the owning org while the request acts in another', async () => {
+      dbRows.value = [{ organization_id: ORG_A }];
+      currentUser.value = twoOrgs();
+      const res = await app.inject({ method: 'GET', url: `/files/bill/receipts/${UUID_1}.png` });
+      expect(res.statusCode).toBe(200);
+    });
+
+    it("an API key pinned to org B reads only org B's files, whatever else its user belongs to", async () => {
+      currentUser.value = twoOrgs({ api_key_scope: 'read' });
+      const denied = await app.inject({ method: 'GET', url: `/files/uploads/${ORG_A}/${UUID_1}-pic.png` });
+      expect(denied.statusCode).toBe(404);
+      const allowed = await app.inject({ method: 'GET', url: `/files/uploads/${ORG_B}/${UUID_1}-pic.png` });
+      expect(allowed.statusCode).toBe(200);
+    });
+
+    it('refuses org A files to a user who is no longer a member of org A', async () => {
+      currentUser.value = member(ORG_B, { org_memberships: [{ org_id: ORG_B, role: 'member', is_default: true }] });
+      const res = await app.inject({ method: 'GET', url: `/files/uploads/${ORG_A}/${UUID_1}-pic.png` });
+      expect(res.statusCode).toBe(404);
     });
 
     it('serves a Bill receipt only to the org that owns the expense', async () => {

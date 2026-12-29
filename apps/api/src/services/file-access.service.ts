@@ -26,19 +26,30 @@ import { db } from '../db/index.js';
  *   bill/receipts/<expense>.<ext>        members of the expense's org
  *   bill/invoices/<invoice>.pdf          members of the invoice's org
  *   uploads/<file>, banter/uploads/<file>, helpdesk/<file>
- *                                        any signed-in user. These are keys
- *                                        written before keys carried an org;
- *                                        nothing records their owner, so they
- *                                        keep their old reach.
+ *                                        keys written before keys carried an
+ *                                        org. The owner is looked up from the
+ *                                        records that reference the key (see
+ *                                        legacyKeyOwners); members of an
+ *                                        owning org may read it, and a key
+ *                                        that nothing references is refused.
  *
- * SuperUsers pass the org check (the same rule the project-access middleware
- * applies) but never the prefix allow-list.
+ * "Member of an org" means the org is one of the caller's memberships, not
+ * only the org the request is acting in: an image tag cannot send X-Org-Id,
+ * so a user in two orgs must still see each org's files whichever org the
+ * session last switched to. An API key is pinned to one org and reads only
+ * that org's files. SuperUsers pass the org check (the same rule the
+ * project-access middleware applies) but never the prefix allow-list.
  */
 
 export interface FileReader {
   id: string;
+  /** The org this request acts in (the API key's org for key auth). */
   org_id: string;
   is_superuser?: boolean;
+  /** Every org the user belongs to (from the auth plugin). */
+  org_memberships?: ReadonlyArray<{ org_id: string }>;
+  /** Non-null when the request authenticated with an API key. */
+  api_key_scope?: string | null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,9 +73,18 @@ export function splitFileKey(key: string): string[] | null {
   return parts;
 }
 
-function sameOrg(user: FileReader, orgId: string): boolean {
+/** True when the caller belongs to the org (see the header comment). */
+export function isMemberOfOrg(user: FileReader, orgId: string): boolean {
   if (user.is_superuser === true) return true;
-  return user.org_id === orgId;
+  const target = orgId.toLowerCase();
+  if (user.org_id?.toLowerCase() === target) return true;
+  // An API key is pinned to its own org; other memberships do not widen it.
+  if (user.api_key_scope) return false;
+  return (user.org_memberships ?? []).some((m) => m.org_id?.toLowerCase() === target);
+}
+
+function rowsOf<T>(result: unknown): T[] {
+  return (Array.isArray(result) ? result : ((result as { rows?: unknown[] })?.rows ?? [])) as T[];
 }
 
 async function orgOfRow(table: 'bill_expenses' | 'bill_invoices', id: string): Promise<string | null> {
@@ -73,18 +93,118 @@ async function orgOfRow(table: 'bill_expenses' | 'bill_invoices', id: string): P
       ? sql`SELECT organization_id FROM bill_expenses WHERE id = ${id} LIMIT 1`
       : sql`SELECT organization_id FROM bill_invoices WHERE id = ${id} LIMIT 1`,
   )) as unknown;
-  const rows = (Array.isArray(result) ? result : ((result as { rows?: unknown[] })?.rows ?? [])) as Array<{
-    organization_id?: string | null;
-  }>;
-  return rows[0]?.organization_id ?? null;
+  return rowsOf<{ organization_id?: string | null }>(result)[0]?.organization_id ?? null;
+}
+
+/**
+ * Who owns a key written before keys carried an org.
+ *
+ * `anySignedIn` is true when the key is a profile picture (users.avatar_url),
+ * which every signed-in user may see, the same as avatars/ keys. `orgIds` are
+ * the orgs whose records reference the key:
+ *
+ *   - Bam task attachments (attachments.storage_key / thumbnail_key)
+ *   - Banter message attachments (banter_message_attachments)
+ *   - images in Bam task descriptions and comments
+ *   - images in helpdesk ticket descriptions and messages (org from the
+ *     ticket's project, else the customer's org)
+ *   - Bureau floor underlays (bureau_floors.background_url)
+ *   - org logos (organizations.logo_url)
+ *
+ * Text columns are matched with strpos on the key itself, which is unique
+ * (it carries a random UUID) and needs no escaping.
+ */
+export interface LegacyKeyOwners {
+  anySignedIn: boolean;
+  orgIds: string[];
+}
+
+const LEGACY_CACHE_TTL_MS = 5 * 60 * 1000;
+const LEGACY_CACHE_MAX = 2000;
+const legacyCache = new Map<string, { owners: LegacyKeyOwners; expires: number }>();
+
+/** Test hook: forget cached legacy owner lookups. */
+export function clearLegacyOwnerCache(): void {
+  legacyCache.clear();
+}
+
+export async function legacyKeyOwners(key: string): Promise<LegacyKeyOwners> {
+  const now = Date.now();
+  const cached = legacyCache.get(key);
+  if (cached && cached.expires > now) return cached.owners;
+
+  const result = (await db.execute(sql`
+    SELECT 'avatar' AS kind, NULL::uuid AS org_id
+      FROM users WHERE strpos(avatar_url, ${key}) > 0
+    UNION ALL
+    SELECT 'org', o.id FROM organizations o WHERE strpos(o.logo_url, ${key}) > 0
+    UNION ALL
+    SELECT 'org', p.org_id
+      FROM attachments a
+      JOIN tasks t ON t.id = a.task_id
+      JOIN projects p ON p.id = t.project_id
+     WHERE a.storage_key = ${key} OR a.thumbnail_key = ${key}
+    UNION ALL
+    SELECT 'org', ch.org_id
+      FROM banter_message_attachments ma
+      JOIN banter_messages m ON m.id = ma.message_id
+      JOIN banter_channels ch ON ch.id = m.channel_id
+     WHERE ma.storage_key = ${key} OR ma.thumbnail_key = ${key}
+    UNION ALL
+    SELECT 'org', p.org_id
+      FROM tasks t JOIN projects p ON p.id = t.project_id
+     WHERE strpos(t.description, ${key}) > 0
+    UNION ALL
+    SELECT 'org', p.org_id
+      FROM comments c
+      JOIN tasks t ON t.id = c.task_id
+      JOIN projects p ON p.id = t.project_id
+     WHERE strpos(c.body, ${key}) > 0
+    UNION ALL
+    SELECT 'org', COALESCE(p.org_id, hu.org_id)
+      FROM tickets tk
+      LEFT JOIN projects p ON p.id = tk.project_id
+      LEFT JOIN helpdesk_users hu ON hu.id = tk.helpdesk_user_id
+     WHERE strpos(tk.description, ${key}) > 0
+    UNION ALL
+    SELECT 'org', COALESCE(p.org_id, hu.org_id)
+      FROM ticket_messages tm
+      JOIN tickets tk ON tk.id = tm.ticket_id
+      LEFT JOIN projects p ON p.id = tk.project_id
+      LEFT JOIN helpdesk_users hu ON hu.id = tk.helpdesk_user_id
+     WHERE strpos(tm.body, ${key}) > 0
+    UNION ALL
+    SELECT 'org', f.org_id FROM bureau_floors f WHERE strpos(f.background_url, ${key}) > 0
+    LIMIT 200
+  `)) as unknown;
+
+  const rows = rowsOf<{ kind?: string; org_id?: string | null }>(result);
+  const owners: LegacyKeyOwners = {
+    anySignedIn: rows.some((r) => r.kind === 'avatar'),
+    orgIds: [...new Set(rows.map((r) => r.org_id).filter((o): o is string => typeof o === 'string'))],
+  };
+
+  if (legacyCache.size >= LEGACY_CACHE_MAX) legacyCache.clear();
+  legacyCache.set(key, { owners, expires: now + LEGACY_CACHE_TTL_MS });
+  return owners;
 }
 
 /** The org segment rule shared by uploads/, banter/uploads/ and helpdesk/. */
-function orgScopedOrLegacy(user: FileReader, rest: string[]): boolean {
-  // <org>/<file>: new layout, org-scoped.
-  if (rest.length === 2 && isUuid(rest[0])) return sameOrg(user, rest[0].toLowerCase());
-  // <file>: written before keys carried an org; no owner on record.
-  if (rest.length === 1) return true;
+async function orgScopedOrLegacy(user: FileReader, key: string, rest: string[]): Promise<boolean> {
+  // <org>/<file>: org-scoped.
+  if (rest.length === 2 && isUuid(rest[0])) return isMemberOfOrg(user, rest[0]);
+  // <file>: written before keys carried an org; the owner comes from the
+  // records that reference it, and an unreferenced key is refused.
+  if (rest.length === 1) {
+    let owners: LegacyKeyOwners;
+    try {
+      owners = await legacyKeyOwners(key);
+    } catch {
+      return false;
+    }
+    if (owners.anySignedIn) return true;
+    return owners.orgIds.some((orgId) => isMemberOfOrg(user, orgId));
+  }
   return false;
 }
 
@@ -98,14 +218,14 @@ export async function canReadFileKey(user: FileReader | null | undefined, key: s
     case 'avatars':
       return rest.length === 1;
     case 'uploads':
-      return orgScopedOrLegacy(user, rest);
+      return orgScopedOrLegacy(user, key, rest);
     case 'helpdesk':
-      return orgScopedOrLegacy(user, rest);
+      return orgScopedOrLegacy(user, key, rest);
     case 'banter':
       if (rest[0] !== 'uploads') return false;
-      return orgScopedOrLegacy(user, rest.slice(1));
+      return orgScopedOrLegacy(user, key, rest.slice(1));
     case 'attachments':
-      return rest.length >= 2 && isUuid(rest[0]) && sameOrg(user, rest[0].toLowerCase());
+      return rest.length >= 2 && isUuid(rest[0]) && isMemberOfOrg(user, rest[0]);
     case 'bill': {
       if (rest.length !== 2) return false;
       const m = /^([0-9a-f-]{36})(\.[a-z0-9]{1,8})?$/i.exec(rest[1]!);
@@ -113,11 +233,11 @@ export async function canReadFileKey(user: FileReader | null | undefined, key: s
       const id = m[1].toLowerCase();
       if (rest[0] === 'receipts') {
         const orgId = await orgOfRow('bill_expenses', id);
-        return orgId !== null && sameOrg(user, orgId);
+        return orgId !== null && isMemberOfOrg(user, orgId);
       }
       if (rest[0] === 'invoices') {
         const orgId = await orgOfRow('bill_invoices', id);
-        return orgId !== null && sameOrg(user, orgId);
+        return orgId !== null && isMemberOfOrg(user, orgId);
       }
       return false;
     }
