@@ -40,7 +40,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Surface | REST endpoints | …with an MCP tool | …without a tool | MCP-only tools (no endpoint) |
 |---|--:|--:|--:|--:|
 | Bam — Work management | 93 | 86 | 7 | 2 |
-| Bam — Org, auth, admin & integrations | 160 | 37 | 123 | 0 |
+| Bam — Org, auth, admin & integrations | 165 | 37 | 128 | 0 |
 | Banter | 113 | 75 | 38 | 0 |
 | Beacon | 40 | 38 | 2 | 0 |
 | Brief | 54 | 48 | 6 | 0 |
@@ -58,7 +58,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Blip | 40 | 38 | 2 | 0 |
 | Helpdesk | 38 | 15 | 23 | 0 |
 | Cross-app platform | 43 | 32 | 11 | 6 |
-| **Total** | **1017** | **756** | **261** | **16** |
+| **Total** | **1022** | **756** | **266** | **16** |
 
 _Counts are summed from the per-section tables (each row's REST endpoint counted once even when several MCP tools share it). After the `feat/mcp-endpoint-parity` build the "with an MCP tool" total roughly doubled (≈334 → ≈690). Of the ~247 endpoints still tool-less, the large majority are now annotated `— _(skip: …)_` with a reason — auth/OAuth/session, public-inbound (forms/booking/portal/tracking), multipart/binary upload, binary export (PDF/SVG/CSV/.ics), raw credential/API-key admin, SuperUser/permission/account admin (Bam org/admin held to a deliberately conservative scope this pass), Yjs/scene/WebSocket realtime sync, internal/service-to-service routes, and slug/name resolvers done internally — plus the deferred Helpdesk `X-Agent-Key` agent routes. Some endpoints are shared by multiple MCP tools and many are internal / webhook / public-inbound (not user-facing), so treat the totals as close approximations of the surface size, not an exact public-API inventory. The remaining intentional gaps cluster in **Bam org/admin** (SuperUser & permissions admin, integrations, credentials — UI/CLI-only) and a few per-app binary/upload/realtime tails._
 
@@ -370,8 +370,13 @@ MCP tool modules in scope: `me-tools`, `member-tools`, `user-resolver-tools`, `p
 | `POST /org/members/:userId/send-password-reset` | `bam_send_password_reset_link` | Email member a reset link | `apps/frontend/src/pages/people/detail.tsx` |
 | `POST /org/members/:userId/sign-out-everywhere` | — _(skip: session/credential admin — conservative scope)_ | Revoke all member sessions | `apps/frontend/src/pages/people/detail.tsx` |
 | `POST /org/members/:userId/transfer-ownership` | — _(skip: ownership/permission admin — conservative scope)_ | Transfer org ownership to member | `apps/frontend/src/pages/people/detail.tsx` |
-| `POST /org/members/invite` | `bam_invite_member` | Invite/add a member to the org | `apps/frontend/src/pages/people/index.tsx` |
-| `POST /org/members/invite/bulk` | — _(skip: bulk member admin — conservative scope)_ | Bulk-invite up to 100 members | `apps/frontend/src/pages/people/import-members-dialog.tsx` |
+| `POST /org/members/invite` | `bam_invite_member` | Invite a member: new email creates the account (201); an existing account gets a pending invitation it must accept (202) | `apps/frontend/src/pages/people/index.tsx` |
+| `POST /org/members/invite/bulk` | — _(skip: bulk member admin — conservative scope)_ | Bulk-invite up to 100 members (same pending rule per row) | `apps/frontend/src/pages/people/import-members-dialog.tsx` |
+| `GET /org/invitations` | — _(skip: membership admin, conservative scope)_ | Org admin: list open invitations the org sent to existing accounts | _(API only)_ |
+| `DELETE /org/invitations/:id` | — _(skip: membership admin, conservative scope)_ | Org admin: withdraw an open invitation | _(API only)_ |
+| `GET /me/org-invitations` | — _(skip: invitee-only consent step)_ | Caller's open org invitations | `apps/frontend/src/pages/org-invitations.tsx` |
+| `POST /me/org-invitations/:id/accept` | — _(skip: invitee-only consent step; API keys and impersonation are refused by design)_ | Invitee accepts; creates the org membership | `apps/frontend/src/pages/org-invitations.tsx` |
+| `POST /me/org-invitations/:id/decline` | — _(skip: invitee-only consent step; API keys and impersonation are refused by design)_ | Invitee declines | `apps/frontend/src/pages/org-invitations.tsx` |
 | `GET /users` | `list_users` | List active users in active org | `apps/frontend/src/lib/api/people.ts` |
 | `GET /users/by-email` | `find_user_by_email` · `bam_find_user_by_email` | Find user by exact email | — |
 | `GET /users/search` | `find_user_by_name` · `bam_find_user` | Fuzzy-search users by name/email | `apps/frontend/src/pages/people/index.tsx` |

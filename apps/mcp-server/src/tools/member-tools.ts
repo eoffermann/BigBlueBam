@@ -292,7 +292,7 @@ export function registerMemberTools(server: McpServer, api: ApiClient): void {
   registerTool(server, {
     name: 'bam_invite_member',
     description:
-      "Invite a user to the caller's active org. Reuses an existing user by email if one already exists (`was_existing=true`); otherwise creates a brand-new user. Optionally adds the user to one or more projects in the same org at the same time (`project_ids`). When SMTP is configured, the user receives an invitation email — for brand-new users the email carries a 7-day password-onboarding link via the password-reset token machinery; for existing users it's just a 'you have new access' notice. The response reports `email_sent` so the caller knows whether the email actually went out. Errors: 409 ALREADY_MEMBER, 400 CROSS_ORG_PROJECT (one or more project_ids belong to another org).",
+      "Invite an email address to the caller's active org. If no account exists for the email, a brand-new user is created and added right away (`pending=false`, returns the new user's `id`), optionally with project memberships (`project_ids`). If the email already has an account, that account is NOT added: it is sent an invitation (`pending=true`, `was_existing=true`, returns `invitation_id`, no user id) and joins the org, with the role and projects given here, only when that person accepts it while signed in at /b3/invitations. When SMTP is configured, the invitee receives an email: brand-new users get a 7-day set-your-password link; existing accounts get an 'accept your invitation' link. `email_sent` reports whether the email went out. Errors: 409 ALREADY_MEMBER, 400 CROSS_ORG_PROJECT (one or more project_ids belong to another org).",
     input: {
       email: z.string().email().max(320).describe("Invitee's email address."),
       role: z
@@ -311,12 +311,19 @@ export function registerMemberTools(server: McpServer, api: ApiClient): void {
     },
     returns: z
       .object({
-        id: z.string().uuid(),
+        id: z.string().uuid().optional().describe('New user id (only when pending=false).'),
+        invitation_id: z
+          .string()
+          .uuid()
+          .optional()
+          .describe('Pending invitation id (only when pending=true).'),
         email: z.string(),
         was_existing: z.boolean(),
+        pending: z.boolean(),
         email_sent: z.boolean(),
         projects_added: z.array(z.string().uuid()),
         projects_skipped: z.array(z.string().uuid()),
+        projects_pending: z.array(z.string().uuid()).optional(),
       })
       .passthrough(),
     handler: async ({ email, role, display_name, project_ids }) => {
@@ -340,7 +347,7 @@ export function registerMemberTools(server: McpServer, api: ApiClient): void {
   registerTool(server, {
     name: 'bam_admin_reset_password',
     description:
-      "Org-admin: reset another user's password to a freshly generated 16-character password (or one you supply via `password`). All of that user's active sessions are invalidated in the same transaction. The new password is returned in the response so the operator can hand it off — there is no second chance to retrieve it. The caller must be an org admin/owner or a SuperUser, and must outrank the target. Prefer `bam_send_password_reset_link` when the user can be reached by email; this tool is the right choice when SMTP is unconfigured or the user is locked out without email access.",
+      "Org-admin: reset another user's password to a freshly generated 16-character password (or one you supply via `password`). All of that user's active sessions are invalidated in the same transaction. The new password is returned in the response so the operator can hand it off — there is no second chance to retrieve it. The password is global to the account, so the caller must be a SuperUser, or an admin/owner of EVERY org the target belongs to who outranks the target in each; SuperUser targets are refused for non-SuperUsers (403). Prefer `bam_send_password_reset_link` when the user can be reached by email; this tool is the right choice when SMTP is unconfigured or the user is locked out without email access.",
     input: {
       user_id: z.string().uuid().describe('Target user UUID (must be a member of the caller\'s active org).'),
       password: z
@@ -378,7 +385,7 @@ export function registerMemberTools(server: McpServer, api: ApiClient): void {
   registerTool(server, {
     name: 'bam_send_password_reset_link',
     description:
-      "Org-admin: mint a one-time password-reset token for another user and email them a 60-minute reset link. The caller must outrank the target (or be a SuperUser). The response reports `email_sent` and `smtp_configured` so the caller knows whether the email actually went out — if SMTP is not configured the token is still minted, but no email is sent and the caller must hand the link off out-of-band (or call `bam_admin_reset_password` instead). This is the gentler alternative to `bam_admin_reset_password` because the operator never sees the password.",
+      "Org-admin: mint a one-time password-reset token for another user and email them a 60-minute reset link (always sent through the platform mail relay, never an org's own SMTP). Same authority as `bam_admin_reset_password`: a SuperUser, or an admin/owner of every org the target belongs to who outranks the target in each. The response reports `email_sent` and `smtp_configured` so the caller knows whether the email actually went out — if SMTP is not configured the token is still minted, but no email is sent and the caller must hand the link off out-of-band (or call `bam_admin_reset_password` instead). This is the gentler alternative to `bam_admin_reset_password` because the operator never sees the password.",
     input: {
       user_id: z.string().uuid().describe('Target user UUID (must be a member of the caller\'s active org).'),
     },
