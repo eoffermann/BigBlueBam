@@ -18,6 +18,7 @@ import { resolveUserOrgRole, setUserOrgRole } from './role-resolver.js';
 import { generatePassword } from './password-generator.service.js';
 import { checkAdminDeletionEligibility } from './user-deletion.service.js';
 import { checkRankAbove } from './role-rank.js';
+import { disableAccountValues } from './account-disable.js';
 
 /**
  * The columns of a users row that member-management responses may carry.
@@ -1228,14 +1229,16 @@ export async function setMemberActive(
       return u ? { user: u, version: bumped!.version } : null;
     }
 
+    // An account that is already off keeps its disable record, so a
+    // SuperUser's disable stays a SuperUser's disable (account-disable.ts).
     const [u] = await tx
       .update(users)
-      .set({
-        is_active: false,
-        disabled_at: new Date(),
-        disabled_by: opts.callerUserId,
-        updated_at: new Date(),
-      })
+      .set(
+        disableAccountValues({
+          callerUserId: opts.callerUserId,
+          callerIsSuperuser: opts.callerIsSuperuser,
+        }),
+      )
       .where(eq(users.id, userId))
       .returning(activeColumns);
     // Kill all sessions for the disabled user.
