@@ -113,8 +113,13 @@ export function normalizeUploadMime(raw: string | null | undefined): string | nu
   return essence;
 }
 
-/** CSP for every served user file: no script, no plugins, no forms, own origin sandboxed. */
-export const USER_CONTENT_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+/**
+ * CSP for every served user file: no script, no plugins, no forms, and the
+ * document sandboxed away from the suite origin. img-src / media-src let a
+ * browser's built-in viewer show an image or play a video opened directly.
+ */
+export const USER_CONTENT_CSP =
+  "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox";
 
 /**
  * CSP for an inline PDF. Browsers refuse to render a PDF in a sandboxed
