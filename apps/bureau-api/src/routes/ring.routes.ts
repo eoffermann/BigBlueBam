@@ -43,14 +43,16 @@
  */
 
 import type { FastifyInstance } from 'fastify';
-import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { deriveUrlSurfaceId } from '@bigbluebam/shared';
-import { db } from '../db/index.js';
-import { organizationMemberships, users } from '../db/schema/index.js';
+import {
+  SUITE_NAV_PATH_MAX_LENGTH,
+  deriveUrlSurfaceId,
+  toSuiteNavPath,
+} from '@bigbluebam/shared';
 import { requireAuth } from '../plugins/auth.js';
 import { badRequest, forbidden, notFound } from '../middleware/room-access.js';
 import { isUserInDnd } from '../services/dnd-check.service.js';
+import { isActiveOrgMember } from '../services/org-membership.service.js';
 import { forceNavigateUser, ringUser } from '../services/ring.service.js';
 
 const SURFACE_APPS = [
@@ -81,8 +83,20 @@ const ringBody = z.object({
   surface_id: z.string().regex(SURFACE_ID_REGEX, 'Invalid surface_id'),
   surface_label: z.string().max(255).optional(),
   /** Destination URL for 'url'-kind surfaces (required there, optional
-   *  elsewhere). Origin is stripped by the recipient before navigating. */
-  surface_url: z.string().max(2048).optional(),
+   *  elsewhere). The recipient navigates to it, so it must be a page of
+   *  this suite; it is reduced to its same-origin path here. */
+  surface_url: z
+    .string()
+    .max(SUITE_NAV_PATH_MAX_LENGTH)
+    .transform((value, ctx) => {
+      const path = toSuiteNavPath(value);
+      if (!path) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'surface_url must be a page of this suite' });
+        return z.NEVER;
+      }
+      return path;
+    })
+    .optional(),
   /**
    * Force-invite (admin/owner/SuperUser only): instead of the ring
    * overlay the recipient gets the summon toast with a 3-second
@@ -148,28 +162,9 @@ export default async function ringRoutes(fastify: FastifyInstance) {
       // their display name + surface ids to) arbitrary users in OTHER
       // orgs — `user:{id}` Redis channels are global, not org-namespaced.
       // 404 (not 403) so cross-org user-id probing can't confirm existence.
-      const [recipient] = await db
-        .select({ id: users.id, org_id: users.org_id, is_active: users.is_active })
-        .from(users)
-        .where(eq(users.id, to_user_id))
-        .limit(1);
-      let recipientInOrg = !!recipient && recipient.org_id === user.org_id;
-      if (recipient && !recipientInOrg) {
-        // Multi-org users: users.org_id is the legacy home org; check the
-        // canonical membership table for the sender's active org too.
-        const [membership] = await db
-          .select({ id: organizationMemberships.id })
-          .from(organizationMemberships)
-          .where(
-            and(
-              eq(organizationMemberships.user_id, to_user_id),
-              eq(organizationMemberships.org_id, user.org_id),
-            ),
-          )
-          .limit(1);
-        recipientInOrg = !!membership;
-      }
-      if (!recipient || !recipient.is_active || !recipientInOrg) {
+      // Multi-org users count too (organization_memberships); see
+      // services/org-membership.service.ts, which Bring uses as well.
+      if (!(await isActiveOrgMember(user.org_id, to_user_id))) {
         return notFound(request, reply, 'Recipient not found in your organization');
       }
 

@@ -14,6 +14,7 @@
 import type { FastifyInstance } from 'fastify';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { SUITE_NAV_PATH_MAX_LENGTH, toSuiteNavPath } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { bureauSummons } from '../db/schema/bureau.js';
 import { requireAuth } from '../plugins/auth.js';
@@ -32,7 +33,20 @@ import { enqueueBureauNotification } from '../services/notify.service.js';
 // ─────────────────────────────────────────────────────────────────────
 
 const createBody = z.object({
-  target_url: z.string().url().or(z.string().min(1).max(2048)),
+  // Recipients navigate here, so it must be a page of this suite; it is
+  // reduced to its same-origin path (see toSuiteNavPath).
+  target_url: z
+    .string()
+    .min(1)
+    .max(SUITE_NAV_PATH_MAX_LENGTH)
+    .transform((value, ctx) => {
+      const path = toSuiteNavPath(value);
+      if (!path) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'target_url must be a page of this suite' });
+        return z.NEVER;
+      }
+      return path;
+    }),
   target_app: z.string().min(1).max(24),
   target_label: z.string().max(200).optional(),
   lk_room_hint: z.string().max(96).optional(),

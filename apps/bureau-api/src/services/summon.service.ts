@@ -43,6 +43,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type Redis from 'ioredis';
 import { eq, sql } from 'drizzle-orm';
 import { Queue } from 'bullmq';
+import { toSuiteNavPath } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { bureauSummons, bureauSettings } from '../db/schema/bureau.js';
 import { users } from '../db/schema/index.js';
@@ -429,6 +430,18 @@ function getFanoutQueue(redis: Redis): Queue {
  * offloaded branch (so we never double-fire).
  */
 export async function fanOutSummon(args: FanOutSummonArgs): Promise<void> {
+  // Recipients navigate to the target, so only a same-origin suite path is
+  // ever relayed. The routes already enforce this on input; the re-fire
+  // from grantAccessAndSummon reads the stored row, so check again here.
+  const targetPath = toSuiteNavPath(args.targetUrl);
+  if (!targetPath) {
+    args.logger?.warn?.(
+      { summonId: args.summonId },
+      'fanOutSummon: target is not a page of this suite; nothing sent',
+    );
+    return;
+  }
+
   const offload =
     !args.forceInline && args.recipients.length > FANOUT_INLINE_LIMIT;
 
@@ -455,7 +468,7 @@ export async function fanOutSummon(args: FanOutSummonArgs): Promise<void> {
     const payload = frame('summon_incoming', {
       summonId: args.summonId,
       summoner: { id: args.summonerId, name: args.summonerName ?? null },
-      targetUrl: args.targetUrl,
+      targetUrl: targetPath,
       app: args.targetApp,
       label: args.targetLabel ?? null,
       lkRoomHint: args.lkRoomHint ?? null,
