@@ -490,7 +490,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /automations/:id/test — Test condition evaluation. The result
+  // POST /automations/:id/test: test condition evaluation. The result
   // replays every condition (field, operator, expected value), so the caller
   // needs the definition read id as well as the test id, both decided before
   // the automation is looked up.

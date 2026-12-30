@@ -541,7 +541,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /goals/:id/watchers — Add watcher. A watcher is mailed the goal's
+  // POST /goals/:id/watchers: add a watcher. A watcher is mailed the goal's
   // title, status and progress on every status change, so the create id is
   // enforced before the goal is looked up.
   fastify.post<{ Params: { id: string } }>(

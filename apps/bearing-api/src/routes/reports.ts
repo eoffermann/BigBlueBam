@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -11,6 +11,14 @@ const generateReportSchema = z.object({
   period_id: z.string().uuid().optional(),
   user_id: z.string().uuid().optional(),
 });
+
+// POST /reports/generate returns the same report as a GET report route, so
+// each report type enforces the read id of that GET route.
+const GENERATED_REPORT_READ_PERMISSION = {
+  period: 'bearing.report_period.get',
+  at_risk: 'bearing.report_at_risk.list',
+  owner: 'bearing.report_owner.get',
+} as const;
 
 const exportGoalsQuerySchema = z.object({
   period_id: z.string().uuid().optional(),
@@ -25,6 +33,14 @@ const exportKrQuerySchema = z.object({
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export default async function reportRoutes(fastify: FastifyInstance) {
+  // Enforces the read id of the requested report type. A body that does not
+  // parse is left to the handler, which answers 400 before building anything.
+  async function requireGeneratedReportRead(request: FastifyRequest, reply: FastifyReply) {
+    const parsed = generateReportSchema.safeParse(request.body);
+    if (!parsed.success) return;
+    return fastify.requireCan(GENERATED_REPORT_READ_PERMISSION[parsed.data.type])(request, reply);
+  }
+
   // GET /reports/period/:periodId — Period report
   fastify.get<{ Params: { periodId: string } }>(
     '/reports/period/:periodId',
@@ -90,12 +106,12 @@ export default async function reportRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /reports/generate — Generate formatted report
+  // POST /reports/generate: generate a formatted report (period, at-risk or owner)
   fastify.post(
     '/reports/generate',
     {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.report_generate.create')],
+      preHandler: [requireAuth, shadowOnly('bearing.report_generate.create'), requireGeneratedReportRead],
     },
     async (request, reply) => {
       const { type, period_id, user_id } = generateReportSchema.parse(request.body);

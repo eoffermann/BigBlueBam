@@ -213,7 +213,7 @@ export const WS_REASON_PERMISSION_CHECK_UNAVAILABLE = 'PERMISSION_CHECK_UNAVAILA
  * How a socket closes for the answer of a permission check (the
  * `checkPermission` decorator from @bigbluebam/permissions): null when the
  * check allows. A denied permission closes 4003, which clients treat as
- * final; an unanswered check closes 1011 (server error) so the client may
+ * final (the Bin and Blip SPAs stop reconnecting on it); an unanswered check closes 1011 (server error) so the client may
  * retry; a missing session closes 4001.
  */
 export function wsRefusalForPermissionCheck(

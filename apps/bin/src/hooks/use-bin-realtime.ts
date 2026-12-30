@@ -5,6 +5,10 @@ import { useQueryClient } from '@tanstack/react-query';
 // anyone commits an edit we invalidate the data query so the editor refetches
 // the fresh version, and we track a lightweight presence roster (who else is in
 // the editor). Edits still go through the REST mutations (each mints a version).
+// Reconnects with backoff, except after a 4003 close (not allowed), which is final.
+
+/** Close code for a caller who may not use the socket (WS_CLOSE.NOT_A_MEMBER in @bigbluebam/shared). */
+export const WS_CLOSE_NOT_ALLOWED = 4003;
 
 export interface PresenceMember {
   conn_id: string;
@@ -83,9 +87,15 @@ export function useBinRealtime(assetId: string | undefined): { members: Presence
             break;
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (stopped) return;
         setMembers([]); // a fresh roster arrives on reconnect
+        // 4003: the caller's role may not read this asset live. That answer
+        // is final, so stop instead of reconnecting into the same refusal.
+        if (ev.code === WS_CLOSE_NOT_ALLOWED) {
+          stopped = true;
+          return;
+        }
         const delay = Math.min(30_000, 1000 * 2 ** retryRef.current++);
         reconnectTimer = setTimeout(connect, delay);
       };

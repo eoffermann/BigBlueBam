@@ -6,6 +6,10 @@ import type { BlipEntry, PredicateTree } from '@/hooks/use-blip';
 // filter, then renders a rolling buffer of matching entries: a `backfill`
 // page on connect, then live `entry` messages, with `sampling` notices under
 // backpressure. Exponential-backoff reconnect; resume from the highest seq seen.
+// A 4003 close (not allowed) is final and ends the reconnect loop.
+
+/** Close code for a caller who may not use the socket (WS_CLOSE.NOT_A_MEMBER in @bigbluebam/shared). */
+export const WS_CLOSE_NOT_ALLOWED = 4003;
 
 function wsUrl(path: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -134,9 +138,16 @@ export function useBlipTail({
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setConnected(false);
         if (stopped) return;
+        // 4003: the caller's role may not read this stream. That answer is
+        // final, so stop instead of reconnecting into the same refusal.
+        if (ev.code === WS_CLOSE_NOT_ALLOWED) {
+          stopped = true;
+          setError('You do not have permission to view this log stream.');
+          return;
+        }
         const delay = Math.min(30_000, 1000 * 2 ** retryRef.current++);
         reconnectTimer = setTimeout(connect, delay);
       };

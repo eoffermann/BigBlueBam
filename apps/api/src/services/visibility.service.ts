@@ -10,6 +10,7 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { resolveUserOrgRoles } from './role-resolver.js';
 import { serviceAccountCreatorAllows } from './service-account-standing.js';
 import { evaluateBinAssetAccess } from '@bigbluebam/shared';
+import { ENTITY_READ_PERMISSION, askerHoldsEntityReadPermission } from './entity-read-permission.js';
 import {
   helpdeskTicketsStub,
   bondDealsStub,
@@ -136,6 +137,9 @@ export type PreflightReason =
   | 'board_private_no_collaborator'
   | 'blueprint_private_no_collaborator'
   | 'bin_private_not_owner'
+  // The asker's role lacks the read permission the entity's REST route
+  // enforces (entity-read-permission.ts).
+  | 'permission_denied'
   | 'unsupported_entity_type';
 
 export interface PreflightResult {
@@ -984,8 +988,10 @@ async function preflightBanterMessage(
 // ---------------------------------------------------------------------------
 //
 // Bearing has no per-goal visibility enum: apps/bearing-api/src/middleware/
-// authorize.ts gates reads on org match only, so any org member can read any
-// goal in their org. A key result inherits its parent goal's visibility.
+// authorize.ts gates reads on org match only, so any org member whose role
+// holds bearing.goal.get (bearing.key_result.get for a key result) can read
+// any goal in their org; preflightAccess checks the role after this rule.
+// A key result inherits its parent goal's visibility.
 
 async function preflightBearingGoal(
   asker: AskerContext,
@@ -1237,8 +1243,9 @@ async function preflightBlankForm(
 // ---------------------------------------------------------------------------
 //
 // Bolt automations are org-level infrastructure with no per-rule visibility
-// enum: any org member can read any rule in their org. Note the org column is
-// org_id (not organization_id).
+// enum: any org member whose role holds bolt.automation.get can read any rule
+// in their org (preflightAccess checks the role after this rule). Note the
+// org column is org_id (not organization_id).
 
 async function preflightBoltRule(
   asker: AskerContext,
@@ -1270,6 +1277,8 @@ async function preflightBoltRule(
 //  - visibility='private': owner (created_by) only — no org-admin bypass.
 //  - if project_id is set: project member, or org admin/owner.
 //  - otherwise (organization): any org member.
+// preflightAccess then requires the role to hold bin.asset.get (bin.folder.get
+// for a folder), the id bin-api enforces on the same reads.
 
 async function preflightBinAsset(
   asker: AskerContext,
@@ -1406,6 +1415,8 @@ async function preflightBayAsset(
 // container rather than registering one entity per object). A saved_view gates
 // through its parent tracked_app — joined via tracked_app_id — and is reachable
 // iff that parent tracked_app is reachable (the org match on the parent).
+// preflightAccess then requires the role to hold blip.app.read (blip.view.read
+// for a saved view), the ids blip-api enforces on the same reads.
 
 async function preflightBlipTrackedApp(
   asker: AskerContext,
@@ -1511,6 +1522,24 @@ export async function preflightAccess(
   const asker = await loadAsker(askerUserId, opts);
   if (!asker) return { allowed: false, reason: 'not_found' };
 
+  const result = await preflightByType(asker, entityType, entityId);
+  // The entity's own rule allows it; the asker's role must also hold the
+  // read id the entity's REST route enforces (entity-read-permission.ts), so
+  // can_access never allows what that route refuses.
+  if (result.allowed && ENTITY_READ_PERMISSION[entityType]) {
+    const orgId = result.entity_org_id ?? asker.label_org_id;
+    if (!(await askerHoldsEntityReadPermission(asker.id, entityType, orgId))) {
+      return { allowed: false, reason: 'permission_denied', entity_org_id: orgId };
+    }
+  }
+  return result;
+}
+
+async function preflightByType(
+  asker: AskerContext,
+  entityType: string,
+  entityId: string,
+): Promise<PreflightResult> {
   switch (entityType) {
     case 'bam.task':
       return preflightBamTask(asker, entityId);

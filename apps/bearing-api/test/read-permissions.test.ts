@@ -236,6 +236,32 @@ describe('Bearing read routes enforce the read permission', () => {
     expect(svc.addWatcher).toHaveBeenCalledWith(GOAL, CALLER, ORG);
   });
 
+  // POST /reports/generate returns the same reports as the GET report routes,
+  // so each report type enforces the read id of its GET twin.
+  const generated: Array<{ body: Record<string, unknown>; permission: string; fn: ReturnType<typeof vi.fn> }> = [
+    { body: { type: 'period', period_id: PERIOD }, permission: 'bearing.report_period.get', fn: svc.generatePeriodReport },
+    { body: { type: 'at_risk' }, permission: 'bearing.report_at_risk.list', fn: svc.generateAtRiskReport },
+    { body: { type: 'owner', user_id: CALLER }, permission: 'bearing.report_owner.get', fn: svc.generateOwnerReport },
+  ];
+  for (const g of generated) {
+    it(`the guest role is denied the ${String(g.body.type)} report at POST /reports/generate (${g.permission})`, async () => {
+      currentRole = 'guest';
+      const res = await app.inject({ method: 'POST', url: '/reports/generate', payload: g.body });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe('PERMISSION_DENIED');
+      expect(checked).toContain(g.permission);
+      expect(g.fn).not.toHaveBeenCalled();
+    });
+
+    it(`the viewer role generates the ${String(g.body.type)} report at POST /reports/generate`, async () => {
+      currentRole = 'viewer';
+      const res = await app.inject({ method: 'POST', url: '/reports/generate', payload: g.body });
+      expect(res.statusCode).toBe(200);
+      expect(checked).toContain(g.permission);
+      expect(g.fn).toHaveBeenCalled();
+    });
+  }
+
   it("the key-result export for one goal covers only a goal in the caller's org", async () => {
     currentRole = 'viewer';
     const elsewhere = '76767676-7676-4676-8676-767676767676';
