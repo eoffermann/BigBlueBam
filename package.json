@@ -33,6 +33,7 @@
     "help:index": "node scripts/help/build-help-index.mjs",
     "help:check": "node scripts/help/build-help-index.mjs --check",
     "check:bolt-catalog": "node scripts/check-bolt-catalog.mjs",
+    "check:bolt-internal-url": "node scripts/check-bolt-internal-url.mjs && node --test scripts/check-bolt-internal-url.test.mjs",
     "check:permission-catalog": "node scripts/check-permission-catalog.mjs",
     "check:permission-grants": "node scripts/check-permission-grants.mjs",
     "test:permission-grants": "node --test scripts/check-permission-grants.test.mjs",
