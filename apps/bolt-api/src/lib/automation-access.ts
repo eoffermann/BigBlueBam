@@ -17,11 +17,6 @@
  *   owners, and SuperUsers. An owner or author who has since become a
  *   viewer or guest loses access along with authoring rights.
  *
- *   The org-wide execution list (GET /executions) is open to viewers as
- *   well, as the bolt.execution.list grant says (guests stay refused). It
- *   is narrowed by the run-history rule above, so a viewer's list holds
- *   no runs.
- *
  *   Run content (the trigger event copy, condition values read from it, and
  *   step parameters and responses): only the owner and the person the
  *   actions run as. Org admins and SuperUsers who are neither see the runs
@@ -40,9 +35,6 @@ export interface AccessUser {
 
 const AUTHOR_ROLES: ReadonlySet<string> = new Set(['member', 'admin', 'owner']);
 
-/** Roles that may call the org-wide execution list (bolt.execution.list). */
-const RUN_LIST_ROLES: ReadonlySet<string> = new Set(['viewer', 'member', 'admin', 'owner']);
-
 /** Org admins and owners, and SuperUsers. */
 export function isOrgAdmin(user: AccessUser): boolean {
   return user.is_superuser || user.role === 'admin' || user.role === 'owner';
@@ -51,14 +43,6 @@ export function isOrgAdmin(user: AccessUser): boolean {
 /** Members and above (and SuperUsers) may author automations. */
 export function canAuthorAutomations(user: AccessUser): boolean {
   return user.is_superuser || AUTHOR_ROLES.has(user.role);
-}
-
-/**
- * Viewers and above (and SuperUsers) may call the org-wide execution list.
- * What it returns is still narrowed by automationRunsVisibleTo.
- */
-export function canListRunHistory(user: AccessUser): boolean {
-  return user.is_superuser || RUN_LIST_ROLES.has(user.role);
 }
 
 /** Whether `user` may see the run history of `automation`. */
@@ -163,29 +147,6 @@ export function requireRunHistoryRole() {
     }
     if (!canAuthorAutomations(accessUserOf(request))) {
       return forbidden(request, reply, 'Viewers and guests cannot see automation run history.');
-    }
-  };
-}
-
-/**
- * preHandler for the org-wide execution list: viewers and above. Guests are
- * refused here whether or not the permissions resolver blocks. The service
- * narrows the list with automationRunsVisibleTo.
- */
-export function requireRunListRole() {
-  return async function checkRunListRole(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.user) {
-      return reply.status(401).send({
-        error: {
-          code: 'UNAUTHORIZED',
-          message: 'Authentication required',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-    if (!canListRunHistory(accessUserOf(request))) {
-      return forbidden(request, reply, 'Guests cannot see automation run history.');
     }
   };
 }

@@ -1112,7 +1112,7 @@ All routes are registered under the `/v1` prefix, so external paths are `/brief/
 | `GET /events/:event_id/trace` | `bolt_event_trace` | Full evaluation trail for an event | — |
 | `GET /events/recent` | `bolt_recent_events` | Recent matched ingest events | — |
 | `POST /events/ingest` | — _(skip: internal/service-secret ingest)_ | Internal event ingestion (service-secret) | — |
-| `GET /executions` | `bolt_list_executions` | Org-wide execution list (admins see all; members see their own automations' runs; viewers get an empty list; guests refused) | `apps/bolt/src/hooks/use-executions.ts` |
+| `GET /executions` | `bolt_list_executions` | Org-wide execution list (admins see all; members see their own automations' runs; viewers/guests refused) | `apps/bolt/src/hooks/use-executions.ts` |
 | `GET /executions/:id` | `bolt_execution_detail` | Execution detail with steps (event content and step detail only for the automation's owner and run-as user; `content_hidden` for admins who are neither) | `apps/bolt/src/hooks/use-executions.ts` |
 | `POST /executions/:id/retry` | `bolt_retry_execution` | Retry a failed execution | `apps/bolt/src/hooks/use-executions.ts` |
 | `GET /templates` | `bolt_list_templates` | List pre-built automation templates | `apps/bolt/src/hooks/use-templates.ts` |

@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 
-// GET /executions lists runs across the org. Guests have no run history
-// (403). The route passes the caller to the service as the viewer, and the
-// service narrows members to the automations they own or that run as them
-// and viewers to none (automationRunsVisibleTo), while org admins and owners
-// see every run. The route decides this from the org role itself, so it holds when
+// GET /executions lists runs across the org. Viewers and guests have no run
+// history (403). The route passes the caller to the service as the viewer,
+// and the service narrows members to the automations they own or that run
+// as them (automationRunsVisibleTo) while org admins and owners see every
+// run. The route decides this from the org role itself, so it holds when
 // requireCan does not block (a no-op here, as in 'warn' mode).
 
 const ORG = '81818181-8181-4181-8181-818181818181';
@@ -62,14 +62,16 @@ describe('GET /executions is scoped by the org role', () => {
     currentSuperuser = false;
   });
 
-  it('an org guest has no run history', async () => {
-    currentRole = 'guest';
-    const res = await app.inject({ method: 'GET', url: '/executions' });
-    expect(res.statusCode).toBe(403);
-    expect(svc.listOrgExecutions).not.toHaveBeenCalled();
-  });
+  for (const role of ['viewer', 'guest']) {
+    it(`an org ${role} has no run history`, async () => {
+      currentRole = role;
+      const res = await app.inject({ method: 'GET', url: '/executions' });
+      expect(res.statusCode).toBe(403);
+      expect(svc.listOrgExecutions).not.toHaveBeenCalled();
+    });
+  }
 
-  for (const role of ['viewer', 'member', 'admin', 'owner']) {
+  for (const role of ['member', 'admin', 'owner']) {
     it(`an org ${role} lists runs as themselves`, async () => {
       currentRole = role;
       const res = await app.inject({ method: 'GET', url: '/executions' });

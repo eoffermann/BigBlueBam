@@ -51,7 +51,7 @@ function signInAs(role: string) {
 const forbidden = new ApiError(
   403,
   'FORBIDDEN',
-  'Guests cannot see automation run history.',
+  'Viewers and guests cannot see automation run history.',
 );
 
 beforeEach(() => {
@@ -81,7 +81,7 @@ describe('a refused run-history request is explained', () => {
     orgExecutionsResult.current = { data: undefined, isLoading: false, error: forbidden };
     render(<ExecutionLogPage onNavigate={() => {}} />);
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Guests cannot see automation run history.',
+      'Viewers and guests cannot see automation run history.',
     );
     expect(screen.queryByText('No executions found')).toBeNull();
   });

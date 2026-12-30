@@ -6,7 +6,6 @@ import {
   accessUserOf,
   requireAutomationRunsAccess,
   requireRunHistoryRole,
-  requireRunListRole,
 } from '../lib/automation-access.js';
 import * as executionService from '../services/execution.service.js';
 
@@ -21,9 +20,7 @@ const listExecutionsQuerySchema = z.object({
 export default async function executionRoutes(fastify: FastifyInstance) {
   // Run history (executions, their trigger events and step results) is shown
   // only to people allowed to see an automation's runs; see
-  // lib/automation-access.ts. Viewers and guests are refused at the route,
-  // except on the org-wide list (GET /executions), which viewers may call
-  // and which comes back narrowed to the runs the caller may see.
+  // lib/automation-access.ts. Viewers and guests are refused at the route.
 
   // GET /automations/:id/executions — List executions for an automation
   fastify.get<{ Params: { id: string } }>(
@@ -51,14 +48,12 @@ export default async function executionRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // GET /executions: org-wide execution list, read-only. Owner, Admin,
-  // Member and Viewer may call it (the bolt.execution.list grant); guests
-  // are refused. Org admins see every automation's runs; members see the
-  // runs of automations they own or that run as them; viewers author no
-  // automations, so their list holds no runs (automationRunsVisibleTo).
+  // GET /executions — Org-wide execution list. Org admins see every
+  // automation's runs; members see the runs of automations they own or that
+  // run as them.
   fastify.get(
     '/executions',
-    { preHandler: [requireAuth, requireRunListRole(), fastify.requireCan('bolt.execution.list')] },
+    { preHandler: [requireAuth, requireRunHistoryRole(), fastify.requireCan('bolt.execution.list')] },
     async (request, reply) => {
       const query = listExecutionsQuerySchema.parse(request.query);
       const result = await executionService.listOrgExecutions({
