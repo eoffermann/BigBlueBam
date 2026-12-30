@@ -24,6 +24,23 @@ Environment variables still live in the Railway dashboard (or pushed via
 service's entry in `scripts/deploy/shared/services.mjs` for the required
 and optional env-var list.
 
+## Internal service addresses
+
+Service code reads other services' addresses from env keys with Docker
+Compose fallbacks (`http://book-api:4012`), which do not resolve on Railway.
+Three checks keep every such key set:
+
+- `pnpm check:internal-urls` (lint) fails when a key the code reads is missing
+  from `services.mjs`, has no `env-hints.mjs` value, or when
+  `packages/shared/src/internal-address-keys.generated.ts` is out of date
+  (`pnpm gen:internal-urls` rewrites it).
+- `pnpm check:internal-urls:live` fails when a key is not set on the Railway
+  service (reads key names only).
+- At boot on Railway, each service logs `INTERNAL ADDRESS MISSING` naming any
+  unset or Docker-only key, and `/health/ready` answers 503 with
+  `internal_address_problems`. `/health` stays 200, so the service keeps
+  running.
+
 ## Services in this project
 
 | Service | Kind | Config |

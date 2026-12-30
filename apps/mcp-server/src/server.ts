@@ -75,6 +75,10 @@ import { registerBanterSubscriptionTools } from './tools/banter-subscription-too
 import { registerResources, registerBanterResources } from './resources/index.js';
 import { registerPrompts } from './prompts/index.js';
 import { handleToolsCall } from './routes/tools-call.js';
+import {
+  internalAddressCheckApplies,
+  reportInternalAddressProblems,
+} from '@bigbluebam/shared/internal-addresses';
 
 const env = loadEnv();
 
@@ -85,6 +89,12 @@ const logger = pino({
     options: { colorize: true },
   },
 });
+
+// On Railway, name any internal address this server reads that is unset or
+// points at a Docker-only host (tools that use it would fail). Logged once
+// here and reported by /health/ready; /health stays 200.
+const addressCheckOn = internalAddressCheckApplies();
+const addressProblems = reportInternalAddressProblems('mcp-server', logger);
 
 // Global rate limiter shared across all sessions
 const rateLimiter = new RateLimiter(env.MCP_RATE_LIMIT_RPM);
@@ -335,6 +345,18 @@ const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse
   // Health endpoint
   if (url.pathname === '/health' && req.method === 'GET') {
     sendJson(res, 200, { status: 'ok', server: 'BigBlueBam MCP', version: '1.0.0' });
+    return;
+  }
+
+  // Readiness: only the internal address check for now.
+  if (url.pathname === '/health/ready' && req.method === 'GET') {
+    const ok = addressProblems.length === 0;
+    sendJson(res, ok ? 200 : 503, {
+      status: ok ? 'ready' : 'degraded',
+      server: 'BigBlueBam MCP',
+      checks: addressCheckOn ? { internal_addresses: ok ? 'ok' : 'error' } : {},
+      ...(ok ? {} : { internal_address_problems: addressProblems }),
+    });
     return;
   }
 
