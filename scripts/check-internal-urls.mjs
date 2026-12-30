@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+// Deploy catalog guard for internal service addresses.
+//
+// One fact: every address a service's code reads must reach that service on
+// Railway. In code, each address is an env key with a Docker Compose fallback
+// (`process.env.BOOK_API_INTERNAL_URL ?? 'http://book-api:4012'`, or an env.ts
+// `.default('http://api:4000')`). Those fallback hosts resolve only inside
+// Compose. On Railway the key must be set, and the deploy reconcile sets a key
+// only when the service's entry in scripts/deploy/shared/services.mjs lists it
+// AND scripts/deploy/shared/env-hints.mjs gives it a value. A gap anywhere in
+// that chain means calls go to a host that does not exist, usually with the
+// error swallowed (Bolt events lost, calendar sync refused, huddles refused).
+//
+// Static mode (default, run in lint): scans apps/<app>/src for every such read
+// and fails when the key is missing from the app's catalog entry, has no
+// env-hints value, or its env-hints value is itself a Docker-only host.
+//
+// Live mode (--live): additionally reads key NAMES (never values) of each
+// Railway service with the Railway CLI and fails when a key the code reads is
+// unset there. Needs a Railway-linked checkout and `railway login`.
+//
+// Exit 1 on any gap.
+
+import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
+import { join, dirname, resolve, basename } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+// Keys whose target is not deployed on Railway, with the reason.
+export const EXEMPT_KEYS = {
+  VOICE_AGENT_URL: 'voice-agent is not deployed on Railway (placeholder service)',
+};
+
+// Bolt: services publish through publishBoltEvent (packages/shared), which reads
+// BOLT_API_INTERNAL_URL and otherwise falls back to http://bolt-api:4006, so a
+// sender needs that key even though the read is in the shared package.
+// bolt-api publishes onto its own Redis and needs no address; mcp-server reads
+// BOLT_API_URL instead.
+const BOLT_ADDRESS_VAR = { 'mcp-server': 'BOLT_API_URL' };
+const BOLT_NO_ADDRESS = new Set(['bolt-api']);
+const SENDS_BOLT_EVENTS = /publishBoltEvent\s*\(/;
+
+/** A URL literal whose host has no dot (a Compose service name), or localhost. */
+export function isDockerOnlyUrl(url) {
+  const m = /^https?:\/\/([^/:?#]+)/i.exec(url);
+  if (!m) return false;
+  const host = m[1].toLowerCase();
+  return host === 'localhost' || !host.includes('.');
+}
+
+function* sourceFiles(dir) {
+  for (const entry of readdirSync(dir)) {
+    const p = join(dir, entry);
+    if (statSync(p).isDirectory()) {
+      if (['node_modules', 'dist', 'test', '__tests__'].includes(entry)) continue;
+      yield* sourceFiles(p);
+    } else if (/\.(ts|tsx|mjs|js)$/.test(entry) && !/\.(test|spec)\./.test(entry)) {
+      yield p;
+    }
+  }
+}
+
+// `process.env.KEY ?? 'http://host...'`, `process.env.KEY || "http://..."`,
+// and `(env as ...).KEY ?? 'http://...'`.
+const DIRECT_FALLBACK =
+  /(?:process\.env|\benv\b[^.\n]{0,60}?\))\.([A-Z][A-Z0-9_]*)\s*(?:\?\?|\|\|)\s*['"`](https?:\/\/[^'"`]+)['"`]/g;
+// env.ts: `KEY: z.string()...default('http://host...')` on one line.
+const SCHEMA_DEFAULT = /^\s*([A-Z][A-Z0-9_]*)\s*:\s*z\b[^\n]*?\.default\(\s*['"`](https?:\/\/[^'"`]+)['"`]/gm;
+
+/**
+ * Every address key each app's code reads with a Docker-only fallback.
+ * Returns Map<app, Map<key, string[] locations>>. env.ts defaults count only
+ * when the key is read somewhere else in the app's src (declared-but-unread
+ * keys need no value).
+ */
+export function findAddressReads(appsDir) {
+  const out = new Map();
+  for (const app of readdirSync(appsDir).sort()) {
+    const src = join(appsDir, app, 'src');
+    if (!existsSync(src)) continue;
+    const files = [...sourceFiles(src)].map((f) => ({ f, body: readFileSync(f, 'utf8') }));
+    const reads = new Map();
+    const add = (key, where) => {
+      if (EXEMPT_KEYS[key]) return;
+      if (!reads.has(key)) reads.set(key, []);
+      reads.get(key).push(where);
+    };
+    const rel = (f) => f.slice(appsDir.length + 1).replace(/\\/g, '/');
+    for (const { f, body } of files) {
+      for (const m of body.matchAll(DIRECT_FALLBACK)) {
+        if (isDockerOnlyUrl(m[2])) add(m[1], rel(f));
+      }
+      if (basename(f) === 'env.ts') {
+        for (const m of body.matchAll(SCHEMA_DEFAULT)) {
+          if (!isDockerOnlyUrl(m[2])) continue;
+          const key = m[1];
+          const used = files.some(
+            (o) => o.f !== f && new RegExp(`\\b${key}\\b`).test(o.body),
+          );
+          if (used) add(key, `${rel(f)} (default)`);
+        }
+      }
+    }
+    if (!BOLT_NO_ADDRESS.has(app) && files.some(({ body }) => SENDS_BOLT_EVENTS.test(body))) {
+      add(BOLT_ADDRESS_VAR[app] ?? 'BOLT_API_INTERNAL_URL', 'publishBoltEvent (packages/shared)');
+    }
+    if (reads.size) out.set(app, reads);
+  }
+  return out;
+}
+
+/**
+ * Problems in the catalog chain. `catalog` is APP_SERVICES-shaped, `hints` is
+ * ENV_HINTS-shaped.
+ */
+export function findCatalogGaps(reads, catalog, hints) {
+  const byName = new Map(catalog.map((s) => [s.name, s]));
+  const gaps = [];
+  for (const [app, keys] of reads) {
+    const svc = byName.get(app);
+    if (!svc) {
+      // Apps with no deployable entry (e.g. test harnesses) are not deployed.
+      continue;
+    }
+    const listed = new Set([...(svc.env?.required ?? []), ...(svc.env?.optional ?? [])]);
+    for (const [key, where] of keys) {
+      if (!listed.has(key)) {
+        gaps.push(`${app}: reads ${key} (${where[0]}) but its services.mjs entry does not list it`);
+      }
+      const hint = hints[key];
+      if (!hint || typeof hint.value !== 'string') {
+        gaps.push(`${app}: reads ${key} but env-hints.mjs has no value for it`);
+      } else if (isDockerOnlyUrl(hint.value)) {
+        gaps.push(`${app}: env-hints.mjs value for ${key} is a Docker-only host (${hint.value})`);
+      }
+    }
+  }
+  return [...new Set(gaps)];
+}
+
+/** Key names set on a Railway service (values are discarded). */
+function liveKeyNames(service) {
+  const out = execFileSync('railway', ['variables', '--service', service, '--kv'], {
+    cwd: REPO,
+    shell: process.platform === 'win32',
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return new Set(out.split('\n').map((l) => l.split('=')[0].trim()).filter(Boolean));
+}
+
+async function main() {
+  const live = process.argv.includes('--live');
+  const t0 = Date.now();
+  const log = (m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
+  const { APP_SERVICES } = await import(
+    pathToFileURL(join(REPO, 'scripts/deploy/shared/services.mjs')).href
+  );
+  const { ENV_HINTS } = await import(
+    pathToFileURL(join(REPO, 'scripts/deploy/shared/env-hints.mjs')).href
+  );
+  const reads = findAddressReads(join(REPO, 'apps'));
+  const nKeys = [...reads.values()].reduce((n, m) => n + m.size, 0);
+  const gaps = findCatalogGaps(reads, APP_SERVICES, ENV_HINTS);
+
+  if (live) {
+    const deployed = new Set(APP_SERVICES.map((s) => s.name));
+    const apps = [...reads.keys()].filter((a) => deployed.has(a));
+    log(`live: reading key names on ${apps.length} Railway services (about 2s each)`);
+    for (const app of apps) {
+      let names;
+      try {
+        names = liveKeyNames(app);
+      } catch {
+        gaps.push(`${app}: could not read its Railway variables (linked checkout? railway login?)`);
+        continue;
+      }
+      const unset = [...reads.get(app).keys()].filter((k) => !names.has(k));
+      log(`  ${app}: ${unset.length ? 'UNSET ' + unset.join(', ') : 'all set'}`);
+      for (const k of unset) gaps.push(`${app}: ${k} is not set on Railway`);
+    }
+  }
+
+  if (gaps.length) {
+    console.error(`check-internal-urls: ${gaps.length} gap(s); these calls would go to a Docker-only host on Railway:`);
+    for (const g of gaps) console.error(`  - ${g}`);
+    console.error(
+      'Fix: list the key in the service entry in scripts/deploy/shared/services.mjs and give it a ' +
+        'computed value in scripts/deploy/shared/env-hints.mjs' +
+        (live ? '; then set it on the Railway service.' : '.'),
+    );
+    process.exit(1);
+  }
+  console.log(
+    `check-internal-urls: OK (${reads.size} apps read ${nKeys} internal address keys; all in the catalog with Railway values${live ? ' and set on Railway' : ''})`,
+  );
+  // The deploy modules leave handles open (env-hints pulls in deploy helpers),
+  // so end explicitly instead of waiting for the event loop to drain.
+  process.exit(0);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

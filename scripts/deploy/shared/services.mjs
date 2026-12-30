@@ -38,7 +38,10 @@ export const APP_SERVICES = [
         'SESSION_SECRET',
         'INTERNAL_HELPDESK_SECRET',
       ],
-      optional: ['BOLT_API_INTERNAL_URL', 
+      optional: ['BOLT_API_INTERNAL_URL',
+        // Peer addresses the api calls (scripts/check-internal-urls.mjs keeps
+        // this list in step with the code).
+        'HELPDESK_API_INTERNAL_URL', 'BANTER_API_URL', 'BLUEPRINT_API_INTERNAL_URL',
         'CORS_ORIGIN', 'LOG_LEVEL', 'PUBLIC_URL',
         'INTERNAL_SERVICE_SECRET',
         'BOOTSTRAP_TOKEN',
@@ -254,7 +257,9 @@ export const APP_SERVICES = [
     public_paths: ['/book/api/', '/meet/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL', 'PUBLIC_URL'],
-      optional: ['BOLT_API_INTERNAL_URL', 
+      optional: ['BOLT_API_INTERNAL_URL',
+        // Public bookings create Bond contacts (public-booking.routes.ts).
+        'BOND_API_INTERNAL_URL',
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
@@ -277,7 +282,12 @@ export const APP_SERVICES = [
     public_paths: ['/blank/api/', '/forms/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'PUBLIC_FORM_RATE_LIMIT', 'PUBLIC_FORM_RATE_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'PUBLIC_FORM_RATE_LIMIT', 'PUBLIC_FORM_RATE_WINDOW_MS', 'PUBLIC_URL',
+        // Submission routing creates Bond contacts and Helpdesk tickets
+        // (routing.service.ts); file uploads go to the object store (lib/storage.ts).
+        'BOND_API_INTERNAL_URL', 'HELPDESK_API_INTERNAL_URL',
+        'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
+      ],
     },
   },
   {
@@ -474,6 +484,11 @@ export const APP_SERVICES = [
         // calls /internal/visibility/can-access. Both read API_INTERNAL_URL and
         // fall back to http://api:4000, which is wrong on Railway.
         'API_INTERNAL_URL',
+        // Peer addresses other worker jobs read: calendar sync (Book), Bureau
+        // summon fan-out (api under its BBB_ name, Board, Brief) and the
+        // transcription callback (Banter).
+        'BOOK_API_INTERNAL_URL', 'BBB_API_INTERNAL_URL', 'BOARD_INTERNAL_URL',
+        'BRIEF_INTERNAL_URL', 'BANTER_API_INTERNAL_URL',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         // worker reads EMAIL_FROM (apps/worker/src/env.ts:10) — the single
         // canonical SMTP from-address fallback (the shared @bigbluebam/smtp-

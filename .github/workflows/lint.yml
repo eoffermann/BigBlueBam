@@ -53,8 +53,8 @@ jobs:
       - name: Check permission grants
         run: pnpm check:permission-grants && pnpm test:permission-grants
 
-      - name: Check every Bolt event sender gets a Bolt address on deploy
-        run: pnpm check:bolt-internal-url
+      - name: Check every internal address the code reads gets a Railway value on deploy
+        run: pnpm check:internal-urls
 
       - name: Check help index drift
         run: pnpm help:check

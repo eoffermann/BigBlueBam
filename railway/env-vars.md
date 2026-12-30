@@ -63,11 +63,15 @@ with **R**, optional with `o`.
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `INTERNAL_HELPDESK_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on api and helpdesk-api. Both validate z.string().min(32), so use 32 bytes (64 hex chars); hex-16 sits exactly on the floor and a shorter value crashes both at boot. |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
+| o | `HELPDESK_API_INTERNAL_URL` | computed | `http://helpdesk-api.railway.internal:8080` |  |
+| o | `BANTER_API_URL` | computed | `http://banter-api.railway.internal:8080` |  |
+| o | `BLUEPRINT_API_INTERNAL_URL` | computed | `http://blueprint-api.railway.internal:8080/v1` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `BOOTSTRAP_TOKEN` | secret | `<generate>` | openssl rand -hex 24. One-time setup token for creating the first SuperUser at /b3/bootstrap#setup_token=<token>. api only. Unset = website setup closed (use cli create-admin). Min 24 chars; harmless to leave once a SuperUser exists. |
 | o | `S3_ENDPOINT` | computed | `http://minio.railway.internal:9000` |  |
 | o | `S3_ACCESS_KEY` | reference | `${{minio.MINIO_ROOT_USER}}` |  |
 | o | `S3_SECRET_KEY` | reference | `${{minio.MINIO_ROOT_PASSWORD}}` |  |
@@ -82,6 +86,8 @@ with **R**, optional with `o`.
 | o | `SMTP_USER` | user | `<smtp-user>` |  |
 | o | `SMTP_PASS` | user | `<smtp-password>` |  |
 | o | `EMAIL_FROM` | user | `noreply@yourdomain.com` |  |
+| o | `BBB_OUTBOUND_ALLOWED_LLM_HOSTS` | note | `` | Comma-separated exact hostnames of self-hosted LLM / speech providers (e.g. ollama.railway.internal); read by api and banter-api |
+| o | `BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS` | note | `` | Comma-separated exact hostnames of agent runner webhook receivers on the private network; read by api and worker |
 
 ### helpdesk-api
 
@@ -94,7 +100,7 @@ with **R**, optional with `o`.
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `INTERNAL_HELPDESK_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on api and helpdesk-api. Both validate z.string().min(32), so use 32 bytes (64 hex chars); hex-16 sits exactly on the floor and a shorter value crashes both at boot. |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `HELPDESK_URL` | public | `<frontend-public-url>/helpdesk` |  |
@@ -119,7 +125,7 @@ with **R**, optional with `o`.
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -133,6 +139,7 @@ with **R**, optional with `o`.
 | o | `LIVEKIT_API_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must MATCH on livekit, banter-api, board-api, voice-agent |
 | o | `LIVEKIT_WS_URL` | public | `<frontend-public-url-ws>/livekit-ws` |  |
 | o | `VOICE_AGENT_URL` | computed | `http://voice-agent.railway.internal:8080` |  |
+| o | `BBB_OUTBOUND_ALLOWED_LLM_HOSTS` | note | `` | Comma-separated exact hostnames of self-hosted LLM / speech providers (e.g. ollama.railway.internal); read by api and banter-api |
 
 ### beacon-api
 
@@ -145,7 +152,7 @@ with **R**, optional with `o`.
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `QDRANT_URL` | computed | `http://qdrant.railway.internal:6333` |  |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -167,7 +174,7 @@ with **R**, optional with `o`.
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -204,7 +211,7 @@ with **R**, optional with `o`.
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -222,7 +229,7 @@ with **R**, optional with `o`.
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -241,7 +248,7 @@ with **R**, optional with `o`.
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -261,7 +268,7 @@ with **R**, optional with `o`.
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
 | **R** | `BOND_API_INTERNAL_URL` | computed | `http://bond-api.railway.internal:8080` |  |
 | **R** | `TRACKING_BASE_URL` | public | `<frontend-public-url>` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -293,7 +300,8 @@ with **R**, optional with `o`.
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
 | **R** | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
+| o | `BOND_API_INTERNAL_URL` | computed | `http://bond-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -301,6 +309,7 @@ with **R**, optional with `o`.
 | o | `GOOGLE_CLIENT_SECRET` | user | `<from-google-cloud>` |  |
 | o | `MICROSOFT_CLIENT_ID` | user | `<from-azure-portal>` |  |
 | o | `MICROSOFT_CLIENT_SECRET` | user | `<from-azure-portal>` |  |
+| o | `BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES` | note | `` | Comma-separated exact URL prefixes (path ending in /) of calendar feeds on the private network; read by book-api |
 
 ### blank-api
 
@@ -312,13 +321,20 @@ with **R**, optional with `o`.
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
 | o | `PUBLIC_FORM_RATE_LIMIT` | literal | `10` |  |
 | o | `PUBLIC_FORM_RATE_WINDOW_MS` | literal | `3600000` |  |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
+| o | `BOND_API_INTERNAL_URL` | computed | `http://bond-api.railway.internal:8080` |  |
+| o | `HELPDESK_API_INTERNAL_URL` | computed | `http://helpdesk-api.railway.internal:8080` |  |
+| o | `S3_ENDPOINT` | computed | `http://minio.railway.internal:9000` |  |
+| o | `S3_ACCESS_KEY` | reference | `${{minio.MINIO_ROOT_USER}}` |  |
+| o | `S3_SECRET_KEY` | reference | `${{minio.MINIO_ROOT_PASSWORD}}` |  |
+| o | `S3_BUCKET` | literal | `bigbluebam-uploads` |  |
+| o | `S3_REGION` | literal | `us-east-1` |  |
 
 ### bill-api
 
@@ -331,7 +347,7 @@ with **R**, optional with `o`.
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
 | **R** | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -349,7 +365,7 @@ with **R**, optional with `o`.
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
@@ -371,10 +387,11 @@ with **R**, optional with `o`.
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
 | o | `LIVEKIT_URL` | public | `<frontend-public-url-ws>/livekit-ws` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
-| o | `BOOK_INTERNAL_URL` | unknown | `<see app docs>` |  |
-| o | `BOARD_INTERNAL_URL` | unknown | `<see app docs>` |  |
-| o | `BRIEF_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
+| o | `BOOK_INTERNAL_URL` | computed | `http://book-api.railway.internal:8080` |  |
+| o | `BOARD_INTERNAL_URL` | computed | `http://board-api.railway.internal:8080` |  |
+| o | `BRIEF_INTERNAL_URL` | computed | `http://brief-api.railway.internal:8080` |  |
+| o | `BANTER_INTERNAL_URL` | computed | `http://banter-api.railway.internal:8080` |  |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
 
@@ -400,7 +417,7 @@ with **R**, optional with `o`.
 | o | `UPLOAD_MAX_FILE_SIZE` | unknown | `<see app docs>` |  |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `BIN_SECRETS_KEY` | unknown | `<see app docs>` |  |
 | o | `BIN_SECRETS_KEY_ID` | unknown | `<see app docs>` |  |
 
@@ -424,7 +441,7 @@ with **R**, optional with `o`.
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
 | o | `BIN_API_INTERNAL_URL` | computed | `http://bin-api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
 
@@ -449,7 +466,7 @@ with **R**, optional with `o`.
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
 | o | `BIN_API_INTERNAL_URL` | computed | `http://bin-api.railway.internal:8080` |  |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
 
@@ -479,7 +496,7 @@ with **R**, optional with `o`.
 | o | `BUREAU_API_URL` | computed | `http://bureau-api.railway.internal:8080/v1` |  |
 | o | `BIN_API_URL` | computed | `http://bin-api.railway.internal:8080/v1` |  |
 | o | `BAY_API_URL` | computed | `http://bay-api.railway.internal:8080/v1` |  |
-| o | `BLIP_API_URL` | unknown | `<see app docs>` |  |
+| o | `BLIP_API_URL` | computed | `http://blip-api.railway.internal:8080/v1` |  |
 | o | `MCP_AUTH_REQUIRED` | literal | `true` | Recommended for production deployments |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
@@ -492,12 +509,17 @@ with **R**, optional with `o`.
 |---|---|---|---|---|
 | **R** | `DATABASE_URL` | plugin | `${{Postgres.DATABASE_URL}}` | Reference the Railway Postgres plugin |
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
-| o | `BOLT_API_INTERNAL_URL` | unknown | `<see app docs>` |  |
+| o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `WORKER_CONCURRENCY` | literal | `5` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
 | o | `MCP_INTERNAL_URL` | computed | `http://mcp-server.railway.internal:8080` |  |
 | o | `API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
+| o | `BOOK_API_INTERNAL_URL` | computed | `http://book-api.railway.internal:8080` |  |
+| o | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
+| o | `BOARD_INTERNAL_URL` | computed | `http://board-api.railway.internal:8080` |  |
+| o | `BRIEF_INTERNAL_URL` | computed | `http://brief-api.railway.internal:8080` |  |
+| o | `BANTER_API_INTERNAL_URL` | computed | `http://banter-api.railway.internal:8080` |  |
 | o | `S3_ENDPOINT` | computed | `http://minio.railway.internal:9000` |  |
 | o | `S3_ACCESS_KEY` | reference | `${{minio.MINIO_ROOT_USER}}` |  |
 | o | `S3_SECRET_KEY` | reference | `${{minio.MINIO_ROOT_PASSWORD}}` |  |
@@ -513,6 +535,7 @@ with **R**, optional with `o`.
 | o | `QDRANT_URL` | computed | `http://qdrant.railway.internal:6333` |  |
 | o | `QDRANT_API_KEY` | user | `` | Only needed if you point QDRANT_URL at a managed Qdrant (e.g. Qdrant Cloud). The bundled self-hosted image requires no key. |
 | o | `LIVEKIT_TURN_CHECK_TARGET` | user | `<turn.your-domain:port>` | Set on the worker so the daily turn-cert-expiry watchdog can warn before the TURN cert lapses. Format: turn.example.com:<tls-port>. |
+| o | `BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS` | note | `` | Comma-separated exact hostnames of agent runner webhook receivers on the private network; read by api and worker |
 
 ### voice-agent
 

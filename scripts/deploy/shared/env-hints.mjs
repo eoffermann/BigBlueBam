@@ -233,6 +233,14 @@ export const ENV_HINTS = {
   BOARD_INTERNAL_URL: { kind: 'computed', value: internal('board-api') },
   BOOK_INTERNAL_URL: { kind: 'computed', value: internal('book-api') },
   BANTER_INTERNAL_URL: { kind: 'computed', value: internal('banter-api') },
+  // More peer bases read by the code under their own names; all checked by
+  // scripts/check-internal-urls.mjs. Blueprint's api client and the mcp Blip
+  // client use bare resource paths, so those two carry /v1.
+  HELPDESK_API_INTERNAL_URL: { kind: 'computed', value: internal('helpdesk-api') },
+  BANTER_API_INTERNAL_URL: { kind: 'computed', value: internal('banter-api') },
+  BOOK_API_INTERNAL_URL: { kind: 'computed', value: internal('book-api') },
+  BLUEPRINT_API_INTERNAL_URL: { kind: 'computed', value: `${internal('blueprint-api')}/v1` },
+  BLIP_API_URL: { kind: 'computed', value: `${internal('blip-api')}/v1` },
   VOICE_AGENT_URL: { kind: 'computed', value: internal('voice-agent') },
 
   // ── MCP server ────────────────────────────────────────────────────
