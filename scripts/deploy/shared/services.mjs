@@ -70,7 +70,7 @@ export const APP_SERVICES = [
     public_paths: ['/helpdesk/api/', '/helpdesk/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'INTERNAL_HELPDESK_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['BOLT_API_INTERNAL_URL', 
+      optional: ['BOLT_API_INTERNAL_URL', 'INTERNAL_SERVICE_SECRET',
         'CORS_ORIGIN', 'LOG_LEVEL', 'HELPDESK_URL',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM',
@@ -242,7 +242,8 @@ export const APP_SERVICES = [
     public_paths: ['/bench/api/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['DATABASE_READ_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'QUERY_TIMEOUT_MS', 'CACHE_TTL_SECONDS'],
+      optional: ['DATABASE_READ_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'QUERY_TIMEOUT_MS', 'CACHE_TTL_SECONDS',
+        'INTERNAL_SERVICE_SECRET'],
     },
   },
   {

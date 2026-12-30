@@ -59,10 +59,38 @@ test('finds direct fallbacks, used env.ts defaults and Bolt senders; skips tests
       'BOLT_API_INTERNAL_URL',
       'BOND_API_INTERNAL_URL',
       'BOOK_API_INTERNAL_URL',
+      'INTERNAL_SERVICE_SECRET',
       'S3_ENDPOINT',
     ]);
     assert.equal(reads.has('bolt-api'), false, 'bolt-api needs no Bolt address');
     assert.equal(reads.has('beta-api'), false, 'a real hostname fallback is fine');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the internal secret: named in code outside env.ts, or a Bolt sender', () => {
+  const root = fakeApps({
+    // The bench-api shape of 2026-12-30: the permissions plugin is given the secret.
+    'gamma-api/src/plugins/permissions.ts': 'internalSecret: env.INTERNAL_SERVICE_SECRET ?? "",',
+    // Declared in env.ts only: not counted.
+    'delta-api/src/env.ts': '  INTERNAL_SERVICE_SECRET: z.string().optional(),',
+    // The helpdesk-api shape: sends Bolt events, never names the secret itself.
+    'epsilon-api/src/routes/t.ts': "void publishBoltEvent('ticket.created', 'helpdesk', {}, org);",
+  });
+  try {
+    const reads = findAddressReads(root);
+    assert.deepEqual(keysOf(reads, 'gamma-api'), ['INTERNAL_SERVICE_SECRET']);
+    assert.equal(reads.has('delta-api'), false);
+    assert.deepEqual(keysOf(reads, 'epsilon-api'), ['BOLT_API_INTERNAL_URL', 'INTERNAL_SERVICE_SECRET']);
+    const gaps = findCatalogGaps(
+      reads,
+      [{ name: 'gamma-api', env: { required: [] } }],
+      { INTERNAL_SERVICE_SECRET: { kind: 'secret', value: '<generate>' } },
+    );
+    assert.deepEqual(gaps, [
+      'gamma-api: reads INTERNAL_SERVICE_SECRET (gamma-api/src/plugins/permissions.ts) but its services.mjs entry does not list it',
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -95,7 +123,10 @@ test('gaps: key not listed, no hint value, hint value Docker-only', () => {
 test('mcp-server sends Bolt events through BOLT_API_URL', () => {
   const root = fakeApps({ 'mcp-server/src/t.ts': "publishBoltEvent('a', 'b', {}, 'o')" });
   try {
-    assert.deepEqual(keysOf(findAddressReads(root), 'mcp-server'), ['BOLT_API_URL']);
+    assert.deepEqual(keysOf(findAddressReads(root), 'mcp-server'), [
+      'BOLT_API_URL',
+      'INTERNAL_SERVICE_SECRET',
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

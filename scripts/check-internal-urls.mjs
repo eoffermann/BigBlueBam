@@ -2,7 +2,8 @@
 // Deploy catalog guard for internal service addresses.
 //
 // One fact: every address a service's code reads must reach that service on
-// Railway. In code, each address is an env key with a Docker Compose fallback
+// Railway, and every service that calls another carries the internal secret
+// (INTERNAL_SERVICE_SECRET; see INTERNAL_SECRET_KEY below). In code, each address is an env key with a Docker Compose fallback
 // (`process.env.BOOK_API_INTERNAL_URL ?? 'http://book-api:4012'`, or an env.ts
 // `.default('http://api:4000')`). Those fallback hosts resolve only inside
 // Compose. On Railway the key must be set, and the deploy reconcile sets a key
@@ -17,7 +18,8 @@
 //
 // Live mode (--live): additionally reads key NAMES (never values) of each
 // Railway service with the Railway CLI and fails when a key the code reads is
-// unset there. Needs a Railway-linked checkout and `railway login`.
+// unset there. Needs a Railway-linked checkout and `railway login`; from a
+// worktree that is not linked, set RAILWAY_LINKED_DIR to a linked checkout.
 //
 // Boot check: the same per-service key list is written to
 // packages/shared/src/internal-address-keys.generated.ts, which each service
@@ -47,6 +49,15 @@ export const EXEMPT_KEYS = {
 const BOLT_ADDRESS_VAR = { 'mcp-server': 'BOLT_API_URL' };
 const BOLT_NO_ADDRESS = new Set(['bolt-api']);
 const SENDS_BOLT_EVENTS = /publishBoltEvent\s*\(/;
+
+// The internal secret: calls between services carry INTERNAL_SERVICE_SECRET,
+// and the receiver (the api's permissions resolver, Bolt ingest) refuses a
+// caller without it. Code reads it with an empty fallback, so a service that
+// lacks it fails at the receiving end (permission checks answer 503, Bolt
+// events 401). Needed by every app whose code (outside env.ts) names it, and
+// by every Bolt sender (publishBoltEvent reads it in packages/shared).
+export const INTERNAL_SECRET_KEY = 'INTERNAL_SERVICE_SECRET';
+const NAMES_INTERNAL_SECRET = new RegExp(`\\b${INTERNAL_SECRET_KEY}\\b`);
 
 /** A URL literal whose host has no dot (a Compose service name), or localhost. */
 export function isDockerOnlyUrl(url) {
@@ -109,8 +120,16 @@ export function findAddressReads(appsDir) {
         }
       }
     }
-    if (!BOLT_NO_ADDRESS.has(app) && files.some(({ body }) => SENDS_BOLT_EVENTS.test(body))) {
+    const sendsBolt = files.some(({ body }) => SENDS_BOLT_EVENTS.test(body));
+    if (!BOLT_NO_ADDRESS.has(app) && sendsBolt) {
       add(BOLT_ADDRESS_VAR[app] ?? 'BOLT_API_INTERNAL_URL', 'publishBoltEvent (packages/shared)');
+    }
+    const namesSecret = files.find(
+      ({ f, body }) => basename(f) !== 'env.ts' && NAMES_INTERNAL_SECRET.test(body),
+    );
+    if (namesSecret) add(INTERNAL_SECRET_KEY, rel(namesSecret.f));
+    else if (sendsBolt && !BOLT_NO_ADDRESS.has(app)) {
+      add(INTERNAL_SECRET_KEY, 'publishBoltEvent (packages/shared)');
     }
     if (reads.size) out.set(app, reads);
   }
@@ -182,7 +201,9 @@ export function renderKeysModule(reads, deployedNames) {
 /** Key names set on a Railway service (values are discarded). */
 function liveKeyNames(service) {
   const out = execFileSync('railway', ['variables', '--service', service, '--kv'], {
-    cwd: REPO,
+    // The Railway CLI finds the project from the directory it is linked in,
+    // so a worktree that is not linked can point at a linked checkout.
+    cwd: process.env.RAILWAY_LINKED_DIR || REPO,
     shell: process.platform === 'win32',
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
@@ -240,7 +261,9 @@ async function main() {
   }
 
   if (gaps.length) {
-    console.error(`check-internal-urls: ${gaps.length} gap(s); these calls would go to a Docker-only host on Railway:`);
+    console.error(
+      `check-internal-urls: ${gaps.length} gap(s); calls between services would fail on Railway (Docker-only host, or no internal secret):`,
+    );
     for (const g of gaps) console.error(`  - ${g}`);
     console.error(
       'Fix: list the key in the service entry in scripts/deploy/shared/services.mjs and give it a ' +
@@ -250,7 +273,7 @@ async function main() {
     process.exit(1);
   }
   console.log(
-    `check-internal-urls: OK (${reads.size} apps read ${nKeys} internal address keys; all in the catalog with Railway values${live ? ' and set on Railway' : ''})`,
+    `check-internal-urls: OK (${reads.size} apps read ${nKeys} internal address and secret keys; all in the catalog with Railway values${live ? ' and set on Railway' : ''})`,
   );
   // The deploy modules leave handles open (env-hints pulls in deploy helpers),
   // so end explicitly instead of waiting for the event loop to drain.
