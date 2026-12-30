@@ -28,7 +28,7 @@ export default async function calendarRoutes(fastify: FastifyInstance) {
   // GET /calendars
   fastify.get(
     '/calendars',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('book.calendar.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await calendarService.listCalendars({

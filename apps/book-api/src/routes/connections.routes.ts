@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isOrgAdminOrOwner } from '@bigbluebam/permissions';
 import { requireAuth } from '../plugins/auth.js';
 import * as externalSyncService from '../services/external-sync.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -37,7 +38,7 @@ function oauthUnavailable(provider: 'google' | 'microsoft'): { configured: boole
 
 export default async function connectionRoutes(fastify: FastifyInstance) {
   // GET /connections
-  fastify.get('/connections', { preHandler: [requireAuth] }, async (request, reply) => {
+  fastify.get('/connections', { preHandler: [requireAuth, fastify.requireCan('book.connection.list')] }, async (request, reply) => {
     const result = await externalSyncService.listConnections(request.user!.id);
     return reply.send(result);
   });
@@ -49,6 +50,7 @@ export default async function connectionRoutes(fastify: FastifyInstance) {
       request.user!.id,
       request.user!.org_id,
       body,
+      isOrgAdminOrOwner(request.user),
     );
     return reply.status(201).send({ data: connection });
   });
@@ -70,6 +72,7 @@ export default async function connectionRoutes(fastify: FastifyInstance) {
       body.external_calendar_id,
       body.sync_direction,
       body.calendar_id,
+      { orgId: request.user!.org_id, canManageAnyCalendar: isOrgAdminOrOwner(request.user) },
     );
     return reply.status(201).send({ data: connection });
   });
@@ -91,6 +94,7 @@ export default async function connectionRoutes(fastify: FastifyInstance) {
       body.external_calendar_id,
       body.sync_direction,
       body.calendar_id,
+      { orgId: request.user!.org_id, canManageAnyCalendar: isOrgAdminOrOwner(request.user) },
     );
     return reply.status(201).send({ data: connection });
   });

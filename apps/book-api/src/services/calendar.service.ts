@@ -1,7 +1,8 @@
-import { eq, and, or, desc } from 'drizzle-orm';
+import { eq, and, desc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bookCalendars } from '../db/schema/index.js';
 import { notFound, badRequest, forbidden } from '../lib/utils.js';
+import { calendarVisibleCondition } from '../lib/calendar-visibility.js';
 
 /** Who is changing a calendar: its owner may; anyone else needs canManageAny (an org admin or owner). */
 export interface CalendarEditor {
@@ -10,7 +11,8 @@ export interface CalendarEditor {
 }
 
 // A calendar with no owner (owner_user_id null) is managed by org admins and owners only.
-function assertMayManageCalendar(calendar: { owner_user_id: string | null }, editor: CalendarEditor) {
+// External connections use the same rule for the calendar they sync into.
+export function assertMayManageCalendar(calendar: { owner_user_id: string | null }, editor: CalendarEditor) {
   if (!editor.canManageAny && calendar.owner_user_id !== editor.id) {
     throw forbidden('Only the calendar owner or an org admin or owner can change this calendar');
   }
@@ -49,11 +51,7 @@ export interface UpdateCalendarInput {
 export async function listCalendars(filters: CalendarFilters) {
   const conditions = [
     eq(bookCalendars.organization_id, filters.organization_id),
-    or(
-      eq(bookCalendars.owner_user_id, filters.user_id),
-      eq(bookCalendars.calendar_type, 'team'),
-      eq(bookCalendars.calendar_type, 'project'),
-    ),
+    calendarVisibleCondition(filters.user_id),
   ];
 
   if (filters.calendar_type) {

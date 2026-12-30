@@ -6,7 +6,7 @@ export default async function icalRoutes(fastify: FastifyInstance) {
   // POST /calendars/:id/ical — generate iCal feed token
   fastify.post<{ Params: { id: string } }>(
     '/calendars/:id/ical',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('book.event.list')] },
     async (request, reply) => {
       const token = await icalService.generateIcalToken(
         request.params.id,

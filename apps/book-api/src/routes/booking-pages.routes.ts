@@ -30,7 +30,7 @@ export default async function bookingPageRoutes(fastify: FastifyInstance) {
   // GET /booking-pages
   fastify.get(
     '/booking-pages',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('book.booking_page.list')] },
     async (request, reply) => {
       const result = await bookingPageService.listBookingPages(
         request.user!.org_id,
@@ -43,7 +43,7 @@ export default async function bookingPageRoutes(fastify: FastifyInstance) {
   // GET /booking-pages/:id — load a single page (used by the editor)
   fastify.get<{ Params: { id: string } }>(
     '/booking-pages/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('book.booking_page.get')] },
     async (request, reply) => {
       const page = await bookingPageService.getBookingPage(
         request.params.id,

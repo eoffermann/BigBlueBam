@@ -12,11 +12,12 @@ export default async function timelineRoutes(fastify: FastifyInstance) {
   // GET /timeline
   fastify.get(
     '/timeline',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('book.timeline.list')] },
     async (request, reply) => {
       const query = timelineQuerySchema.parse(request.query);
       const result = await timelineService.getTimeline(
         request.user!.org_id,
+        request.user!.id,
         query.start_date,
         query.end_date,
         request.headers.cookie,

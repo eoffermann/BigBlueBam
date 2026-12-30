@@ -15,6 +15,7 @@ import {
   type NormalizedEvent,
 } from './calendar-providers/index.js';
 import { normalizeFeedUrl } from './calendar-providers/ics-provider.js';
+import { assertMayManageCalendar, type CalendarEditor } from './calendar.service.js';
 import { checkOutboundUrl } from '@bigbluebam/shared/outbound-url';
 
 type ConnectionRow = typeof bookExternalConnections.$inferSelect;
@@ -85,10 +86,30 @@ export interface CreateIcsConnectionInput {
   sync_direction?: 'inbound' | 'outbound' | 'both';
 }
 
+/**
+ * A connection writes the events it syncs into its target calendar, so the
+ * caller must be allowed to manage that calendar: its owner, or an org
+ * admin or owner (canManageAny), the same rule as editing the calendar.
+ */
+async function assertMayTargetCalendar(
+  calendarId: string,
+  orgId: string,
+  editor: CalendarEditor,
+): Promise<void> {
+  const [cal] = await db
+    .select({ id: bookCalendars.id, owner_user_id: bookCalendars.owner_user_id })
+    .from(bookCalendars)
+    .where(and(eq(bookCalendars.id, calendarId), eq(bookCalendars.organization_id, orgId)))
+    .limit(1);
+  if (!cal) throw badRequest('calendar_id does not belong to your organization');
+  assertMayManageCalendar(cal, editor);
+}
+
 export async function createIcsConnection(
   userId: string,
   orgId: string,
   input: CreateIcsConnectionInput,
+  canManageAnyCalendar = false,
 ): Promise<RedactedConnection> {
   let parsed: URL;
   try {
@@ -109,19 +130,13 @@ export async function createIcsConnection(
     throw badRequest(`feed_url is not an allowed destination: ${check.reason}`);
   }
 
-  // If a target calendar was supplied, verify it belongs to the caller's org.
+  // A supplied target calendar must be in the caller's org and one the
+  // caller may manage.
   if (input.calendar_id) {
-    const [cal] = await db
-      .select({ id: bookCalendars.id })
-      .from(bookCalendars)
-      .where(
-        and(
-          eq(bookCalendars.id, input.calendar_id),
-          eq(bookCalendars.organization_id, orgId),
-        ),
-      )
-      .limit(1);
-    if (!cal) throw badRequest('calendar_id does not belong to your organization');
+    await assertMayTargetCalendar(input.calendar_id, orgId, {
+      id: userId,
+      canManageAny: canManageAnyCalendar,
+    });
   }
 
   const [connection] = await db
@@ -154,9 +169,16 @@ export async function createOAuthConnection(
   accessToken: string,
   refreshToken: string | undefined,
   externalCalendarId: string,
-  syncDirection?: 'inbound' | 'outbound' | 'both',
-  calendarId?: string,
+  syncDirection: 'inbound' | 'outbound' | 'both' | undefined,
+  calendarId: string | undefined,
+  target: { orgId: string; canManageAnyCalendar: boolean },
 ): Promise<RedactedConnection> {
+  if (calendarId) {
+    await assertMayTargetCalendar(calendarId, target.orgId, {
+      id: userId,
+      canManageAny: target.canManageAnyCalendar,
+    });
+  }
   const [connection] = await db
     .insert(bookExternalConnections)
     .values({

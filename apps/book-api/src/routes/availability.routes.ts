@@ -43,7 +43,7 @@ export default async function availabilityRoutes(fastify: FastifyInstance) {
   // GET /availability/:userId
   fastify.get<{ Params: { userId: string } }>(
     '/availability/:userId',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('book.availability.get')] },
     async (request, reply) => {
       const query = availabilityQuerySchema.parse(request.query);
 
@@ -82,7 +82,7 @@ export default async function availabilityRoutes(fastify: FastifyInstance) {
   // GET /availability/team
   fastify.get(
     '/availability/team',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('book.availability_team.list')] },
     async (request, reply) => {
       const query = teamQuerySchema.parse(request.query);
       const requestedIds = query.user_ids.split(',').filter(Boolean);
@@ -114,7 +114,7 @@ export default async function availabilityRoutes(fastify: FastifyInstance) {
   // GET /working-hours
   fastify.get(
     '/working-hours',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('book.working_hour.list')] },
     async (request, reply) => {
       const result = await availabilityService.getWorkingHours(request.user!.id);
       return reply.send(result);
