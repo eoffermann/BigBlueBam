@@ -285,7 +285,8 @@ describe('activity-unified routes', () => {
     });
 
     it('returns 404 when target actor is in a different org (no existence disclosure)', async () => {
-      mockSelectFromWhereLimit([{ org_id: ORG_B }]);
+      // No organization_memberships row for the actor in the caller's org.
+      mockSelectFromWhereLimit([]);
       const res = await app.inject({
         method: 'GET',
         url: `/v1/activity/unified/by-actor?actor_id=${USER_TARGET_OTHER_ORG}`,

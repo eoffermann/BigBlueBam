@@ -59,6 +59,7 @@ import {
   UserNotFoundError,
 } from '../services/user-deletion.service.js';
 import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
+import { markCurrentAddressConfirmed } from '../services/auth.service.js';
 
 const ROLE_VALUES = ['owner', 'admin', 'member', 'viewer', 'guest'] as const;
 const roleSchema = z.enum(ROLE_VALUES);
@@ -1253,6 +1254,41 @@ export default async function superuserRoutes(fastify: FastifyInstance) {
           email_sent: verificationSent,
         },
       });
+    },
+  );
+
+  // ─── POST /superuser/users/:id/verify-email ──────────────────────────────
+  // Mark the user's current address as confirmed by hand, for installs that
+  // cannot deliver the confirmation email. Same update as redeeming the
+  // confirmation link; a pending email change is left as it is.
+  fastify.post<{ Params: { id: string } }>(
+    '/users/:id/verify-email',
+    { preHandler: [requireAuth, fastify.requireCan('bam.user_verify_email.create')] },
+    async (request, reply) => {
+      const { id } = request.params;
+      if (!uuidSchema.safeParse(id).success) {
+        return reply.status(404).send({
+          error: { code: 'NOT_FOUND', message: 'User not found', details: [], request_id: request.id },
+        });
+      }
+      const confirmed = await markCurrentAddressConfirmed(id);
+      if (!confirmed) {
+        return reply.status(404).send({
+          error: { code: 'NOT_FOUND', message: 'User not found', details: [], request_id: request.id },
+        });
+      }
+
+      await logSuperuserAction({
+        superuserId: request.user!.id,
+        action: 'users.email.confirmed_by_operator',
+        targetType: 'user',
+        targetId: id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'] as string | undefined,
+        details: { email: confirmed.email },
+      });
+
+      return reply.send({ data: { user_id: id, email: confirmed.email, email_verified: true } });
     },
   );
 

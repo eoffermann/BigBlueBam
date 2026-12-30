@@ -12,6 +12,7 @@
 import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
+import { escapeXml, finiteNumber, safeSvgColor } from '@bigbluebam/shared';
 import { getDb } from '../utils/db.js';
 
 // ---------------------------------------------------------------------------
@@ -26,17 +27,10 @@ export interface BoardThumbnailJobData {
 }
 
 // ---------------------------------------------------------------------------
-// SVG rendering (lightweight, matches export.service.ts logic)
+// SVG rendering (lightweight, matches export.service.ts logic). Scene
+// values are user-authored: colors go through safeSvgColor, numbers through
+// finiteNumber and text through escapeXml (all from @bigbluebam/shared).
 // ---------------------------------------------------------------------------
-
-function escapeXml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
 
 function renderThumbnailSvg(
   elements: Record<string, unknown>[],
@@ -53,10 +47,10 @@ function renderThumbnailSvg(
   let maxY = -Infinity;
 
   for (const el of live) {
-    const x = typeof el.x === 'number' ? el.x : 0;
-    const y = typeof el.y === 'number' ? el.y : 0;
-    const w = typeof el.width === 'number' ? el.width : 50;
-    const h = typeof el.height === 'number' ? el.height : 50;
+    const x = finiteNumber(el.x, 0);
+    const y = finiteNumber(el.y, 0);
+    const w = finiteNumber(el.width, 50);
+    const h = finiteNumber(el.height, 50);
     if (x < minX) minX = x;
     if (y < minY) minY = y;
     if (x + w > maxX) maxX = x + w;
@@ -77,12 +71,12 @@ function renderThumbnailSvg(
 
   for (const el of live) {
     const type = el.type as string | undefined;
-    const x = typeof el.x === 'number' ? el.x : 0;
-    const y = typeof el.y === 'number' ? el.y : 0;
-    const w = typeof el.width === 'number' ? el.width : 50;
-    const h = typeof el.height === 'number' ? el.height : 50;
-    const stroke = typeof el.strokeColor === 'string' ? el.strokeColor : '#1e1e1e';
-    const bg = typeof el.backgroundColor === 'string' ? el.backgroundColor : 'transparent';
+    const x = finiteNumber(el.x, 0);
+    const y = finiteNumber(el.y, 0);
+    const w = finiteNumber(el.width, 50);
+    const h = finiteNumber(el.height, 50);
+    const stroke = escapeXml(safeSvgColor(el.strokeColor, '#1e1e1e'));
+    const bg = escapeXml(safeSvgColor(el.backgroundColor, 'transparent'));
 
     switch (type) {
       case 'rectangle':
@@ -93,7 +87,7 @@ function renderThumbnailSvg(
         break;
       case 'text': {
         const text = typeof el.text === 'string' ? el.text.slice(0, 50) : '';
-        const fs = typeof el.fontSize === 'number' ? el.fontSize : 14;
+        const fs = finiteNumber(el.fontSize, 14);
         parts.push(`<text x="${x}" y="${y + fs}" font-size="${fs}" fill="${stroke}" font-family="sans-serif">${escapeXml(text)}</text>`);
         break;
       }

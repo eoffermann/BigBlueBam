@@ -7,7 +7,10 @@ import { tasks } from '../db/schema/tasks.js';
 import { phases } from '../db/schema/phases.js';
 import { projects } from '../db/schema/projects.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  requireProjectAccess,
+  requireProjectAdminForEntity,
+} from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import {
   findForeignTaskReferences,
@@ -40,6 +43,8 @@ async function getNextPosition(phaseId: string): Promise<number> {
   return (result[0]?.maxPos ?? 0) + 1024;
 }
 
+// Project members create and apply task templates; deleting one is a
+// project admin action.
 export default async function templateRoutes(fastify: FastifyInstance) {
   // ── GET /projects/:id/task-templates ──────────────────────────────────
   fastify.get<{ Params: { id: string } }>(
@@ -262,7 +267,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // ── DELETE /task-templates/:id ────────────────────────────────────────
   fastify.delete<{ Params: { id: string } }>(
     '/task-templates/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.task_template.delete'), requireScope('read_write'), requireProjectAccessForEntity('task_template')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.task_template.delete'), requireScope('read_write'), requireProjectAdminForEntity('task_template')] },
     async (request, reply) => {
       const [deleted] = await db
         .delete(taskTemplates)

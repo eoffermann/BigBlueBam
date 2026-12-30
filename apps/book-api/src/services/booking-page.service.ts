@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { eq, and, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bookBookingPages, bookEvents, bookCalendars, users } from '../db/schema/index.js';
-import { notFound, badRequest, conflict } from '../lib/utils.js';
+import { notFound, badRequest, conflict, forbidden } from '../lib/utils.js';
 import { eventUrl } from '../lib/urls.js';
 import * as availabilityService from './availability.service.js';
 import { buildBookHuddleRoomName } from './event.service.js';
@@ -71,47 +71,78 @@ export async function getBookingPage(id: string, orgId: string) {
 // Create booking page
 // ---------------------------------------------------------------------------
 
+/**
+ * The public link /meet/<slug> resolves by slug alone (getPublicBookingPage),
+ * so a slug may belong to only one booking page across ALL orgs. Checked
+ * before writing; migration 0416's global unique index on
+ * book_booking_pages(slug) backs it up against a concurrent create.
+ */
+async function assertSlugAvailable(slug: string, exceptPageId?: string) {
+  const [existing] = await db
+    .select({ id: bookBookingPages.id })
+    .from(bookBookingPages)
+    .where(
+      exceptPageId
+        ? and(eq(bookBookingPages.slug, slug), ne(bookBookingPages.id, exceptPageId))
+        : eq(bookBookingPages.slug, slug),
+    )
+    .limit(1);
+  if (existing) throw slugTaken();
+}
+
+function slugTaken() {
+  return conflict('Slug already in use. Booking page links are shared by every organization; choose a different slug.');
+}
+
+/** Postgres unique_violation on the slug index (a concurrent create won the slug). */
+function isSlugUniqueViolation(err: unknown): boolean {
+  const e = err as { code?: string; constraint_name?: string; constraint?: string } | null;
+  if (!e || e.code !== '23505') return false;
+  const name = e.constraint_name ?? e.constraint ?? '';
+  return name === '' || name.includes('slug');
+}
+
+/** Run a write and turn a slug unique_violation into a 409. */
+async function withSlugConflict<T>(run: () => PromiseLike<T> | T): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (isSlugUniqueViolation(err)) throw slugTaken();
+    throw err;
+  }
+}
+
 export async function createBookingPage(
   input: CreateBookingPageInput,
   orgId: string,
   userId: string,
 ) {
-  // Check slug uniqueness within org
-  const [existing] = await db
-    .select({ id: bookBookingPages.id })
-    .from(bookBookingPages)
-    .where(
-      and(
-        eq(bookBookingPages.organization_id, orgId),
-        eq(bookBookingPages.slug, input.slug),
-      ),
-    )
-    .limit(1);
+  await assertSlugAvailable(input.slug);
 
-  if (existing) throw conflict('Slug already in use');
-
-  const [page] = await db
-    .insert(bookBookingPages)
-    .values({
-      organization_id: orgId,
-      owner_user_id: userId,
-      slug: input.slug,
-      title: input.title,
-      description: input.description,
-      duration_minutes: input.duration_minutes ?? 30,
-      buffer_before_min: input.buffer_before_min ?? 0,
-      buffer_after_min: input.buffer_after_min ?? 15,
-      max_advance_days: input.max_advance_days ?? 60,
-      min_notice_hours: input.min_notice_hours ?? 4,
-      color: input.color,
-      logo_url: input.logo_url,
-      confirmation_message: input.confirmation_message,
-      redirect_url: input.redirect_url,
-      auto_create_bond_contact: input.auto_create_bond_contact ?? true,
-      auto_create_bam_task: input.auto_create_bam_task ?? false,
-      bam_project_id: input.bam_project_id,
-    })
-    .returning();
+  const [page] = await withSlugConflict(() =>
+    db
+      .insert(bookBookingPages)
+      .values({
+        organization_id: orgId,
+        owner_user_id: userId,
+        slug: input.slug,
+        title: input.title,
+        description: input.description,
+        duration_minutes: input.duration_minutes ?? 30,
+        buffer_before_min: input.buffer_before_min ?? 0,
+        buffer_after_min: input.buffer_after_min ?? 15,
+        max_advance_days: input.max_advance_days ?? 60,
+        min_notice_hours: input.min_notice_hours ?? 4,
+        color: input.color,
+        logo_url: input.logo_url,
+        confirmation_message: input.confirmation_message,
+        redirect_url: input.redirect_url,
+        auto_create_bond_contact: input.auto_create_bond_contact ?? true,
+        auto_create_bam_task: input.auto_create_bam_task ?? false,
+        bam_project_id: input.bam_project_id,
+      })
+      .returning(),
+  );
 
   return page!;
 }
@@ -120,18 +151,37 @@ export async function createBookingPage(
 // Update booking page
 // ---------------------------------------------------------------------------
 
+/** Who is changing a booking page: its owner may; anyone else needs canManageAny (an org admin or owner). */
+export interface BookingPageEditor {
+  id: string;
+  canManageAny: boolean;
+}
+
+function assertMayManageBookingPage(page: { owner_user_id: string }, editor: BookingPageEditor) {
+  if (!editor.canManageAny && page.owner_user_id !== editor.id) {
+    throw forbidden('Only the booking page owner or an org admin or owner can change this booking page');
+  }
+}
+
 export async function updateBookingPage(
   id: string,
   orgId: string,
   input: UpdateBookingPageInput,
+  editor: BookingPageEditor,
 ) {
-  await getBookingPage(id, orgId);
+  const existing = await getBookingPage(id, orgId);
+  assertMayManageBookingPage(existing, editor);
+  if (input.slug !== undefined && input.slug !== existing.slug) {
+    await assertSlugAvailable(input.slug, id);
+  }
 
-  const [updated] = await db
-    .update(bookBookingPages)
-    .set({ ...input, updated_at: new Date() })
-    .where(and(eq(bookBookingPages.id, id), eq(bookBookingPages.organization_id, orgId)))
-    .returning();
+  const [updated] = await withSlugConflict(() =>
+    db
+      .update(bookBookingPages)
+      .set({ ...input, updated_at: new Date() })
+      .where(and(eq(bookBookingPages.id, id), eq(bookBookingPages.organization_id, orgId)))
+      .returning(),
+  );
 
   if (!updated) throw notFound('Booking page not found');
   return updated;
@@ -141,8 +191,9 @@ export async function updateBookingPage(
 // Delete booking page
 // ---------------------------------------------------------------------------
 
-export async function deleteBookingPage(id: string, orgId: string) {
-  await getBookingPage(id, orgId);
+export async function deleteBookingPage(id: string, orgId: string, editor: BookingPageEditor) {
+  const existing = await getBookingPage(id, orgId);
+  assertMayManageBookingPage(existing, editor);
 
   const [deleted] = await db
     .delete(bookBookingPages)
@@ -306,7 +357,7 @@ export async function bookSlot(
         title: `${page.title} with ${name}`,
         description: notes ?? '',
         meeting_url: eventUrl(eventId),
-        livekit_room_name: buildBookHuddleRoomName(eventId),
+        livekit_room_name: buildBookHuddleRoomName(page.organization_id, eventId),
         start_at: start,
         end_at: end,
         timezone: 'UTC',

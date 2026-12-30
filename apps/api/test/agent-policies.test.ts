@@ -2,8 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 
 // ---------- hoisted mocks ----------
-const { mockDb, mockRedis } = vi.hoisted(() => {
+const { mockDb, mockRedis, mockIsOrgMember } = vi.hoisted(() => {
   return {
+    mockIsOrgMember: vi.fn(async (_userId: string, _orgId: string) => true),
     mockDb: {
       select: vi.fn(),
       insert: vi.fn(),
@@ -39,6 +40,8 @@ vi.mock('../src/db/index.js', () => ({
   db: mockDb,
   connection: { end: vi.fn() },
 }));
+
+vi.mock('../src/services/org-membership.js', () => ({ isOrgMember: mockIsOrgMember }));
 
 vi.mock('../src/plugins/auth.js', () => ({
   requireAuth: async (request: any, reply: any) => {
@@ -86,6 +89,15 @@ async function buildApp(): Promise<FastifyInstance> {
         active_org_id: ORG_A,
         kind: 'human',
         role: 'member',
+        is_superuser: false,
+        org_id: ORG_A,
+      };
+    } else if (who === 'admin') {
+      (request as any).user = {
+        id: HUMAN_USER,
+        active_org_id: ORG_A,
+        kind: 'human',
+        role: 'admin',
         is_superuser: false,
         org_id: ORG_A,
       };
@@ -315,6 +327,17 @@ describe('setPolicy', () => {
     if ('error' in r) expect(r.error).toBe('CROSS_ORG');
   });
 
+  it('rejects an agent that was removed from its owner org', async () => {
+    mockSelectUsersLimit([{ id: AGENT_USER, org_id: ORG_A, kind: 'service' }]);
+    mockIsOrgMember.mockResolvedValueOnce(false);
+    const r = await setPolicy(AGENT_USER, { enabled: false }, { id: HUMAN_USER, org_id: ORG_A }, null);
+    expect('error' in r).toBe(true);
+    if ('error' in r) expect(r.error).toBe('CROSS_ORG');
+    expect(mockIsOrgMember).toHaveBeenCalledWith(AGENT_USER, ORG_A);
+    expect(mockDb.update).not.toHaveBeenCalled();
+    expect(mockDb.insert).not.toHaveBeenCalled();
+  });
+
   it('returns confirmation_required:true when flipping enabled=true to false', async () => {
     // 1. users lookup
     mockSelectUsersLimit([{ id: AGENT_USER, org_id: ORG_A, kind: 'service' }]);
@@ -531,11 +554,23 @@ describe('agent-policy routes', () => {
   });
 
   describe('POST /v1/agent-policies/:id (upsert)', () => {
-    it('400 on invalid body', async () => {
+    it('403 for an org member; policy writes need an org admin or owner', async () => {
       const res = await app.inject({
         method: 'POST',
         url: `/v1/agent-policies/${AGENT_USER}`,
         headers: { 'x-test-user': 'human' },
+        payload: { enabled: true },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(mockDb.update).not.toHaveBeenCalled();
+      expect(mockDb.insert).not.toHaveBeenCalled();
+    });
+
+    it('400 on invalid body', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/v1/agent-policies/${AGENT_USER}`,
+        headers: { 'x-test-user': 'admin' },
         payload: { enabled: 'not-a-boolean' },
       });
       expect(res.statusCode).toBe(400);
@@ -547,7 +582,7 @@ describe('agent-policy routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: `/v1/agent-policies/${AGENT_USER}`,
-        headers: { 'x-test-user': 'human' },
+        headers: { 'x-test-user': 'admin' },
         payload: { enabled: false },
       });
       expect(res.statusCode).toBe(400);
@@ -571,7 +606,7 @@ describe('agent-policy routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: `/v1/agent-policies/${AGENT_USER}`,
-        headers: { 'x-test-user': 'human' },
+        headers: { 'x-test-user': 'admin' },
         payload: { enabled: false },
       });
       expect(res.statusCode).toBe(200);

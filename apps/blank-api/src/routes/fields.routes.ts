@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as fieldService from '../services/field.service.js';
 
@@ -80,7 +81,7 @@ export default async function fieldRoutes(fastify: FastifyInstance) {
   // POST /forms/:id/fields — Add a field
   fastify.post<{ Params: { id: string } }>(
     '/forms/:id/fields',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = createFieldSchema.parse(request.body);
       const field = await fieldService.addField(request.params.id, request.user!.org_id, body);
@@ -91,7 +92,7 @@ export default async function fieldRoutes(fastify: FastifyInstance) {
   // PATCH /fields/:id — Update a field
   fastify.patch<{ Params: { id: string } }>(
     '/fields/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateFieldSchema.parse(request.body);
       const field = await fieldService.updateField(request.params.id, request.user!.org_id, body);
@@ -102,7 +103,7 @@ export default async function fieldRoutes(fastify: FastifyInstance) {
   // DELETE /fields/:id — Remove a field
   fastify.delete<{ Params: { id: string } }>(
     '/fields/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       await fieldService.deleteField(request.params.id, request.user!.org_id);
       return reply.send({ data: { deleted: true } });
@@ -112,7 +113,7 @@ export default async function fieldRoutes(fastify: FastifyInstance) {
   // POST /forms/:id/fields/reorder — Bulk reorder fields
   fastify.post<{ Params: { id: string } }>(
     '/forms/:id/fields/reorder',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = reorderSchema.parse(request.body);
       const fields = await fieldService.reorderFields(

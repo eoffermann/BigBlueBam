@@ -53,7 +53,7 @@ export default async function edgeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const row = await svc.createEdge(request.params.id, body);
         publishBoltEvent(
           'edge.created',
@@ -85,7 +85,7 @@ export default async function edgeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const row = await svc.updateEdge(request.params.id, request.params.edgeId, body);
         await broadcastToDiagram(fastify.redis, request.params.id, {
           type: 'blueprint.edge.updated',
@@ -110,7 +110,7 @@ export default async function edgeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const row = await svc.deleteEdge(request.params.id, request.params.edgeId);
         await broadcastToDiagram(fastify.redis, request.params.id, {
           type: 'blueprint.edge.deleted',

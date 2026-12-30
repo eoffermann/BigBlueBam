@@ -118,6 +118,22 @@ describe('checkUrlSync', () => {
   ])('rejects %s', (url) => {
     expect(checkUrlSync(url).safe).toBe(false);
   });
+
+  it('ignores operator exemption lists (any member can add a task link)', () => {
+    const vars = [
+      'BBB_OUTBOUND_ALLOWED_HOSTS',
+      'BBB_OUTBOUND_ALLOWED_LLM_HOSTS',
+      'BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS',
+    ];
+    for (const v of vars) process.env[v] = 'ollama';
+    process.env.BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES = 'http://minio:9000/gilligan-feeds/';
+    try {
+      expect(checkUrlSync('http://ollama:11434/api/tags').safe).toBe(false);
+      expect(checkUrlSync('http://minio:9000/gilligan-feeds/x.ics').safe).toBe(false);
+    } finally {
+      for (const v of [...vars, 'BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES']) delete process.env[v];
+    }
+  });
 });
 
 // ── Title extraction ──────────────────────────────────────────────

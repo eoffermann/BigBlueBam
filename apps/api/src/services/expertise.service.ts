@@ -543,6 +543,7 @@ export async function expertiseForTopic(
             q.asker_user_id,
             ev.entity_type,
             ev.entity_id,
+            { scopeOrgId: q.org_id },
           );
           if (flight.allowed) {
             visible.push({

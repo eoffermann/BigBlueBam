@@ -6,6 +6,7 @@ export {
   apiKeys,
   organizationMemberships,
   projects,
+  projectMemberships,
   tasks,
   timeEntries,
   bondDeals,

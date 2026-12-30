@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { userContentHeaders } from '@bigbluebam/shared';
-import { requireAuth } from '../plugins/auth.js';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
+import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as submissionService from '../services/submission.service.js';
 import { getFileStream } from '../lib/storage.js';
 import { isBlankUploadKey } from '../lib/upload-keys.js';
@@ -64,9 +65,13 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
       const idx = Number.parseInt(request.params.idx, 10);
       const entry = Number.isInteger(idx) ? files[idx] : undefined;
 
-      // Only stream objects stored under this org's Blank prefix, even for
+      // Only stream objects uploaded to this submission's own form, even for
       // submissions recorded before descriptors were checked at submit time.
-      if (!entry || !entry.storage_key || !isBlankUploadKey(entry.storage_key, request.user!.org_id)) {
+      if (
+        !entry ||
+        !entry.storage_key ||
+        !isBlankUploadKey(entry.storage_key, request.user!.org_id, submission.form_id)
+      ) {
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
@@ -106,9 +111,19 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
   // DELETE /submissions/:id — Delete a submission
   fastify.delete<{ Params: { id: string } }>(
     '/submissions/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blank.submission.delete')] },
+    {
+      preHandler: [
+        requireAuth,
+        requireScope('read_write'),
+        requireOrgRole('member'),
+        fastify.requireCan('blank.submission.delete'),
+      ],
+    },
     async (request, reply) => {
-      await submissionService.deleteSubmission(request.params.id, request.user!.org_id);
+      await submissionService.deleteSubmission(request.params.id, request.user!.org_id, {
+        id: request.user!.id,
+        canDeleteAny: isOrgAdminOrOwner(request.user),
+      });
       return reply.send({ data: { deleted: true } });
     },
   );

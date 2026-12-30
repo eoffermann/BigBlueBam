@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import * as retentionService from '../services/retention.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const setRetentionSchema = z.object({
   report_type: z.string().min(1).nullable().optional(),
@@ -37,7 +38,7 @@ export default async function retentionRoutes(fastify: FastifyInstance) {
   fastify.put<{ Params: { id: string } }>(
     '/apps/:id/retention',
     {
-      preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.retention.manage')],
+      preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.retention.manage')],
     },
     async (request, reply) => {
       try {

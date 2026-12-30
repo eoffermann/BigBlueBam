@@ -1,13 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { isOrgAdminOrOwner } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { getScanOverview, setOrgScanPolicy } from '../services/scan.service.js';
+import { viewerOf } from '../services/asset.service.js';
 
 // A caller may set the per-org policy / see override affordances when they are
 // a SuperUser or an org owner/admin. Mirrors callerCanOverride in assets.routes.
 function callerCanOverride(user: { is_superuser: boolean; role: string } | null): boolean {
-  if (!user) return false;
-  return user.is_superuser === true || user.role === 'owner' || user.role === 'admin';
+  return isOrgAdminOrOwner(user);
 }
 
 export default async function scanRoutes(fastify: FastifyInstance) {
@@ -16,7 +17,9 @@ export default async function scanRoutes(fastify: FastifyInstance) {
   // "N pending / which files errored". Also surfaces the effective policy and
   // whether THIS caller can override (drives admin-only UI affordances).
   fastify.get('/scan/overview', { preHandler: [requireAuth] }, async (request: FastifyRequest, reply: FastifyReply) => {
-    const overview = await getScanOverview(request.user!.org_id, callerCanOverride(request.user));
+    // Counts are org-wide; the named recent-error list only shows files the
+    // caller can see.
+    const overview = await getScanOverview(viewerOf(request.user!), callerCanOverride(request.user));
     return reply.send({ data: overview });
   });
 
@@ -40,7 +43,7 @@ export default async function scanRoutes(fastify: FastifyInstance) {
       }
       const body = policySchema.parse(request.body ?? {});
       await setOrgScanPolicy(request.user!.org_id, body.allow_unscanned_access);
-      const overview = await getScanOverview(request.user!.org_id, true);
+      const overview = await getScanOverview(viewerOf(request.user!), true);
       return reply.send({ data: overview });
     },
   );

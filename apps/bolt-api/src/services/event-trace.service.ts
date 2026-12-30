@@ -26,6 +26,15 @@ import {
   boltExecutionSteps,
   boltAutomations,
 } from '../db/schema/index.js';
+import {
+  automationRunsVisibleTo,
+  canSeeRunContent,
+  type AccessUser,
+} from '../lib/automation-access.js';
+import {
+  omitConditionLogValues,
+  omitEvaluationTraceValues,
+} from '../lib/run-content.js';
 
 const MAX_FIELD_LEN = 1024; // 1KB cap on per-field actual/expected strings
 
@@ -78,6 +87,12 @@ export interface TraceEntry {
   event_id: string | null;
   event_source: string | null;
   event_type: string | null;
+  /**
+   * True when the condition values read from the event are left out
+   * because the viewer is not the automation's owner or the person its
+   * actions run as (lib/run-content.ts).
+   */
+  content_hidden: boolean;
   rules: TraceRule[];
 }
 
@@ -122,6 +137,7 @@ async function buildTraceRows(
   rows: Array<{
     execution: typeof boltExecutions.$inferSelect;
     automation_name: string;
+    show_content: boolean;
   }>,
 ): Promise<TraceEntry[]> {
   if (rows.length === 0) return [];
@@ -144,11 +160,13 @@ async function buildTraceRows(
     stepsByExec.set(s.execution_id, list);
   }
 
-  return rows.map(({ execution, automation_name }) => {
-    const conditions = normalizeConditions(
-      execution.evaluation_trace,
-      execution.condition_log,
-    );
+  return rows.map(({ execution, automation_name, show_content }) => {
+    const conditions = show_content
+      ? normalizeConditions(execution.evaluation_trace, execution.condition_log)
+      : normalizeConditions(
+          omitEvaluationTraceValues(execution.evaluation_trace),
+          omitConditionLogValues(execution.condition_log),
+        );
 
     const steps = (stepsByExec.get(execution.id) ?? []).sort(
       (a, b) => a.step_index - b.step_index,
@@ -185,6 +203,7 @@ async function buildTraceRows(
       event_id: execution.event_id ?? null,
       event_source: eventSource,
       event_type: eventType,
+      content_hidden: !show_content,
       rules: [
         {
           rule_id: execution.automation_id,
@@ -206,12 +225,19 @@ async function buildTraceRows(
 export async function getTraceByEventId(
   eventId: string,
   orgId: string,
+  viewer: AccessUser,
 ): Promise<TraceEntry[]> {
+  // Condition results carry values read from the event, so only the runs
+  // of automations the viewer may see are returned, and the values only to
+  // the owner and the person the actions run as.
+  const visible = automationRunsVisibleTo(viewer);
   const rows = await db
     .select({
       execution: boltExecutions,
       automation_name: boltAutomations.name,
       org_id: boltAutomations.org_id,
+      created_by: boltAutomations.created_by,
+      actions_updated_by: boltAutomations.actions_updated_by,
     })
     .from(boltExecutions)
     .innerJoin(
@@ -222,6 +248,7 @@ export async function getTraceByEventId(
       and(
         eq(boltExecutions.event_id, eventId),
         eq(boltAutomations.org_id, orgId),
+        ...(visible ? [visible] : []),
       ),
     )
     .orderBy(desc(boltExecutions.started_at));
@@ -230,12 +257,18 @@ export async function getTraceByEventId(
     rows.map((r) => ({
       execution: r.execution,
       automation_name: r.automation_name,
+      show_content: canSeeRunContent(viewer, {
+        created_by: r.created_by,
+        actions_updated_by: r.actions_updated_by,
+      }),
     })),
   );
 }
 
 export interface RecentEventFilters {
   orgId: string;
+  /** Only events that ran automations this viewer may see are listed. */
+  viewer: AccessUser;
   source?: string;
   event?: string;
   since?: string; // ISO timestamp
@@ -268,6 +301,8 @@ export async function listRecentEvents(
   );
 
   const conditions: any[] = [eq(boltAutomations.org_id, filters.orgId)];
+  const visible = automationRunsVisibleTo(filters.viewer);
+  if (visible) conditions.push(visible);
 
   if (filters.source) {
     conditions.push(

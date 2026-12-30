@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import {
   URL_SURFACE_APP,
+  buildSurfaceHuddleRoomName,
   deriveUrlSurfaceId,
   normalizeSurfacePath,
 } from './bureau-surface.js';
+
+describe('buildSurfaceHuddleRoomName', () => {
+  const ORG_A = '00000000-0000-4000-8000-0000000000a1';
+  const ORG_B = '00000000-0000-4000-8000-0000000000b2';
+  const DOC = '11111111-1111-4111-8111-111111111111';
+
+  it('puts the org in every huddle room name', () => {
+    expect(buildSurfaceHuddleRoomName(ORG_A, 'brief', DOC)).toBe(`huddle-brief-${ORG_A}-${DOC}`);
+    expect(buildSurfaceHuddleRoomName(ORG_A, URL_SURFACE_APP, 'u0123')).toBe(
+      `huddle-url-${ORG_A}-u0123`,
+    );
+  });
+
+  it('gives two orgs different rooms for the same surface id', () => {
+    expect(buildSurfaceHuddleRoomName(ORG_A, 'brief', DOC)).not.toBe(
+      buildSurfaceHuddleRoomName(ORG_B, 'brief', DOC),
+    );
+  });
+});
 
 // The derivation is the contract between bureau-client (derives from
 // window.location to pick a room) and bureau-api (re-derives from the

@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as assetService from '../services/asset.service.js';
 import * as versionService from '../services/version.service.js';
-import { NotFoundError, ConflictError } from '../services/errors.js';
+import { NotFoundError, ConflictError, ForbiddenError } from '../services/errors.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -44,6 +45,11 @@ function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
       error: { code: 'CONFLICT', message: err.message, details: [], request_id: request.id },
     });
   }
+  if (err instanceof ForbiddenError) {
+    return reply.status(403).send({
+      error: { code: 'FORBIDDEN', message: err.message, details: [], request_id: request.id },
+    });
+  }
   throw err;
 }
 
@@ -64,7 +70,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // Bin asset (find-or-create the bay_asset + initial version linking Bin bytes)
   fastify.post(
     '/review/resolve',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.review_resolve.create')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.review_resolve.create')] },
     async (request, reply) => {
       const body = resolveReviewSchema.parse(request.body);
       try {
@@ -72,6 +78,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
           request.user!.org_id,
           request.user!.id,
           body,
+          request.user!.role,
         );
         return reply.send({ data: bayAsset });
       } catch (err) {
@@ -83,11 +90,16 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // POST /assets — create an asset (metadata only; versions follow)
   fastify.post(
     '/assets',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.asset.create')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.asset.create')] },
     async (request, reply) => {
       const body = createAssetSchema.parse(request.body);
       try {
-        const asset = await assetService.createAsset(body, request.user!.org_id, request.user!.id);
+        const asset = await assetService.createAsset(
+          body,
+          request.user!.org_id,
+          request.user!.id,
+          request.user!.role,
+        );
         return reply.status(201).send({ data: asset });
       } catch (err) {
         return sendError(reply, request, err);
@@ -112,10 +124,13 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // POST /assets/:id/archive — soft-delete an asset
   fastify.post<{ Params: { id: string } }>(
     '/assets/:id/archive',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.asset.archive')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.asset.archive')] },
     async (request, reply) => {
       try {
-        const asset = await assetService.archiveAsset(request.params.id, request.user!.org_id);
+        const asset = await assetService.archiveAsset(request.params.id, request.user!.org_id, {
+          id: request.user!.id,
+          canArchiveAny: isOrgAdminOrOwner(request.user),
+        });
         return reply.send({ data: asset });
       } catch (err) {
         return sendError(reply, request, err);
@@ -142,7 +157,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // POST /assets/:id/versions — mint a new version referencing Bin bytes
   fastify.post<{ Params: { id: string } }>(
     '/assets/:id/versions',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.asset_version.create')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.asset_version.create')] },
     async (request, reply) => {
       const body = createVersionSchema.parse(request.body ?? {});
       try {
@@ -151,6 +166,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
           request.user!.org_id,
           request.user!.id,
           body,
+          request.user!.role,
         );
         return reply.status(201).send({ data: result });
       } catch (err) {

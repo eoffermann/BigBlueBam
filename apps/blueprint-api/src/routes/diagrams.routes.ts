@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { publishBoltEvent } from '@bigbluebam/shared';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as svc from '../services/diagram.service.js';
 import * as nodeSvc from '../services/node.service.js';
@@ -9,7 +10,13 @@ import * as layoutSvc from '../services/layout.service.js';
 import * as exportSvc from '../services/export.service.js';
 import * as importSvc from '../services/import.service.js';
 import { broadcastToDiagram } from '../lib/broadcast.js';
-import { ForbiddenError, NotFoundError, ValidationError, ConflictError } from '../lib/errors.js';
+import {
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+  ConflictError,
+  PermissionCheckUnavailableError,
+} from '../lib/errors.js';
 import { env } from '../env.js';
 
 const createDiagramSchema = z.object({
@@ -36,6 +43,12 @@ const updateDiagramSchema = z.object({
 });
 
 function mapDomainError(err: unknown, requestId: string) {
+  if (err instanceof PermissionCheckUnavailableError) {
+    return {
+      status: 503,
+      body: { error: { code: err.code, message: err.message, details: [], request_id: requestId } },
+    };
+  }
   if (err instanceof NotFoundError) {
     return {
       status: 404,
@@ -76,7 +89,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
       diagram_type: query.diagram_type,
       starred_by: query.starred === 'true' ? request.user!.id : undefined,
       include_archived: query.include_archived === 'true',
-    });
+    }, request.user!);
     return reply.send({ data: rows });
   });
 
@@ -110,10 +123,13 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
-        const row = await svc.assertCanRead(
+        // my_access tells the SPA which controls to offer (comment, edit,
+        // manage people/visibility); the server checks each action anyway.
+        const row = await svc.getDiagramWithAccess(
           request.user!.org_id,
           request.user!.id,
           request.params.id,
+          request.user!,
         );
         return reply.send({ data: row });
       } catch (err) {
@@ -132,7 +148,13 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await svc.assertCanEdit(orgId, userId, request.params.id);
+        // Changing who can see the diagram (visibility, project) is the
+        // owner's call; other fields only need edit access.
+        if (body.visibility !== undefined || body.project_id !== undefined) {
+          await svc.assertCanManage(orgId, userId, request.params.id, request.user!);
+        } else {
+          await svc.assertCanEdit(orgId, userId, request.params.id, request.user!);
+        }
         const row = await svc.updateDiagram(orgId, request.params.id, body);
         emitBolt('diagram.updated', { 'diagram.id': row.id, changed_fields: Object.keys(body) }, orgId, userId);
         await broadcastToDiagram(fastify.redis, row.id, {
@@ -151,11 +173,20 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/archive',
-    { preHandler: [requireAuth, requireScope('admin')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('member')] },
     async (request, reply) => {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
+        // Archiving hides a diagram from everyone, so it takes edit access to
+        // the diagram and its creator or an org admin/owner.
+        await svc.assertCanArchive(
+          orgId,
+          userId,
+          request.params.id,
+          isOrgAdminOrOwner(request.user),
+          request.user!,
+        );
         const row = await svc.archiveDiagram(orgId, request.params.id);
         emitBolt('diagram.archived', { 'diagram.id': row.id }, orgId, userId);
         return reply.send({ data: { id: row.id, is_archived: true } });
@@ -173,7 +204,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
-        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id);
+        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const graph = await svc.getDiagramGraph(request.user!.org_id, request.params.id);
         return reply.send({ data: graph });
       } catch (err) {
@@ -190,7 +221,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
-        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id);
+        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const nodes = await nodeSvc.listNodes(request.params.id);
         return reply.send({ data: nodes });
       } catch (err) {
@@ -207,7 +238,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
-        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id);
+        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const edges = await edgeSvc.listEdges(request.params.id);
         return reply.send({ data: edges });
       } catch (err) {
@@ -235,7 +266,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await svc.assertCanEdit(orgId, userId, request.params.id);
+        await svc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const nodes = await nodeSvc.listNodes(request.params.id);
         if (nodes.length > env.LAYOUT_INPROCESS_NODE_LIMIT) {
           return reply.status(202).send({
@@ -308,7 +339,12 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await svc.assertCanEdit(orgId, userId, request.params.id);
+        await svc.assertCanEdit(orgId, userId, request.params.id, request.user!);
+        // Every linked Bam task must be one the caller can work on in this
+        // org; check them all before anything is written.
+        for (const n of body.nodes) {
+          await nodeSvc.assertNodeRefAllowed(request.user!, n.ref_entity_type, n.ref_entity_id);
+        }
         if (body.replace) {
           // Drop everything first via the import-replace utility
           await importSvc.importMermaid(request.params.id, '', { replace: true });
@@ -316,20 +352,27 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
         // Materialize nodes, building ref → uuid map.
         const refMap = new Map<string, string>();
         for (const n of body.nodes) {
-          const row = await nodeSvc.createNode(request.params.id, {
-            label: n.label,
-            shape: n.shape ?? 'rounded',
-            ref_entity_type: n.ref_entity_type ?? null,
-            ref_entity_id: n.ref_entity_id ?? null,
-          });
+          const row = await nodeSvc.createNode(
+            request.params.id,
+            {
+              label: n.label,
+              shape: n.shape ?? 'rounded',
+              ref_entity_type: n.ref_entity_type ?? null,
+              ref_entity_id: n.ref_entity_id ?? null,
+            },
+            request.user!,
+          );
           refMap.set(n.ref, row.id);
         }
         // Resolve parent_ref now that every node has an id
         for (const n of body.nodes) {
           if (n.parent_ref && refMap.has(n.parent_ref)) {
-            await nodeSvc.updateNode(request.params.id, refMap.get(n.ref)!, {
-              parent_node_id: refMap.get(n.parent_ref)!,
-            });
+            await nodeSvc.updateNode(
+              request.params.id,
+              refMap.get(n.ref)!,
+              { parent_node_id: refMap.get(n.parent_ref)! },
+              request.user!,
+            );
           }
         }
         for (const e of body.edges ?? []) {
@@ -379,7 +422,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await svc.assertCanEdit(orgId, userId, request.params.id);
+        await svc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const result = await importSvc.importMermaid(request.params.id, body.source, {
           replace: body.replace,
         });
@@ -399,7 +442,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const format = (request.query.format ?? 'json') as 'json' | 'mermaid' | 'svg' | 'png';
       try {
-        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id);
+        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const result = await exportSvc.exportDiagram(request.params.id, format);
         reply.header('Content-Type', result.content_type);
         return reply.send(result.body);
@@ -417,6 +460,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
+        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const rows = await svc.listVersions(request.user!.org_id, request.params.id);
         return reply.send({ data: rows });
       } catch (err) {
@@ -433,6 +477,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const body = z.object({ label: z.string().max(200).nullable().optional() }).parse(request.body ?? {});
       try {
+        await svc.assertCanEdit(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const row = await svc.snapshotVersion(
           request.user!.org_id,
           request.params.id,
@@ -464,6 +509,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
         });
       }
       try {
+        await svc.assertCanEdit(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const graph = await svc.restoreVersion(
           request.user!.org_id,
           request.params.id,
@@ -484,6 +530,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
+        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         await svc.starDiagram(request.user!.org_id, request.user!.id, request.params.id);
         return reply.send({ data: { starred: true } });
       } catch (err) {
@@ -515,6 +562,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
+        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const rows = await svc.listCollaborators(request.user!.org_id, request.params.id);
         return reply.send({ data: rows });
       } catch (err) {
@@ -536,6 +584,9 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const body = addCollabSchema.parse(request.body);
       try {
+        // Only the creator or an owner collaborator (or, on a non-private
+        // diagram, an org admin or an admin of its project) grants access.
+        await svc.assertCanManage(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const row = await svc.addCollaborator(
           request.user!.org_id,
           request.params.id,
@@ -556,6 +607,13 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireScope('read_write')] },
     async (request, reply) => {
       try {
+        // Anyone may leave a diagram they can see; removing someone else
+        // takes the same standing as adding them.
+        if (request.params.userId === request.user!.id) {
+          await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
+        } else {
+          await svc.assertCanManage(request.user!.org_id, request.user!.id, request.params.id, request.user!);
+        }
         await svc.removeCollaborator(
           request.user!.org_id,
           request.params.id,
@@ -576,6 +634,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
+        await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const rows = await svc.listComments(request.user!.org_id, request.params.id);
         return reply.send({ data: rows });
       } catch (err) {
@@ -600,6 +659,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
+        await svc.assertCanComment(orgId, userId, request.params.id, request.user!);
         const row = await svc.addComment(
           orgId,
           request.params.id,
@@ -634,11 +694,13 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const body = patchCommentSchema.parse(request.body);
       try {
+        await svc.assertCanComment(request.user!.org_id, request.user!.id, request.params.id, request.user!);
         const row = await svc.updateComment(
           request.user!.org_id,
           request.params.id,
           request.params.cid,
           body,
+          request.user!.id,
         );
         return reply.send({ data: row });
       } catch (err) {

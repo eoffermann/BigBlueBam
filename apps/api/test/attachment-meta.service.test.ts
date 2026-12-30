@@ -79,6 +79,7 @@ const TICKET_ID = 'cccccccc-0000-0000-0000-000000000003';
 const BEACON_ID = 'dddddddd-0000-0000-0000-000000000004';
 const ATT_ID = 'eeeeeeee-0000-0000-0000-000000000005';
 const UPLOADER_ID = 'ffffffff-0000-0000-0000-000000000006';
+const ORG = '99999999-0000-0000-0000-000000000007';
 
 // ---------- chain helpers ----------
 //
@@ -143,7 +144,7 @@ describe('getAttachmentMetaById: Bam task attachment', () => {
     // Uploader kinds lookup.
     pushSelects([{ id: UPLOADER_ID, kind: 'human' }]);
 
-    const result = await getAttachmentMetaById(ASKER, ATT_ID);
+    const result = await getAttachmentMetaById(ASKER, ATT_ID, ORG);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -178,7 +179,7 @@ describe('getAttachmentMetaById: Bam task attachment', () => {
     mockPreflight.mockResolvedValueOnce({ allowed: true, reason: 'ok' });
     pushSelects([{ id: UPLOADER_ID, kind: 'human' }]);
 
-    const result = await getAttachmentMetaById(ASKER, ATT_ID);
+    const result = await getAttachmentMetaById(ASKER, ATT_ID, ORG);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -192,7 +193,7 @@ describe('getAttachmentMetaById: Bam task attachment', () => {
     // Bam: no match. Helpdesk: no match. Beacon: no match.
     pushSelects([], [], []);
 
-    const result = await getAttachmentMetaById(ASKER, ATT_ID);
+    const result = await getAttachmentMetaById(ASKER, ATT_ID, ORG);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('NOT_FOUND');
@@ -222,7 +223,7 @@ describe('getAttachmentMetaById: Bam task attachment', () => {
       reason: 'not_project_member',
     });
 
-    const result = await getAttachmentMetaById(ASKER, ATT_ID);
+    const result = await getAttachmentMetaById(ASKER, ATT_ID, ORG);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('FORBIDDEN');
@@ -257,7 +258,7 @@ describe('getAttachmentMetaById: Bam task attachment', () => {
       reason: 'not_found',
     });
 
-    const result = await getAttachmentMetaById(ASKER, ATT_ID);
+    const result = await getAttachmentMetaById(ASKER, ATT_ID, ORG);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('NOT_FOUND');
@@ -284,7 +285,7 @@ describe('getAttachmentMetaById: dispatcher routing', () => {
     mockPreflight.mockResolvedValueOnce({ allowed: true, reason: 'ok' });
     pushSelects([]); // no uploader match in Bam users (helpdesk uses separate table)
 
-    const result = await getAttachmentMetaById(ASKER, ATT_ID);
+    const result = await getAttachmentMetaById(ASKER, ATT_ID, ORG);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -311,7 +312,7 @@ describe('getAttachmentMetaById: dispatcher routing', () => {
     mockPreflight.mockResolvedValueOnce({ allowed: true, reason: 'ok' });
     pushSelects([{ id: UPLOADER_ID, kind: 'agent' }]);
 
-    const result = await getAttachmentMetaById(ASKER, ATT_ID);
+    const result = await getAttachmentMetaById(ASKER, ATT_ID, ORG);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -332,6 +333,7 @@ describe('listAttachmentsForParent', () => {
       ASKER,
       'blast.campaign',
       TASK_ID,
+      { scopeOrgId: ORG },
     );
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -350,15 +352,17 @@ describe('listAttachmentsForParent', () => {
       reason: 'not_project_member',
     });
 
-    const result = await listAttachmentsForParent(ASKER, 'bam.task', TASK_ID);
+    const result = await listAttachmentsForParent(ASKER, 'bam.task', TASK_ID, { scopeOrgId: ORG });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('FORBIDDEN');
     if (result.error.code === 'FORBIDDEN') {
       expect(result.error.reason).toBe('not_project_member');
     }
-    // Preflight was consulted, but the attachment table was NOT touched.
+    // Preflight was consulted (scoped to the request's org), but the
+    // attachment table was NOT touched.
     expect(mockPreflight).toHaveBeenCalledOnce();
+    expect(mockPreflight).toHaveBeenCalledWith(ASKER, 'bam.task', TASK_ID, { scopeOrgId: ORG });
     expect(mockDb.select).not.toHaveBeenCalled();
   });
 
@@ -400,7 +404,7 @@ describe('listAttachmentsForParent', () => {
     pushSelects(rows);
     pushSelects([{ id: UPLOADER_ID, kind: 'human' }]);
 
-    const result = await listAttachmentsForParent(ASKER, 'bam.task', TASK_ID);
+    const result = await listAttachmentsForParent(ASKER, 'bam.task', TASK_ID, { scopeOrgId: ORG });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -418,6 +422,7 @@ describe('listAttachmentsForParent', () => {
 
     await listAttachmentsForParent(ASKER, 'bam.task', TASK_ID, {
       limit: MAX_LIST_LIMIT * 10,
+      scopeOrgId: ORG,
     });
     // The service clamps without throwing; no behavioural assertion
     // beyond "did not explode". We could assert the limit chain call

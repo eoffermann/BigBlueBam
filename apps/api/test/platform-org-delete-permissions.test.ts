@@ -58,7 +58,11 @@ vi.mock('../src/services/permissions.service.js', () => ({
 }));
 vi.mock('../src/services/session.service.js', () => ({ setActiveOrgId: vi.fn(), clearActiveOrgId: vi.fn() }));
 vi.mock('../src/services/priorities.service.js', () => ({ seedDefaultPriorities: vi.fn() }));
-vi.mock('../src/services/role-resolver.js', () => ({ resolveOrgUserRoles: vi.fn(), resolveUserOrgRole: vi.fn() }));
+vi.mock('../src/services/role-resolver.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/role-resolver.js')>()),
+  resolveOrgUserRoles: vi.fn(),
+  resolveUserOrgRole: vi.fn(),
+}));
 vi.mock('../src/plugins/auth.js', () => ({
   requireAuth: async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.user) return reply.status(401).send({ error: { code: 'UNAUTHORIZED' } });
@@ -99,6 +103,9 @@ describe('DELETE /v1/platform/orgs/:id', () => {
     expect(res.statusCode).toBe(200);
     expect(calls.deletes).toContain('organization_memberships');
     expect(calls.deletes).toContain('account_group_memberships');
+    // Per-account overrides and snapshots inside the org go too, so no
+    // grant outlives the memberships.
+    expect(calls.deletes).toContain('account_permissions');
     const cleared = invalidate.mock.calls.map(([u, o]) => `${u}:${o}`).sort();
     expect(cleared).toEqual(
       [ADMIN_USER, MEMBER_USER, GROUP_ONLY_USER].map((u) => `${u}:${ORG_ID}`).sort(),

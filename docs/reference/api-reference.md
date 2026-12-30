@@ -83,6 +83,29 @@ sequenceDiagram
 - Optionally restricted to specific projects
 - Optional expiration date
 
+#### What each kind of key may do
+
+- A `read` key may use GET, HEAD and OPTIONS only, plus POST routes that only read (searches, previews, policy checks, meeting-time search). Anything that changes data answers `403 API_KEY_READ_ONLY`.
+- A project-restricted key reaches only its own projects on the Bam api. Routes that are not tied to one project answer `403 API_KEY_PROJECT_RESTRICTED`, except the ones an agent needs to run: `GET /auth/me`, the MCP policy check for the key's own account, agent heartbeat, self-report into its own projects, `GET /projects` (lists only the key's projects) and `GET /tasks/by-ref/:ref` (its own projects only). The product apis (Banter, Bond and the rest) refuse project-restricted keys.
+- A key acts in the org it was minted for; `X-Org-Id` cannot move it. A SuperUser's own key may still pick an org.
+- When a SuperUser impersonates someone with an API key, the key's scope and project restriction stay with the request.
+- With `BBB_PERMISSIONS_ENFORCE=on`, the permission resolver treats destructive permissions (deletes and similar) as needing an `admin` key, on the Bam api and on every product api. Service accounts are created with `read_write` keys by default, so an agent that must delete in a product app needs an `admin` key before enforcement is switched on.
+
+#### Keys minted before key lookup hashes (operator note)
+
+Every key minted now stores `key_lookup`, the SHA-256 of the full token, so each token is checked against exactly one row. Keys minted before that change have `key_lookup = NULL` and are still found the old way, by their 8-character prefix. All service-account keys share the prefix `bbam_svc`, so these legacy service keys are checked as a group: at most 8 Argon2 checks per request, and a token that fails moves on to the next legacy keys on its next request. A legacy key gets its `key_lookup` filled in the first time it authenticates, after which it is found directly.
+
+A legacy service key can take a few requests to authenticate when many other legacy service keys exist, and a large number of unused legacy keys slows that down. Find the keys that are still legacy and rotate (or revoke) them:
+
+```sql
+SELECT k.id, k.name, k.key_prefix, k.last_used_at, k.expires_at, u.email
+FROM api_keys k JOIN users u ON u.id = k.user_id
+WHERE k.key_lookup IS NULL
+ORDER BY k.key_prefix = 'bbam_svc' DESC, k.last_used_at DESC NULLS LAST;
+```
+
+Rotating a key mints a successor with `key_lookup` set. Revoke legacy keys that are no longer in use rather than leaving them to expire.
+
 ---
 
 ## Request/Response Conventions

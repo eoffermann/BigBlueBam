@@ -29,7 +29,7 @@ interface ChannelState {
 // Live audio/video call state moved to the shared Bureau docked-box in
 // Phase 2 of the unified-LiveKit migration. The per-channel huddle is
 // implicit: whichever channel the user is viewing, the docked box joins
-// `huddle-banter-{channel_id}`. There is no Banter-side activeCall state.
+// `huddle-banter-{org_id}-{channel_id}`. There is no Banter-side activeCall state.
 export const useChannelStore = create<ChannelState>((set) => ({
   activeChannelId: null,
   setActiveChannel: (id) => set({ activeChannelId: id }),

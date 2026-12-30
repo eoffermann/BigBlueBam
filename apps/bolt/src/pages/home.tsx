@@ -5,6 +5,8 @@ import { Badge } from '@/components/common/badge';
 import { Button } from '@/components/common/button';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from '@/components/common/dropdown-menu';
 import { formatRelativeTime } from '@/lib/utils';
+import { canAuthorAutomations } from '@/lib/roles';
+import { useAuthStore } from '@/stores/auth.store';
 
 interface HomePageProps {
   onNavigate: (path: string) => void;
@@ -63,6 +65,8 @@ function AutomationCard({ automation, onNavigate }: { automation: BoltAutomation
   const disableMutation = useDisableAutomation();
   const deleteMutation = useDeleteAutomation();
   const duplicateMutation = useDuplicateAutomation();
+  // Viewers and guests cannot duplicate automations or see run history.
+  const isAuthor = canAuthorAutomations(useAuthStore((s) => s.user));
 
   // Radix closes the menu synchronously when an item is selected, so the
   // trailing `click` retargets onto this card (the item it landed on just
@@ -154,14 +158,18 @@ function AutomationCard({ automation, onNavigate }: { automation: BoltAutomation
             <Zap className="h-4 w-4" />
             Edit
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => runMenuAction(() => onNavigate(`/automations/${automation.id}/executions`))}>
-            <Activity className="h-4 w-4" />
-            View Executions
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => runMenuAction(() => duplicateMutation.mutate(automation.id))}>
-            <Copy className="h-4 w-4" />
-            Duplicate
-          </DropdownMenuItem>
+          {isAuthor && (
+            <DropdownMenuItem onSelect={() => runMenuAction(() => onNavigate(`/automations/${automation.id}/executions`))}>
+              <Activity className="h-4 w-4" />
+              View Executions
+            </DropdownMenuItem>
+          )}
+          {isAuthor && (
+            <DropdownMenuItem onSelect={() => runMenuAction(() => duplicateMutation.mutate(automation.id))}>
+              <Copy className="h-4 w-4" />
+              Duplicate
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             destructive
@@ -200,6 +208,8 @@ export function HomePage({ onNavigate }: HomePageProps) {
 
   const stats = statsResponse?.data;
   const automations = listResponse?.data ?? [];
+  // Viewers and guests cannot create automations (bolt-api refuses them).
+  const isAuthor = canAuthorAutomations(useAuthStore((s) => s.user));
 
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
@@ -209,10 +219,12 @@ export function HomePage({ onNavigate }: HomePageProps) {
           <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">Automations</h1>
           <p className="text-sm text-zinc-500 mt-1">Create trigger-condition-action workflows to automate your work.</p>
         </div>
-        <Button onClick={() => onNavigate('/new')}>
-          <Plus className="h-4 w-4" />
-          New Automation
-        </Button>
+        {isAuthor && (
+          <Button onClick={() => onNavigate('/new')}>
+            <Plus className="h-4 w-4" />
+            New Automation
+          </Button>
+        )}
       </div>
 
       {/* Stats */}
@@ -317,11 +329,17 @@ export function HomePage({ onNavigate }: HomePageProps) {
         <div className="flex flex-col items-center justify-center py-16 text-zinc-400">
           <Zap className="h-12 w-12 mb-4 opacity-30" />
           <p className="text-lg font-medium">No automations found</p>
-          <p className="text-sm mt-1">Create your first automation to get started.</p>
-          <Button className="mt-4" onClick={() => onNavigate('/new')}>
-            <Plus className="h-4 w-4" />
-            New Automation
-          </Button>
+          {isAuthor ? (
+            <>
+              <p className="text-sm mt-1">Create your first automation to get started.</p>
+              <Button className="mt-4" onClick={() => onNavigate('/new')}>
+                <Plus className="h-4 w-4" />
+                New Automation
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm mt-1">Members and admins create automations; viewers and guests cannot.</p>
+          )}
         </div>
       ) : (
         <div className="space-y-2">

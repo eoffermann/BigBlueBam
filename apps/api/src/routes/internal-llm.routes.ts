@@ -16,7 +16,14 @@ import { z } from 'zod';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { llmProviders } from '../db/schema/llm-providers.js';
-import { decryptApiKey } from '../services/llm-provider.service.js';
+import {
+  decryptApiKey,
+  checkOutboundEndpoint,
+  providerRequestUrl,
+  llmProviderFetch,
+  readLlmJson,
+} from '../services/llm-provider.service.js';
+import { readBodyPrefix } from '@bigbluebam/shared/outbound-url';
 import { env } from '../env.js';
 import { timingSafeEqual } from 'node:crypto';
 
@@ -136,6 +143,24 @@ export default async function internalLlmRoutes(fastify: FastifyInstance) {
         });
       }
 
+      // The key goes only to the endpoint stored with it, checked again
+      // against the outbound URL guard before the key is decrypted.
+      const outbound = checkOutboundEndpoint(provider);
+      if (!outbound.ok) {
+        request.log.warn(
+          { providerId: provider.id, reason: outbound.reason },
+          'internal-llm: provider endpoint not allowed',
+        );
+        return reply.status(400).send({
+          error: {
+            code: 'ENDPOINT_NOT_ALLOWED',
+            message: `LLM provider endpoint not allowed: ${outbound.reason}`,
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
       let apiKey: string;
       try {
         apiKey = decryptApiKey(provider.api_key_encrypted);
@@ -160,28 +185,30 @@ export default async function internalLlmRoutes(fastify: FastifyInstance) {
 
       try {
         if (provider.provider_type === 'anthropic') {
-          const endpoint = provider.api_endpoint || 'https://api.anthropic.com';
-          const response = await fetch(`${endpoint}/v1/messages`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-key': apiKey,
-              'anthropic-version': '2023-06-01',
+          const response = await llmProviderFetch(
+            providerRequestUrl(outbound.base, '/v1/messages'),
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-api-key': apiKey,
+                'anthropic-version': '2023-06-01',
+              },
+              body: JSON.stringify({
+                model,
+                max_tokens: maxTokens,
+                messages: body.messages.filter((m) => m.role !== 'system'),
+                ...(body.messages.some((m) => m.role === 'system')
+                  ? { system: body.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n') }
+                  : {}),
+                temperature,
+              }),
             },
-            body: JSON.stringify({
-              model,
-              max_tokens: maxTokens,
-              messages: body.messages.filter((m) => m.role !== 'system'),
-              ...(body.messages.some((m) => m.role === 'system')
-                ? { system: body.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n') }
-                : {}),
-              temperature,
-            }),
-            signal: AbortSignal.timeout(60000),
-          });
+            60000,
+          );
 
           if (!response.ok) {
-            const errText = await response.text().catch(() => '');
+            const errText = await readBodyPrefix(response, 500).catch(() => '');
             request.log.warn(
               { status: response.status, body: errText.slice(0, 500) },
               'internal-llm: upstream Anthropic error',
@@ -196,32 +223,34 @@ export default async function internalLlmRoutes(fastify: FastifyInstance) {
             });
           }
 
-          const result = await response.json() as {
+          const result = await readLlmJson<{
             content?: Array<{ type: string; text?: string }>;
-          };
+          }>(response);
           const text = result.content?.find((c) => c.type === 'text')?.text ?? '';
 
           return reply.send({ data: { content: text } });
         } else {
           // OpenAI or OpenAI-compatible
-          const endpoint = provider.api_endpoint || 'https://api.openai.com';
-          const response = await fetch(`${endpoint}/v1/chat/completions`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${apiKey}`,
+          const response = await llmProviderFetch(
+            providerRequestUrl(outbound.base, '/v1/chat/completions'),
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+              },
+              body: JSON.stringify({
+                model,
+                max_tokens: maxTokens,
+                messages: body.messages,
+                temperature,
+              }),
             },
-            body: JSON.stringify({
-              model,
-              max_tokens: maxTokens,
-              messages: body.messages,
-              temperature,
-            }),
-            signal: AbortSignal.timeout(60000),
-          });
+            60000,
+          );
 
           if (!response.ok) {
-            const errText = await response.text().catch(() => '');
+            const errText = await readBodyPrefix(response, 500).catch(() => '');
             request.log.warn(
               { status: response.status, body: errText.slice(0, 500) },
               'internal-llm: upstream OpenAI-compatible error',
@@ -236,9 +265,9 @@ export default async function internalLlmRoutes(fastify: FastifyInstance) {
             });
           }
 
-          const result = await response.json() as {
+          const result = await readLlmJson<{
             choices?: Array<{ message?: { content?: string } }>;
-          };
+          }>(response);
           const text = result.choices?.[0]?.message?.content ?? '';
 
           return reply.send({ data: { content: text } });

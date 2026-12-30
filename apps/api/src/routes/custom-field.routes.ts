@@ -4,9 +4,15 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { customFieldDefinitions } from '../db/schema/custom-fields.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  requireProjectAccess,
+  requireProjectAccessForEntity,
+  requireProjectAdminForEntity,
+} from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
+// Project members create and edit custom field definitions; deleting one
+// drops its values from every task, so only project admins may do it.
 export default async function customFieldRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id/custom-fields',
@@ -98,7 +104,7 @@ export default async function customFieldRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string } }>(
     '/custom-fields/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.custom_field.delete'), requireScope('read_write'), requireProjectAccessForEntity('custom_field')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.custom_field.delete'), requireScope('read_write'), requireProjectAdminForEntity('custom_field')] },
     async (request, reply) => {
       const [deleted] = await db
         .delete(customFieldDefinitions)

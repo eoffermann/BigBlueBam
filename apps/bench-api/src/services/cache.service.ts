@@ -4,8 +4,30 @@ import type Redis from 'ioredis';
 const CACHE_PREFIX = 'bench:query:';
 const ADHOC_CACHE_PREFIX = 'bench:adhoc:';
 
+/** Stable JSON: object keys sorted at every depth, arrays kept in order. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const parts = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`);
+  return `{${parts.join(',')}}`;
+}
+
 /**
- * Simple Redis caching for widget query results.
+ * Redis caching for widget query results.
+ *
+ * Widget entries are keyed `bench:query:<org>:<widget>:<scope>`. The org comes
+ * from the caller (a widget is only ever looked up inside the caller's org) and
+ * the scope is 'org' when every viewer in the org gets the same rows, or
+ * `u:<user>` when the source's row rule narrows rows per viewer (see
+ * query.service.ts cacheScopeFor).
  */
 export class CacheService {
   constructor(
@@ -13,12 +35,12 @@ export class CacheService {
     private defaultTtl: number = 60,
   ) {}
 
-  private key(widgetId: string): string {
-    return `${CACHE_PREFIX}${widgetId}`;
+  private key(orgId: string, widgetId: string, scope: string): string {
+    return `${CACHE_PREFIX}${orgId}:${widgetId}:${scope}`;
   }
 
-  async get(widgetId: string): Promise<unknown | null> {
-    const data = await this.redis.get(this.key(widgetId));
+  async get(orgId: string, widgetId: string, scope: string): Promise<unknown | null> {
+    const data = await this.redis.get(this.key(orgId, widgetId, scope));
     if (!data) return null;
     try {
       return JSON.parse(data);
@@ -27,20 +49,20 @@ export class CacheService {
     }
   }
 
-  async set(widgetId: string, data: unknown, ttl?: number): Promise<void> {
+  async set(orgId: string, widgetId: string, scope: string, data: unknown, ttl?: number): Promise<void> {
     const seconds = ttl ?? this.defaultTtl;
-    await this.redis.setex(this.key(widgetId), seconds, JSON.stringify(data));
+    await this.redis.setex(this.key(orgId, widgetId, scope), seconds, JSON.stringify(data));
   }
 
-  async invalidate(widgetId: string): Promise<void> {
-    await this.redis.del(this.key(widgetId));
-  }
-
-  async invalidateDashboard(dashboardPrefix: string): Promise<void> {
-    const keys = await this.redis.keys(`${CACHE_PREFIX}${dashboardPrefix}*`);
-    if (keys.length > 0) {
-      await this.redis.del(...keys);
-    }
+  /** Drop every scope's entry for one widget in one org. */
+  async invalidateWidget(orgId: string, widgetId: string): Promise<void> {
+    const pattern = `${CACHE_PREFIX}${orgId}:${widgetId}:*`;
+    let cursor = '0';
+    do {
+      const [next, keys] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', 200);
+      cursor = next;
+      if (keys.length > 0) await this.redis.del(...keys);
+    } while (cursor !== '0');
   }
 
   // -------------------------------------------------------------------------
@@ -83,11 +105,12 @@ export class CacheService {
   }
 
   /**
-   * Hash a query config object into a short deterministic string.
+   * Hash a query description into a deterministic string. Every nested field
+   * counts: keys are sorted at every depth, so two inputs hash alike only when
+   * they are equal.
    */
   hashQueryConfig(config: Record<string, unknown>): string {
-    const json = JSON.stringify(config, Object.keys(config).sort());
-    return crypto.createHash('sha256').update(json).digest('hex').slice(0, 16);
+    return crypto.createHash('sha256').update(canonicalJson(config)).digest('hex');
   }
 
   async getAdHoc(cacheKey: string): Promise<unknown | null> {

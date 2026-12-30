@@ -25,6 +25,7 @@ import {
   accountPermissions,
   agentPolicies,
   permissionGroupDefaults,
+  users,
 } from '../db/schema/index.js';
 import { projectMemberships } from '../db/schema/project-memberships.js';
 import { projects } from '../db/schema/projects.js';
@@ -264,6 +265,143 @@ export async function loadPermissionContext(
   }
 
   return ctx;
+}
+
+/**
+ * Keep a project in the scope only when it belongs to the scope's org. A
+ * project-scope membership on a project in another org must not decide a
+ * check for a call that runs in this org. With no org in the scope there is
+ * nothing to compare against, so the scope is returned unchanged.
+ */
+export async function scopeWithinOrg(scope: PermissionScope): Promise<PermissionScope> {
+  if (!scope.project_id || !scope.org_id) return scope;
+  const [project] = await db
+    .select({ org_id: projects.org_id })
+    .from(projects)
+    .where(eq(projects.id, scope.project_id))
+    .limit(1);
+  if (project && project.org_id === scope.org_id) return scope;
+  return { ...scope, project_id: null };
+}
+
+/**
+ * Builds a PermissionContext for a user id, for callers that act on a
+ * user's behalf without that user's request (the internal dual-read
+ * endpoint, internal sync routes). Queries the same tables as
+ * loadPermissionContext but skips its request-bound cache. `apiKeyScope`
+ * is the scope of the API key the original request used (null for a
+ * session), so the resolver applies the key ceiling to satellite checks the
+ * same way it does inside the api.
+ */
+export async function loadPermissionContextForUser(
+  userId: string,
+  scope: PermissionScope,
+  apiKeyScope: 'read' | 'read_write' | 'admin' | null = null,
+): Promise<PermissionContext | null> {
+  const [user] = await db
+    .select({
+      id: users.id,
+      is_superuser: users.is_superuser,
+      kind: users.kind,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!user) return null;
+
+  // Built-in roles live on org-scope memberships, so the caller's org must
+  // be in the scope for any role-based grant to apply. With org_id null only
+  // global memberships (and project memberships) are loaded.
+  const orgId = scope.org_id ?? null;
+
+  const memberships = await db
+    .select({
+      group_id: accountGroupMemberships.group_id,
+      scope_type: accountGroupMemberships.scope_type,
+      scope_id: accountGroupMemberships.scope_id,
+      detached_at: accountGroupMemberships.detached_at,
+    })
+    .from(accountGroupMemberships)
+    .where(
+      and(
+        eq(accountGroupMemberships.user_id, userId),
+        or(
+          eq(accountGroupMemberships.scope_type, 'global'),
+          and(
+            eq(accountGroupMemberships.scope_type, 'org'),
+            orgId
+              ? eq(accountGroupMemberships.scope_id, orgId)
+              : isNull(accountGroupMemberships.scope_id),
+          ),
+          eq(accountGroupMemberships.scope_type, 'project'),
+        ),
+      ),
+    );
+
+  const overrides = await db
+    .select({
+      scope_type: accountPermissions.scope_type,
+      scope_id: accountPermissions.scope_id,
+      permission_id: accountPermissions.permission_id,
+      granted: accountPermissions.granted,
+      is_snapshot: accountPermissions.is_snapshot,
+    })
+    .from(accountPermissions)
+    .where(eq(accountPermissions.user_id, userId));
+
+  // Project admin roles count the same way as in the request loader.
+  memberships.push(...(await loadProjectAdminMemberships(userId, orgId, memberships, overrides)));
+
+  const groupIds = groupIdsToLoad(memberships);
+  const defaults = groupIds.length
+    ? await db
+        .select({
+          group_id: permissionGroupDefaults.group_id,
+          permission_id: permissionGroupDefaults.permission_id,
+          granted: permissionGroupDefaults.granted,
+        })
+        .from(permissionGroupDefaults)
+        .where(inArray(permissionGroupDefaults.group_id, groupIds))
+    : [];
+
+  let agentPolicy: PermissionContext['agent_policy'];
+  if (user.kind === 'agent' || user.kind === 'service') {
+    const [policy] = await db
+      .select({
+        enabled: agentPolicies.enabled,
+        allowed_tools: agentPolicies.allowed_tools,
+      })
+      .from(agentPolicies)
+      .where(eq(agentPolicies.agent_user_id, userId))
+      .limit(1);
+    agentPolicy = policy
+      ? { enabled: policy.enabled, allowed_tools: policy.allowed_tools }
+      : { enabled: false, allowed_tools: [] };
+  }
+
+  return {
+    subject: {
+      id: user.id,
+      is_superuser: user.is_superuser,
+      kind: user.kind as 'human' | 'agent' | 'service',
+      api_key_scope: apiKeyScope,
+    },
+    memberships: memberships.map((m) => ({
+      group_id: m.group_id,
+      scope_type: m.scope_type as 'global' | 'org' | 'project',
+      scope_id: m.scope_id,
+      detached_at: m.detached_at?.toISOString() ?? null,
+    })),
+    account_overrides: overrides.map((o) => ({
+      scope_type: o.scope_type as 'global' | 'org' | 'project',
+      scope_id: o.scope_id,
+      permission_id: o.permission_id,
+      granted: o.granted,
+      is_snapshot: o.is_snapshot,
+    })),
+    group_defaults: buildGroupDefaults(defaults),
+    agent_policy: agentPolicy,
+  };
 }
 
 /**

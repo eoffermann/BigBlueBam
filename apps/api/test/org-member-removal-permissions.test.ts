@@ -22,6 +22,15 @@ const { state } = vi.hoisted(() => ({
     memberships: [] as Array<{ user_id: string; org_id: string; is_default: boolean; joined_at: Date }>,
     groups: [] as Array<{ user_id: string; group_id: string; scope_type: string; scope_id: string }>,
     sessions: [] as Array<{ id: string; user_id: string; active_org_id: string | null }>,
+    // account_permissions: per-account overrides and detach snapshots.
+    overrides: [] as Array<{
+      user_id: string;
+      scope_type: string;
+      scope_id: string;
+      permission_id: string;
+      granted: boolean;
+      is_snapshot: boolean;
+    }>,
   },
 }));
 
@@ -66,6 +75,7 @@ vi.mock('../src/db/index.js', async () => {
       return state.groups.map((g) => ({ ...g, detached_at: null, legacy_role: LEGACY[g.group_id] ?? null }));
     }
     if (name === 'sessions') return state.sessions as unknown as Row[];
+    if (name === 'account_permissions') return state.overrides as unknown as Row[];
     if (name === 'permission_group_defaults') {
       return Object.values(DEFAULTS).flat() as unknown as Row[];
     }
@@ -107,8 +117,18 @@ vi.mock('../src/db/index.js', async () => {
         removed = state.memberships.filter((r) => matches(r as unknown as Row, uuids)) as unknown as Row[];
         state.memberships = state.memberships.filter((r) => !matches(r as unknown as Row, uuids));
       } else if (name === 'account_group_memberships') {
-        removed = state.groups.filter((r) => matches(r as unknown as Row, uuids)) as unknown as Row[];
-        state.groups = state.groups.filter((r) => !matches(r as unknown as Row, uuids));
+        // Honour the scope_type the condition names ('org' or 'project'),
+        // so a delete of project-scope rows leaves org-scope rows alone.
+        const scopes = dialect
+          .sqlToQuery(cond as never)
+          .params.filter((p): p is string => p === 'org' || p === 'project');
+        const hit = (r: Row) =>
+          matches(r, uuids) && (scopes.length === 0 || scopes.includes(r.scope_type as string));
+        removed = state.groups.filter((r) => hit(r as unknown as Row)) as unknown as Row[];
+        state.groups = state.groups.filter((r) => !hit(r as unknown as Row));
+      } else if (name === 'account_permissions') {
+        removed = state.overrides.filter((r) => matches(r as unknown as Row, uuids)) as unknown as Row[];
+        state.overrides = state.overrides.filter((r) => !matches(r as unknown as Row, uuids));
       } else if (name === 'sessions') {
         removed = state.sessions.filter((r) => matches(r as unknown as Row, uuids)) as unknown as Row[];
         state.sessions = state.sessions.filter((r) => !matches(r as unknown as Row, uuids));
@@ -134,7 +154,27 @@ vi.mock('../src/db/index.js', async () => {
     return [...ids].map((org_id) => ({ org_id }));
   };
 
-  const db: Record<string, unknown> = { select, delete: del, execute };
+  // Updates: membership flags (is_default) are applied; others are no-ops.
+  const update = (table: unknown) => {
+    const name = getTableName(table as never);
+    return {
+      set: (vals: Row) => ({
+        where: (cond: unknown) => {
+          const uuids = uuidsIn(cond);
+          if (name === 'organization_memberships') {
+            for (const m of state.memberships) {
+              if (matches(m as unknown as Row, uuids) && typeof vals.is_default === 'boolean') {
+                m.is_default = vals.is_default;
+              }
+            }
+          }
+          return Promise.resolve(undefined);
+        },
+      }),
+    };
+  };
+
+  const db: Record<string, unknown> = { select, delete: del, update, execute };
   db.transaction = async (fn: (tx: unknown) => unknown) => fn(db);
   return { db, connection: { end: vi.fn() } };
 });
@@ -162,6 +202,7 @@ function seedAdmin(alsoMemberOfOtherOrg: boolean) {
     { id: 'sess-org', user_id: USER_ID, active_org_id: ORG_ID },
     { id: 'sess-default', user_id: USER_ID, active_org_id: null },
   ];
+  state.overrides = [];
   if (alsoMemberOfOtherOrg) {
     state.memberships.push({ user_id: USER_ID, org_id: OTHER_ORG_ID, is_default: false, joined_at: new Date(1) });
     state.groups.push({ user_id: USER_ID, group_id: MEMBER_GROUP, scope_type: 'org', scope_id: OTHER_ORG_ID });
@@ -196,6 +237,28 @@ describe('removing a member from an org', () => {
     expect(state.sessions.map((s) => s.id).sort()).toEqual(['sess-default', 'sess-other']);
     expect(await resolveUserOrgRole(USER_ID, OTHER_ORG_ID)).toBe('member');
     expect(state.memberships.map((m) => m.org_id)).toEqual([OTHER_ORG_ID]);
+  });
+
+  it('removeMember: a member re-added with a lower role does not get an old snapshot grant back', async () => {
+    seedAdmin(true);
+    // The Admin group was detached at some point, which snapshots its
+    // defaults into account_permissions for the org scope.
+    state.overrides = [
+      { user_id: USER_ID, scope_type: 'org', scope_id: ORG_ID, permission_id: PERM, granted: true, is_snapshot: true },
+      // A grant in the member's other org is not touched.
+      { user_id: USER_ID, scope_type: 'org', scope_id: OTHER_ORG_ID, permission_id: PERM, granted: true, is_snapshot: false },
+    ];
+    expect(await decision()).toBe('allow');
+
+    await removeMember(ORG_ID, USER_ID, { callerRole: 'owner', callerIsSuperuser: true });
+
+    // Re-added later as a plain member.
+    state.memberships.push({ user_id: USER_ID, org_id: ORG_ID, is_default: false, joined_at: new Date(2) });
+    state.groups.push({ user_id: USER_ID, group_id: MEMBER_GROUP, scope_type: 'org', scope_id: ORG_ID });
+
+    expect(await decision()).toBe('deny');
+    expect(state.overrides.map((o) => o.scope_id)).toEqual([OTHER_ORG_ID]);
+    expect(await decision(OTHER_ORG_ID)).toBe('allow');
   });
 
   it('SuperUser removeMembership: the next permission check no longer sees the old role', async () => {

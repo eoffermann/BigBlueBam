@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import * as fieldService from '../services/field.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const setMetricSchema = z.object({ is_metric: z.boolean() });
 
@@ -33,7 +34,7 @@ export default async function fieldsRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/types/:t/fields/:f/index — promote a field to indexed.
   fastify.post<{ Params: { id: string; t: string; f: string } }>(
     '/apps/:id/types/:t/fields/:f/index',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.field.index')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.field.index')] },
     async (request, reply) => {
       try {
         const result = await fieldService.indexField(
@@ -52,7 +53,7 @@ export default async function fieldsRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/types/:t/fields/:f/metric — mark / unmark a Bench metric.
   fastify.post<{ Params: { id: string; t: string; f: string } }>(
     '/apps/:id/types/:t/fields/:f/metric',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.field.metric')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.field.metric')] },
     async (request, reply) => {
       try {
         const body = setMetricSchema.parse(request.body);

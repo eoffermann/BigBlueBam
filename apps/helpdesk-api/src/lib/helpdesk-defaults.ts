@@ -20,16 +20,25 @@ export interface SettingsDefaultsSource {
   default_phase_id?: string | null;
 }
 
-/** The row's default project when it is a project of the row's org, else null. */
+/**
+ * The row's default project when it is a project of the row's org, else
+ * null. With `openOnly` (ticket creation) an archived project also counts
+ * as unset: customer tickets go only into open projects
+ * (lib/customer-portal.ts). The settings read keeps showing an archived
+ * default so the admin sees what is configured.
+ */
 export async function defaultProjectInSettingsOrg(
   settings: SettingsDefaultsSource | null | undefined,
+  options: { openOnly?: boolean } = {},
 ): Promise<string | null> {
   const projectId = settings?.default_project_id;
   if (!settings || !projectId) return null;
+  const conditions = [eq(projects.id, projectId), eq(projects.org_id, settings.org_id)];
+  if (options.openOnly) conditions.push(eq(projects.is_archived, false));
   const [row] = await db
     .select({ id: projects.id })
     .from(projects)
-    .where(and(eq(projects.id, projectId), eq(projects.org_id, settings.org_id)))
+    .where(and(...conditions))
     .limit(1);
   return (row?.id as string | undefined) ?? null;
 }

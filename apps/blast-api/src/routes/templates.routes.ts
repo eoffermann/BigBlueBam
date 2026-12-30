@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as templateService from '../services/template.service.js';
 
@@ -45,7 +46,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
     '/templates',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('blast.template.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.template.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const body = createTemplateSchema.parse(request.body);
@@ -74,7 +75,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // PATCH /templates/:id
   fastify.patch<{ Params: { id: string } }>(
     '/templates/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blast.template.update'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.template.update'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateTemplateSchema.parse(request.body);
       const template = await templateService.updateTemplate(
@@ -90,7 +91,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // DELETE /templates/:id
   fastify.delete<{ Params: { id: string } }>(
     '/templates/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blast.template.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.template.delete'), requireScope('read_write')] },
     async (request, reply) => {
       await templateService.deleteTemplate(request.params.id, request.user!.org_id);
       return reply.send({ data: { deleted: true } });
@@ -100,7 +101,8 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // POST /templates/:id/preview
   fastify.post<{ Params: { id: string } }>(
     '/templates/:id/preview',
-    { preHandler: [requireAuth] },
+    // Renders without saving: 'read' API keys may call it.
+    { preHandler: [requireAuth], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const mergeData = (request.body as Record<string, string> | null) ?? undefined;
       const result = await templateService.previewTemplate(
@@ -118,7 +120,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // POST /templates/:id/duplicate
   fastify.post<{ Params: { id: string } }>(
     '/templates/:id/duplicate',
-    { preHandler: [requireAuth, fastify.requireCan('blast.template.duplicate'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.template.duplicate'), requireScope('read_write')] },
     async (request, reply) => {
       const template = await templateService.duplicateTemplate(
         request.params.id,

@@ -32,6 +32,12 @@ export function useBoardSync(
   // wiring its own collaborators map.
   const [peerCount, setPeerCount] = useState(0);
   const peersRef = useRef<Set<string>>(new Set());
+  // Whether the server lets this user draw on the board (room_state
+  // can_edit). null until the first join answers; the canvas stays editable
+  // while unknown so a slow or failed socket never locks out an editor, and
+  // the server refuses writes from read-only users regardless.
+  const [canEdit, setCanEdit] = useState<boolean | null>(null);
+  const [locked, setLocked] = useState(false);
 
   // Buffer: accumulate remote elements between apply ticks
   const pendingRemoteRef = useRef<any[]>([]);
@@ -137,6 +143,8 @@ export function useBoardSync(
 
           case 'room_state':
             joinedRef.current = true;
+            if (typeof msg.data?.can_edit === 'boolean') setCanEdit(msg.data.can_edit);
+            setLocked(msg.data?.locked === true);
             clearInterval(pingTimer);
             pingTimer = setInterval(() => {
               if (ws.readyState === WebSocket.OPEN) {
@@ -216,6 +224,16 @@ export function useBoardSync(
             api.updateScene({
               collaborators: next as unknown as Parameters<typeof api.updateScene>[0]['collaborators'],
             });
+            break;
+          }
+
+          case 'error': {
+            // The server refused a scene_update: the user lost edit rights
+            // (or the board was locked) since joining. Switch to read-only.
+            if (msg.data?.code === 'FORBIDDEN' && msg.data?.can_edit === false) {
+              setCanEdit(false);
+              if (msg.data?.locked === true) setLocked(true);
+            }
             break;
           }
 
@@ -356,5 +374,5 @@ export function useBoardSync(
     return () => clearTimeout(sendTimerRef.current);
   }, []);
 
-  return { sendChanges, sendPointer, status, peerCount };
+  return { sendChanges, sendPointer, status, peerCount, canEdit, locked };
 }

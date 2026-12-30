@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import {
   BearingPeriodType,
   BearingPeriodStatus,
@@ -109,7 +110,7 @@ export default async function periodRoutes(fastify: FastifyInstance) {
     '/periods',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bearing.period.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('bearing.period.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const data = createPeriodSchema.parse(request.body);
@@ -167,7 +168,7 @@ export default async function periodRoutes(fastify: FastifyInstance) {
   // PATCH /periods/:id — Update period
   fastify.patch<{ Params: { id: string } }>(
     '/periods/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bearing.period.update'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('bearing.period.update'), requireScope('read_write')] },
     async (request, reply) => {
       const data = updatePeriodSchema.parse(request.body);
       const previous = await periodService.getPeriodById(
@@ -203,7 +204,7 @@ export default async function periodRoutes(fastify: FastifyInstance) {
   // DELETE /periods/:id — Delete period
   fastify.delete<{ Params: { id: string } }>(
     '/periods/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bearing.period.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('bearing.period.delete'), requireScope('read_write')] },
     async (request, reply) => {
       await periodService.deletePeriod(request.params.id, request.user!.org_id);
       return reply.status(204).send();
@@ -213,7 +214,7 @@ export default async function periodRoutes(fastify: FastifyInstance) {
   // POST /periods/:id/activate — Activate period
   fastify.post<{ Params: { id: string } }>(
     '/periods/:id/activate',
-    { preHandler: [requireAuth, fastify.requireCan('bearing.period_activate.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('bearing.period_activate.create'), requireScope('read_write')] },
     async (request, reply) => {
       const period = await periodService.activatePeriod(request.params.id, request.user!.org_id);
       await emitPeriodLifecycleEvent(
@@ -229,7 +230,7 @@ export default async function periodRoutes(fastify: FastifyInstance) {
   // POST /periods/:id/complete — Complete period
   fastify.post<{ Params: { id: string } }>(
     '/periods/:id/complete',
-    { preHandler: [requireAuth, fastify.requireCan('bearing.period_complete.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('bearing.period_complete.create'), requireScope('read_write')] },
     async (request, reply) => {
       const period = await periodService.completePeriod(request.params.id, request.user!.org_id);
       await emitPeriodLifecycleEvent(

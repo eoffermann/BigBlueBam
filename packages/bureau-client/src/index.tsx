@@ -726,6 +726,9 @@ function BureauProvider({
       const surfaceApp = loc.surface_kind === 'url' ? URL_SURFACE_APP : loc.app;
       target = {
         kind: 'surface',
+        // Local identity key only. The real LiveKit room is named by
+        // bureau-api (buildSurfaceHuddleRoomName, org-scoped) and arrives
+        // in the minted token.
         roomName: `huddle-${surfaceApp}-${loc.surface_id}`,
         surfaceApp,
         surfaceId: loc.surface_id,

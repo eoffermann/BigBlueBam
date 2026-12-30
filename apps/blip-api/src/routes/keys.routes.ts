@@ -12,6 +12,7 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import { KEY_CACHE_PREFIX, KEY_INVALIDATE_CHANNEL } from '../lib/ingest-keys.js';
 import * as keyService from '../services/key.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const createKeySchema = z.object({ label: z.string().max(255).nullable().optional() });
 
@@ -43,7 +44,7 @@ export default async function keysRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/keys — mint a key (token shown once) (admin)
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/keys',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.key.create')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.key.create')] },
     async (request, reply) => {
       try {
         const { label } = createKeySchema.parse(request.body ?? {});
@@ -64,7 +65,7 @@ export default async function keysRoutes(fastify: FastifyInstance) {
   // GET /apps/:id/keys — list keys (never the secret) (admin)
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/keys',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.key.list')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.key.list')] },
     async (request, reply) => {
       try {
         const keys = await keyService.listKeys(request.params.id, request.user!.active_org_id);
@@ -78,7 +79,7 @@ export default async function keysRoutes(fastify: FastifyInstance) {
   // POST /keys/:id/suspend — suspend / resume (admin)
   fastify.post<{ Params: { id: string } }>(
     '/keys/:id/suspend',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.key.suspend')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.key.suspend')] },
     async (request, reply) => {
       try {
         const key = await keyService.toggleSuspend(
@@ -97,7 +98,7 @@ export default async function keysRoutes(fastify: FastifyInstance) {
   // POST /keys/:id/revoke — revoke (terminal; inline two-step confirm) (admin)
   fastify.post<{ Params: { id: string } }>(
     '/keys/:id/revoke',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.key.revoke')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.key.revoke')] },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;
@@ -127,7 +128,7 @@ export default async function keysRoutes(fastify: FastifyInstance) {
   // PATCH /keys/:id — label / rate-limit override (admin)
   fastify.patch<{ Params: { id: string } }>(
     '/keys/:id',
-    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.key.update')] },
+    { preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.key.update')] },
     async (request, reply) => {
       try {
         const body = updateKeySchema.parse(request.body ?? {});

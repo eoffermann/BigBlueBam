@@ -21,6 +21,7 @@ import { eq, and, inArray } from 'drizzle-orm';
 import { users } from '../db/schema/users.js';
 import { projects } from '../db/schema/projects.js';
 import { projectMemberships } from '../db/schema/project-memberships.js';
+import { organizationMemberships } from '../db/schema/organization-memberships.js';
 
 export class ServiceAccountProjectsError extends Error {
   constructor(message: string) {
@@ -65,6 +66,25 @@ export async function addServiceAccountToProjects(
   if (user.kind !== 'service') {
     throw new ServiceAccountProjectsError(
       'This command only adds service accounts; add people on the project Members page',
+    );
+  }
+  // users.org_id is the org that created the service account (its owner
+  // org). It still has to hold a membership there: once removed from that
+  // org it gets no new project access. Queried inline with the caller's db
+  // so the CLI's own connection works too.
+  const membershipRows = (await db
+    .select({ org_id: organizationMemberships.org_id })
+    .from(organizationMemberships)
+    .where(
+      and(
+        eq(organizationMemberships.user_id, user.id),
+        eq(organizationMemberships.org_id, user.org_id),
+      ),
+    )
+    .limit(1)) as Array<{ org_id: string }>;
+  if (!membershipRows.some((m) => m.org_id === user.org_id)) {
+    throw new ServiceAccountProjectsError(
+      'Service account is no longer a member of its organization',
     );
   }
 

@@ -319,7 +319,7 @@ export function registerBoltTools(server: McpServer, api: ApiClient, boltApiUrl:
 
   registerTool(server, {
     name: 'bolt_execution_detail',
-    description: 'Get detailed information about a single execution, including action results.',
+    description: "Get detailed information about a single execution, including action results. The event payload, condition values and step parameters/responses are shown only to the automation's owner and the person it runs as; an org admin who is neither gets content_hidden: true with them left out.",
     input: {
       id: z.string().uuid().describe('Execution ID'),
     },
@@ -446,7 +446,7 @@ export function registerBoltTools(server: McpServer, api: ApiClient, boltApiUrl:
 
   registerTool(server, {
     name: 'bolt_list_executions',
-    description: 'List execution history across all automations in the org (not scoped to a single automation — use bolt_executions for that). Org-admin scoped.',
+    description: 'List execution history across automations (not scoped to a single automation; use bolt_executions for that). Members get the runs of automations they own or that run as them; org admins get every automation in the org; viewers and guests are refused. Runs the caller neither owns nor runs as come back with content_hidden: true (event payload, condition values and step detail left out).',
     input: {
       status: z.enum(['running', 'success', 'partial', 'failed', 'skipped']).optional().describe('Filter by execution status'),
       cursor: z.string().optional().describe('Pagination cursor'),

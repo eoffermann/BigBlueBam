@@ -22,7 +22,7 @@ import Redis from 'ioredis';
 import { z } from 'zod';
 import { env } from '../env.js';
 import { requireAuth } from '../plugins/auth.js';
-import { getAsset } from '../services/asset.service.js';
+import { getAsset, viewerOf } from '../services/asset.service.js';
 import { assetChannel, presenceKey, presenceColor } from '../lib/broadcast.js';
 
 const subscribeSchema = z.object({
@@ -98,9 +98,9 @@ export default async function wsRoutes(fastify: FastifyInstance) {
         if (!sub.success) return; // tolerate unknown frames (e.g. client pong)
         const nextAsset = sub.data.asset_id;
         try {
-          // Same org gate the REST routes use — getAsset throws when the asset
-          // is not in the caller's org.
-          await getAsset(nextAsset, user.org_id);
+          // Same org + visibility gate the REST routes use: getAsset throws
+          // when the caller may not see the asset.
+          await getAsset(nextAsset, viewerOf(user));
         } catch {
           send({ type: 'error', code: 'FORBIDDEN', message: 'No access to this asset' });
           return;

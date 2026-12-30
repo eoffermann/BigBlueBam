@@ -53,7 +53,7 @@ export interface LocationDescriptor {
    * The room-identifying portion of the host URL (a docId, boardId, dealId,
    * taskId, …) for surface-scoped huddles. When set AND the user is not
    * currently in a Bureau spatial room, the ActiveCallManager treats it as
-   * the implicit target — joining `huddle-{app}-{surface_id}` so any two
+   * the implicit target, joining `huddle-{app}-{org_id}-{surface_id}` so any two
    * users on the same surface land in the same LiveKit room.
    *
    * Hosts can advertise this without us re-parsing their URL. Apps that
@@ -64,7 +64,7 @@ export interface LocationDescriptor {
   surface_id?: string;
   /**
    * How surface_id was produced. 'entity' (default when a host supplied
-   * surface_id) joins the app-scoped room `huddle-{app}-{id}`; 'url'
+   * surface_id) joins the app-scoped room `huddle-{app}-{org_id}-{id}`; 'url'
    * (SDK-derived from the page path via @bigbluebam/shared
    * deriveUrlSurfaceId) joins the org-scoped room minted by bureau-api
    * for surface_app 'url'.
@@ -369,7 +369,7 @@ export interface SummonAccessReportEvent {
 // diagram, or Helpdesk ticket), bureau-api fans the ring out on the target's
 // user:{userId} Redis channel as `ring_incoming`. The receiver's SDK renders
 // the shared <IncomingCallOverlay/> from @bigbluebam/ui; on Accept, the SDK
-// mints a LiveKit token for `huddle-{surface_app}-{surface_id}` and navigates
+// mints a LiveKit token for `huddle-{surface_app}-{org_id}-{surface_id}` and navigates
 // the host to the surface URL with `?huddle=1` appended so the destination
 // knows to mount its huddle UI.
 // ─────────────────────────────────────────────────────────────────────────

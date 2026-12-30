@@ -436,7 +436,8 @@ function OverviewTab({
   const { data: detailRes } = useQuery({
     queryKey: ['people-manager', 'member-detail', orgId, user.id],
     queryFn: () => peopleManagerApi.getMemberInOrg(orgId ?? '', user.id),
-    enabled: !!orgId,
+    // GET /org/members/:id is for org admins; read-only viewers skip it.
+    enabled: !!orgId && canEdit,
   });
   const detail = detailRes?.data;
 

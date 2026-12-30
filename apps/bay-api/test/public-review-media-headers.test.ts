@@ -12,13 +12,16 @@ const { media } = vi.hoisted(() => ({
 
 vi.mock('../src/services/review-link.service.js', () => ({
   getPublicReviewByToken: vi.fn(),
-  resolveTokenBinAsset: vi.fn(async () => '00000000-0000-0000-0000-0000000000aa'),
+  resolveTokenBinAsset: vi.fn(async () => ({
+    bin_asset_id: '00000000-0000-0000-0000-0000000000aa',
+    org_id: '00000000-0000-0000-0000-000000000001',
+  })),
 }));
 vi.mock('../src/lib/broadcast.js', () => ({ broadcastToVersion: vi.fn() }));
 vi.mock('../src/lib/bin-media.js', () => ({
   hasRangeSupport: () => media.range,
   statBinMedia: vi.fn(async () => ({ total: Buffer.byteLength(media.body), contentType: media.contentType })),
-  rangeBinMedia: vi.fn(async (_id: string, _v: string, start: number, end: number) => ({
+  rangeBinMedia: vi.fn(async (_id: string, _org: string, _v: string, start: number, end: number) => ({
     stream: Readable.from([Buffer.from(media.body).subarray(start, end + 1)]),
     contentType: media.contentType,
     size: end - start + 1,

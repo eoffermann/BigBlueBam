@@ -38,9 +38,13 @@ export const APP_SERVICES = [
         'SESSION_SECRET',
         'INTERNAL_HELPDESK_SECRET',
       ],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL',
+        // Peer addresses the api calls (scripts/check-internal-urls.mjs keeps
+        // this list in step with the code).
+        'HELPDESK_API_INTERNAL_URL', 'BANTER_API_URL', 'BLUEPRINT_API_INTERNAL_URL',
         'CORS_ORIGIN', 'LOG_LEVEL', 'PUBLIC_URL',
         'INTERNAL_SERVICE_SECRET',
+        'BOOTSTRAP_TOKEN',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         'OAUTH_GITHUB_CLIENT_ID', 'OAUTH_GITHUB_CLIENT_SECRET',
         'OAUTH_GOOGLE_CLIENT_ID', 'OAUTH_GOOGLE_CLIENT_SECRET',
@@ -48,6 +52,9 @@ export const APP_SERVICES = [
         // shared @bigbluebam/smtp-resolver key). The DB system_settings.smtp_from
         // (set in the UI) takes precedence over it.
         'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM',
+        // Operator exemptions for LLM provider endpoints and agent webhook
+        // receivers on the private network (unset = public hosts only).
+        'BBB_OUTBOUND_ALLOWED_LLM_HOSTS', 'BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS',
       ],
     },
   },
@@ -63,7 +70,7 @@ export const APP_SERVICES = [
     public_paths: ['/helpdesk/api/', '/helpdesk/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'INTERNAL_HELPDESK_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL', 'HELPDESK_URL',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM',
@@ -82,12 +89,14 @@ export const APP_SERVICES = [
     public_paths: ['/banter/api/', '/banter/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         'LIVEKIT_HOST', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'LIVEKIT_WS_URL',
         'VOICE_AGENT_URL',
+        // Operator exemption for self-hosted STT/TTS provider probes.
+        'BBB_OUTBOUND_ALLOWED_LLM_HOSTS',
       ],
     },
   },
@@ -103,7 +112,7 @@ export const APP_SERVICES = [
     public_paths: ['/beacon/api/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'QDRANT_URL', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         // Optional Qdrant auth (apps/beacon-api/src/lib/qdrant.ts:10) — needed
@@ -126,7 +135,7 @@ export const APP_SERVICES = [
     public_paths: ['/brief/api/', '/brief/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS',
         // brief-api reads QDRANT_URL for semantic search (document.routes.ts:175)
         // + optional QDRANT_API_KEY for managed Qdrant — both were missing.
@@ -162,7 +171,7 @@ export const APP_SERVICES = [
     public_paths: ['/bearing/api/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
     },
   },
   {
@@ -177,7 +186,7 @@ export const APP_SERVICES = [
     public_paths: ['/board/api/', '/board/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'LIVEKIT_URL',
@@ -197,7 +206,7 @@ export const APP_SERVICES = [
     public_paths: ['/bond/api/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
     },
   },
   {
@@ -212,7 +221,7 @@ export const APP_SERVICES = [
     public_paths: ['/blast/api/', '/t/', '/unsub/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL', 'BOND_API_INTERNAL_URL', 'TRACKING_BASE_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         // No SMTP here: blast-api sends no email itself — the worker does
@@ -248,11 +257,16 @@ export const APP_SERVICES = [
     public_paths: ['/book/api/', '/meet/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL', 'PUBLIC_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL',
+        // Public bookings create Bond contacts (public-booking.routes.ts).
+        'BOND_API_INTERNAL_URL',
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
         'MICROSOFT_CLIENT_ID', 'MICROSOFT_CLIENT_SECRET',
+        // Operator exemption: exact URL prefixes of calendar feeds on the
+        // private network (unset = public hosts only).
+        'BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES',
       ],
     },
   },
@@ -268,7 +282,12 @@ export const APP_SERVICES = [
     public_paths: ['/blank/api/', '/forms/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'PUBLIC_FORM_RATE_LIMIT', 'PUBLIC_FORM_RATE_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'PUBLIC_FORM_RATE_LIMIT', 'PUBLIC_FORM_RATE_WINDOW_MS', 'PUBLIC_URL',
+        // Submission routing creates Bond contacts and Helpdesk tickets
+        // (routing.service.ts); file uploads go to the object store (lib/storage.ts).
+        'BOND_API_INTERNAL_URL', 'HELPDESK_API_INTERNAL_URL',
+        'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
+      ],
     },
   },
   {
@@ -283,7 +302,7 @@ export const APP_SERVICES = [
     public_paths: ['/bill/api/', '/invoice/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL', 'PUBLIC_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET'],
     },
   },
   {
@@ -333,6 +352,8 @@ export const APP_SERVICES = [
         'LIVEKIT_URL',
         'BOLT_API_INTERNAL_URL',
         'BOOK_INTERNAL_URL', 'BOARD_INTERNAL_URL', 'BRIEF_INTERNAL_URL',
+        // Leave-a-note relays through banter-api's /v1/internal/dm.
+        'BANTER_INTERNAL_URL',
         'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS',
       ],
     },
@@ -448,7 +469,7 @@ export const APP_SERVICES = [
     public_paths: [],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'WORKER_CONCURRENCY', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         // The worker's bolt-execute job POSTs to mcp-server's internal
@@ -463,6 +484,11 @@ export const APP_SERVICES = [
         // calls /internal/visibility/can-access. Both read API_INTERNAL_URL and
         // fall back to http://api:4000, which is wrong on Railway.
         'API_INTERNAL_URL',
+        // Peer addresses other worker jobs read: calendar sync (Book), Bureau
+        // summon fan-out (api under its BBB_ name, Board, Brief) and the
+        // transcription callback (Banter).
+        'BOOK_API_INTERNAL_URL', 'BBB_API_INTERNAL_URL', 'BOARD_INTERNAL_URL',
+        'BRIEF_INTERNAL_URL', 'BANTER_API_INTERNAL_URL',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         // worker reads EMAIL_FROM (apps/worker/src/env.ts:10) — the single
         // canonical SMTP from-address fallback (the shared @bigbluebam/smtp-
@@ -480,6 +506,9 @@ export const APP_SERVICES = [
         // Lets the daily turn-cert-expiry watchdog warn before the LiveKit
         // TURN cert lapses; no-op until set (format turn.example.com:port).
         'LIVEKIT_TURN_CHECK_TARGET',
+        // Operator exemption for agent webhook receivers on the private
+        // network (unset = public hosts only).
+        'BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS',
       ],
     },
   },

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as reviewLinkService from '../services/review-link.service.js';
 import { NotFoundError, ConflictError } from '../services/errors.js';
@@ -28,7 +29,7 @@ export default async function reviewLinkRoutes(fastify: FastifyInstance) {
   // POST /review-links — mint a public share link for a review
   fastify.post(
     '/review-links',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.review_link.create')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.review_link.create')] },
     async (request, reply) => {
       const body = createLinkSchema.parse(request.body);
       try {
@@ -36,6 +37,7 @@ export default async function reviewLinkRoutes(fastify: FastifyInstance) {
           request.user!.org_id,
           request.user!.id,
           body,
+          request.user!.role,
         );
         return reply.status(201).send({ data: link });
       } catch (err) {
@@ -64,7 +66,7 @@ export default async function reviewLinkRoutes(fastify: FastifyInstance) {
   // soft revoke (sets revoked_at) so view stats/audit survive.
   fastify.delete<{ Params: { id: string } }>(
     '/review-links/:id',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.review_link.delete')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.review_link.delete')] },
     async (request, reply) => {
       try {
         const link = await reviewLinkService.revokeReviewLink(request.params.id, request.user!.org_id);

@@ -49,6 +49,7 @@ import { nanoid } from 'nanoid';
 import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
+import { loadFloor } from '../lib/floor-access.js';
 import { bureauKnocks, bureauSummons } from '../db/schema/bureau.js';
 import { env } from '../env.js';
 import {
@@ -80,6 +81,7 @@ import {
   publishUserTarget,
 } from '../services/presence-publisher.service.js';
 import * as chat from '../services/chat.service.js';
+import { checkChatRoomAccess } from '../services/surface-access.service.js';
 import {
   fanOutSummon,
   grantAccessAndSummon,
@@ -470,8 +472,21 @@ export default async function wsRoutes(fastify: FastifyInstance) {
         switch (msg.type) {
           // ──────────────────────────────────────────────
           case 'subscribe_floor': {
-            const floorId = typeof msg.floorId === 'string' ? msg.floorId : null;
-            if (!floorId) break;
+            const requestedFloorId = typeof msg.floorId === 'string' ? msg.floorId : null;
+            if (!requestedFloorId) break;
+
+            // Only a live floor of the caller's own org (the same lookup as
+            // REST GET /v1/floors/:id). Anything else gets no subscription,
+            // no snapshot and no presence stamp.
+            const floorRow = await loadFloor(requestedFloorId, orgId);
+            if (!floorRow) {
+              safeSend(
+                socket,
+                frame('error', { code: 'NOT_FOUND', message: 'Floor not found' }),
+              );
+              break;
+            }
+            const floorId = floorRow.id;
 
             // Unsubscribe any previously subscribed floor so the socket
             // doesn't bleed events from multiple floors at once.
@@ -1297,6 +1312,20 @@ export default async function wsRoutes(fastify: FastifyInstance) {
               safeSend(socket, frame('error', { code: 'BAD_CHAT_ROOM' }));
               break;
             }
+            const app = typeof msg.app === 'string' ? msg.app.slice(0, 40) : null;
+            // The key is client-chosen, so check it the same way as the
+            // huddle mint: room access for a spatial room, presence plus the
+            // owning app's read rule for a page (services/surface-access).
+            const chatAccess = await checkChatRoomAccess(
+              fastify.redis,
+              { id: userId, org_id: orgId, role: userRole, is_superuser: isSuperuser },
+              roomKey,
+              app,
+            );
+            if (!chatAccess.ok) {
+              safeSend(socket, frame('error', { code: 'CHAT_FORBIDDEN', reason: chatAccess.code }));
+              break;
+            }
             if (client.chatRoomKey && client.chatRoomKey !== roomKey) {
               const oldChan = chatChannel(orgId, client.chatRoomKey);
               if (client.channels.has(oldChan)) {
@@ -1311,7 +1340,6 @@ export default async function wsRoutes(fastify: FastifyInstance) {
             }
             client.chatRoomKey = roomKey;
             const label = typeof msg.label === 'string' ? msg.label.slice(0, 300) : null;
-            const app = typeof msg.app === 'string' ? msg.app.slice(0, 40) : null;
             await chat.upsertRoom(orgId, roomKey, label, app);
             await chat.recordParticipant(orgId, roomKey, userId);
             const recent = await chat.listRecentMessages(orgId, roomKey, 50);

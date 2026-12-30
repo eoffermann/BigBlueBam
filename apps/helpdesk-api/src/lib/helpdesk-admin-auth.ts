@@ -33,9 +33,6 @@
  *
  * Where this differs from the Bam API's own auth (apps/api/src/plugins/
  * auth.ts):
- *   - A user with no organization_memberships rows. The Bam API falls back
- *     to users.org_id for accounts not yet backfilled into memberships; this
- *     guard does not, so such an account needs its membership row first.
  *   - An org role held through a custom permission group (legacy_role
  *     null). The Bam API currently resolves that to `member` too; when the
  *     Bam API learns to read roles from custom groups, change this guard in

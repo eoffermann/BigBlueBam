@@ -12,6 +12,8 @@ export const bootstrapSchema = z.object({
   password: z.string().min(12),
   display_name: z.string().max(100),
   org_name: z.string().max(255),
+  /** One-time setup token from the deploy script's setup link (BOOTSTRAP_TOKEN). */
+  setup_token: z.string().max(256).optional(),
 });
 
 export const loginSchema = z.object({

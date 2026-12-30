@@ -107,6 +107,7 @@ vi.mock('../src/plugins/auth.js', () => ({
   requireAuth: async (request: { user: unknown }, reply: { status: (n: number) => { send: (b: unknown) => unknown } }) => {
     if (!request.user) return reply.status(401).send({ error: { code: 'UNAUTHORIZED' } });
   },
+  requireScope: () => async () => undefined,
   buildAuthUser: vi.fn(async (row: { id: string; org_id: string }) => ({
     id: row.id,
     org_id: row.org_id,

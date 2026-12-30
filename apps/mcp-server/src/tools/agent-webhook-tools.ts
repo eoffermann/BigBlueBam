@@ -22,7 +22,7 @@ export function registerAgentWebhookTools(server: McpServer, api: ApiClient): vo
   registerTool(server, {
     name: 'agent_webhook_configure',
     description:
-      "Configure or reconfigure an agent runner's outbound webhook. Accepts the target URL, an event_filter list (entries shaped like 'source:event_type' or 'source:*' or a single '*'), and an optional enabled flag (default true). Generates a fresh HMAC signing secret, hashes it with argon2id for server-side storage, and returns the plaintext secret exactly once; subsequent calls require rotation. Rejects URLs that would hit private/loopback/link-local IPs, cloud metadata endpoints, or *.internal hosts, and requires https in production. Resets webhook_consecutive_failures so a reconfigure lifts any circuit-breaker auto-disable.",
+      "Configure or reconfigure an agent runner's outbound webhook. Accepts the target URL, an event_filter list (entries shaped like 'source:event_type' or 'source:*' or a single '*'), and an optional enabled flag (default true). Generates a fresh HMAC signing secret, hashes it with argon2id for server-side storage, and returns the plaintext secret exactly once; subsequent calls require rotation. Rejects URLs that would hit private/loopback/link-local IPs, cloud metadata endpoints, or *.internal hosts, and requires https in production. Resets webhook_consecutive_failures so a reconfigure lifts any circuit-breaker auto-disable. Only the runner itself, the member who created its service account, or an org admin/owner may configure it (FORBIDDEN otherwise). The runner only receives events its service account may read.",
     input: {
       runner_user_id: z
         .string()
@@ -81,7 +81,7 @@ export function registerAgentWebhookTools(server: McpServer, api: ApiClient): vo
   registerTool(server, {
     name: 'agent_webhook_rotate_secret',
     description:
-      "Rotate the HMAC signing secret for an agent runner's outbound webhook. Returns a fresh plaintext secret exactly once; the predecessor is invalidated atomically. Fails with WEBHOOK_NOT_CONFIGURED if the runner has no webhook_url yet (use agent_webhook_configure first). Unlike api-key rotation, there is no grace window: the next dispatch will be signed with the new secret, and receivers that cache the old secret will see signature mismatches until they swap.",
+      "Rotate the HMAC signing secret for an agent runner's outbound webhook. Returns a fresh plaintext secret exactly once; the predecessor is invalidated atomically. Fails with WEBHOOK_NOT_CONFIGURED if the runner has no webhook_url yet (use agent_webhook_configure first). Unlike api-key rotation, there is no grace window: the next dispatch will be signed with the new secret, and receivers that cache the old secret will see signature mismatches until they swap. Same callers as agent_webhook_configure (FORBIDDEN otherwise).",
     input: {
       runner_user_id: z
         .string()
@@ -122,7 +122,7 @@ export function registerAgentWebhookTools(server: McpServer, api: ApiClient): vo
   registerTool(server, {
     name: 'agent_webhook_deliveries_list',
     description:
-      "List recent webhook deliveries for the caller's active org. Filter by runner_id (limit to one runner), by status (pending | delivered | failed | dead_lettered), and paginate by passing the created_at of the last row as 'before'. Returns attempt_count, last_error, response_status_code, and timestamps so operators can triage failures and redeliver dead-lettered rows. Capped at 200 per call; default limit 50.",
+      "List recent webhook deliveries for the caller's active org. Filter by runner_id (limit to one runner), by status (pending | delivered | failed | dead_lettered), and paginate by passing the created_at of the last row as 'before'. Returns attempt_count, last_error, response_status_code, and timestamps so operators can triage failures and redeliver dead-lettered rows. Capped at 200 per call; default limit 50. Org admins/owners see every runner's deliveries; other callers see only runners they manage (their own runner, or runners whose service account they created).",
     input: {
       runner_id: z
         .string()
@@ -194,7 +194,7 @@ export function registerAgentWebhookTools(server: McpServer, api: ApiClient): vo
   registerTool(server, {
     name: 'agent_webhook_redeliver',
     description:
-      "Re-enqueue a specific webhook delivery. Resets attempt_count to 0 and status to pending, then queues a fresh dispatcher job. Useful for reviving dead-lettered rows after the operator has fixed the receiver, or for forcing a retry on a pending row without waiting for the backoff to elapse. Fails with RUNNER_WEBHOOK_DISABLED if the runner's webhook has been auto-disabled by the circuit breaker; reconfigure or re-enable the runner first.",
+      "Re-enqueue a specific webhook delivery. Resets attempt_count to 0 and status to pending, then queues a fresh dispatcher job. Useful for reviving dead-lettered rows after the operator has fixed the receiver, or for forcing a retry on a pending row without waiting for the backoff to elapse. Fails with RUNNER_WEBHOOK_DISABLED if the runner's webhook has been auto-disabled by the circuit breaker; reconfigure or re-enable the runner first. A delivery is only sent to the URL it was made for: fails with TARGET_CHANGED when the runner's webhook URL has changed since (or the row predates recorded URLs). Same callers as agent_webhook_configure (FORBIDDEN otherwise).",
     input: {
       delivery_id: z
         .string()

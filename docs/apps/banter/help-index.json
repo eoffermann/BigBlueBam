@@ -287,7 +287,7 @@
     {
       "anchor": "browse-and-join-channels",
       "title": "Browse and join channels",
-      "text": "To find and join open channels: 1. Click Browse channels in the sidebar. The Browse Channels page opens. 2. Type in the Search channels... box to filter. 3. Each result shows the channel name, a Private pill if applicable, the topic, the member count (\"N members\"), and when it was last active (\"Last active ...\"). 4. Click Join on a channel you want. Channels you already belong to show Joined. When nothing matches you see \"No channels found\" and \"Try a different search term\". Joining is only allowed on public channels; private channels require an invitation."
+      "text": "To find and join open channels: 1. Click Browse channels in the sidebar. The Browse Channels page opens. 2. Type in the Search channels... box to filter. 3. Each result shows the channel name, a Private pill if applicable, the topic, the member count (\"N members\"), and when it was last active (\"Last active ...\"). 4. Click Join on a channel you want. Channels you already belong to show Joined. When nothing matches you see \"No channels found\" and \"Try a different search term\". Joining is only allowed on public channels; private channels require an invitation. Guests (people invited to the organization as guests) only see and use the channels they were invited to or added to by a channel admin. They cannot browse or join other public channels, they cannot create channels, and they can only start a direct message (or leave a Bureau note) with people they share a channel with. An org admin can open every public channel to guests: go to Banter Administration, turn on Let guests use every public channel under Channel Settings, and click Save."
     },
     {
       "anchor": "start-a-direct-message-or-group-dm",
@@ -332,7 +332,7 @@
     {
       "anchor": "admin-organization-policy",
       "title": "Admin: organization policy",
-      "text": "Org admins open Banter Administration from the Admin link. To set org-wide policy: 1. Go to Banter Administration. 2. Under Channel Settings, set Who can create channels (Everyone, Admins only, or Organization owners only) and the Default Channel. 3. Under Message Settings, set message retention days and the maximum file size. 4. The Voice & Video section and the Voice Agent / STT / TTS / LLM block configure the external audio integration used by the Bureau audio layer (LiveKit host/key/secret, plus STT, TTS, and LLM providers). Set these only if you run that integration. Test Connection validates LiveKit credentials. 5. Save your changes. All three Who can create channels options take effect: Everyone lets any member create channels, Admins only limits it to org admins and owners, and Organization owners only limits it to owners. The single + create in the sidebar enforces whichever you choose. (The bulk Add many channels dialog applies a coarser admin-or-owner gate; see \"Create a channel\".)"
+      "text": "Org admins open Banter Administration from the Admin link. To set org-wide policy: 1. Go to Banter Administration. 2. Under Channel Settings, set Who can create channels (Everyone, Admins only, or Organization owners only), the Default Channel, and whether to Let guests use every public channel (off by default). 3. Under Message Settings, set message retention days and the maximum file size. 4. The Voice & Video section and the Voice Agent / STT / TTS / LLM block configure the external audio integration used by the Bureau audio layer (LiveKit host/key/secret, plus STT, TTS, and LLM providers). Set these only if you run that integration. Test Connection validates LiveKit credentials. 5. Save your changes. All three Who can create channels options take effect: Everyone lets any member create channels, Admins only limits it to org admins and owners, and Organization owners only limits it to owners. The single + create in the sidebar enforces whichever you choose. (The bulk Add many channels dialog applies a coarser admin-or-owner gate; see \"Create a channel\".)"
     },
     {
       "anchor": "admin-organize-the-sidebar-with-channel-groups",
@@ -481,7 +481,7 @@
     "Bureau docked box": "related",
     "Cancel": "edit-or-delete-your-message",
     "Channel": "key-concepts",
-    "Channel Settings": "configure-a-channel",
+    "Channel Settings": "browse-and-join-channels",
     "Channel name": "configure-a-channel",
     "Channel role": "key-concepts",
     "Channel settings": "configure-a-channel",
@@ -519,6 +519,7 @@
     "Join": "browse-and-join-channels",
     "Joined": "browse-and-join-channels",
     "Leave channel": "rename-leave-or-delete-from-the-sidebar",
+    "Let guests use every public channel": "browse-and-join-channels",
     "Link": "send-a-message",
     "Members (N)": "configure-a-channel",
     "Mention": "key-concepts",

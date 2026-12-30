@@ -98,6 +98,7 @@ describe('addServiceAccountToProjects', () => {
       { id: FOREIGN_P, org_id: OTHER_ORG },
     ]);
     setRows('project_memberships', [{ project_id: P2, user_id: SVC, role: 'member' }]);
+    setRows('organization_memberships', [{ user_id: SVC, org_id: ORG }]);
   }
 
   it('adds the account as a member of every project in its org it is not already in', async () => {
@@ -126,6 +127,15 @@ describe('addServiceAccountToProjects', () => {
     ]);
     const result = await addServiceAccountToProjects(mockDb, { userId: SVC });
     expect(result.added).toEqual([]);
+    expect(writesTo('project_memberships')).toHaveLength(0);
+  });
+
+  it('refuses a service account that was removed from its org', async () => {
+    seed();
+    setRows('organization_memberships', []);
+    await expect(addServiceAccountToProjects(mockDb, { userId: SVC })).rejects.toThrow(
+      'Service account is no longer a member of its organization',
+    );
     expect(writesTo('project_memberships')).toHaveLength(0);
   });
 

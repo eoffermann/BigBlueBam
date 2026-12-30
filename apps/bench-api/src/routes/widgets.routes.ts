@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as widgetService from '../services/widget.service.js';
+import { viewerFromUser } from '../services/query.service.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -146,12 +147,14 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/widgets/:id/query',
-    { preHandler: [requireAuth] },
+    // A read-only query: 'read' API keys may call it.
+    { preHandler: [requireAuth], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const body = widgetQueryBodySchema.parse(request.body ?? {});
       const result = await widgetService.executeWidgetQuery(
         request.params.id,
         request.user!.org_id,
+        viewerFromUser(request.user!),
         body?.date_range,
       );
       return reply.send({ data: result });
@@ -163,7 +166,11 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
     '/widgets/:id/refresh',
     { preHandler: [requireAuth] },
     async (request, reply) => {
-      const result = await widgetService.refreshWidgetQuery(request.params.id, request.user!.org_id);
+      const result = await widgetService.refreshWidgetQuery(
+        request.params.id,
+        request.user!.org_id,
+        viewerFromUser(request.user!),
+      );
       return reply.send({ data: result });
     },
   );

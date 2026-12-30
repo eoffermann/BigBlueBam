@@ -77,6 +77,8 @@ import { EditorPanels, type EditorPanelTab } from '@/components/canvas/editor-pa
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from '@/components/common/dropdown-menu';
 import { api } from '@/lib/api';
 import { downloadBlob } from '@/lib/utils';
+import { canArchiveDiagram } from '@/lib/org-role';
+import { useAuthStore } from '@/stores/auth.store';
 import type { BlueprintEdge, BlueprintNode } from '@/hooks/use-diagrams';
 import { PresenceChipStrip } from '@bigbluebam/ui/presence-chip-strip';
 
@@ -209,6 +211,9 @@ function EditorInner({ diagramId, onNavigate }: EditorPageProps) {
 
   const diagram = diagramQuery.data?.data;
   const graph = graphQuery.data?.data;
+  // Archive is offered only to the diagram's creator or an org admin or
+  // owner, matching the API.
+  const canArchive = canArchiveDiagram(useAuthStore((s) => s.user), diagram);
 
   // Local React Flow node/edge state. We seed it from the server graph
   // on first load, then mirror changes back as the user drags/drops.
@@ -1240,14 +1245,16 @@ function EditorInner({ diagramId, onNavigate }: EditorPageProps) {
             <Workflow className="h-3.5 w-3.5" /> Promote to Bam
           </button>
 
-          <button
-            onClick={onArchive}
-            disabled={archiveMutation.isPending}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-600 disabled:opacity-50"
-            title="Archive diagram"
-          >
-            <Archive className="h-3.5 w-3.5" /> Archive
-          </button>
+          {canArchive && (
+            <button
+              onClick={onArchive}
+              disabled={archiveMutation.isPending}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-600 disabled:opacity-50"
+              title="Archive diagram"
+            >
+              <Archive className="h-3.5 w-3.5" /> Archive
+            </button>
+          )}
         </div>
       </div>
 
@@ -1334,7 +1341,7 @@ function EditorInner({ diagramId, onNavigate }: EditorPageProps) {
             onApplyLayout={(algorithm, direction) => applyLayout.mutate({ algorithm, direction })}
             onSnapshot={onSnapshot}
             onExport={onExport}
-            onArchive={onArchive}
+            onArchive={canArchive ? onArchive : undefined}
           />
           {exportMutation.isPending && (
             <div className="absolute top-3 left-3 z-10 flex items-center gap-2 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 px-2.5 py-1 text-xs text-zinc-600 dark:text-zinc-300 shadow-sm">
@@ -1462,6 +1469,8 @@ function EditorInner({ diagramId, onNavigate }: EditorPageProps) {
             onClose={() => setPanelTab(null)}
             selectedNodeId={selectedNodeId}
             nodesById={nodesById}
+            // An older server sends no my_access; it still checks each change.
+            canManage={diagram?.my_access?.can_manage ?? true}
           />
         )}
       </div>
@@ -1698,7 +1707,8 @@ interface CanvasContextMenuProps {
   onApplyLayout: (algorithm: string, direction: 'DOWN' | 'RIGHT' | 'UP' | 'LEFT') => void;
   onSnapshot: () => void;
   onExport: (format: 'json' | 'mermaid') => void;
-  onArchive: () => void;
+  /** Absent when the caller may not archive this diagram. */
+  onArchive?: () => void;
 }
 
 const CONTEXT_COLOR_OPTIONS: { value: string | null; label: string; swatch: string }[] = [
@@ -1908,7 +1918,7 @@ function PaneMenuContent({
   onApplyLayout: (algorithm: string, direction: 'DOWN' | 'RIGHT' | 'UP' | 'LEFT') => void;
   onSnapshot: () => void;
   onExport: (format: 'json' | 'mermaid') => void;
-  onArchive: () => void;
+  onArchive?: () => void;
 }) {
   return (
     <>
@@ -1974,10 +1984,14 @@ function PaneMenuContent({
       <MenuItem icon={<Download className="h-3.5 w-3.5" />} onClick={run(() => onExport('json'))}>
         Export as JSON
       </MenuItem>
-      <MenuSeparator />
-      <MenuItem icon={<Archive className="h-3.5 w-3.5" />} onClick={run(onArchive)} destructive>
-        Archive diagram
-      </MenuItem>
+      {onArchive && (
+        <>
+          <MenuSeparator />
+          <MenuItem icon={<Archive className="h-3.5 w-3.5" />} onClick={run(onArchive)} destructive>
+            Archive diagram
+          </MenuItem>
+        </>
+      )}
     </>
   );
 }

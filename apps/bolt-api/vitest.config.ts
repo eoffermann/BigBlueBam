@@ -3,9 +3,18 @@ import { resolve } from 'node:path';
 
 export default defineConfig({
   resolve: {
-    alias: {
-      '@bigbluebam/shared': resolve(__dirname, '../../packages/shared/src/index.ts'),
-    },
+    // Array form so the subpath entry is matched before the bare package
+    // alias (a string key would also rewrite '@bigbluebam/shared/...').
+    alias: [
+      {
+        find: /^@bigbluebam\/shared\/outbound-url$/,
+        replacement: resolve(__dirname, '../../packages/shared/src/outbound-url.ts'),
+      },
+      {
+        find: /^@bigbluebam\/shared$/,
+        replacement: resolve(__dirname, '../../packages/shared/src/index.ts'),
+      },
+    ],
   },
   test: {
 
@@ -13,9 +22,9 @@ export default defineConfig({
 
     // import cost (drizzle + peer-app-stubs can take multiple seconds).
 
-    testTimeout: 60_000,
+    testTimeout: 180_000,
 
-    hookTimeout: 60_000,
+    hookTimeout: 180_000,
     globals: true,
     environment: 'node',
     include: ['test/**/*.test.ts'],

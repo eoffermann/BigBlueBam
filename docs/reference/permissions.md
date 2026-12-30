@@ -233,7 +233,8 @@ Scoped external collaborator. Invited to specific projects or channels, with no 
 
 | Action | Allowed |
 |--------|---------|
-| View/edit in invited projects only | Yes |
+| View, comment and react in invited projects only | Yes |
+| Create or change tasks and other project content | **No** |
 | View/post in invited channels only | Yes |
 | See org member list | **No** (only sees members of shared projects/channels) |
 | Browse channels or projects | **No** |
@@ -245,14 +246,29 @@ Scoped external collaborator. Invited to specific projects or channels, with no 
 
 **Scope:** A single project within an organization.
 
-Assigned via `project_memberships`. A user can have different roles in different projects.
+Assigned via `project_memberships`. A user can have different roles in different projects. The project roles are `admin`, `member` and `viewer`.
+
+### How the org role and the project role combine
+
+Every project route asks for one of four access levels. The single rule is `projectRoleAllows(level, orgRole, projectRole)` in `apps/api/src/middleware/authorize.ts`, used by `requireProjectAccess`, `requireProjectAccessForEntity`, `requireProjectAdmin`, `requireProjectAdminForEntity`, `canAccessProject`, and the bulk and upsert task routes.
+
+| Level | Needs a project membership with role | Needs an org role of | Used for |
+|-------|--------------------------------------|----------------------|----------|
+| `read` | any (`viewer`, `member`, `admin`) | any | Every GET on project content |
+| `comment` | `member` or `admin` | `member`, `admin`, `owner` or `guest` | Comments and comment reactions |
+| `write` | `member` or `admin` | `member`, `admin` or `owner` | Tasks, attachments, time entries; creating and editing labels, epics, custom fields and task templates |
+| `admin` | `admin` | `member`, `admin` or `owner` | Project configuration (see Project Admin below) |
+
+Without a project membership the caller gets 404 (the project's existence is not confirmed); with a membership whose roles fall short the caller gets 403. Routes default to `read` for GET and `write` for other methods, and pass `comment` or `admin` explicitly. SuperUsers pass every level. An org viewer is read-only in every project, and an org guest can only comment and react, whatever their project role.
 
 ### Role: Project Admin
 
 | Action | Allowed |
 |--------|---------|
 | Create/edit/delete/reorder phases | Yes |
-| Create/start/complete sprints | Yes |
+| Create/edit/start/complete/cancel sprints | Yes |
+| Delete labels, epics, custom fields and task templates | Yes |
+| Run imports (CSV, Trello, Jira, GitHub), which can create phases, labels and sprints | Yes |
 | Add/remove project members | Yes |
 | Change project member roles | Yes |
 | Update project settings | Yes |
@@ -266,14 +282,25 @@ Assigned via `project_memberships`. A user can have different roles in different
 |--------|---------|
 | Create tasks | Yes |
 | Edit tasks (any task in the project) | Yes |
-| Move tasks between phases | Yes |
+| Move tasks between phases and in or out of sprints | Yes |
 | Comment on tasks | Yes |
 | Log time entries | Yes |
 | Upload attachments | Yes |
 | React to comments | Yes |
-| Create/edit labels, epics, custom fields | **Proposed: No** (currently unguarded) |
+| Create/edit labels, epics, custom fields and task templates | Yes |
+| Delete labels, epics, custom fields or task templates | **No** |
 | Manage phases or sprints | **No** |
+| Run imports | **No** |
 | Add/remove project members | **No** |
+
+An org guest who is a project member can only read, comment and react.
+
+### Role: Project Viewer
+
+| Action | Allowed |
+|--------|---------|
+| Read the project, its tasks, comments, phases and sprints | Yes |
+| Comment, react, or change anything | **No** |
 
 ---
 
@@ -347,8 +374,8 @@ Organization-level roles provide fallback authority over project and channel res
 | Org Role | Can override project permissions? | Can override channel permissions? |
 |----------|----------------------------------|----------------------------------|
 | **SuperUser** | Yes — full access to everything | Yes — full access to everything |
-| **Owner** | Yes — treated as project admin everywhere | Yes — can edit/archive any channel, delete any message |
-| **Admin** | Yes — treated as project admin everywhere | Yes — can edit/archive any channel, delete any message |
+| **Owner** | Partly: manages the Slack and GitHub integrations of any project in the org without a membership; other project configuration needs the project admin role in that project | Yes — can edit/archive any channel, delete any message |
+| **Admin** | Partly, same as Owner | Yes — can edit/archive any channel, delete any message |
 | **Member** | No — must be explicitly added to projects | No — must be explicitly added to channels |
 | **Viewer** | No | No |
 | **Guest** | No | No |
@@ -392,10 +419,9 @@ Every API request follows this evaluation sequence:
 |-------|-----------|---------|--------|
 | **Authentication** | `requireAuth` Fastify preHandler | `apps/api/src/plugins/auth.ts`, `apps/banter-api/src/plugins/auth.ts` | Implemented |
 | **SuperUser check** | `requireSuperUser` middleware | `apps/api/src/plugins/auth.ts`, `apps/banter-api/src/plugins/auth.ts` | Implemented |
-| **Minimum role** | `requireMinRole(role)` middleware (viewer < member < admin < owner) | `apps/api/src/plugins/auth.ts`, `apps/banter-api/src/plugins/auth.ts` | Implemented |
-| **API key scope** | `requireScope(scope)` middleware (read < read_write < admin) | `apps/api/src/plugins/auth.ts`, `apps/banter-api/src/plugins/auth.ts` | Implemented |
-| **Org role** | `requireOrgRole(...roles)` middleware | `apps/api/src/middleware/authorize.ts` | Implemented (SuperUser bypass added) |
-| **Project role** | `requireProjectRole(...roles)` middleware | `apps/api/src/middleware/authorize.ts` | Implemented (SuperUser bypass added) |
+| **API key scope** | `requireScope(scope)` middleware (read < read_write < admin). Limits API keys only: every session passes it, so it is never an org role check on its own. | `apps/api/src/plugins/auth.ts`, `apps/banter-api/src/plugins/auth.ts` | Implemented |
+| **Org admin** | `requireOrgAdmin` preHandler: org admin or owner, or SuperUser; 403 otherwise. Sits next to `requireCan` and `requireScope('admin')` on org admin routes. | `apps/api/src/middleware/require-org-admin.ts` | Implemented |
+| **Project role** | `projectRoleAllows(level, orgRole, projectRole)` through `requireProjectAccess`, `requireProjectAccessForEntity`, `requireProjectAdmin`, `requireProjectAdminForEntity` and `canAccessProject` (see section 3). Org viewers are read-only and org guests comment-only in every project. | `apps/api/src/middleware/authorize.ts` | Implemented (SuperUsers pass) |
 | **Channel role** | Inline checks in route handlers | `apps/banter-api/src/routes/channel.routes.ts` | Implemented |
 | **Authorship** | Inline `author_id === user.id` checks | Various route files | Implemented |
 | **MCP scope errors** | `formatScopeError()` utility | `apps/mcp-server/src/middleware/scope-check.ts` | Implemented |
@@ -406,7 +432,7 @@ Every API request follows this evaluation sequence:
 | **Org permissions** | Org-settings permission toggles + cache | `apps/api/src/services/org-permissions.ts` | Implemented |
 | **Banter ↔ B3 bridge** | Maps `banter_settings` flat columns onto `organizations.settings.permissions` with cache | `apps/banter-api/src/services/org-permissions-bridge.ts`, `apps/banter-api/src/services/settings-cache.ts` | Implemented |
 | **Session invalidation on org delete** | Cascade delete of all sessions for users in deleted org | `apps/api/src/routes/platform.routes.ts` | Implemented |
-| **Org member admin** | `/org/members/:userId/*` — detail, profile, active toggle, transfer ownership, reset/force password, sign-out-everywhere, API keys, activity, project assignments. All guarded by `requireOrgRole('admin','owner') + requireScope('admin')` and the `target < caller` rank rule. | `apps/api/src/routes/org.routes.ts`, `apps/api/src/services/org.service.ts` | Implemented |
+| **Org member admin** | `/org/members/:userId/*` — detail, profile, active toggle, transfer ownership, reset/force password, sign-out-everywhere, API keys, activity, project assignments. All guarded by `requireOrgAdmin` + `requireScope('admin')` and the `target < caller` rank rule. | `apps/api/src/routes/org.routes.ts`, `apps/api/src/services/org.service.ts` | Implemented |
 | **SuperUser user admin** | `/superuser/users/*` — list, detail, memberships CRUD, set-default-org, sessions list/revoke/revoke-all, email change (w/ verification), projects, active toggle, login-history. | `apps/api/src/routes/superuser.routes.ts`, `apps/api/src/services/superuser-users.service.ts` | Implemented |
 | **Forced password change** | `users.force_password_change` flag checked in auth plugin; blocks all routes except `/auth/change-password` and `/auth/me` until cleared. | `apps/api/src/plugins/auth.ts`, `apps/api/src/routes/auth.routes.ts` | Implemented |
 | **Self password change** | `POST /auth/change-password` — re-verifies current password, rotates, revokes all other sessions. | `apps/api/src/routes/auth.routes.ts`, `apps/api/src/services/org.service.ts` (`changeOwnPassword`) | Implemented |
@@ -440,11 +466,11 @@ Every toggle surfaced in the **Settings → Permissions** UI is enforced server-
 |---|-----|----------|--------|-------------|
 | 1 | ~~No SuperUser role~~ | ~~High~~ | **Resolved** | `is_superuser` column, `requireSuperUser` middleware, CLI `--superuser` flag, platform admin routes, audit log table. |
 | 2 | ~~API key scopes not enforced~~ | ~~High~~ | **Resolved** | `requireScope(scope)` middleware enforced on all write/admin endpoints in B3 and Banter APIs. MCP server surfaces user-friendly scope errors. |
-| 3 | ~~Viewer role not enforced~~ | ~~Medium~~ | **Resolved** | `requireMinRole('member')` added to all POST/PATCH/DELETE endpoints. Viewers get read-only access. |
+| 3 | ~~Viewer role not enforced~~ | ~~Medium~~ | **Resolved** | Project routes check the org role and the project role through `projectRoleAllows` (section 3): viewers are read-only, guests comment and react only, and project configuration needs the project admin role. Org admin routes check the role with `requireOrgAdmin`. |
 | 4 | ~~Guest role not implemented~~ | ~~Medium~~ | **Resolved** | `guest_invitations` table, invitation API, auto-provisioning of guest users with scoped project/channel access. |
 | 5 | ~~Many B3 endpoints unguarded~~ | ~~Medium~~ | **Resolved** | All 9 remaining route files (labels, epics, custom-fields, webhooks, views, templates, attachments, time-entries, reactions) now guarded with viewer/scope/project-role checks. |
 | 6 | ~~Single org_id on users~~ | ~~Medium~~ | **Resolved** | `organization_memberships` is the authoritative source of roles, with unique indexes, partial default-membership index, and role CHECK constraint. Auth resolves active org from `X-Org-Id` header → default membership → first-joined, falling back to `users.org_id` only for un-backfilled users. `GET /auth/orgs` and `POST /auth/switch-org` expose runtime switching; session IDs rotate on switch. |
-| 7 | **No resource-level isolation in B3** | Medium | Partial | Project-scoped URLs (`/projects/:id/*`) now check `requireProjectRole`. Non-scoped endpoints (`/labels/:id`, `/epics/:id`, etc.) still rely on scope/role only — cross-project access possible if UUID known. |
+| 7 | **No resource-level isolation in B3** | Medium | Partial | Project-scoped URLs (`/projects/:id/*`) check `requireProjectAccess` / `requireProjectAdmin`, and entity URLs (`/labels/:id`, `/epics/:id`, etc.) resolve the owning project with `requireProjectAccessForEntity` / `requireProjectAdminForEntity` and apply the same rule. |
 | 8 | ~~Banter channel role checks are inline~~ | ~~Low~~ | **Resolved** | Extracted into `requireChannelMember`/`requireChannelAdmin`/`requireChannelOwner` middleware. Applied to channel, pin, message routes. |
 | 9 | ~~No impersonation support~~ | ~~Low~~ | **Resolved** | `X-Impersonate-User` header support in both auth plugins. SuperUser-only. All actions audit-logged. |
 | 10 | ~~No permission change audit~~ | ~~Low~~ | **Resolved** | SuperUser actions logged to `superuser_audit_log`. Banter admin actions logged to `banter_audit_log`. |
@@ -459,18 +485,18 @@ Every toggle surfaced in the **Settings → Permissions** UI is enforced server-
 ### Phase 1: SuperUser + API Key Enforcement + Viewer — COMPLETE
 - [x] `is_superuser` column on `users` table
 - [x] `requireSuperUser` middleware in both B3 and Banter APIs
-- [x] `requireMinRole(role)` middleware with hierarchy: owner > admin > member > viewer
+- [x] Role hierarchy owner > admin > member > viewer > guest (`apps/api/src/services/role-rank.ts`)
 - [x] `requireScope(scope)` middleware with hierarchy: admin > read_write > read
 - [x] SuperUsers bypass all role and scope checks
 - [x] Session auth bypasses scope checks (scope only applies to API keys)
 - [x] SuperUser CLI flag (`--superuser`) on `create-admin` command
 - [x] `superuser_audit_log` table with IP tracking
 - [x] Platform admin routes: CRUD orgs, list org members, toggle SuperUser status, audit log
-- [x] All POST/PATCH/DELETE endpoints guarded with `requireMinRole('member')` — viewers are read-only
+- [x] Project writes check `projectRoleAllows` (section 3) and org admin routes check `requireOrgAdmin`; viewers are read-only
 - [x] All write endpoints guarded with `requireScope('read_write')` — read-only API keys blocked
 - [x] All admin endpoints guarded with `requireScope('admin')` — non-admin API keys blocked
 - [x] MCP server surfaces user-friendly scope error messages for 403 responses
-- [x] `requireOrgRole` and `requireProjectRole` bypass for SuperUsers
+- [x] `requireOrgAdmin` and the project access guards pass SuperUsers
 
 ### Phase 2: Guest Role — COMPLETE
 - [x] `guest_invitations` table with token-based accept flow

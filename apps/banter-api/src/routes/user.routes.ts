@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { users } from '../db/schema/index.js';
 import { requireAuth } from '../plugins/auth.js';
 import { escapeLike } from '../lib/escape-like.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 
 /**
  * User resolver routes for Banter.
@@ -15,9 +16,9 @@ import { escapeLike } from '../lib/escape-like.js';
  * (email, handle, display_name fragment) into a stable user id without
  * needing to scrape a list endpoint.
  *
- * All endpoints are scoped to the authenticated user's active org via
- * users.org_id (consistent with existing banter routes in dm.routes.ts
- * and channel.routes.ts).
+ * All endpoints are scoped to members of the authenticated user's active
+ * org (an organization_memberships row; users.org_id is only the home org
+ * and is never used), consistent with dm.routes.ts and channel.routes.ts.
  *
  * Note: the users table has no dedicated handle column. For
  * `/v1/users/by-handle/:handle` we synthesize a handle from
@@ -84,7 +85,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
         .from(users)
         .where(
           and(
-            eq(users.org_id, user.org_id),
+            orgMemberCondition(users.id, user.org_id),
             eq(users.is_active, true),
             sql`lower(${users.email}) = ${needle}`,
           ),
@@ -131,7 +132,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
         .from(users)
         .where(
           and(
-            eq(users.org_id, user.org_id),
+            orgMemberCondition(users.id, user.org_id),
             eq(users.is_active, true),
             sql`regexp_replace(regexp_replace(lower(${users.display_name}), '\\s+', '-', 'g'), '[^a-z0-9-]', '', 'g') = ${needle}`,
           ),
@@ -166,7 +167,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
       const { q, limit } = parsed.data;
 
       const baseWhere = and(
-        eq(users.org_id, user.org_id),
+        orgMemberCondition(users.id, user.org_id),
         eq(users.is_active, true),
       );
 

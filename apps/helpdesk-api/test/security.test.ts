@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import argon2 from 'argon2';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 // ---------------------------------------------------------------------------
 // Mocks — these must be hoisted by vitest via vi.mock().
@@ -119,16 +120,22 @@ function makeTicketsSelectChain() {
   };
 }
 
-// Fake chain for the org-id resolution in resolveAgentOrgId (HB-6):
-// db.select({ org_id }).from(users).where(...).limit(1) → [{ org_id }].
-// Sits between the agent-key lookup and the tickets list in the select-call
-// sequence of any GET /tickets request that passes auth.
-function makeOrgLookupChain(orgId: string = '33333333-3333-3333-3333-333333333333') {
-  return {
-    from: vi.fn().mockReturnThis(),
-    where: vi.fn().mockReturnThis(),
-    limit: vi.fn().mockResolvedValue([{ org_id: orgId }]),
-  };
+// Raw SQL after the key verifies: the key user's org memberships (the org
+// comes from a membership; the home org, users.org_id, is not used) and the
+// helpdesk agent facts for that org (lib/helpdesk-agent-access.ts), answered
+// as a member holding the key.
+const AGENT_MEMBERSHIPS = {
+  rows: [{ org_id: '33333333-3333-3333-3333-333333333333', is_default: true }],
+};
+const pgDialect = new PgDialect();
+function stubExecuteAsMemberAgent() {
+  dbMock.execute.mockImplementation(async (q: unknown) => {
+    const text = pgDialect.sqlToQuery(q as never).sql;
+    if (text.includes('has_agent_key')) {
+      return { rows: [{ is_superuser: false, is_member: true, role: 'member', has_agent_key: true }] };
+    }
+    return AGENT_MEMBERSHIPS;
+  });
 }
 
 // Spin up a minimal Fastify app with the real agent routes registered. We
@@ -176,11 +183,10 @@ describe('HB-28 + HB-49: per-agent X-Agent-Key authentication', () => {
   it('valid key → 200; agentUserId populated and last_used_at updated', async () => {
     const authChain = makeAgentKeySelectChain([makeCandidate()]);
     const updateChain = stubUpdateLastUsed();
-    dbMock.execute.mockResolvedValue({ rows: [] });
+    stubExecuteAsMemberAgent();
     dbMock.select
       .mockReturnValueOnce(authChain) // 1st call: agent key lookup
-      .mockReturnValueOnce(makeOrgLookupChain()) // 2nd call: resolveAgentOrgId
-      .mockReturnValueOnce(makeTicketsSelectChain()); // 3rd call: tickets list
+      .mockReturnValueOnce(makeTicketsSelectChain()); // 2nd call: tickets list
 
     const res = await app.inject({
       method: 'GET',
@@ -286,12 +292,11 @@ describe('HB-28 + HB-49: per-agent X-Agent-Key authentication', () => {
   it('future expires_at is fine → 200', async () => {
     const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
     stubUpdateLastUsed();
-    dbMock.execute.mockResolvedValue({ rows: [] });
+    stubExecuteAsMemberAgent();
     dbMock.select
       .mockReturnValueOnce(
         makeAgentKeySelectChain([makeCandidate({ expires_at: tomorrow })]),
       )
-      .mockReturnValueOnce(makeOrgLookupChain())
       .mockReturnValueOnce(makeTicketsSelectChain());
 
     const res = await app.inject({
@@ -340,10 +345,9 @@ describe('HB-28 + HB-49: per-agent X-Agent-Key authentication', () => {
       makeCandidate({ id: 'k4', key_hash: otherKeyHash }),
     ];
     stubUpdateLastUsed();
-    dbMock.execute.mockResolvedValue({ rows: [] });
+    stubExecuteAsMemberAgent();
     dbMock.select
       .mockReturnValueOnce(makeAgentKeySelectChain(candidates))
-      .mockReturnValueOnce(makeOrgLookupChain())
       .mockReturnValueOnce(makeTicketsSelectChain());
 
     const res = await app.inject({
@@ -364,10 +368,9 @@ describe('HB-28 + HB-49: per-agent X-Agent-Key authentication', () => {
       makeCandidate({ id: 'k3', key_hash: validKeyHash }),
     ];
     stubUpdateLastUsed();
-    dbMock.execute.mockResolvedValue({ rows: [] });
+    stubExecuteAsMemberAgent();
     dbMock.select
       .mockReturnValueOnce(makeAgentKeySelectChain(candidates))
-      .mockReturnValueOnce(makeOrgLookupChain())
       .mockReturnValueOnce(makeTicketsSelectChain());
 
     const res = await app.inject({

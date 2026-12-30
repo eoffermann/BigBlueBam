@@ -19,6 +19,16 @@ export interface Diagram {
   created_at: string;
   updated_at: string;
   starred?: boolean;
+  /** What the caller may do with this diagram (GET /diagrams/:id only). */
+  my_access?: DiagramAccess;
+}
+
+export interface DiagramAccess {
+  level: 'none' | 'viewer' | 'commenter' | 'editor' | 'owner';
+  can_comment: boolean;
+  can_edit: boolean;
+  /** Add or remove collaborators, change roles, visibility or project. */
+  can_manage: boolean;
 }
 
 export interface BlueprintNode {

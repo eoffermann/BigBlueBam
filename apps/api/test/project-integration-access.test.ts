@@ -7,8 +7,7 @@ import { ZodError } from 'zod';
 // (BBB_PERMISSIONS_ENFORCE=off), so the route-level project checks must
 // hold on their own:
 //   - a project in another org is never reachable (404);
-//   - imports need membership in the project, and creating a webhook needs
-//     the project admin role;
+//   - imports and creating a webhook need the project admin role;
 //   - the integrations need an org owner/admin or a project admin.
 
 const { fakeDb, dbState } = vi.hoisted(() => {
@@ -204,22 +203,21 @@ describe('a project in the caller\'s org', () => {
     }
   });
 
-  it('imports need membership in the project; creating a webhook needs the project admin role', async () => {
-    const WEBHOOK_ROUTE = `/projects/${PROJECT}/webhooks`;
+  it('imports and creating a webhook need the project admin role', async () => {
     dbState.projectOrg = ORG_A;
     for (const [method, url] of MEMBER_ROUTES) {
       expect((await call(method, url, 'member')).statusCode, `${method} ${url}`).toBe(404);
     }
-    // A project member passes the import check and reaches body validation,
-    // but may not create a webhook.
+    // A project member without the admin role is refused.
     dbState.membershipRole = 'member';
     for (const [method, url] of MEMBER_ROUTES) {
-      const expected = url === WEBHOOK_ROUTE ? 403 : 400;
-      expect((await call(method, url, 'member')).statusCode, `${method} ${url}`).toBe(expected);
+      expect((await call(method, url, 'member')).statusCode, `${method} ${url}`).toBe(403);
     }
-    // A project admin reaches body validation on the webhook route.
+    // A project admin passes the check and reaches body validation.
     dbState.membershipRole = 'admin';
-    expect((await call('POST', WEBHOOK_ROUTE, 'member')).statusCode).toBe(400);
+    for (const [method, url] of MEMBER_ROUTES) {
+      expect((await call(method, url, 'member')).statusCode, `${method} ${url}`).toBe(400);
+    }
   });
 });
 

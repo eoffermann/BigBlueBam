@@ -15,12 +15,30 @@ import {
   blueprintComments,
   blueprintStars,
   tasksStub,
+  projects,
+  projectMemberships,
+  organizationMemberships,
 } from '../db/schema/index.js';
 import { inArray } from 'drizzle-orm';
-import { ForbiddenError, NotFoundError } from '../lib/errors.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import { slugify } from '../lib/slug.js';
 
 export type DiagramRow = typeof blueprintDiagrams.$inferSelect;
+
+/**
+ * The caller's org-level standing. Org admins/owners and SuperUsers can see
+ * every 'project'-visibility diagram in their org even when they are not a
+ * member of its project. Nobody outside the creator and the collaborator
+ * list sees a 'private' diagram.
+ */
+export interface AccessActor {
+  role?: string | null;
+  is_superuser?: boolean;
+}
+
+function isOrgAdmin(actor?: AccessActor): boolean {
+  return !!actor && (actor.is_superuser === true || actor.role === 'admin' || actor.role === 'owner');
+}
 
 export interface ListDiagramsFilter {
   project_id?: string;
@@ -29,7 +47,12 @@ export interface ListDiagramsFilter {
   include_archived?: boolean;
 }
 
-export async function listDiagrams(orgId: string, userId: string, filter: ListDiagramsFilter) {
+export async function listDiagrams(
+  orgId: string,
+  userId: string,
+  filter: ListDiagramsFilter,
+  actor?: AccessActor,
+) {
   const whereParts = [eq(blueprintDiagrams.org_id, orgId)];
   if (!filter.include_archived) {
     whereParts.push(eq(blueprintDiagrams.is_archived, false));
@@ -40,7 +63,7 @@ export async function listDiagrams(orgId: string, userId: string, filter: ListDi
   if (filter.diagram_type) {
     whereParts.push(eq(blueprintDiagrams.diagram_type, filter.diagram_type));
   }
-  const rows = await db
+  let rows = await db
     .select()
     .from(blueprintDiagrams)
     .where(and(...whereParts))
@@ -53,21 +76,69 @@ export async function listDiagrams(orgId: string, userId: string, filter: ListDi
       .from(blueprintStars)
       .where(eq(blueprintStars.user_id, filter.starred_by));
     const starred = new Set(stars.map((s) => s.diagram_id));
-    return rows.filter((r) => starred.has(r.id));
+    rows = rows.filter((r) => starred.has(r.id));
   }
 
-  // Drop diagrams the caller cannot see: private + not creator + not collaborator.
-  if (rows.length === 0) return rows;
-  const privateIds = rows.filter((r) => r.visibility === 'private').map((r) => r.id);
-  if (privateIds.length === 0) return rows;
+  // Drop diagrams the caller cannot see (the same rule as assertCanRead),
+  // for the starred list as much as for the full list.
+  return await filterReadable(rows, userId, actor);
+}
+
+/** Keep only the diagrams the user can read (see assertCanRead). */
+async function filterReadable(
+  rows: DiagramRow[],
+  userId: string,
+  actor?: AccessActor,
+): Promise<DiagramRow[]> {
+  const needsCheck = rows.filter((r) => restrictedFor(r, userId, actor));
+  if (needsCheck.length === 0) return rows;
+
   const collabs = await db
     .select({ diagram_id: blueprintCollaborators.diagram_id })
     .from(blueprintCollaborators)
     .where(eq(blueprintCollaborators.user_id, userId));
   const collabSet = new Set(collabs.map((c) => c.diagram_id));
-  return rows.filter(
-    (r) => r.visibility !== 'private' || r.created_by === userId || collabSet.has(r.id),
-  );
+
+  let memberProjects = new Set<string>();
+  if (needsCheck.some((r) => r.visibility === 'project')) {
+    const memberships = await db
+      .select({ project_id: projectMemberships.project_id })
+      .from(projectMemberships)
+      .where(eq(projectMemberships.user_id, userId));
+    memberProjects = new Set(memberships.map((m) => m.project_id));
+  }
+
+  return rows.filter((r) => {
+    if (!restrictedFor(r, userId, actor)) return true;
+    if (collabSet.has(r.id)) return true;
+    return r.visibility === 'project' && r.project_id !== null && memberProjects.has(r.project_id);
+  });
+}
+
+/**
+ * True when reading the diagram needs a collaborator or project-membership
+ * lookup. Organization-wide diagrams, project diagrams with no project, the
+ * creator's own diagrams and (for project diagrams) org admins never do.
+ */
+function restrictedFor(diagram: DiagramRow, userId: string, actor?: AccessActor): boolean {
+  if (diagram.created_by === userId) return false;
+  if (diagram.visibility === 'private') return true;
+  if (diagram.visibility === 'project') {
+    if (diagram.project_id === null) return false;
+    return !isOrgAdmin(actor);
+  }
+  return false;
+}
+
+/** A project_id on a diagram must name a project in the same org. */
+async function assertProjectInOrg(orgId: string, projectId: string | null | undefined) {
+  if (!projectId) return;
+  const [project] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId)))
+    .limit(1);
+  if (!project) throw new NotFoundError('Project not found');
 }
 
 export async function getDiagram(orgId: string, diagramId: string): Promise<DiagramRow> {
@@ -106,6 +177,7 @@ export async function createDiagram(
   userId: string,
   input: CreateDiagramInput,
 ): Promise<DiagramRow> {
+  await assertProjectInOrg(orgId, input.project_id);
   const slug = input.name ? slugify(input.name) : null;
   const [row] = await db
     .insert(blueprintDiagrams)
@@ -143,6 +215,7 @@ export async function updateDiagram(
   input: UpdateDiagramInput,
 ): Promise<DiagramRow> {
   await getDiagram(orgId, diagramId);
+  if (input.project_id !== undefined) await assertProjectInOrg(orgId, input.project_id);
   const patch: Record<string, unknown> = { updated_at: new Date() };
   for (const key of [
     'name',
@@ -286,6 +359,17 @@ export async function listCollaborators(orgId: string, diagramId: string) {
     .where(eq(blueprintCollaborators.diagram_id, diagramId));
 }
 
+/** A collaborator must be a user of the diagram's org. */
+async function assertUserInOrg(orgId: string, userId: string) {
+  const [membership] = await db
+    .select({ id: organizationMemberships.id })
+    .from(organizationMemberships)
+    .where(and(eq(organizationMemberships.user_id, userId), eq(organizationMemberships.org_id, orgId)))
+    .limit(1);
+  // Membership only: users.org_id is the home org, never membership.
+  if (!membership) throw new ValidationError('User is not a member of this organization');
+}
+
 export async function addCollaborator(
   orgId: string,
   diagramId: string,
@@ -293,6 +377,7 @@ export async function addCollaborator(
   role: 'owner' | 'editor' | 'commenter' | 'viewer',
 ) {
   await getDiagram(orgId, diagramId);
+  await assertUserInOrg(orgId, userId);
   const [row] = await db
     .insert(blueprintCollaborators)
     .values({ diagram_id: diagramId, user_id: userId, role })
@@ -336,6 +421,15 @@ export async function addComment(
   nodeId: string | null,
 ) {
   await getDiagram(orgId, diagramId);
+  if (nodeId) {
+    // A comment can only be anchored to a node of the same diagram.
+    const [node] = await db
+      .select({ id: blueprintNodes.id })
+      .from(blueprintNodes)
+      .where(and(eq(blueprintNodes.id, nodeId), eq(blueprintNodes.diagram_id, diagramId)))
+      .limit(1);
+    if (!node) throw new NotFoundError('Node not found');
+  }
   const [row] = await db
     .insert(blueprintComments)
     .values({
@@ -354,8 +448,22 @@ export async function updateComment(
   diagramId: string,
   commentId: string,
   patch: { body?: string; body_plain?: string | null; resolved?: boolean },
+  editorId?: string,
 ) {
   await getDiagram(orgId, diagramId);
+  if (editorId !== undefined && (patch.body !== undefined || patch.body_plain !== undefined)) {
+    // Only the author rewrites a comment's text; anyone who can comment may
+    // resolve or reopen it.
+    const [existing] = await db
+      .select({ author_id: blueprintComments.author_id })
+      .from(blueprintComments)
+      .where(and(eq(blueprintComments.id, commentId), eq(blueprintComments.diagram_id, diagramId)))
+      .limit(1);
+    if (!existing) throw new NotFoundError('Comment not found');
+    if (existing.author_id !== editorId) {
+      throw new ForbiddenError('Only the author can edit this comment');
+    }
+  }
   const update: Record<string, unknown> = {};
   if (patch.body !== undefined) {
     update.body = patch.body;
@@ -454,10 +562,12 @@ export async function planPromoteGraph(
     .map((n) => n.ref_entity_id as string);
   const liveTaskIds = new Set<string>();
   if (candidateTaskIds.length > 0) {
+    // Only tasks in this org's projects count as live links.
     const rows = await db
       .select({ id: tasksStub.id })
       .from(tasksStub)
-      .where(inArray(tasksStub.id, candidateTaskIds));
+      .innerJoin(projects, eq(tasksStub.project_id, projects.id))
+      .where(and(inArray(tasksStub.id, candidateTaskIds), eq(projects.org_id, orgId)));
     for (const r of rows) liveTaskIds.add(r.id);
   }
 
@@ -501,15 +611,47 @@ export async function planPromoteGraph(
 
 // ─── Visibility check used by every per-diagram route ───────────────────
 
-export async function assertCanRead(orgId: string, userId: string, diagramId: string) {
-  const diagram = await getDiagram(orgId, diagramId);
-  if (diagram.visibility === 'organization' || diagram.visibility === 'project') {
-    return diagram;
-  }
-  // private — must be creator or explicit collaborator
-  if (diagram.created_by === userId) return diagram;
+//
+// A user's access to a diagram in the caller's org is one level:
+//   none < viewer < commenter < editor < owner
+//   viewer     read
+//   commenter  read and comment
+//   editor     read, comment and edit (nodes, edges, versions, archive)
+//   owner      editor, and manage (collaborators, visibility, project)
+//
+// How a user gets a level:
+//   - The creator is owner.
+//   - private: the collaborator role only.
+//   - organization, or project with no project: every org member is editor.
+//   - project: members of its project and org admins/owners/SuperUsers are
+//     editor. Anyone else gets in only through a collaborator row, at that
+//     row's role.
+//   - On any non-private diagram an 'owner' collaborator, an org
+//     admin/owner/SuperUser and an admin of the diagram's project are owner.
+//   - Otherwise the higher of the audience level and the collaborator role.
+
+export type DiagramAccessLevel = 'none' | 'viewer' | 'commenter' | 'editor' | 'owner';
+
+const LEVEL_RANK: Record<DiagramAccessLevel, number> = {
+  none: 0,
+  viewer: 1,
+  commenter: 2,
+  editor: 3,
+  owner: 4,
+};
+
+function levelFromRole(role: string | null): DiagramAccessLevel {
+  if (role === 'owner' || role === 'editor' || role === 'commenter' || role === 'viewer') return role;
+  return 'none';
+}
+
+function higher(a: DiagramAccessLevel, b: DiagramAccessLevel): DiagramAccessLevel {
+  return LEVEL_RANK[a] >= LEVEL_RANK[b] ? a : b;
+}
+
+async function collaboratorRole(diagramId: string, userId: string): Promise<string | null> {
   const [collab] = await db
-    .select({ id: blueprintCollaborators.id })
+    .select({ role: blueprintCollaborators.role })
     .from(blueprintCollaborators)
     .where(
       and(
@@ -518,28 +660,143 @@ export async function assertCanRead(orgId: string, userId: string, diagramId: st
       ),
     )
     .limit(1);
-  if (!collab) throw new ForbiddenError('You do not have access to this diagram');
+  return collab ? collab.role : null;
+}
+
+/** The user's role in the project ('admin', 'member', ...), or null. */
+async function projectRole(projectId: string, userId: string): Promise<string | null> {
+  const [membership] = await db
+    .select({ role: projectMemberships.role })
+    .from(projectMemberships)
+    .where(and(eq(projectMemberships.project_id, projectId), eq(projectMemberships.user_id, userId)))
+    .limit(1);
+  if (!membership) return null;
+  return membership.role ?? 'member';
+}
+
+/** The user's access level on a diagram already loaded for the caller's org. */
+export async function accessLevelFor(
+  diagram: DiagramRow,
+  userId: string,
+  actor?: AccessActor,
+): Promise<DiagramAccessLevel> {
+  if (diagram.created_by === userId) return 'owner';
+  const collab = levelFromRole(await collaboratorRole(diagram.id, userId));
+  if (diagram.visibility === 'private') return collab;
+
+  const role = diagram.project_id ? await projectRole(diagram.project_id, userId) : null;
+  if (isOrgAdmin(actor) || role === 'admin' || collab === 'owner') return 'owner';
+
+  let audience: DiagramAccessLevel = 'none';
+  if (diagram.visibility !== 'project' || diagram.project_id === null) audience = 'editor';
+  else if (role !== null) audience = 'editor';
+  return higher(audience, collab);
+}
+
+async function requireLevel(
+  orgId: string,
+  userId: string,
+  diagramId: string,
+  actor: AccessActor | undefined,
+  needed: DiagramAccessLevel,
+  message: string,
+): Promise<DiagramRow> {
+  const diagram = await getDiagram(orgId, diagramId);
+  const level = await accessLevelFor(diagram, userId, actor);
+  if (level === 'none') throw new ForbiddenError('You do not have access to this diagram');
+  if (LEVEL_RANK[level] < LEVEL_RANK[needed]) throw new ForbiddenError(message);
   return diagram;
 }
 
-export async function assertCanEdit(orgId: string, userId: string, diagramId: string) {
-  const diagram = await assertCanRead(orgId, userId, diagramId);
-  // Currently the visibility roles do not gate edit vs view at the diagram
-  // level; per-diagram collaborator roles do. Future work: refine this.
-  if (diagram.visibility === 'private' && diagram.created_by !== userId) {
-    const [collab] = await db
-      .select({ role: blueprintCollaborators.role })
-      .from(blueprintCollaborators)
-      .where(
-        and(
-          eq(blueprintCollaborators.diagram_id, diagramId),
-          eq(blueprintCollaborators.user_id, userId),
-        ),
-      )
-      .limit(1);
-    if (!collab || collab.role === 'viewer' || collab.role === 'commenter') {
-      throw new ForbiddenError('You do not have edit access to this diagram');
-    }
+export async function assertCanRead(
+  orgId: string,
+  userId: string,
+  diagramId: string,
+  actor?: AccessActor,
+) {
+  return requireLevel(orgId, userId, diagramId, actor, 'viewer', 'You do not have access to this diagram');
+}
+
+export async function assertCanComment(
+  orgId: string,
+  userId: string,
+  diagramId: string,
+  actor?: AccessActor,
+) {
+  return requireLevel(
+    orgId,
+    userId,
+    diagramId,
+    actor,
+    'commenter',
+    'You do not have comment access to this diagram',
+  );
+}
+
+export async function assertCanEdit(
+  orgId: string,
+  userId: string,
+  diagramId: string,
+  actor?: AccessActor,
+) {
+  return requireLevel(orgId, userId, diagramId, actor, 'editor', 'You do not have edit access to this diagram');
+}
+
+/**
+ * Archiving hides a diagram from the default list for everyone. The caller
+ * needs edit access, and must be the diagram's creator or an org admin or
+ * owner (or a SuperUser).
+ */
+export async function assertCanArchive(
+  orgId: string,
+  userId: string,
+  diagramId: string,
+  isOrgAdmin: boolean,
+  actor?: AccessActor,
+) {
+  const diagram = await assertCanEdit(orgId, userId, diagramId, actor);
+  if (!isOrgAdmin && diagram.created_by !== userId) {
+    throw new ForbiddenError('Only the diagram creator or an org admin or owner can archive this diagram');
   }
   return diagram;
+}
+
+export async function assertCanManage(
+  orgId: string,
+  userId: string,
+  diagramId: string,
+  actor?: AccessActor,
+) {
+  return requireLevel(
+    orgId,
+    userId,
+    diagramId,
+    actor,
+    'owner',
+    'Only the diagram owner can change who has access',
+  );
+}
+
+/**
+ * The diagram plus what the caller may do with it, for GET /diagrams/:id.
+ * Throws like assertCanRead when the caller cannot read it.
+ */
+export async function getDiagramWithAccess(
+  orgId: string,
+  userId: string,
+  diagramId: string,
+  actor?: AccessActor,
+) {
+  const diagram = await getDiagram(orgId, diagramId);
+  const level = await accessLevelFor(diagram, userId, actor);
+  if (level === 'none') throw new ForbiddenError('You do not have access to this diagram');
+  return {
+    ...diagram,
+    my_access: {
+      level,
+      can_comment: LEVEL_RANK[level] >= LEVEL_RANK.commenter,
+      can_edit: LEVEL_RANK[level] >= LEVEL_RANK.editor,
+      can_manage: level === 'owner',
+    },
+  };
 }

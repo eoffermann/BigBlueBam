@@ -1,7 +1,7 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { createTaskSchema, updateTaskSchema, moveTaskSchema, bulkUpdateSchema, staleWriteSchema, isStaleWrite, staleWriteError } from '@bigbluebam/shared';
+import { apiKeyAllowsProject, createTaskSchema, updateTaskSchema, moveTaskSchema, bulkUpdateSchema, staleWriteSchema, isStaleWrite, staleWriteError } from '@bigbluebam/shared';
 import * as taskService from '../services/task.service.js';
 import * as taskUpsertService from '../services/task-upsert.service.js';
 import { TaskReferenceError, taskReferenceErrorBody } from '../services/task-references.service.js';
@@ -12,10 +12,64 @@ import { projects } from '../db/schema/projects.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import {
   canAccessProject,
+  projectRoleAllows,
   requireProjectAccess,
   requireProjectAccessForEntity,
+  resolveProjectRole,
 } from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
+
+/**
+ * Linking or unlinking a parent task changes the parent too (its subtask
+ * list and subtask_count), so the caller needs write access to the parent's
+ * project as well as the child's: the same project access rule
+ * (projectRoleAllows at 'write'). Parents may sit in another project the
+ * caller can write to. Sends 404 when the parent does not exist or its
+ * project is out of reach, 403 when the caller's role there only allows
+ * reading, and returns false; returns true when the link may change.
+ * SuperUsers pass the role check, but a project-restricted API key reaches
+ * only its own projects for every caller (as in canAccessProject).
+ */
+async function ensureParentWritable(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  parentTaskIds: Array<string | null | undefined>,
+): Promise<boolean> {
+  const user = request.user!;
+  for (const parentTaskId of new Set(parentTaskIds.filter((id): id is string => !!id))) {
+    const [parent] = await db
+      .select({ project_id: tasks.project_id })
+      .from(tasks)
+      .where(eq(tasks.id, parentTaskId))
+      .limit(1);
+    const reachable = parent !== undefined && apiKeyAllowsProject(user.api_key_project_ids, parent.project_id);
+    if (reachable && user.is_superuser) continue;
+    const role = reachable ? await resolveProjectRole(user, parent.project_id) : null;
+    if (role === null) {
+      reply.status(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Parent task not found',
+          details: [{ field: 'parent_task_id', issue: 'not_found' }],
+          request_id: request.id,
+        },
+      });
+      return false;
+    }
+    if (!projectRoleAllows('write', user.role, role)) {
+      reply.status(403).send({
+        error: {
+          code: 'FORBIDDEN',
+          message: "Your role in the parent task's project does not allow this change",
+          details: [{ field: 'parent_task_id', issue: 'read_only' }],
+          request_id: request.id,
+        },
+      });
+      return false;
+    }
+  }
+  return true;
+}
 
 export default async function taskRoutes(fastify: FastifyInstance) {
   fastify.get<{
@@ -97,6 +151,7 @@ export default async function taskRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_task.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = createTaskSchema.parse(request.body);
+      if (!(await ensureParentWritable(request, reply, [data.parent_task_id]))) return reply;
 
       try {
         const task = await taskService.createTask(
@@ -157,9 +212,11 @@ export default async function taskRoutes(fastify: FastifyInstance) {
       const body = taskUpsertBodySchema.parse(request.body);
 
       // Project access check (shared rule). Answers with the standard 404
-      // shape so project ids are not confirmed to callers without access.
-      if (!(await canAccessProject(request.user!, body.project_id))) {
-        return reply.status(404).send({
+      // shape so project ids are not confirmed to callers without access,
+      // and 403 to members whose role only allows reading. A
+      // project-restricted key reaches only its projects, SuperUser or not.
+      const notFound = () =>
+        reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
             message: 'Project not found',
@@ -167,7 +224,23 @@ export default async function taskRoutes(fastify: FastifyInstance) {
             request_id: request.id,
           },
         });
+      if (!apiKeyAllowsProject(request.user!.api_key_project_ids, body.project_id)) return notFound();
+      if (!request.user!.is_superuser) {
+        const projectRole = await resolveProjectRole(request.user!, body.project_id);
+        if (projectRole === null) return notFound();
+        if (!projectRoleAllows('write', request.user!.role, projectRole)) {
+          return reply.status(403).send({
+            error: {
+              code: 'FORBIDDEN',
+              message: 'Your role in this project does not allow this change',
+              details: [],
+              request_id: request.id,
+            },
+          });
+        }
       }
+
+      if (!(await ensureParentWritable(request, reply, [body.parent_task_id]))) return reply;
 
       try {
         const result = await taskUpsertService.upsertTaskByExternalId(
@@ -201,7 +274,12 @@ export default async function taskRoutes(fastify: FastifyInstance) {
   // to the right project board with the task drawer open.
   fastify.get<{ Params: { ref: string } }>(
     '/tasks/by-ref/:ref',
-    { preHandler: [requireAuth, shadowOnly('bam.task_by_ref.get')] },
+    {
+      preHandler: [requireAuth, shadowOnly('bam.task_by_ref.get')],
+      // canAccessProject below holds a project-restricted key to its
+      // projects; MCP resolves human task ids through this route.
+      config: { projectRestrictedKeyAllowed: true },
+    },
     async (request, reply) => {
       // Normalize: uppercase prefix, drop accidental '#' / whitespace.
       const raw = request.params.ref.trim().replace(/^#/, '');
@@ -288,6 +366,19 @@ export default async function taskRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, fastify.requireCan('bam.task.update'), requireScope('read_write'), requireProjectAccessForEntity('task')] },
     async (request, reply) => {
       const data = updateTaskSchema.parse(request.body);
+      // Changing the primary parent changes both the old and the new parent.
+      if (data.parent_task_id !== undefined) {
+        const [current] = await db
+          .select({ parent_task_id: tasks.parent_task_id })
+          .from(tasks)
+          .where(eq(tasks.id, request.params.id))
+          .limit(1);
+        const affected = [data.parent_task_id];
+        if (current?.parent_task_id && current.parent_task_id !== data.parent_task_id) {
+          affected.push(current.parent_task_id);
+        }
+        if (!(await ensureParentWritable(request, reply, affected))) return reply;
+      }
       // Optional optimistic stale-write guard. Only runs when the client sends
       // expected_updated_at; omitting it preserves the prior last-write-wins
       // behavior. See docs/plans/synchronous-presence-rollout-by-app.md (Item 1).
@@ -448,6 +539,7 @@ export default async function taskRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const schema = z.object({ parent_task_id: z.string().uuid() });
       const data = schema.parse(request.body);
+      if (!(await ensureParentWritable(request, reply, [data.parent_task_id]))) return reply;
       try {
         const result = await taskService.addTaskParent(
           request.params.id,
@@ -492,6 +584,7 @@ export default async function taskRoutes(fastify: FastifyInstance) {
       ],
     },
     async (request, reply) => {
+      if (!(await ensureParentWritable(request, reply, [request.params.parentId]))) return reply;
       const result = await taskService.removeTaskParent(
         request.params.id,
         request.params.parentId,
@@ -553,7 +646,8 @@ export default async function taskRoutes(fastify: FastifyInstance) {
 
         const uniqueProjectIds = [...new Set(bulkTasks.map((t) => t.project_id))];
         for (const pid of uniqueProjectIds) {
-          if (!(await canAccessProject(request.user!, pid))) {
+          const projectRole = await resolveProjectRole(request.user!, pid);
+          if (projectRole === null) {
             return reply.status(404).send({
               error: {
                 code: 'NOT_FOUND',
@@ -563,7 +657,23 @@ export default async function taskRoutes(fastify: FastifyInstance) {
               },
             });
           }
+          if (!projectRoleAllows('write', request.user!.role, projectRole)) {
+            return reply.status(403).send({
+              error: {
+                code: 'FORBIDDEN',
+                message: 'Your role in this project does not allow this change',
+                details: [],
+                request_id: request.id,
+              },
+            });
+          }
         }
+      }
+
+      // A bulk update may set a new parent for every listed task.
+      const bulkParent = data.operation === 'update' ? data.fields?.parent_task_id : undefined;
+      if (typeof bulkParent === 'string' && !(await ensureParentWritable(request, reply, [bulkParent]))) {
+        return reply;
       }
 
       const results = await taskService.bulkOperations(data, request.user!.id);

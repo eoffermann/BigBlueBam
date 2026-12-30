@@ -139,7 +139,7 @@ export function registerBoltObservabilityTools(
   registerTool(server, {
     name: 'bolt_event_trace',
     description:
-      "Return the full evaluation trail for a single Bolt ingest event: every automation that evaluated the event, whether its conditions matched, and the outcome of each action step. Values in actual/expected are truncated to 1KB per field. Empty executions[] means the event hit zero rules. Org-scoped: only executions in the caller's active org are returned.",
+      "Return the full evaluation trail for a single Bolt ingest event: every automation that evaluated the event, whether its conditions matched, and the outcome of each action step. Values in actual/expected are truncated to 1KB per field. Empty executions[] means the event hit zero rules. Org-scoped: only executions in the caller's active org are returned, and only for automations whose runs the caller may see (their own, or every automation for an org admin). actual values are null, with content_hidden: true, unless the caller owns the automation or its actions run as them.",
     input: {
       event_id: z
         .string()

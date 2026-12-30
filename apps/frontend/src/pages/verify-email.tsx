@@ -12,6 +12,8 @@ interface VerifyResponse {
   data: {
     email: string;
     verified: boolean;
+    /** 'signup': confirmed the account's own address; 'change': finished an email change. */
+    kind?: 'signup' | 'change';
   };
 }
 
@@ -25,6 +27,7 @@ interface VerifyResponse {
 export function VerifyEmailPage({ token, onNavigate }: VerifyEmailPageProps) {
   const [status, setStatus] = useState<'verifying' | 'success' | 'error'>('verifying');
   const [newEmail, setNewEmail] = useState<string | null>(null);
+  const [kind, setKind] = useState<'signup' | 'change'>('change');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // Guard against React 18 StrictMode double-invoking the effect in dev, which
   // would fire the (single-use) token twice.
@@ -38,6 +41,7 @@ export function VerifyEmailPage({ token, onNavigate }: VerifyEmailPageProps) {
       try {
         const res = await api.post<VerifyResponse>(`/auth/verify-email/${token}`, {});
         setNewEmail(res.data.email);
+        setKind(res.data.kind === 'signup' ? 'signup' : 'change');
         setStatus('success');
       } catch (err) {
         if (err instanceof ApiError) {
@@ -67,6 +71,28 @@ export function VerifyEmailPage({ token, onNavigate }: VerifyEmailPageProps) {
           <Loader2 className="h-5 w-5 animate-spin text-primary-500" />
           Confirming your new email address...
         </div>
+      </CenteredCard>
+    );
+  }
+
+  if (status === 'success' && kind === 'signup') {
+    return (
+      <CenteredCard
+        icon={<CheckCircle2 className="h-7 w-7 text-emerald-600 dark:text-emerald-400" />}
+        title="Email confirmed"
+      >
+        <p className="text-sm text-zinc-600 dark:text-zinc-300 mb-6">
+          Thanks. <strong className="text-zinc-900 dark:text-zinc-100">{newEmail}</strong> is
+          confirmed for your account. Invitations sent to this address now appear under
+          Invitations.
+        </p>
+        <button
+          type="button"
+          onClick={() => onNavigate('/invitations')}
+          className="w-full rounded-lg bg-primary-600 hover:bg-primary-700 text-white font-medium py-2 px-4 text-sm shadow-sm shadow-primary-600/20"
+        >
+          View invitations
+        </button>
       </CenteredCard>
     );
   }

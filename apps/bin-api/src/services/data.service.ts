@@ -21,7 +21,7 @@ import { db } from '../db/index.js';
 import { binAssets, binDataSessions, binDataSchemas, binDataComments } from '../db/schema/index.js';
 import { readObject } from '../lib/storage.js';
 import * as assetService from './asset.service.js';
-import { NotFoundError, ConflictError } from './asset.service.js';
+import { NotFoundError, ConflictError, type AssetViewer } from './asset.service.js';
 
 export { NotFoundError, ConflictError } from './asset.service.js';
 
@@ -105,8 +105,8 @@ export interface ReadOptions {
   offset?: number;
 }
 
-export async function readData(assetId: string, orgId: string, opts: ReadOptions = {}) {
-  const asset = await assetService.getAsset(assetId, orgId);
+export async function readData(assetId: string, viewer: AssetViewer, opts: ReadOptions = {}) {
+  const asset = await assetService.getAsset(assetId, viewer);
   const parsed = await loadParsed(asset as AssetRow);
 
   if (parsed.shape === 'tree') {
@@ -165,14 +165,13 @@ export async function readData(assetId: string, orgId: string, opts: ReadOptions
  */
 async function commitVersion(
   assetId: string,
-  orgId: string,
-  userId: string,
+  viewer: AssetViewer,
   data: unknown,
   dialect: Dialect,
   asset: AssetRow,
 ) {
   const text = encode(data, dialect);
-  const result = await assetService.uploadVersionBytes(assetId, orgId, userId, Buffer.from(text, 'utf8'), {
+  const result = await assetService.uploadVersionBytes(assetId, viewer, Buffer.from(text, 'utf8'), {
     filename: asset.name,
     content_type: asset.content_type ?? 'application/octet-stream',
   });
@@ -199,11 +198,10 @@ export interface RowPatch {
 /** Apply cell patches to record-shaped data and commit a new version. */
 export async function patchRows(
   assetId: string,
-  orgId: string,
-  userId: string,
+  viewer: AssetViewer,
   patches: RowPatch[],
 ) {
-  const asset = (await assetService.getAsset(assetId, orgId)) as AssetRow;
+  const asset = (await assetService.getAsset(assetId, viewer)) as AssetRow;
   const parsed = await loadParsed(asset);
   if (parsed.shape !== 'record') {
     throw new ConflictError('patchRows is only valid for record-shaped assets');
@@ -215,24 +213,23 @@ export async function patchRows(
     }
     Object.assign(rows[p.index]!, p.set);
   }
-  const result = await commitVersion(assetId, orgId, userId, rows, parsed.dialect, asset);
+  const result = await commitVersion(assetId, viewer,rows, parsed.dialect, asset);
   return { version: result.version, asset: result.asset, row_count: rows.length };
 }
 
 /** Append rows to record-shaped data and commit a new version. */
 export async function appendRows(
   assetId: string,
-  orgId: string,
-  userId: string,
+  viewer: AssetViewer,
   newRows: Record<string, unknown>[],
 ) {
-  const asset = (await assetService.getAsset(assetId, orgId)) as AssetRow;
+  const asset = (await assetService.getAsset(assetId, viewer)) as AssetRow;
   const parsed = await loadParsed(asset);
   if (parsed.shape !== 'record') {
     throw new ConflictError('appendRows is only valid for record-shaped assets');
   }
   const rows = [...(parsed.rows ?? []), ...newRows];
-  const result = await commitVersion(assetId, orgId, userId, rows, parsed.dialect, asset);
+  const result = await commitVersion(assetId, viewer,rows, parsed.dialect, asset);
   return { version: result.version, asset: result.asset, row_count: rows.length, appended: newRows.length };
 }
 
@@ -288,11 +285,10 @@ function setAtPath(root: unknown, path: (string | number)[], value: unknown): vo
 /** Apply value-set patches to a tree-shaped asset and commit a new version. */
 export async function patchTree(
   assetId: string,
-  orgId: string,
-  userId: string,
+  viewer: AssetViewer,
   patches: TreePatch[],
 ) {
-  const asset = (await assetService.getAsset(assetId, orgId)) as AssetRow;
+  const asset = (await assetService.getAsset(assetId, viewer)) as AssetRow;
   const parsed = await loadParsed(asset);
   if (parsed.shape !== 'tree') {
     throw new ConflictError('patchTree is only valid for tree-shaped assets');
@@ -302,7 +298,7 @@ export async function patchTree(
   for (const p of patches) {
     setAtPath(tree, p.path, p.value);
   }
-  const result = await commitVersion(assetId, orgId, userId, tree, parsed.dialect, asset);
+  const result = await commitVersion(assetId, viewer,tree, parsed.dialect, asset);
   return { version: result.version, asset: result.asset };
 }
 
@@ -341,11 +337,10 @@ function navigateToArray(root: unknown, path: (string | number)[]): unknown[] {
 
 export async function arrayRowOp(
   assetId: string,
-  orgId: string,
-  userId: string,
+  viewer: AssetViewer,
   opInput: ArrayRowOp,
 ) {
-  const asset = (await assetService.getAsset(assetId, orgId)) as AssetRow;
+  const asset = (await assetService.getAsset(assetId, viewer)) as AssetRow;
   const parsed = await loadParsed(asset);
   const path = opInput.path ?? [];
 
@@ -387,7 +382,7 @@ export async function arrayRowOp(
     }
   }
 
-  const result = await commitVersion(assetId, orgId, userId, root, parsed.dialect, asset);
+  const result = await commitVersion(assetId, viewer,root, parsed.dialect, asset);
   return { version: result.version, asset: result.asset, length: target.length };
 }
 
@@ -409,8 +404,8 @@ async function pinnedSchema(assetId: string): Promise<{ source: string; schema: 
  * Seeds shape/dialect/schema from the current version. Returns the ws room the
  * live editor dials.
  */
-export async function openSession(assetId: string, orgId: string) {
-  const asset = (await assetService.getAsset(assetId, orgId)) as AssetRow;
+export async function openSession(assetId: string, viewer: AssetViewer) {
+  const asset = (await assetService.getAsset(assetId, viewer)) as AssetRow;
   const parsed = await loadParsed(asset);
 
   const pinned = await pinnedSchema(assetId);
@@ -468,11 +463,10 @@ export interface CreateCommentInput {
 
 export async function createComment(
   assetId: string,
-  orgId: string,
-  userId: string,
+  viewer: AssetViewer,
   input: CreateCommentInput,
 ) {
-  const asset = (await assetService.getAsset(assetId, orgId)) as AssetRow;
+  const asset = (await assetService.getAsset(assetId, viewer)) as AssetRow;
   const rows = await db
     .insert(binDataComments)
     .values({
@@ -481,15 +475,15 @@ export async function createComment(
       shape: input.shape,
       anchor: (input.anchor ?? {}) as object,
       body: input.body,
-      author_id: userId,
+      author_id: viewer.id,
       thread_parent_id: input.thread_parent_id ?? null,
     })
     .returning();
   return rows[0]!;
 }
 
-export async function listComments(assetId: string, orgId: string, includeResolved = false) {
-  await assetService.getAsset(assetId, orgId); // org-scope guard
+export async function listComments(assetId: string, viewer: AssetViewer, includeResolved = false) {
+  await assetService.getAsset(assetId, viewer); // org + visibility guard
   const conds = [eq(binDataComments.asset_id, assetId)];
   if (!includeResolved) conds.push(eq(binDataComments.resolved, false));
   return db
@@ -501,11 +495,11 @@ export async function listComments(assetId: string, orgId: string, includeResolv
 
 export async function resolveComment(
   assetId: string,
-  orgId: string,
+  viewer: AssetViewer,
   commentId: string,
   resolved: boolean,
 ) {
-  await assetService.getAsset(assetId, orgId); // org-scope guard
+  await assetService.getAsset(assetId, viewer); // org + visibility guard
   const rows = await db
     .update(binDataComments)
     .set({ resolved })

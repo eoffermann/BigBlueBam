@@ -10,11 +10,17 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { httpPermissionsPlugin } from '@bigbluebam/permissions';
 import { env } from '../env.js';
 
-function getCaller(request: FastifyRequest): { user_id: string | null; org_id: string | null } {
+function getCaller(request: FastifyRequest): {
+  user_id: string | null;
+  org_id: string | null;
+  api_key_scope: string | null;
+} {
   const user = request.user;
   return {
     user_id: user?.id ?? null,
     org_id: user?.active_org_id ?? user?.org_id ?? null,
+    // Lets the resolver apply the API key scope ceiling (null for a session).
+    api_key_scope: user?.api_key_scope ?? null,
   };
 }
 

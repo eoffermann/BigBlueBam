@@ -14,6 +14,8 @@ import {
   NO_SECRET_PROVIDERS,
   type NormalizedEvent,
 } from './calendar-providers/index.js';
+import { normalizeFeedUrl } from './calendar-providers/ics-provider.js';
+import { checkOutboundUrl } from '@bigbluebam/shared/outbound-url';
 
 type ConnectionRow = typeof bookExternalConnections.$inferSelect;
 
@@ -90,12 +92,21 @@ export async function createIcsConnection(
 ): Promise<RedactedConnection> {
   let parsed: URL;
   try {
-    parsed = new URL(input.feed_url.replace(/^webcal:\/\//i, 'https://'));
+    parsed = new URL(normalizeFeedUrl(input.feed_url));
   } catch {
     throw badRequest('feed_url must be a valid URL');
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw badRequest('feed_url must be an http(s) or webcal URL');
+  }
+  // The feed is fetched server-side (on demand and by the hourly sync), so
+  // it must be a public internet host: the shared outbound URL rule. The
+  // fetch itself re-checks DNS answers and redirect hops. The only operator
+  // exemption is an exact URL prefix (BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES),
+  // never a whole host, because any user can add a feed.
+  const check = checkOutboundUrl(parsed, { operatorExemption: 'ics' });
+  if (!check.ok) {
+    throw badRequest(`feed_url is not an allowed destination: ${check.reason}`);
   }
 
   // If a target calendar was supplied, verify it belongs to the caller's org.

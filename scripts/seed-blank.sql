@@ -14,6 +14,10 @@ DECLARE
   -- Fields
   fl UUID;
 
+  -- Public slugs are unique across orgs (migration 0416). When another
+  -- org already holds one of the demo slugs, suffix them with this org.
+  v_slug_sfx TEXT := '';
+
 BEGIN
   -- Idempotency guard
   IF EXISTS (SELECT 1 FROM blank_forms WHERE organization_id = v_org LIMIT 1) THEN
@@ -21,11 +25,15 @@ BEGIN
     RETURN;
   END IF;
 
+  IF EXISTS (SELECT 1 FROM blank_forms WHERE slug IN ('customer-feedback', 'bug-report', 'q2-launch-event', 'feature-request', 'q1-onboarding')) THEN
+    v_slug_sfx := '-' || left(replace(v_org::text, '-', ''), 8);
+  END IF;
+
   -- ══════════════════════════════════════════════════════════════
   -- Form 1: Customer Feedback Survey (published)
   -- ══════════════════════════════════════════════════════════════
   INSERT INTO blank_forms (organization_id, name, description, slug, form_type, status, published_at, theme_color, confirmation_message, created_by)
-  VALUES (v_org, 'Customer Feedback Survey', 'Help us improve our products and services', 'customer-feedback', 'public', 'published', NOW() - INTERVAL '14 days', '#3b82f6', 'Thank you for your feedback! We review every submission.', v_u1)
+  VALUES (v_org, 'Customer Feedback Survey', 'Help us improve our products and services', 'customer-feedback' || v_slug_sfx, 'public', 'published', NOW() - INTERVAL '14 days', '#3b82f6', 'Thank you for your feedback! We review every submission.', v_u1)
   RETURNING id INTO f1;
 
   INSERT INTO blank_form_fields (form_id, field_key, label, field_type, required, sort_order, page_number, placeholder)
@@ -57,7 +65,7 @@ BEGIN
   -- Form 2: Bug Report Form (published)
   -- ══════════════════════════════════════════════════════════════
   INSERT INTO blank_forms (organization_id, name, description, slug, form_type, status, published_at, theme_color, created_by)
-  VALUES (v_org, 'Bug Report', 'Report a bug or issue with our product', 'bug-report', 'public', 'published', NOW() - INTERVAL '30 days', '#ef4444', v_u1)
+  VALUES (v_org, 'Bug Report', 'Report a bug or issue with our product', 'bug-report' || v_slug_sfx, 'public', 'published', NOW() - INTERVAL '30 days', '#ef4444', v_u1)
   RETURNING id INTO f2;
 
   INSERT INTO blank_form_fields (form_id, field_key, label, field_type, required, sort_order, page_number, placeholder)
@@ -81,7 +89,7 @@ BEGIN
   -- Form 3: Event Registration (published)
   -- ══════════════════════════════════════════════════════════════
   INSERT INTO blank_forms (organization_id, name, description, slug, form_type, status, published_at, theme_color, show_progress_bar, created_by)
-  VALUES (v_org, 'Q2 Product Launch Event', 'Register for our upcoming product launch event', 'q2-launch-event', 'public', 'published', NOW() - INTERVAL '7 days', '#7c3aed', true, v_u2)
+  VALUES (v_org, 'Q2 Product Launch Event', 'Register for our upcoming product launch event', 'q2-launch-event' || v_slug_sfx, 'public', 'published', NOW() - INTERVAL '7 days', '#7c3aed', true, v_u2)
   RETURNING id INTO f3;
 
   INSERT INTO blank_form_fields (form_id, field_key, label, field_type, required, sort_order, page_number)
@@ -106,7 +114,7 @@ BEGIN
   -- Form 4: Feature Request (draft)
   -- ══════════════════════════════════════════════════════════════
   INSERT INTO blank_forms (organization_id, name, description, slug, form_type, status, theme_color, created_by)
-  VALUES (v_org, 'Feature Request', 'Submit your feature ideas and suggestions', 'feature-request', 'internal', 'draft', '#10b981', v_u2)
+  VALUES (v_org, 'Feature Request', 'Submit your feature ideas and suggestions', 'feature-request' || v_slug_sfx, 'internal', 'draft', '#10b981', v_u2)
   RETURNING id INTO f4;
 
   INSERT INTO blank_form_fields (form_id, field_key, label, field_type, required, sort_order, page_number)
@@ -124,7 +132,7 @@ BEGIN
   -- Form 5: Employee Onboarding Checklist (closed)
   -- ══════════════════════════════════════════════════════════════
   INSERT INTO blank_forms (organization_id, name, description, slug, form_type, status, published_at, closed_at, accept_responses, theme_color, created_by)
-  VALUES (v_org, 'Q1 Onboarding Survey', 'How was your onboarding experience?', 'q1-onboarding', 'internal', 'closed', NOW() - INTERVAL '60 days', NOW() - INTERVAL '15 days', false, '#f59e0b', v_u1)
+  VALUES (v_org, 'Q1 Onboarding Survey', 'How was your onboarding experience?', 'q1-onboarding' || v_slug_sfx, 'internal', 'closed', NOW() - INTERVAL '60 days', NOW() - INTERVAL '15 days', false, '#f59e0b', v_u1)
   RETURNING id INTO f5;
 
   INSERT INTO blank_form_fields (form_id, field_key, label, field_type, required, sort_order, page_number)

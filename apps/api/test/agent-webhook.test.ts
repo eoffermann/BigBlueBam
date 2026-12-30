@@ -191,9 +191,30 @@ describe('webhook URL SSRF guard', () => {
     expect(r.safe).toBe(false);
   });
 
-  it('allows 10.x when NODE_ENV=test', () => {
+  it('rejects 10.x in the test env too (one rule everywhere)', () => {
     const r = validateWebhookUrl('http://10.0.0.5:4000/hook', 'test');
-    expect(r.safe).toBe(true);
+    expect(r.safe).toBe(false);
+  });
+
+  it('allows a private receiver only when an operator lists it as a webhook host', () => {
+    expect(validateWebhookUrl('http://mock-receiver:4000/hook', 'test').safe).toBe(false);
+    process.env.BBB_OUTBOUND_ALLOWED_LLM_HOSTS = 'mock-receiver';
+    try {
+      expect(validateWebhookUrl('http://mock-receiver:4000/hook', 'test').safe).toBe(false);
+    } finally {
+      delete process.env.BBB_OUTBOUND_ALLOWED_LLM_HOSTS;
+    }
+    process.env.BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS = 'mock-receiver';
+    try {
+      expect(validateWebhookUrl('http://mock-receiver:4000/hook', 'test').safe).toBe(true);
+    } finally {
+      delete process.env.BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS;
+    }
+  });
+
+  it('rejects bare docker service names and hex v4-mapped addresses', () => {
+    expect(validateWebhookUrl('http://api:4000/hook', 'development').safe).toBe(false);
+    expect(validateWebhookUrl('https://[::ffff:7f00:1]/', 'production').safe).toBe(false);
   });
 
   it('rejects *.internal', () => {

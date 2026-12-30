@@ -99,7 +99,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         });
       } catch (err) {
         if (err instanceof InternalDmError) {
-          return reply.status(400).send({
+          return reply.status(err.code === 'FORBIDDEN' ? 403 : 400).send({
             error: {
               code: err.code,
               message: err.message,

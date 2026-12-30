@@ -14,7 +14,61 @@ import {
   buildTurnBlock,
   renderTemplate,
   parseStunResponse,
+  resolveLiveKitKeys,
+  runRender,
 } from './render-config.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// ── LiveKit API key pair ─────────────────────────────────────────────
+// The rendered config never carries a missing or public development pair
+// (devkey/secret) unless LIVEKIT_ALLOW_DEV_KEYS=1 marks a local stack.
+
+test('resolveLiveKitKeys refuses unset keys', () => {
+  assert.throws(() => resolveLiveKitKeys({}), /LIVEKIT_API_KEY and LIVEKIT_API_SECRET must both be set/);
+  assert.throws(() => resolveLiveKitKeys({ LIVEKIT_API_KEY: 'APIabc' }), /must both be set/);
+});
+
+test('resolveLiveKitKeys refuses the development pair and does not echo it', () => {
+  assert.throws(
+    () => resolveLiveKitKeys({ LIVEKIT_API_KEY: 'devkey', LIVEKIT_API_SECRET: 'secret' }),
+    (err) => /LIVEKIT_API_KEY and LIVEKIT_API_SECRET hold a public/.test(err.message) && !/devkey/.test(err.message),
+  );
+  assert.throws(
+    () => resolveLiveKitKeys({ LIVEKIT_API_KEY: 'APIreal0123', LIVEKIT_API_SECRET: 'devsecret' }),
+    /LIVEKIT_API_SECRET hold a public/,
+  );
+});
+
+test('resolveLiveKitKeys accepts a generated pair', () => {
+  assert.deepEqual(
+    resolveLiveKitKeys({ LIVEKIT_API_KEY: 'APIa1b2c3d4e5f6a7b8', LIVEKIT_API_SECRET: 'f'.repeat(64) }),
+    { key: 'APIa1b2c3d4e5f6a7b8', secret: 'f'.repeat(64) },
+  );
+});
+
+test('LIVEKIT_ALLOW_DEV_KEYS=1 accepts (and falls back to) the development pair', () => {
+  assert.deepEqual(resolveLiveKitKeys({ LIVEKIT_ALLOW_DEV_KEYS: '1' }), { key: 'devkey', secret: 'secret' });
+  assert.deepEqual(
+    resolveLiveKitKeys({ LIVEKIT_ALLOW_DEV_KEYS: 'true', LIVEKIT_API_KEY: 'devkey', LIVEKIT_API_SECRET: 'devsecret' }),
+    { key: 'devkey', secret: 'devsecret' },
+  );
+});
+
+test('runRender writes no config when the key pair is missing', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'livekit-render-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'livekit.yaml.template'), 'keys:\n  __LIVEKIT_API_KEY__: __LIVEKIT_API_SECRET__\n');
+    await assert.rejects(
+      runRender({ mode: 'container', env: {}, workdir: dir, report: false, log: () => {} }),
+      /must both be set/,
+    );
+    assert.equal(fs.existsSync(path.join(dir, 'livekit.yaml')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // ── isValidIpv4 ──────────────────────────────────────────────────────
 

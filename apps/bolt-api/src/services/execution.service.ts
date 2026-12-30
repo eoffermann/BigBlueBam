@@ -5,6 +5,13 @@ import {
   boltExecutionSteps,
   boltAutomations,
 } from '../db/schema/index.js';
+import {
+  automationRunsVisibleTo,
+  canSeeAutomationRuns,
+  canSeeRunContent,
+  type AccessUser,
+} from '../lib/automation-access.js';
+import { shapeExecution, shapeStep } from '../lib/run-content.js';
 
 // ---------------------------------------------------------------------------
 // Error class
@@ -31,6 +38,7 @@ export type ExecutionStatus = 'running' | 'success' | 'partial' | 'failed' | 'sk
 export interface ListExecutionFilters {
   automationId: string;
   orgId: string;
+  viewer: ExecutionViewer;
   status?: string;
   cursor?: string;
   limit?: number;
@@ -38,6 +46,7 @@ export interface ListExecutionFilters {
 
 export interface ListOrgExecutionFilters {
   orgId: string;
+  viewer: ExecutionViewer;
   status?: string;
   cursor?: string;
   limit?: number;
@@ -48,9 +57,13 @@ export interface ListOrgExecutionFilters {
 // ---------------------------------------------------------------------------
 
 export async function listExecutions(filters: ListExecutionFilters) {
-  // Verify automation belongs to org
+  // Verify automation belongs to org and the viewer may see its runs
   const [automation] = await db
-    .select({ id: boltAutomations.id })
+    .select({
+      id: boltAutomations.id,
+      created_by: boltAutomations.created_by,
+      actions_updated_by: boltAutomations.actions_updated_by,
+    })
     .from(boltAutomations)
     .where(
       and(
@@ -62,6 +75,13 @@ export async function listExecutions(filters: ListExecutionFilters) {
 
   if (!automation) {
     throw new ExecutionError('NOT_FOUND', 'Automation not found', 404);
+  }
+  if (!canSeeAutomationRuns(filters.viewer, automation)) {
+    throw new ExecutionError(
+      'FORBIDDEN',
+      "Only the automation's owner, the person it runs as, or an org admin can see its run history.",
+      403,
+    );
   }
 
   const conditions: any[] = [eq(boltExecutions.automation_id, filters.automationId)];
@@ -84,7 +104,8 @@ export async function listExecutions(filters: ListExecutionFilters) {
     .limit(limit + 1);
 
   const hasMore = rows.length > limit;
-  const data = hasMore ? rows.slice(0, limit) : rows;
+  const showContent = canSeeRunContent(filters.viewer, automation);
+  const data = (hasMore ? rows.slice(0, limit) : rows).map((r) => shapeExecution(r, showContent));
   const nextCursor =
     hasMore && data.length > 0 ? data[data.length - 1]!.started_at.toISOString() : null;
 
@@ -97,30 +118,16 @@ export async function listExecutions(filters: ListExecutionFilters) {
   };
 }
 
-/** The signed-in user asking for an execution. */
-export interface ExecutionViewer {
-  id: string;
-  role: string;
-  is_superuser: boolean;
-}
-
 /**
- * Who may see a step's resolved parameters and the full tool response.
- * Actions run with the rights of the person who last wrote them, so their
- * results can hold data other org members cannot read. Step detail is shown
- * to the automation owner, the person the actions run as, org admins and
- * owners, and SuperUsers. Everyone else in the org still sees each step's
- * tool, status, error and duration.
+ * The signed-in user asking for executions. An execution carries a copy of
+ * its triggering event and each step's resolved parameters and tool
+ * response (actions run with the rights of the person who last wrote them),
+ * so it is shown only to people allowed to see the automation's runs
+ * (canSeeAutomationRuns), and its content only to the owner and the person
+ * the actions run as (canSeeRunContent); org admins who are neither get the
+ * run with its content left out (lib/run-content.ts).
  */
-export function canSeeStepDetail(
-  viewer: ExecutionViewer,
-  automation: { created_by: string; actions_updated_by: string | null },
-): boolean {
-  if (viewer.is_superuser) return true;
-  if (viewer.role === 'admin' || viewer.role === 'owner') return true;
-  if (viewer.id === automation.created_by) return true;
-  return viewer.id === (automation.actions_updated_by ?? automation.created_by);
-}
+export type ExecutionViewer = AccessUser;
 
 /** Load an execution and its parent automation, enforcing org isolation. */
 async function loadExecutionInOrg(id: string, orgId: string) {
@@ -148,10 +155,16 @@ async function loadExecutionInOrg(id: string, orgId: string) {
   return { execution, automation };
 }
 
+/**
+ * Load one execution with its steps. Returns null when it does not exist,
+ * belongs to another org, or the viewer may not see the automation's runs
+ * (a 404 either way, so existence is not revealed).
+ */
 export async function getExecution(id: string, orgId: string, viewer: ExecutionViewer) {
   const loaded = await loadExecutionInOrg(id, orgId);
   if (!loaded) return null;
   const { execution, automation } = loaded;
+  if (!canSeeAutomationRuns(viewer, automation)) return null;
 
   const rows = await db
     .select()
@@ -159,22 +172,25 @@ export async function getExecution(id: string, orgId: string, viewer: ExecutionV
     .where(eq(boltExecutionSteps.execution_id, id))
     .orderBy(asc(boltExecutionSteps.step_index));
 
-  const showDetail = canSeeStepDetail(viewer, automation);
-  const steps = rows.map((step) =>
-    showDetail
-      ? { ...step, detail_hidden: false }
-      : { ...step, parameters_resolved: null, response: null, detail_hidden: true },
-  );
+  // The event copy, condition values and step detail are shown only to the
+  // owner and the person the actions run as.
+  const showContent = canSeeRunContent(viewer, automation);
+  const steps = rows.map((step) => shapeStep(step, showContent));
 
-  return { ...execution, steps };
+  return { ...shapeExecution(execution, showContent), steps };
 }
 
 export async function listOrgExecutions(filters: ListOrgExecutionFilters) {
-  // Get all automation IDs for the org
+  // Automations in the org whose runs the viewer may see
+  const visible = automationRunsVisibleTo(filters.viewer);
   const automationRows = await db
     .select({ id: boltAutomations.id })
     .from(boltAutomations)
-    .where(eq(boltAutomations.org_id, filters.orgId));
+    .where(
+      visible
+        ? and(eq(boltAutomations.org_id, filters.orgId), visible)
+        : eq(boltAutomations.org_id, filters.orgId),
+    );
 
   if (automationRows.length === 0) {
     return { data: [], meta: { next_cursor: null, has_more: false } };
@@ -200,6 +216,8 @@ export async function listOrgExecutions(filters: ListOrgExecutionFilters) {
     .select({
       execution: boltExecutions,
       automation_name: boltAutomations.name,
+      created_by: boltAutomations.created_by,
+      actions_updated_by: boltAutomations.actions_updated_by,
     })
     .from(boltExecutions)
     .innerJoin(boltAutomations, eq(boltAutomations.id, boltExecutions.automation_id))
@@ -209,7 +227,13 @@ export async function listOrgExecutions(filters: ListOrgExecutionFilters) {
 
   const hasMore = rows.length > limit;
   const data = (hasMore ? rows.slice(0, limit) : rows).map((r) => ({
-    ...r.execution,
+    ...shapeExecution(
+      r.execution,
+      canSeeRunContent(filters.viewer, {
+        created_by: r.created_by,
+        actions_updated_by: r.actions_updated_by,
+      }),
+    ),
     automation_name: r.automation_name,
   }));
   const nextCursor =
@@ -224,9 +248,13 @@ export async function listOrgExecutions(filters: ListOrgExecutionFilters) {
   };
 }
 
-export async function retryExecution(executionId: string, orgId: string) {
+export async function retryExecution(
+  executionId: string,
+  orgId: string,
+  viewer: ExecutionViewer,
+) {
   const loaded = await loadExecutionInOrg(executionId, orgId);
-  if (!loaded) {
+  if (!loaded || !canSeeAutomationRuns(viewer, loaded.automation)) {
     throw new ExecutionError('NOT_FOUND', 'Execution not found', 404);
   }
   const existing = loaded.execution;
@@ -280,5 +308,7 @@ export async function retryExecution(executionId: string, orgId: string) {
     })
     .returning();
 
-  return newExecution!;
+  // The new row carries the original trigger event; show it only to the
+  // people who may see run content.
+  return shapeExecution(newExecution!, canSeeRunContent(viewer, loaded.automation));
 }

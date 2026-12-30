@@ -15,6 +15,11 @@ import { evaluateConditions, type ConditionDef } from '../services/condition-eng
 import { detectCatalogDrift } from '../services/catalog-drift-detector.js';
 // §20 Wave 5 webhooks
 import { dispatchToSubscribedRunners } from '../services/webhook-dispatch-hook.js';
+import {
+  createEventVisibilityChecker,
+  eventProjectId,
+  projectScopeMatches,
+} from '../services/event-visibility.js';
 import { Queue } from 'bullmq';
 import type Redis from 'ioredis';
 
@@ -139,6 +144,22 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
         // swallowed: detector has its own logging
       });
 
+      // One visibility checker per event, shared by automations and agent
+      // runner webhooks: each consumer only gets events its user may read
+      // (services/event-visibility.ts).
+      const visibilityInput = {
+        source: event.source,
+        eventType: event.event_type,
+        payload: event.payload,
+        projectId: event.project_id ?? null,
+      };
+      const visibility = createEventVisibilityChecker({
+        orgId: event.org_id,
+        event: visibilityInput,
+        logger: request.log,
+      });
+      const projectId = eventProjectId(visibilityInput);
+
       // §20 Wave 5 webhooks: fan the event out to any agent runner that
       // has a matching webhook subscription. Runs in parallel with rule
       // evaluation; failures are swallowed inside the helper so the
@@ -151,6 +172,8 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
           source: event.source,
           eventType: event.event_type,
           payload: event.payload,
+          projectId: event.project_id ?? null,
+          visibility,
         },
         request.log,
       ).catch(() => {
@@ -201,7 +224,48 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
       const redisClient = fastify.redis;
       const executeQueue = getExecuteQueue(redisClient);
 
+      // Skipped executions record which event they skipped, not its payload.
+      const skippedTriggerEvent = {
+        _event_id: eventId,
+        _source: event.source,
+        _event_type: event.event_type,
+        _payload_omitted: true,
+      };
+
+      // Ask about every owner and author up front, a few at a time, so the
+      // loop below reads cached answers rather than waiting on one
+      // preflight after another.
+      await visibility.prewarm(
+        matchingAutomations
+          .filter(({ automation }) => projectScopeMatches(automation.project_id, projectId))
+          .flatMap(({ automation }) => [
+            automation.created_by,
+            automation.actions_updated_by ?? automation.created_by,
+          ]),
+      );
+
+      let considered = 0;
       for (const { automation } of matchingAutomations) {
+        // 1a. A project-scoped automation ignores events from other projects.
+        if (!projectScopeMatches(automation.project_id, projectId)) continue;
+
+        // 1b. Only run (and record) the automation for events its owner and
+        // the person its actions run as may both read. Nothing is stored for
+        // an event they cannot see, not even a skipped row.
+        const askers = new Set([
+          automation.created_by,
+          automation.actions_updated_by ?? automation.created_by,
+        ]);
+        let ownerCanSee = true;
+        for (const userId of askers) {
+          if (!(await visibility.userCanSeeEvent(userId))) {
+            ownerCanSee = false;
+            break;
+          }
+        }
+        if (!ownerCanSee) continue;
+        considered++;
+
         // 2. Check chain depth (loop prevention)
         if (event.chain_depth && event.chain_depth >= automation.max_chain_depth) {
           // Log as skipped execution
@@ -210,7 +274,7 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
             .values({
               automation_id: automation.id,
               status: 'skipped',
-              trigger_event: { ...event.payload, _event_id: eventId, _source: event.source, _event_type: event.event_type },
+              trigger_event: skippedTriggerEvent,
               event_id: eventId,
               conditions_met: false,
               condition_log: null,
@@ -250,7 +314,7 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
             .values({
               automation_id: automation.id,
               status: 'skipped',
-              trigger_event: { ...event.payload, _event_id: eventId, _source: event.source, _event_type: event.event_type },
+              trigger_event: skippedTriggerEvent,
               event_id: eventId,
               conditions_met: false,
               evaluation_trace: [{
@@ -288,7 +352,7 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
             .values({
               automation_id: automation.id,
               status: 'skipped',
-              trigger_event: { ...event.payload, _event_id: eventId, _source: event.source, _event_type: event.event_type },
+              trigger_event: skippedTriggerEvent,
               event_id: eventId,
               conditions_met: false,
               evaluation_trace: [{
@@ -368,7 +432,10 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
         }
 
         if (!conditionsMet) {
-          const traceConditions = Array.isArray(conditionLog)
+          // A skipped execution keeps which conditions failed, but not the
+          // values read from the event (the payload is not stored for
+          // skipped runs).
+          const skippedConditionLog = Array.isArray(conditionLog)
             ? (conditionLog as Array<{
                 field: string;
                 operator: string;
@@ -376,11 +443,21 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
                 actual: unknown;
                 result: boolean;
               }>).map((c) => ({
+                field: c.field,
+                operator: c.operator,
+                expected: c.expected,
+                actual: null,
+                result: c.result,
+                actual_omitted: true,
+              }))
+            : conditionLog;
+          const traceConditions = Array.isArray(skippedConditionLog)
+            ? skippedConditionLog.map((c) => ({
                 condition_id: null,
                 operator: c.operator,
                 field: c.field,
                 result: c.result,
-                actual: c.actual,
+                actual: null,
                 expected: c.expected,
               }))
             : [];
@@ -389,10 +466,10 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
             .values({
               automation_id: automation.id,
               status: 'skipped',
-              trigger_event: { ...event.payload, _event_id: eventId, _source: event.source, _event_type: event.event_type },
+              trigger_event: skippedTriggerEvent,
               event_id: eventId,
               conditions_met: false,
-              condition_log: conditionLog,
+              condition_log: skippedConditionLog,
               evaluation_trace: [{
                 rule_id: automation.id,
                 rule_name: automation.name,
@@ -501,7 +578,7 @@ export default async function eventIngestionRoutes(fastify: FastifyInstance) {
       return reply.send({
         data: {
           event_id: eventId,
-          matched: matchingAutomations.length,
+          matched: considered,
           executions: executionResults,
         },
       });

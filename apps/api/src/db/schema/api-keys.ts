@@ -1,4 +1,5 @@
-import { pgTable, uuid, varchar, text, timestamp, index, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, timestamp, index, uniqueIndex, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { users } from './users.js';
 import { organizations } from './organizations.js';
 
@@ -21,6 +22,10 @@ export const apiKeys = pgTable(
     name: varchar('name', { length: 255 }).notNull(),
     key_hash: text('key_hash').notNull(),
     key_prefix: varchar('key_prefix', { length: 12 }).notNull(),
+    // Migration 0412: SHA-256 (hex) of the full token, unique. Keys are
+    // found by this column (apiKeyLookupHash in @bigbluebam/shared); NULL
+    // only for keys minted before 0412 until their first successful use.
+    key_lookup: varchar('key_lookup', { length: 64 }),
     scope: varchar('scope', { length: 50 }).default('read').notNull(),
     project_ids: uuid('project_ids').array(),
     expires_at: timestamp('expires_at', { withTimezone: true }),
@@ -44,6 +49,7 @@ export const apiKeys = pgTable(
   (table) => [
     index('api_keys_user_id_idx').on(table.user_id),
     index('api_keys_key_prefix_idx').on(table.key_prefix),
+    uniqueIndex('api_keys_key_lookup_idx').on(table.key_lookup).where(sql`key_lookup IS NOT NULL`),
     index('idx_api_keys_org_id').on(table.org_id),
     index('idx_api_keys_rotation_grace').on(table.rotation_grace_expires_at),
     index('idx_api_keys_predecessor').on(table.predecessor_id),

@@ -1,10 +1,85 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { blueprintNodes, blueprintEdges } from '../db/schema/index.js';
-import { NotFoundError } from '../lib/errors.js';
+import {
+  blueprintNodes,
+  blueprintEdges,
+  tasksStub,
+  projects,
+  projectMemberships,
+} from '../db/schema/index.js';
+import { callDualRead } from '@bigbluebam/permissions';
+import { NotFoundError, PermissionCheckUnavailableError } from '../lib/errors.js';
 import { env } from '../env.js';
 
 export type NodeRow = typeof blueprintNodes.$inferSelect;
+
+/** The user making a node change, in the org of the diagram being edited. */
+export interface NodeActor {
+  id: string;
+  org_id: string;
+  is_superuser?: boolean;
+}
+
+/** The permission PATCH /tasks/:id requires in Bam. */
+export const TASK_UPDATE_PERMISSION = 'bam.task.update';
+
+/**
+ * A node may link to a Bam task only when the user could edit that task
+ * through PATCH /tasks/:id in Bam:
+ *   - the task is in a project of the diagram's org,
+ *   - the user is a member of that project, or a SuperUser, and
+ *   - the user holds bam.task.update there (the built-in Viewer and Guest
+ *     groups do not, unless an override grants it).
+ * The api's /internal/sync-from-blueprint route applies the same checks
+ * when a label edit reaches the task. Answers 404 when the user may not,
+ * like Bam does, and 503 when the permission check cannot be completed.
+ */
+export async function assertCanLinkTask(actor: NodeActor, taskId: string): Promise<void> {
+  const [task] = await db
+    .select({ id: tasksStub.id, project_id: tasksStub.project_id })
+    .from(tasksStub)
+    .innerJoin(projects, eq(tasksStub.project_id, projects.id))
+    .where(and(eq(tasksStub.id, taskId), eq(projects.org_id, actor.org_id)))
+    .limit(1);
+  if (!task) throw new NotFoundError('Task not found');
+  if (actor.is_superuser) return;
+  const [membership] = await db
+    .select({ user_id: projectMemberships.user_id })
+    .from(projectMemberships)
+    .where(
+      and(eq(projectMemberships.project_id, task.project_id), eq(projectMemberships.user_id, actor.id)),
+    )
+    .limit(1);
+  if (!membership) throw new NotFoundError('Task not found');
+
+  // Resolved on every call, whatever BBB_PERMISSIONS_ENFORCE says, because
+  // the link carries edits into Bam outside any Bam route gate.
+  const outcome = await callDualRead(
+    { apiInternalUrl: env.BBB_API_INTERNAL_URL, internalSecret: env.INTERNAL_SERVICE_SECRET ?? '' },
+    {
+      user_id: actor.id,
+      permission_id: TASK_UPDATE_PERMISSION,
+      scope: { org_id: actor.org_id, project_id: task.project_id },
+      source: 'blueprint-api',
+    },
+  );
+  if (outcome.kind === 'unavailable') throw new PermissionCheckUnavailableError();
+  if (outcome.decision !== 'allow') throw new NotFoundError('Task not found');
+}
+
+/**
+ * Check a node's cross-product link before it is stored. Only 'bam.task'
+ * links have server-side effects (two-way title/description sync and the
+ * promote plan), so those are the links that must point at a task the user
+ * can work on in the same org. Other types are display-only pointers.
+ */
+export async function assertNodeRefAllowed(
+  actor: NodeActor,
+  refType: string | null | undefined,
+  refId: string | null | undefined,
+): Promise<void> {
+  if (refType === 'bam.task' && refId) await assertCanLinkTask(actor, refId);
+}
 
 export async function listNodes(diagramId: string) {
   return await db.select().from(blueprintNodes).where(eq(blueprintNodes.diagram_id, diagramId));
@@ -27,7 +102,12 @@ export interface CreateNodeInput {
   ref_entity_id?: string | null;
 }
 
-export async function createNode(diagramId: string, input: CreateNodeInput): Promise<NodeRow> {
+export async function createNode(
+  diagramId: string,
+  input: CreateNodeInput,
+  actor: NodeActor,
+): Promise<NodeRow> {
+  await assertNodeRefAllowed(actor, input.ref_entity_type, input.ref_entity_id);
   const [row] = await db
     .insert(blueprintNodes)
     .values({
@@ -70,7 +150,26 @@ export async function updateNode(
   diagramId: string,
   nodeId: string,
   patch: UpdateNodeInput,
+  actor: NodeActor,
 ): Promise<NodeRow> {
+  if (patch.ref_entity_type !== undefined || patch.ref_entity_id !== undefined) {
+    // Check the link the node will carry after this patch, which may
+    // combine a new type with the existing id or the other way round.
+    const [existing] = await db
+      .select({
+        ref_entity_type: blueprintNodes.ref_entity_type,
+        ref_entity_id: blueprintNodes.ref_entity_id,
+      })
+      .from(blueprintNodes)
+      .where(and(eq(blueprintNodes.id, nodeId), eq(blueprintNodes.diagram_id, diagramId)))
+      .limit(1);
+    if (!existing) throw new NotFoundError('Node not found');
+    await assertNodeRefAllowed(
+      actor,
+      patch.ref_entity_type !== undefined ? patch.ref_entity_type : existing.ref_entity_type,
+      patch.ref_entity_id !== undefined ? patch.ref_entity_id : existing.ref_entity_id,
+    );
+  }
   const update: Record<string, unknown> = { updated_at: new Date() };
   for (const key of Object.keys(patch) as Array<keyof UpdateNodeInput>) {
     if (patch[key] !== undefined) update[key] = patch[key];
@@ -93,7 +192,13 @@ export async function updateNode(
     (patch.label !== undefined || patch.description !== undefined) &&
     env.INTERNAL_SERVICE_SECRET
   ) {
-    const payload: Record<string, unknown> = { task_id: row.ref_entity_id };
+    // org_id and user_id let the api apply the task only inside this org
+    // and only when this user can edit it.
+    const payload: Record<string, unknown> = {
+      task_id: row.ref_entity_id,
+      org_id: actor.org_id,
+      user_id: actor.id,
+    };
     if (patch.label !== undefined) payload.title = patch.label;
     if (patch.description !== undefined) payload.description = patch.description;
     // The api registers /internal/* routes at the root, NOT under /v1.
@@ -104,9 +209,21 @@ export async function updateNode(
         'X-Internal-Secret': env.INTERNAL_SERVICE_SECRET,
       },
       body: JSON.stringify(payload),
-    }).catch(() => {
-      // best-effort; canonical write already landed
-    });
+    })
+      .then((res) => {
+        // 404 is the normal answer when the editor may not edit the task.
+        // Anything else usually means api and blueprint-api disagree on
+        // the payload (one deployed without the other), so say so rather
+        // than drop every sync silently.
+        if (!res.ok && res.status !== 404) {
+          console.warn(
+            `[blueprint-sync] api refused the node sync for task ${row.ref_entity_id}: HTTP ${res.status}`,
+          );
+        }
+      })
+      .catch(() => {
+        // best-effort; canonical write already landed
+      });
   }
 
   return row;

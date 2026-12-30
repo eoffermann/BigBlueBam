@@ -201,6 +201,16 @@ export const superuserUsersApi = {
     );
   },
 
+  /** Mark the user's current email address as confirmed (no email delivery on this install). */
+  confirmEmail(
+    id: string,
+  ): Promise<{ data: { user_id: string; email: string; email_verified: boolean } }> {
+    return api.post<{ data: { user_id: string; email: string; email_verified: boolean } }>(
+      `/superuser/users/${id}/verify-email`,
+      {},
+    );
+  },
+
   listUserProjects(
     id: string,
     scope: 'active' | 'all' = 'active',

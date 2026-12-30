@@ -2913,47 +2913,60 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
   },
   {
     "mcp_tool": "beacon_policy_set",
-    "description": "Set or update the Beacon governance policy at a given scope level.",
+    "description": "Set or update the Beacon expiry policy at one scope level. System needs a SuperUser; Organization needs an org admin/owner; Project needs an org admin/owner or an admin of that project. A child policy must stay inside its parent bounds.",
     "source": "beacon",
     "parameters": [
+      {
+        "name": "scope",
+        "type": "enum",
+        "enum": [
+          "System",
+          "Organization",
+          "Project"
+        ],
+        "required": true,
+        "nullable": false,
+        "description": "Policy level to set"
+      },
       {
         "name": "project_id",
         "type": "string",
         "format": "uuid",
         "required": false,
         "nullable": false,
-        "description": "Project ID (omit for org-level)"
+        "description": "Project ID (required when scope is Project)"
       },
       {
-        "name": "verification_interval_days",
+        "name": "min_expiry_days",
         "type": "number",
         "format": "integer",
-        "required": false,
+        "required": true,
         "nullable": false,
-        "description": "Days between required verifications"
+        "description": "Shortest expiry an entry may have, in days"
+      },
+      {
+        "name": "max_expiry_days",
+        "type": "number",
+        "format": "integer",
+        "required": true,
+        "nullable": false,
+        "description": "Longest expiry an entry may have, in days"
+      },
+      {
+        "name": "default_expiry_days",
+        "type": "number",
+        "format": "integer",
+        "required": true,
+        "nullable": false,
+        "description": "Expiry given to new entries, in days"
       },
       {
         "name": "grace_period_days",
         "type": "number",
         "format": "integer",
-        "required": false,
+        "required": true,
         "nullable": false,
-        "description": "Grace period before archiving"
-      },
-      {
-        "name": "auto_archive",
-        "type": "boolean",
-        "required": false,
-        "nullable": false,
-        "description": "Whether to auto-archive expired Beacons"
-      },
-      {
-        "name": "tag_affinity_threshold",
-        "type": "number",
-        "format": "integer",
-        "required": false,
-        "nullable": false,
-        "description": "Min shared tags for implicit graph edges"
+        "description": "Days after expiry before an entry is archived"
       }
     ]
   },
@@ -5880,7 +5893,7 @@ export const MCP_TOOL_SCHEMAS: McpToolSchema[] = [
   },
   {
     "mcp_tool": "bolt_execution_detail",
-    "description": "Get detailed information about a single execution, including action results.",
+    "description": "Get detailed information about a single execution, including action results. The event payload, condition values and step parameters/responses are shown only to the automation's owner and the person it runs as; an org admin who is neither gets content_hidden: true with them left out.",
     "source": "bolt",
     "parameters": [
       {

@@ -1,9 +1,10 @@
 import { Queue } from 'bullmq';
 import Redis from 'ioredis';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema/index.js';
 import { env } from '../env.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 
 let queue: Queue | null = null;
 
@@ -160,7 +161,7 @@ export async function resolveMentionsToUsers(
     .from(users)
     .where(
       and(
-        eq(users.org_id, orgId),
+        orgMemberCondition(users.id, orgId),
         sql`(
           regexp_replace(regexp_replace(lower(${users.display_name}), '\\s+', '-', 'g'), '[^a-z0-9-]', '', 'g') = ANY(${sql.param(slugArray)}::text[])
           OR lower(${users.display_name}) = ANY(${sql.param(nameArray)}::text[])

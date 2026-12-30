@@ -88,7 +88,9 @@ at `/projects/:id/board`.
 To use Bam you need an authenticated session (a login cookie or a `bbam_` API key)
 and membership in at least one project. Some actions require a project admin role
 or an org owner or admin role. On a brand-new install, Bam routes you to
-`/b3/bootstrap` to create the first account until a SuperUser exists.
+`/b3/bootstrap` until a SuperUser exists. Creating that first account there needs
+the one-time setup link printed by the deploy script; without it, the person who
+deployed the server creates the first SuperUser from the command line.
 
 ![Kanban board](screenshots/light/01-board.png)
 
@@ -622,7 +624,10 @@ platform that every app shares:
   anything the asker is not allowed to see.
 - **Agent policies and webhooks** - A per-agent kill switch and tool allowlist
   (`bam.*`, `task.*`, and so on) gate every service-account call, and subscribed
-  Bolt events are pushed to agent runners via signed outbound webhooks.
+  Bolt events are pushed to agent runners via signed outbound webhooks. Only an
+  org admin or owner can change an agent's policy, never the agent itself, and
+  once an agent is disabled every product rejects its API key with
+  `AGENT_DISABLED`.
 
 Destructive tools require human review. `delete_task` and
 `disconnect_github_integration` use the two-step `confirm_action` token flow: the

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as bookingPageService from '../services/booking-page.service.js';
 
@@ -55,7 +56,7 @@ export default async function bookingPageRoutes(fastify: FastifyInstance) {
   // POST /booking-pages
   fastify.post(
     '/booking-pages',
-    { preHandler: [requireAuth, fastify.requireCan('book.booking_page.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.booking_page.create'), requireScope('read_write')] },
     async (request, reply) => {
       const body = createBookingPageSchema.parse(request.body);
       const page = await bookingPageService.createBookingPage(
@@ -70,13 +71,14 @@ export default async function bookingPageRoutes(fastify: FastifyInstance) {
   // PATCH /booking-pages/:id
   fastify.patch<{ Params: { id: string } }>(
     '/booking-pages/:id',
-    { preHandler: [requireAuth, fastify.requireCan('book.booking_page.update'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.booking_page.update'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateBookingPageSchema.parse(request.body);
       const page = await bookingPageService.updateBookingPage(
         request.params.id,
         request.user!.org_id,
         body,
+        { id: request.user!.id, canManageAny: isOrgAdminOrOwner(request.user) },
       );
       return reply.send({ data: page });
     },
@@ -85,11 +87,12 @@ export default async function bookingPageRoutes(fastify: FastifyInstance) {
   // DELETE /booking-pages/:id
   fastify.delete<{ Params: { id: string } }>(
     '/booking-pages/:id',
-    { preHandler: [requireAuth, fastify.requireCan('book.booking_page.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.booking_page.delete'), requireScope('read_write')] },
     async (request, reply) => {
       await bookingPageService.deleteBookingPage(
         request.params.id,
         request.user!.org_id,
+        { id: request.user!.id, canManageAny: isOrgAdminOrOwner(request.user) },
       );
       return reply.send({ data: { deleted: true } });
     },

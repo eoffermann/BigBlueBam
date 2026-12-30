@@ -1,9 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { eq } from 'drizzle-orm';
-import { db } from '../db/index.js';
-import { users } from '../db/schema/users.js';
 import { requireAuth, type AuthUser } from '../plugins/auth.js';
+import { isOrgMember } from '../services/org-membership.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import * as activityUnified from '../services/activity-unified.service.js';
 
@@ -107,13 +105,9 @@ export default async function activityUnifiedRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const targetRows = await db
-        .select({ org_id: users.org_id })
-        .from(users)
-        .where(eq(users.id, parsed.data.actor_id))
-        .limit(1);
-
-      if (targetRows.length === 0 || targetRows[0]!.org_id !== user.active_org_id) {
+      // The actor must be a member of the caller's active org (by
+      // membership; users.org_id is only the home org).
+      if (!(await isOrgMember(parsed.data.actor_id, user.active_org_id))) {
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',

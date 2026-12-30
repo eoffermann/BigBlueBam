@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import * as transformService from '../services/transform.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 // Validate rules on write: an unknown action or period used to be stored as-is
 // and then silently let the raw value through at ingest.
@@ -55,7 +56,7 @@ export default async function transformsRoutes(fastify: FastifyInstance) {
   fastify.put<{ Params: { id: string } }>(
     '/apps/:id/transform',
     {
-      preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('blip.transform.manage')],
+      preHandler: [requireAuth, requireScope('admin'), requireOrgRole('admin'), fastify.requireCan('blip.transform.manage')],
     },
     async (request, reply) => {
       try {

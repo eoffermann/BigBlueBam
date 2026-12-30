@@ -21,10 +21,8 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { eq } from 'drizzle-orm';
-import { db } from '../db/index.js';
-import { users } from '../db/schema/users.js';
 import { requireAuth, requireScope, type AuthUser } from '../plugins/auth.js';
+import { isOrgMember } from '../services/org-membership.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import { expertiseForTopic, ExpertiseError } from '../services/expertise.service.js';
 
@@ -48,7 +46,8 @@ export default async function expertiseRoutes(fastify: FastifyInstance) {
     '/v1/expertise/for-topic',
     {
       preHandler: [requireAuth, requireScope('read'), shadowOnly('bam.expertise_for_topic.create')],
-      config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+      // A read-only query: 'read' API keys may call it.
+      config: { rateLimit: { max: 60, timeWindow: '1 minute' }, readScopeAllowed: true },
     },
     async (request, reply) => {
       const parsed = bodySchema.safeParse(request.body ?? {});
@@ -69,15 +68,11 @@ export default async function expertiseRoutes(fastify: FastifyInstance) {
       const caller = request.user as AuthUser;
       const askerId = body.asker_user_id ?? caller.id;
 
-      // If the caller supplied a different asker, verify it's in the same
-      // active org. 404 on mismatch to avoid leaking existence.
+      // If the caller supplied a different asker, verify it's a member of
+      // the caller's active org (by membership; users.org_id is only the
+      // home org). 404 on mismatch to avoid leaking existence.
       if (askerId !== caller.id) {
-        const target = await db
-          .select({ org_id: users.org_id })
-          .from(users)
-          .where(eq(users.id, askerId))
-          .limit(1);
-        if (target.length === 0 || target[0]!.org_id !== caller.active_org_id) {
+        if (!(await isOrgMember(askerId, caller.active_org_id))) {
           return reply.status(404).send({
             error: {
               code: 'NOT_FOUND',

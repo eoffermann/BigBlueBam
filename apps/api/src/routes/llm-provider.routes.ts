@@ -1,8 +1,45 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { eq } from 'drizzle-orm';
 import { requireAuth } from '../plugins/auth.js';
+import { db } from '../db/index.js';
+import { projects } from '../db/schema/projects.js';
 import * as llmService from '../services/llm-provider.service.js';
 import { validateExternalUrl } from '../lib/url-validator.js';
+
+/**
+ * Who may add, change, delete or test an LLM provider: org owners and org
+ * admins for organization and project scope, SuperUsers for every scope.
+ * The service additionally limits system-scope rows to SuperUsers and
+ * other rows to the caller's org. Checked directly in every write route so
+ * the rule holds whatever mode requireCan runs in.
+ */
+function canManageProviders(user: { role: string; is_superuser: boolean }): boolean {
+  return user.is_superuser || user.role === 'admin' || user.role === 'owner';
+}
+
+async function requireProviderManager(request: FastifyRequest, reply: FastifyReply) {
+  if (!request.user) {
+    return reply.status(401).send({
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+        details: [],
+        request_id: request.id,
+      },
+    });
+  }
+  if (!canManageProviders(request.user)) {
+    return reply.status(403).send({
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Only organization owners and admins can manage LLM providers',
+        details: [],
+        request_id: request.id,
+      },
+    });
+  }
+}
 
 const createSchema = z.object({
   scope: z.enum(['system', 'organization', 'project']),
@@ -59,7 +96,7 @@ export default async function llmProviderRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/llm-providers',
     {
-      preHandler: [requireAuth, fastify.requireCan('bam.llm_provider.create')],
+      preHandler: [requireAuth, requireProviderManager, fastify.requireCan('bam.llm_provider.create')],
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
     },
     async (request, reply) => {
@@ -115,7 +152,7 @@ export default async function llmProviderRoutes(fastify: FastifyInstance) {
 
       // SSRF protection: validate api_endpoint if provided (BAM-021)
       if (body.api_endpoint) {
-        const urlCheck = validateExternalUrl(body.api_endpoint);
+        const urlCheck = validateExternalUrl(body.api_endpoint, { operatorExemption: 'llm' });
         if (!urlCheck.safe) {
           return reply.status(400).send({
             error: {
@@ -140,10 +177,39 @@ export default async function llmProviderRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // Set org_id from the authenticated user's context for non-system scopes
+      // The owning org comes from the caller, never from the body, unless the
+      // caller is a SuperUser. A project-scope provider belongs to the
+      // project's org, and that must be the caller's org.
+      let organizationId: string | null;
+      if (body.scope === 'system') {
+        organizationId = null;
+      } else if (body.scope === 'project') {
+        const [project] = await db
+          .select({ org_id: projects.org_id })
+          .from(projects)
+          .where(eq(projects.id, body.project_id!))
+          .limit(1);
+        if (!project || (!request.user!.is_superuser && project.org_id !== request.user!.org_id)) {
+          return reply.status(404).send({
+            error: {
+              code: 'NOT_FOUND',
+              message: 'Project not found',
+              details: [{ field: 'project_id', issue: 'not found' }],
+              request_id: request.id,
+            },
+          });
+        }
+        organizationId = project.org_id;
+      } else if (request.user!.is_superuser) {
+        organizationId = body.organization_id ?? request.user!.org_id;
+      } else {
+        organizationId = request.user!.org_id;
+      }
+
       const createData = {
         ...body,
-        organization_id: body.scope === 'system' ? null : (body.organization_id ?? request.user!.org_id),
+        organization_id: organizationId,
+        project_id: body.scope === 'project' ? body.project_id : null,
         temperature: body.temperature !== undefined ? String(body.temperature) : undefined,
       };
 
@@ -212,6 +278,7 @@ export default async function llmProviderRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireProviderManager,
         fastify.requireCan('bam.llm_provider.update'),
       ],
     },
@@ -220,7 +287,7 @@ export default async function llmProviderRoutes(fastify: FastifyInstance) {
 
       // SSRF protection: validate api_endpoint if provided (BAM-021)
       if (body.api_endpoint) {
-        const urlCheck = validateExternalUrl(body.api_endpoint);
+        const urlCheck = validateExternalUrl(body.api_endpoint, { operatorExemption: 'llm' });
         if (!urlCheck.safe) {
           return reply.status(400).send({
             error: {
@@ -233,16 +300,33 @@ export default async function llmProviderRoutes(fastify: FastifyInstance) {
         }
       }
 
-      const updated = await llmService.updateProvider(
-        request.params.id,
-        {
-          ...body,
-          temperature: body.temperature !== undefined ? String(body.temperature) : undefined,
-        },
-        request.user!.id,
-        request.user!.org_id,
-        request.user!.is_superuser,
-      );
+      let updated: Awaited<ReturnType<typeof llmService.updateProvider>>;
+      try {
+        updated = await llmService.updateProvider(
+          request.params.id,
+          {
+            ...body,
+            temperature: body.temperature !== undefined ? String(body.temperature) : undefined,
+          },
+          request.user!.id,
+          request.user!.org_id,
+          request.user!.is_superuser,
+        );
+      } catch (err) {
+        // The stored key is only ever sent to the host it was entered for.
+        // Pointing the provider somewhere else needs the key typed again.
+        if (err instanceof llmService.ApiKeyRequiredError) {
+          return reply.status(400).send({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: err.message,
+              details: [{ field: 'api_key', issue: 'required when the endpoint changes' }],
+              request_id: request.id,
+            },
+          });
+        }
+        throw err;
+      }
 
       if (!updated) {
         return reply.status(404).send({
@@ -264,7 +348,9 @@ export default async function llmProviderRoutes(fastify: FastifyInstance) {
   // -----------------------------------------------------------------------
   fastify.delete<{ Params: { id: string } }>(
     '/llm-providers/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.llm_provider.delete')] },
+    {
+      preHandler: [requireAuth, requireProviderManager, fastify.requireCan('bam.llm_provider.delete')],
+    },
     async (request, reply) => {
       const deleted = await llmService.deleteProvider(
         request.params.id,
@@ -293,7 +379,11 @@ export default async function llmProviderRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/llm-providers/:id/test',
     {
-      preHandler: [requireAuth, fastify.requireCan('bam.llm_provider_test.create')],
+      preHandler: [
+        requireAuth,
+        requireProviderManager,
+        fastify.requireCan('bam.llm_provider_test.create'),
+      ],
       config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
     },
     async (request, reply) => {

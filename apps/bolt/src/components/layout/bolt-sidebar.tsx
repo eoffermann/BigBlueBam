@@ -2,6 +2,7 @@ import { Zap, Activity, LayoutTemplate, FolderOpen, ChevronDown, Check } from 'l
 import { cn } from '@/lib/utils';
 import { useProjectStore } from '@/stores/project.store';
 import { useAuthStore } from '@/stores/auth.store';
+import { canAuthorAutomations } from '@/lib/roles';
 import { useProjects } from '@/hooks/use-projects';
 import { useState, useRef, useEffect } from 'react';
 import { SidebarPlatformFooter } from '@bigbluebam/ui/sidebar-footer';
@@ -11,10 +12,12 @@ interface BoltSidebarProps {
   activePage: string;
 }
 
+// authorOnly items are hidden from viewers and guests, who cannot see run
+// history (bolt-api refuses them).
 const navItems = [
-  { label: 'Automations', icon: Zap, path: '/', page: 'home' },
-  { label: 'Executions', icon: Activity, path: '/executions', page: 'executions' },
-  { label: 'Templates', icon: LayoutTemplate, path: '/templates', page: 'templates' },
+  { label: 'Automations', icon: Zap, path: '/', page: 'home', authorOnly: false },
+  { label: 'Executions', icon: Activity, path: '/executions', page: 'executions', authorOnly: true },
+  { label: 'Templates', icon: LayoutTemplate, path: '/templates', page: 'templates', authorOnly: false },
 ];
 
 function ProjectScopeSelector() {
@@ -103,6 +106,8 @@ function ProjectScopeSelector() {
 
 export function BoltSidebar({ onNavigate, activePage }: BoltSidebarProps) {
   const user = useAuthStore((s) => s.user);
+  const isAuthor = canAuthorAutomations(user);
+  const visibleNavItems = navItems.filter((item) => isAuthor || !item.authorOnly);
   return (
     <div className="flex flex-col h-full">
       {/* Logo area */}
@@ -118,7 +123,7 @@ export function BoltSidebar({ onNavigate, activePage }: BoltSidebarProps) {
 
       {/* Nav items */}
       <nav className="flex-1 px-2 py-2 space-y-0.5 overflow-y-auto custom-scrollbar">
-        {navItems.map((item) => {
+        {visibleNavItems.map((item) => {
           const isActive = activePage === item.page;
           const Icon = item.icon;
           return (

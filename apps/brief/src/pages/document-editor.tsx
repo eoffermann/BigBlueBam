@@ -40,6 +40,11 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
   const { data: templates } = useTemplates();
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
 
+  // The server's answer to "may this user edit?" (GET /documents/:id
+  // can_edit). A reader who opens the editor gets a read-only page: the
+  // server drops their changes, so accepting typing would only lose it.
+  const readOnly = isEditMode && existing?.can_edit === false;
+
   // Real-time collaboration via Yjs when editing an existing document
   const docIdForCollab = isEditMode && existing ? existing.id : null;
   const { ydoc, provider, isSynced, cursorUser } = useCollaboration(docIdForCollab);
@@ -158,7 +163,7 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
     provider: docIdForCollab ? provider : undefined,
     cursorUser: docIdForCollab ? cursorUser : undefined,
     onUpdate: handleEditorUpdate,
-    editable: true,
+    editable: !readOnly,
   });
 
   const standaloneEditor = useBriefEditor({
@@ -169,6 +174,12 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
   });
 
   const editor = docIdForCollab ? collabEditor : standaloneEditor;
+
+  // Tiptap reads `editable` only when the editor is created; keep it in step
+  // when the edit right is learned (or changes) afterwards.
+  useEffect(() => {
+    if (editor && editor.isEditable === readOnly) editor.setEditable(!readOnly);
+  }, [editor, readOnly]);
 
   // Sync content into the STANDALONE editor when a template is picked or
   // content loads. Never in collab mode: there the shared Yjs doc owns the
@@ -190,14 +201,14 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
   // CRDT-merged (possibly doubled) text rather than data loss.
   const seededDocRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!docIdForCollab || !editor || !isSynced) return;
+    if (!docIdForCollab || !editor || !isSynced || readOnly) return;
     if (seededDocRef.current === docIdForCollab) return;
     seededDocRef.current = docIdForCollab;
     const fragment = ydoc.getXmlFragment('default');
     if (fragment.length === 0 && initialContent) {
       editor.commands.setContent(initialContent);
     }
-  }, [docIdForCollab, editor, isSynced, initialContent, ydoc]);
+  }, [docIdForCollab, editor, isSynced, initialContent, ydoc, readOnly]);
 
   // Title + summary are collaborative metadata. Mirror them into the shared
   // Y.Doc's `meta` map so edits sync live across all open editors (like the
@@ -209,7 +220,7 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
   useEffect(() => {
     if (!docIdForCollab || !isSynced) return;
     const meta = ydoc.getMap('meta');
-    if (metaSeededRef.current !== docIdForCollab) {
+    if (!readOnly && metaSeededRef.current !== docIdForCollab) {
       metaSeededRef.current = docIdForCollab;
       if (typeof meta.get('title') !== 'string' && existing?.title) {
         meta.set('title', existing.title);
@@ -227,7 +238,7 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
     apply();
     meta.observe(apply);
     return () => meta.unobserve(apply);
-  }, [docIdForCollab, isSynced, ydoc, existing]);
+  }, [docIdForCollab, isSynced, ydoc, existing, readOnly]);
 
   // Write a title/summary edit to React state AND (in collab mode) the shared
   // meta map. Local input stays instant; the map broadcasts to other editors.
@@ -253,7 +264,7 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
   // the only editor metadata not covered, so debounce-PATCH them on change. The
   // populate effect runs once per doc, so the resulting refetch won't clobber edits.
   useEffect(() => {
-    if (!isEditMode || !existing) return;
+    if (!isEditMode || !existing || readOnly) return;
     const iconChanged = (iconEmoji || null) !== (existing.icon ?? null);
     const visChanged = visibility !== (existing.visibility ?? 'organization');
     if (!iconChanged && !visChanged) return;
@@ -379,6 +390,7 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
             type="text"
             placeholder="Document title..."
             value={title}
+            readOnly={readOnly}
             onChange={(e) => handleTitleChange(e.target.value)}
             className="flex-1 text-lg font-semibold bg-transparent border-0 outline-none text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 min-w-0"
           />
@@ -396,7 +408,9 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
           {isEditMode && existing && (
             <ExportMenu documentId={existing.id} slug={existing.slug} />
           )}
-          {isEditMode ? (
+          {readOnly ? (
+            <span className="text-xs text-zinc-500 dark:text-zinc-400 select-none">View only</span>
+          ) : isEditMode ? (
             <>
               <span
                 className="text-xs text-zinc-400 dark:text-zinc-500 select-none"
@@ -418,6 +432,15 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
         </div>
       </div>
 
+      {readOnly && (
+        <div
+          role="status"
+          className="mx-6 mt-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-3 text-sm text-amber-800 dark:text-amber-300"
+        >
+          You can view this document but not edit it. Only its creator, an org admin, or someone added as an editor can make changes.
+        </div>
+      )}
+
       {saveError && (
         <div className="mx-6 mt-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 p-3 text-sm text-red-700 dark:text-red-400">
           {saveError}
@@ -428,8 +451,8 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
       <div className="flex flex-1 overflow-hidden">
         {/* Editor area */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-          {/* Toolbar */}
-          <EditorToolbar editor={editor} />
+          {/* Toolbar (hidden read-only: toolbar commands bypass editable) */}
+          {!readOnly && <EditorToolbar editor={editor} />}
 
           {/* Summary (collapsed, optional) */}
           <div className="px-6 lg:px-8 pt-4 pb-2 shrink-0">
@@ -441,6 +464,7 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
               type="text"
               placeholder="Brief summary (optional)..."
               value={summary}
+              readOnly={readOnly}
               onChange={(e) => handleSummaryChange(e.target.value)}
               className="w-full max-w-3xl text-sm bg-transparent border-0 outline-none text-zinc-500 dark:text-zinc-400 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
             />
@@ -485,6 +509,7 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
                 value={iconEmoji}
                 onChange={(e) => setIconEmoji(e.target.value.slice(0, 2))}
                 maxLength={2}
+                disabled={readOnly}
                 className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-primary-500 dark:bg-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
               />
             </div>
@@ -497,6 +522,7 @@ export function DocumentEditorPage({ idOrSlug, onNavigate }: DocumentEditorPageP
               <select
                 id="brief-document-visibility"
                 value={visibility}
+                disabled={readOnly}
                 onChange={(e) => setVisibility(e.target.value as DocumentVisibility)}
                 className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-primary-500 dark:bg-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
               >

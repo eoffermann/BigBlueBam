@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { eq, and, isNull, gt, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { randomBytes } from 'crypto';
@@ -10,13 +10,50 @@ import { notifications } from '../db/schema/notifications.js';
 import { organizations } from '../db/schema/organizations.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
-import { setUserOrgRole, clearUserOrgRole } from '../services/role-resolver.js';
+import { setUserOrgRole, revokeOrgMembership } from '../services/role-resolver.js';
+import { invalidatePermissionsForUser } from '../services/permissions.service.js';
+import { syncGuestChannelMemberships } from '../services/guest-channel-access.service.js';
 import { checkGlobalAccountAuthority } from '../services/org.service.js';
-import { isOrgPrivileged } from '../services/org-permissions.js';
 import { projects } from '../db/schema/projects.js';
+import { orgMemberCondition } from '../services/org-membership.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
+import { requireOrgAdmin } from '../middleware/require-org-admin.js';
 import { sendGuestInvitationEmail, isSmtpConfigured } from '../lib/email-queue.js';
 import { env } from '../env.js';
+
+/**
+ * Guest administration. Every route here except the public accept route is
+ * for org admins, owners and SuperUsers only (requireOrgAdmin), and a guest
+ * may only ever be given projects of the org that invited them.
+ */
+
+type DbOrTx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * The ids in `projectIds` that are projects of `orgId`, in input order and
+ * without duplicates. Unknown ids and other orgs' projects are dropped.
+ */
+async function projectIdsInOrg(conn: DbOrTx, orgId: string, projectIds: string[]): Promise<string[]> {
+  const unique = Array.from(new Set(projectIds));
+  if (unique.length === 0) return [];
+  const rows = await conn
+    .select({ id: projects.id, org_id: projects.org_id })
+    .from(projects)
+    .where(and(inArray(projects.id, unique), eq(projects.org_id, orgId)));
+  const inOrg = new Set(rows.filter((r) => r.org_id === orgId).map((r) => r.id));
+  return unique.filter((id) => inOrg.has(id));
+}
+
+function projectsNotInOrgReply(request: FastifyRequest, reply: FastifyReply, ids: string[]) {
+  return reply.status(400).send({
+    error: {
+      code: 'CROSS_ORG_PROJECT',
+      message: 'One or more project_ids do not belong to this organization',
+      details: ids.map((id) => ({ field: 'project_ids', issue: id })),
+      request_id: request.id,
+    },
+  });
+}
 
 export default async function guestRoutes(fastify: FastifyInstance) {
   // ── POST /v1/guests/invite ─────────────────────────────────────────
@@ -26,6 +63,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         fastify.requireCan('bam.guest.invite'),
         requireScope('admin'),
       ],
@@ -38,6 +76,17 @@ export default async function guestRoutes(fastify: FastifyInstance) {
         expires_in_days: z.number().int().min(1).max(90).default(7),
       });
       const data = schema.parse(request.body);
+
+      // Every listed project must belong to the inviting org.
+      const requestedProjectIds = data.project_ids ? Array.from(new Set(data.project_ids)) : [];
+      const inviteProjectIds = await projectIdsInOrg(db, request.user!.org_id, requestedProjectIds);
+      if (inviteProjectIds.length !== requestedProjectIds.length) {
+        return projectsNotInOrgReply(
+          request,
+          reply,
+          requestedProjectIds.filter((id) => !inviteProjectIds.includes(id)),
+        );
+      }
 
       // (P1-31) Prevent scope-escalation via duplicate invitations: revoke any
       // existing pending invitations for the same (org_id, email) tuple by
@@ -69,7 +118,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
         .from(users)
         .where(
           and(
-            eq(users.org_id, request.user!.org_id),
+            orgMemberCondition(users.id, request.user!.org_id),
             eq(users.email, data.email),
           ),
         )
@@ -97,7 +146,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
           invited_by: request.user!.id,
           email: data.email,
           role: 'guest',
-          project_ids: data.project_ids ?? null,
+          project_ids: data.project_ids ? inviteProjectIds : null,
           channel_ids: data.channel_ids ?? null,
           token,
           expires_at: expiresAt,
@@ -163,7 +212,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
   // List pending invitations for the org (requires org admin/owner)
   fastify.get(
     '/v1/guests/invitations',
-    { preHandler: [requireAuth, fastify.requireCan('bam.guest_invitation.list'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.guest_invitation.list'), requireScope('admin')] },
     async (request, reply) => {
       // (P1-30) Never return the raw invitation token in list responses —
       // tokens are bearer credentials and must only be delivered to the
@@ -191,7 +240,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
   // Revoke an invitation (requires org admin/owner)
   fastify.delete<{ Params: { id: string } }>(
     '/v1/guests/invitations/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.guest_invitation.delete'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.guest_invitation.delete'), requireScope('admin')] },
     async (request, reply) => {
       const [deleted] = await db
         .delete(guestInvitations)
@@ -231,7 +280,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/v1/guests/invitations/:id/resend',
     {
-      preHandler: [requireAuth, fastify.requireCan('bam.guest_invitation_resend.create'), requireScope('admin')],
+      preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.guest_invitation_resend.create'), requireScope('admin')],
       config: {
         rateLimit: {
           max: 5,
@@ -435,9 +484,15 @@ export default async function guestRoutes(fastify: FastifyInstance) {
           });
           await setUserOrgRole(guestUser!.id, invitation.org_id, 'guest', {}, tx);
 
-          // Add the guest to specified projects as 'member' role
-          if (invitation.project_ids && invitation.project_ids.length > 0) {
-            const membershipValues = invitation.project_ids.map((projectId) => ({
+          // Add the guest to the invited projects as 'member' role. Only
+          // projects that still belong to the inviting org are joined.
+          const acceptProjectIds = await projectIdsInOrg(
+            tx,
+            invitation.org_id,
+            invitation.project_ids ?? [],
+          );
+          if (acceptProjectIds.length > 0) {
+            const membershipValues = acceptProjectIds.map((projectId) => ({
               project_id: projectId,
               user_id: guestUser!.id,
               role: 'member',
@@ -445,12 +500,25 @@ export default async function guestRoutes(fastify: FastifyInstance) {
             await tx.insert(projectMemberships).values(membershipValues);
           }
 
-          return { invitation, guestUser: { ...guestUser!, role: 'guest' } };
-        });
+          // Add the guest to the Banter channels named on the invitation.
+          // Banter gives guests no implicit access to public channels, so
+          // these memberships are the guest's whole Banter scope.
+          if (invitation.channel_ids && invitation.channel_ids.length > 0) {
+            await syncGuestChannelMemberships(
+              tx,
+              guestUser!.id,
+              invitation.org_id,
+              invitation.channel_ids,
+              { replace: false },
+            );
+          }
 
-        // NOTE: Channel membership auto-add would go here once the Banter
-        // channel_members schema is wired up. For now, channel_ids are stored
-        // on the invitation for future use.
+          return {
+            invitation,
+            guestUser: { ...guestUser!, role: 'guest' },
+            projectIds: acceptProjectIds,
+          };
+        });
 
         return reply.status(201).send({
           data: {
@@ -459,7 +527,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
             display_name: result.guestUser.display_name,
             role: result.guestUser.role,
             org_id: result.guestUser.org_id,
-            project_ids: result.invitation.project_ids,
+            project_ids: result.projectIds,
             channel_ids: result.invitation.channel_ids,
           },
         });
@@ -483,7 +551,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
   // List current guest users in the org (requires org admin/owner)
   fastify.get(
     '/v1/guests',
-    { preHandler: [requireAuth, fastify.requireCan('bam.guest.list'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.guest.list'), requireScope('admin')] },
     async (request, reply) => {
       // Wave E.F: "guest" is a value of permission_groups.legacy_role; we
       // filter via the user's org-scope group membership.
@@ -510,7 +578,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
         .innerJoin(permissionGroups, eq(permissionGroups.id, accountGroupMemberships.group_id))
         .where(
           and(
-            eq(users.org_id, request.user!.org_id),
+            orgMemberCondition(users.id, request.user!.org_id),
             eq(permissionGroups.legacy_role, 'guest'),
           ),
         )
@@ -524,13 +592,39 @@ export default async function guestRoutes(fastify: FastifyInstance) {
   // Update a guest's project and channel access (requires org admin/owner)
   fastify.patch<{ Params: { id: string } }>(
     '/v1/guests/:id/scope',
-    { preHandler: [requireAuth, fastify.requireCan('bam.guest_scope.update'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.guest_scope.update'), requireScope('admin')] },
     async (request, reply) => {
       const bodySchema = z.object({
         project_ids: z.array(z.string().uuid()).optional(),
         channel_ids: z.array(z.string()).optional(),
       });
       const data = bodySchema.parse(request.body);
+
+      // Nobody changes their own guest scope.
+      if (request.params.id === request.user!.id) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You cannot change your own access scope',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      // Every listed project must belong to the caller's org.
+      let scopeProjectIds: string[] | undefined;
+      if (data.project_ids !== undefined) {
+        const requested = Array.from(new Set(data.project_ids));
+        scopeProjectIds = await projectIdsInOrg(db, request.user!.org_id, requested);
+        if (scopeProjectIds.length !== requested.length) {
+          return projectsNotInOrgReply(
+            request,
+            reply,
+            requested.filter((id) => !scopeProjectIds!.includes(id)),
+          );
+        }
+      }
 
       // Verify the user is a guest in this org. Wave E.F: filter by the
       // user's org-scope group membership's legacy_role.
@@ -552,7 +646,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
         .where(
           and(
             eq(users.id, request.params.id),
-            eq(users.org_id, request.user!.org_id),
+            orgMemberCondition(users.id, request.user!.org_id),
             eq(permissionGroups.legacy_role, 'guest'),
           ),
         )
@@ -573,25 +667,39 @@ export default async function guestRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // Update project memberships if project_ids provided
-      if (data.project_ids !== undefined) {
-        // Remove all existing project memberships for this guest
-        await db
-          .delete(projectMemberships)
-          .where(eq(projectMemberships.user_id, guestUser.id));
-
-        // Add new project memberships
-        if (data.project_ids.length > 0) {
-          const membershipValues = data.project_ids.map((projectId) => ({
-            project_id: projectId,
-            user_id: guestUser.id,
-            role: 'member',
-          }));
-          await db.insert(projectMemberships).values(membershipValues);
-        }
+      // Replace the guest's project memberships in THIS org only. Memberships
+      // the account holds in other orgs are not this admin's to change.
+      if (scopeProjectIds !== undefined) {
+        const orgId = request.user!.org_id;
+        const newProjectIds = scopeProjectIds;
+        await db.transaction(async (tx) => {
+          const orgProjectIds = (
+            await tx.select({ id: projects.id }).from(projects).where(eq(projects.org_id, orgId))
+          ).map((p) => p.id);
+          if (orgProjectIds.length > 0) {
+            await tx
+              .delete(projectMemberships)
+              .where(
+                and(
+                  eq(projectMemberships.user_id, guestUser.id),
+                  inArray(projectMemberships.project_id, orgProjectIds),
+                ),
+              );
+          }
+          if (newProjectIds.length > 0) {
+            await tx.insert(projectMemberships).values(
+              newProjectIds.map((projectId) => ({
+                project_id: projectId,
+                user_id: guestUser.id,
+                role: 'member',
+              })),
+            );
+          }
+        });
       }
 
-      // Update the most recent accepted invitation's channel_ids if provided
+      // Update the most recent accepted invitation's channel_ids if provided,
+      // and make the guest's Banter channel memberships match the new list.
       if (data.channel_ids !== undefined) {
         await db
           .update(guestInvitations)
@@ -602,13 +710,26 @@ export default async function guestRoutes(fastify: FastifyInstance) {
               eq(guestInvitations.email, guestUser.email),
             ),
           );
+        await syncGuestChannelMemberships(
+          db,
+          guestUser.id,
+          request.user!.org_id,
+          data.channel_ids,
+          { replace: true },
+        );
       }
 
-      // Fetch updated project memberships
+      // Fetch the guest's project memberships in this org
       const updatedMemberships = await db
         .select({ project_id: projectMemberships.project_id })
         .from(projectMemberships)
-        .where(eq(projectMemberships.user_id, guestUser.id));
+        .innerJoin(projects, eq(projects.id, projectMemberships.project_id))
+        .where(
+          and(
+            eq(projectMemberships.user_id, guestUser.id),
+            eq(projects.org_id, request.user!.org_id),
+          ),
+        );
 
       // (P2-14) Notify the guest that their scope has been updated.
       // The notifications table requires project_id (notNull), so we attach
@@ -648,19 +769,9 @@ export default async function guestRoutes(fastify: FastifyInstance) {
   // Remove a guest from the org (deactivate) (requires org admin/owner)
   fastify.delete<{ Params: { id: string } }>(
     '/v1/guests/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.guest.delete'), requireScope('admin')] },
+    { preHandler: [requireAuth, requireOrgAdmin, fastify.requireCan('bam.guest.delete'), requireScope('admin')] },
     async (request, reply) => {
-      // Removing a guest is an org admin action.
-      if (!request.user!.is_superuser && !isOrgPrivileged(request.user!.role)) {
-        return reply.status(403).send({
-          error: {
-            code: 'FORBIDDEN',
-            message: 'Only organization admins can remove guests',
-            details: [],
-            request_id: request.id,
-          },
-        });
-      }
+      // Removing a guest is an org admin action (requireOrgAdmin above).
 
       // Verify the user is a guest in this org. Wave E.F: filter via
       // account_group_memberships → permission_groups.legacy_role.
@@ -679,7 +790,7 @@ export default async function guestRoutes(fastify: FastifyInstance) {
         .where(
           and(
             eq(users.id, request.params.id),
-            eq(users.org_id, request.user!.org_id),
+            orgMemberCondition(users.id, request.user!.org_id),
             eq(permissionGroups.legacy_role, 'guest'),
           ),
         )
@@ -710,33 +821,10 @@ export default async function guestRoutes(fastify: FastifyInstance) {
       });
       if (!authority.allowed) {
         const orgId = request.user!.org_id;
-        await db.transaction(async (tx) => {
-          const orgProjectIds = (
-            await tx
-              .select({ id: projects.id })
-              .from(projects)
-              .where(eq(projects.org_id, orgId))
-          ).map((p) => p.id);
-          if (orgProjectIds.length > 0) {
-            await tx
-              .delete(projectMemberships)
-              .where(
-                and(
-                  eq(projectMemberships.user_id, guestUser.id),
-                  inArray(projectMemberships.project_id, orgProjectIds),
-                ),
-              );
-          }
-          await clearUserOrgRole(guestUser.id, orgId, tx);
-          await tx
-            .delete(organizationMemberships)
-            .where(
-              and(
-                eq(organizationMemberships.user_id, guestUser.id),
-                eq(organizationMemberships.org_id, orgId),
-              ),
-            );
-        });
+        // The same removal as any other member: role, project and channel
+        // memberships, org-pinned API keys and the sessions acting here.
+        const removed = await db.transaction((tx) => revokeOrgMembership(guestUser.id, orgId, tx));
+        if (removed) await invalidatePermissionsForUser(guestUser.id, orgId);
         return reply.send({ data: { success: true, scope: 'org' } });
       }
 

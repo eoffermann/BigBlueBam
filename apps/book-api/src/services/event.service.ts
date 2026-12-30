@@ -4,15 +4,17 @@ import { db } from '../db/index.js';
 import { bookEvents, bookEventAttendees } from '../db/schema/index.js';
 import { notFound, badRequest } from '../lib/utils.js';
 import { eventUrl } from '../lib/urls.js';
+import { buildSurfaceHuddleRoomName } from '@bigbluebam/shared';
 
 /**
  * Canonical LiveKit room for a Book-native event (D-4). Matches the v2
  * unified-call naming contract: the Bureau docked box auto-joins this room
  * for anyone viewing /book/events/{id} because the Book SPA advertises the
- * event id as its surface_id.
+ * event id as its surface_id. The name comes from the shared helper
+ * bureau-api mints with, so it carries the event's org like every huddle.
  */
-export function buildBookHuddleRoomName(eventId: string): string {
-  return `huddle-book-${eventId}`;
+export function buildBookHuddleRoomName(orgId: string, eventId: string): string {
+  return buildSurfaceHuddleRoomName(orgId, 'book', eventId);
 }
 
 // ---------------------------------------------------------------------------
@@ -169,7 +171,7 @@ export async function createEvent(
       meeting_url: hasExternalMeetingUrl ? input.meeting_url : eventUrl(eventId),
       livekit_room_name: hasExternalMeetingUrl
         ? null
-        : buildBookHuddleRoomName(eventId),
+        : buildBookHuddleRoomName(orgId, eventId),
       start_at: startAt,
       end_at: endAt,
       all_day: input.all_day ?? false,

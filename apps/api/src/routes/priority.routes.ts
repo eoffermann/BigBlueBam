@@ -21,6 +21,7 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { priorities } from '../db/schema/priorities.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
+import { requireOrgAdmin } from '../middleware/require-org-admin.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
 const VALUE_RE = /^[a-z0-9][a-z0-9_-]{0,49}$/;
@@ -83,6 +84,7 @@ export default async function priorityRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         requireScope('admin'),
         fastify.requireCan('bam.priority.create'),
       ],
@@ -146,6 +148,7 @@ export default async function priorityRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         requireScope('admin'),
         fastify.requireCan('bam.priority.update'),
       ],
@@ -206,6 +209,7 @@ export default async function priorityRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         requireScope('admin'),
         fastify.requireCan('bam.priority.delete'),
       ],
@@ -328,6 +332,7 @@ export default async function priorityRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgAdmin,
         requireScope('admin'),
         fastify.requireCan('bam.priority.update'),
       ],

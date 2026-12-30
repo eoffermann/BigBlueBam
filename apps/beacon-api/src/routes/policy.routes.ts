@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import * as policyService from '../services/policy.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const setPolicySchema = z.object({
   scope: z.enum(['System', 'Organization', 'Project']),
@@ -33,23 +34,56 @@ export default async function policyRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // PUT /policies — set or update a policy (Admin+ only)
+  // PUT /policies: set or update a policy. Organization scope needs an org
+  // admin or owner, Project scope an org admin or owner or that project's
+  // admin (checked in the handler), and System scope a SuperUser. Viewers
+  // and guests never reach the handler.
   fastify.put(
     '/policies',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.policy.update'), requireScope('read_write')] },
+    {
+      preHandler: [
+        requireAuth,
+        requireOrgRole('member'),
+        fastify.requireCan('beacon.policy.update'),
+        requireScope('read_write'),
+      ],
+    },
     async (request, reply) => {
       const data = setPolicySchema.parse(request.body);
 
-      // Permission checks per §8
-      if (data.scope === 'System' && !request.user!.is_superuser) {
-        return reply.status(403).send({
-          error: {
-            code: 'FORBIDDEN',
-            message: 'Only SuperUsers can set system-level policies',
-            details: [],
-            request_id: request.id,
-          },
+      const forbidden = (message: string) =>
+        reply.status(403).send({
+          error: { code: 'FORBIDDEN', message, details: [], request_id: request.id },
         });
+
+      // Permission checks per §8. These hold whether or not the permission
+      // catalog check above is enforcing.
+      const user = request.user!;
+      const isOrgAdmin = user.is_superuser || user.role === 'admin' || user.role === 'owner';
+
+      if (data.scope === 'System' && !user.is_superuser) {
+        return forbidden('Only SuperUsers can set system-level policies');
+      }
+      if (data.scope === 'Organization' && !isOrgAdmin) {
+        return forbidden('Only org admins and owners can set organization-level policies');
+      }
+      if (data.scope === 'Project') {
+        if (!data.project_id) {
+          return reply.status(400).send({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'project_id is required for Project policies',
+              details: [{ field: 'project_id', issue: 'required' }],
+              request_id: request.id,
+            },
+          });
+        }
+        // The project must be in the caller's org (404 otherwise), and the
+        // caller must be an org admin/owner or an admin of that project.
+        await policyService.assertProjectInOrg(data.project_id, user.org_id);
+        if (!isOrgAdmin && !(await policyService.isProjectAdmin(data.project_id, user.id))) {
+          return forbidden('Only org admins, owners and project admins can set project-level policies');
+        }
       }
 
       const result = await policyService.setPolicy(

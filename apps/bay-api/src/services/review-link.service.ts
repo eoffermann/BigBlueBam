@@ -10,6 +10,7 @@ import {
 } from '../db/schema/index.js';
 import { users } from '../db/schema/bbb-refs.js';
 import { env } from '../env.js';
+import { assertBinAssetAccessible } from '../lib/bin-asset-ref.js';
 import { NotFoundError, GoneError, ForbiddenError } from './errors.js';
 
 export interface CreateLinkInput {
@@ -22,14 +23,27 @@ function shareUrl(token: string): string {
   return `${env.PUBLIC_URL.replace(/\/+$/, '')}/bay/r/${token}`;
 }
 
-/** Mint a share link for a review the caller's org owns. */
-export async function createReviewLink(orgId: string, userId: string, input: CreateLinkInput) {
+/**
+ * Mint a share link for a review the caller's org owns. The link hands the
+ * review's Bin file to anyone holding it, so the caller must be able to see
+ * that Bin file themselves.
+ */
+export async function createReviewLink(
+  orgId: string,
+  userId: string,
+  input: CreateLinkInput,
+  role = 'member',
+) {
   const asset = await db
-    .select({ id: bayAssets.id })
+    .select({ id: bayAssets.id, bin_asset_id: bayAssetVersions.bin_asset_id })
     .from(bayAssets)
+    .leftJoin(bayAssetVersions, eq(bayAssetVersions.id, bayAssets.current_version_id))
     .where(and(eq(bayAssets.id, input.asset_id), eq(bayAssets.org_id, orgId)))
     .limit(1);
   if (!asset[0]) throw new NotFoundError('Review not found');
+  if (asset[0].bin_asset_id) {
+    await assertBinAssetAccessible(asset[0].bin_asset_id, { id: userId, org_id: orgId, role });
+  }
 
   const token = randomBytes(24).toString('hex');
   const expiresAt =
@@ -112,7 +126,7 @@ export async function getPublicReviewByToken(token: string) {
       current_version_id: bayAssets.current_version_id,
     })
     .from(bayAssets)
-    .where(eq(bayAssets.id, link.asset_id))
+    .where(and(eq(bayAssets.id, link.asset_id), eq(bayAssets.org_id, link.org_id)))
     .limit(1);
   const asset = assetRows[0];
   if (!asset) throw new NotFoundError('Review not found');
@@ -175,16 +189,23 @@ export async function getPublicReviewByToken(token: string) {
   };
 }
 
-/** Resolve the bin_asset_id behind a token's review (for the media stream). */
-export async function resolveTokenBinAsset(token: string): Promise<string | null> {
+/**
+ * Resolve the Bin file behind a token's review (for the media stream), with
+ * the link's org. The review must belong to the link's org, and the media
+ * reader only serves a Bin asset of that same org.
+ */
+export async function resolveTokenBinAsset(
+  token: string,
+): Promise<{ bin_asset_id: string; org_id: string } | null> {
   const link = await getActiveLink(token);
   const rows = await db
     .select({ bin_asset_id: bayAssetVersions.bin_asset_id })
     .from(bayAssets)
     .leftJoin(bayAssetVersions, eq(bayAssetVersions.id, bayAssets.current_version_id))
-    .where(eq(bayAssets.id, link.asset_id))
+    .where(and(eq(bayAssets.id, link.asset_id), eq(bayAssets.org_id, link.org_id)))
     .limit(1);
-  return rows[0]?.bin_asset_id ?? null;
+  const binAssetId = rows[0]?.bin_asset_id ?? null;
+  return binAssetId ? { bin_asset_id: binAssetId, org_id: link.org_id } : null;
 }
 
 export interface GuestCommentInput {
@@ -201,7 +222,7 @@ export async function addGuestComment(token: string, input: GuestCommentInput) {
   const assetRows = await db
     .select({ current_version_id: bayAssets.current_version_id })
     .from(bayAssets)
-    .where(eq(bayAssets.id, link.asset_id))
+    .where(and(eq(bayAssets.id, link.asset_id), eq(bayAssets.org_id, link.org_id)))
     .limit(1);
   const versionId = assetRows[0]?.current_version_id;
   if (!versionId) throw new NotFoundError('This review has no version to comment on');

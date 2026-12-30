@@ -415,15 +415,23 @@ export function registerBeaconTools(server: McpServer, api: ApiClient, beaconApi
 
   registerTool(server, {
     name: 'beacon_policy_set',
-    description: 'Set or update the Beacon governance policy at a given scope level.',
+    description:
+      'Set or update the Beacon expiry policy at one scope level. System needs a SuperUser; Organization needs an org admin/owner; Project needs an org admin/owner or an admin of that project. A child policy must stay inside its parent bounds.',
+    // Matches setPolicySchema in apps/beacon-api/src/routes/policy.routes.ts.
     input: {
-      project_id: z.string().uuid().optional().describe('Project ID (omit for org-level)'),
-      verification_interval_days: z.number().int().positive().optional().describe('Days between required verifications'),
-      grace_period_days: z.number().int().min(0).optional().describe('Grace period before archiving'),
-      auto_archive: z.boolean().optional().describe('Whether to auto-archive expired Beacons'),
-      tag_affinity_threshold: z.number().int().min(1).max(5).optional().describe('Min shared tags for implicit graph edges'),
+      scope: z.enum(['System', 'Organization', 'Project']).describe('Policy level to set'),
+      project_id: z.string().uuid().optional().describe('Project ID (required when scope is Project)'),
+      min_expiry_days: z.number().int().min(1).describe('Shortest expiry an entry may have, in days'),
+      max_expiry_days: z.number().int().min(1).describe('Longest expiry an entry may have, in days'),
+      default_expiry_days: z.number().int().min(1).describe('Expiry given to new entries, in days'),
+      grace_period_days: z.number().int().min(1).describe('Days after expiry before an entry is archived'),
     },
-    returns: z.object({ ok: z.boolean() }).passthrough(),
+    returns: z
+      .object({
+        data: z.record(z.unknown()).optional(),
+        warnings: z.array(z.unknown()).optional(),
+      })
+      .passthrough(),
     handler: async (params) => {
       const result = await client.request('PUT', '/policies', params);
       return result.ok ? ok(result.data) : err('setting policy', result.data);

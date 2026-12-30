@@ -1025,6 +1025,20 @@ export default async function messageRoutes(fastify: FastifyInstance) {
         .where(eq(banterChannels.id, row.message.channel_id))
         .limit(1);
 
+      // The channel must belong to the caller's active org. A channel
+      // membership left over from an org the caller no longer belongs to
+      // grants nothing.
+      if (!channel || channel.org_id !== user.org_id) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Message not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
       const [membership] = await db
         .select()
         .from(banterChannelMemberships)

@@ -158,6 +158,18 @@ const externalUrlSchema = (max = 2048) =>
       },
     );
 
+// Helper: URL of a platform-internal service (for example the voice agent
+// at http://voice-agent:4003). Only SuperUsers write these keys and the
+// value is meant to point inside the deployment, so the public-host rule
+// does not apply; it must still be a plain http(s) URL.
+const internalServiceUrlSchema = (max = 2048) =>
+  z
+    .string()
+    .min(1)
+    .max(max)
+    .url()
+    .refine((val) => /^https?:\/\//i.test(val), { message: 'Only http and https URLs are allowed' });
+
 const KEY_VALIDATORS: Record<string, z.ZodType> = {
   root_redirect: z.enum(ROOT_REDIRECT_VALUES),
 
@@ -196,7 +208,7 @@ const KEY_VALIDATORS: Record<string, z.ZodType> = {
   'calling.livekit_host': externalUrlSchema(2048),
   'calling.livekit_api_key': z.string().min(4).max(256),
   'calling.livekit_api_secret': z.string().min(16).max(512),
-  'calling.voice_agent_url': externalUrlSchema(2048),
+  'calling.voice_agent_url': internalServiceUrlSchema(2048),
   'calling.global_enabled': z.boolean(),
   // Platform tier of the project -> org -> platform calling defaults, read by
   // services/project-calling-settings.service.ts::getPlatformCallingTier.

@@ -37,14 +37,17 @@ const USER_ID = '11111111-1111-1111-1111-111111111111';
 const ORG_ID = '33333333-3333-3333-3333-333333333333';
 const TICKET_ID = '44444444-4444-4444-4444-444444444444';
 
-// Signed-in unless the test sends `x-test-anon: 1`.
+// Signed-in org admin (a helpdesk agent) unless the test sends
+// `x-test-anon: 1`. Role checks are covered in
+// internal-helpdesk-agent-roles.test.ts.
 vi.mock('../src/plugins/auth.js', () => ({
   requireAuth: async (request: any, reply: any) => {
     if (request.headers['x-test-anon']) {
       return reply.status(401).send({ error: { code: 'UNAUTHORIZED', message: 'no session' } });
     }
-    request.user = { id: USER_ID, org_id: ORG_ID };
+    request.user = { id: USER_ID, org_id: ORG_ID, role: 'admin', is_superuser: false, api_key_scope: null };
   },
+  requireScope: () => async () => {},
 }));
 
 const { default: internalHelpdeskRoutes } = await import('../src/routes/internal-helpdesk.routes.js');

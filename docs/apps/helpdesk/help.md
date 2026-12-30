@@ -37,6 +37,8 @@ The portal is served at `/helpdesk/`. Visiting the bare site root redirects to t
 
 A customer needs an account on the org's portal before they can file tickets. This account uses Helpdesk's own customer sign-in, which is separate from the suite single sign-on that staff use for Bam and the other apps; a customer never needs a Bam account. Registration is built in unless the admin has disabled signups. There is no separate install step: any org with a Helpdesk settings row is live.
 
+A customer account works only on the portal it was created on. Signed in to one org's portal, a customer cannot view or file tickets on another org's portal; they need a separate account there. Tickets filed through a per-project portal go to that project only while it is open: an archived project's portal address no longer works.
+
 There is no Knowledge Base in Helpdesk. If you are looking for a searchable knowledge base, that is the separate Beacon app.
 
 ![Support portal](screenshots/light/01-portal-entry.png)
@@ -79,6 +81,10 @@ To sign in:
 4. You land on **My Tickets**.
 
 The footer link "Dont have an account? Create one" sends you to registration. If signups are disabled for the org, that link routes to the Bam beta gate instead. Repeated failed logins lock the account temporarily.
+
+Sign in on your own organization's portal: the portal address decides which account is checked. A program that calls the sign-in or registration API without naming a portal lands on the oldest portal on the server, so on a server with several portals it should name its portal.
+
+Some very old customer accounts were created before each account belonged to one portal. Such an account sees "This account is not linked to a helpdesk portal." and must register again on its organization's portal. Its earlier tickets stay with the old account; ask the support team if you need them.
 
 ### Verify email
 
@@ -204,7 +210,11 @@ The Help viewer is built into the portal. Press the `?` key from anywhere in the
 
 ### The agent queue (REST and MCP only)
 
-Support agents work tickets through the agent REST surface under `/helpdesk/api/agents/`, not through the customer portal. There is no agent SPA in Helpdesk. Agents authenticate with a per-agent agent API key (prefixed `hdag_`) sent in the `X-Agent-Key` header. A plain Bam session cookie alone is not accepted on the agent routes.
+Support agents work tickets through the agent REST surface under `/helpdesk/api/agents/`, not through the customer portal. There is no agent SPA in Helpdesk. Agents authenticate with a per-agent agent API key (prefixed `hdag_`) sent in the `X-Agent-Key` header. A plain Bam session cookie alone is not accepted on the agent routes. The key says who you are; you must also be a helpdesk agent of the org the request works in, so a viewer or guest of that org is refused even with a valid key.
+
+Inside Bam, the task drawer's **Helpdesk** tab and the helpdesk queue page read and answer tickets for you. Only helpdesk agents of your organization can use them: org owners and admins, members who have been issued a helpdesk agent key, and SuperUsers. Viewers and guests cannot, and a member without an agent key sees "Only helpdesk agents can work support tickets."
+
+Helpdesk agent keys are issued by whoever runs your BigBlueBam server, with the `create-helpdesk-agent-key` command on the server. Org owners and admins cannot issue them from inside the product. If you are a member who needs the Helpdesk tab, ask your platform operator for a key, or ask an org owner to make you an admin. A key is not tied to one organization: it makes you a helpdesk agent in every organization where you are a member.
 
 What agents can do on the agent surface:
 

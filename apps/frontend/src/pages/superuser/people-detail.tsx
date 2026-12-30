@@ -417,6 +417,14 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 // ─── Overview Tab ───────────────────────────────────────────────────────────
 
 function OverviewTab({ user, onChangeEmail }: { user: SuperuserUserDetail; onChangeEmail: () => void }) {
+  const queryClient = useQueryClient();
+  const confirmEmail = useMutation({
+    mutationFn: () => superuserUsersApi.confirmEmail(user.id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['superuser', 'users', user.id] });
+      queryClient.invalidateQueries({ queryKey: ['superuser', 'users'] });
+    },
+  });
   return (
     <div className="space-y-5">
       {!user.is_active && user.disabled_at && (
@@ -448,9 +456,33 @@ function OverviewTab({ user, onChangeEmail }: { user: SuperuserUserDetail; onCha
               {user.email_verified ? (
                 <Badge variant="success">Verified</Badge>
               ) : (
-                <Badge variant="warning">Unverified</Badge>
+                <>
+                  <Badge variant="warning">Unverified</Badge>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={confirmEmail.isPending}
+                    title="Use this only after checking that this person really uses this address. A confirmed address can accept invitations sent to it."
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Mark ${user.email} as confirmed? Do this only if you know this person uses this address.`,
+                        )
+                      ) {
+                        confirmEmail.mutate();
+                      }
+                    }}
+                  >
+                    Mark as confirmed
+                  </Button>
+                </>
               )}
             </div>
+            {confirmEmail.isError && (
+              <p className="mt-1 text-xs text-red-600">
+                {(confirmEmail.error as Error)?.message ?? 'Could not mark the address as confirmed'}
+              </p>
+            )}
           </Row>
           <Row label="Avatar">
             <span className="text-zinc-700 dark:text-zinc-300">

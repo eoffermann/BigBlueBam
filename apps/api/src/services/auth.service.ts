@@ -1,6 +1,8 @@
 import { eq, and, sql, isNull } from 'drizzle-orm';
 import argon2 from 'argon2';
 import { nanoid } from 'nanoid';
+import { randomBytes } from 'node:crypto';
+import { currentAddressConfirmedSet } from '../lib/email-confirmation.js';
 import { db } from '../db/index.js';
 import { organizations } from '../db/schema/organizations.js';
 import { users } from '../db/schema/users.js';
@@ -168,8 +170,25 @@ export async function bootstrap(data: BootstrapInput, meta?: SessionMetadata) {
   return result;
 }
 
+/**
+ * A fresh token for confirming that the account holder receives mail at the
+ * account's address. Stored in users.email_verification_token with
+ * pending_email left NULL (an email-change token always has pending_email
+ * set), and redeemed by POST /auth/verify-email/:token.
+ */
+export function newEmailVerificationToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+/**
+ * Public self-signup. The account starts with email_verified = false: the
+ * registrant has not yet shown they receive mail at the address. Until they
+ * redeem the returned verificationToken (sent to them by email), the account
+ * cannot accept an invitation into another organization.
+ */
 export async function register(data: RegisterInput, meta?: SessionMetadata) {
   const passwordHash = await argon2.hash(data.password);
+  const verificationToken = newEmailVerificationToken();
   const orgSlug = slugify(data.org_name);
 
   if (RESERVED_ORG_SLUGS.has(orgSlug)) {
@@ -195,6 +214,9 @@ export async function register(data: RegisterInput, meta?: SessionMetadata) {
         email: data.email,
         display_name: data.display_name,
         password_hash: passwordHash,
+        email_verified: false,
+        email_verification_token: verificationToken,
+        email_verification_sent_at: new Date(),
       })
       .returning();
 
@@ -212,7 +234,83 @@ export async function register(data: RegisterInput, meta?: SessionMetadata) {
     return { org: org!, user: user!, session };
   });
 
-  return result;
+  return { ...result, verificationToken };
+}
+
+/**
+ * Mark the account's current address as confirmed. Used when a signup
+ * confirmation link is redeemed. Does nothing while an email change is in
+ * flight (pending_email set): the token column then holds the change token.
+ */
+export async function confirmAccountEmail(userId: string): Promise<void> {
+  await db
+    .update(users)
+    .set(currentAddressConfirmedSet())
+    .where(and(eq(users.id, userId), isNull(users.pending_email)));
+}
+
+/**
+ * An operator (SuperUser action or `cli verify-email`) confirms the account's
+ * current address by hand, for installs that cannot deliver the
+ * confirmation email. A pending email change is left as it is. Returns the
+ * account's address, or null when there is no such account.
+ */
+export async function markCurrentAddressConfirmed(
+  userId: string,
+): Promise<{ id: string; email: string } | null> {
+  const [row] = await db
+    .update(users)
+    .set(currentAddressConfirmedSet())
+    .where(eq(users.id, userId))
+    .returning({ id: users.id, email: users.email });
+  return row ?? null;
+}
+
+export type ReissueEmailVerificationResult =
+  | { status: 'issued'; token: string }
+  | { status: 'already_verified' }
+  /** The current address is unconfirmed and a change to `pending_email` is
+   *  in flight: the link that matters is the one mailed to that address. */
+  | { status: 'change_pending'; pending_email: string }
+  | { status: 'not_found' };
+
+/**
+ * Issue a new signup confirmation token for an account whose current address
+ * is not confirmed yet, or report why there is nothing to send.
+ */
+export async function reissueEmailVerificationToken(
+  userId: string,
+  attempt = 0,
+): Promise<ReissueEmailVerificationResult> {
+  const [current] = await db
+    .select({ email_verified: users.email_verified, pending_email: users.pending_email })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!current) return { status: 'not_found' };
+  if (current.email_verified) return { status: 'already_verified' };
+  if (current.pending_email) return { status: 'change_pending', pending_email: current.pending_email };
+
+  const token = newEmailVerificationToken();
+  const updated = await db
+    .update(users)
+    .set({
+      email_verification_token: token,
+      email_verification_sent_at: new Date(),
+      updated_at: new Date(),
+    })
+    .where(
+      and(
+        eq(users.id, userId),
+        eq(users.email_verified, false),
+        isNull(users.pending_email),
+      ),
+    )
+    .returning({ id: users.id });
+  if (updated.length > 0) return { status: 'issued', token };
+  // The row changed between the read and the write; report its new state.
+  if (attempt === 0) return reissueEmailVerificationToken(userId, 1);
+  throw new Error('email verification token could not be reissued');
 }
 
 export async function login(
@@ -266,15 +364,15 @@ export async function login(
 
   // Org-context consistency with resolveOrgContext (plugins/auth.ts). That
   // resolver — which every authenticated request runs — resolves the active
-  // org as: any membership in a NON-deleted org, else a fallback to
-  // users.org_id only if THAT org is non-deleted; otherwise it throws 403
-  // ("User has no active organization memberships"). Login historically
-  // skipped this and returned users.org_id blindly, so a user whose only org
-  // is soft-deleted (and who has no other membership) could log in (200) yet
-  // 403 on every subsequent call — and the SPA, which treats that 403 as
-  // "unauthenticated", bounced them straight back to login. Mirror the
-  // resolver here so login and the session agree: reject up front with a clear
-  // message instead of minting a session that can't do anything.
+  // org as a membership in a NON-deleted org; with none it throws 403
+  // ("User has no active organization memberships"). users.org_id (the home
+  // org) is not membership and is not consulted: a member removed from their
+  // home org keeps it. Login historically skipped this, so a user with no
+  // live membership could log in (200) yet 403 on every subsequent call, and
+  // the SPA, which treats that 403 as "unauthenticated", bounced them straight
+  // back to login. Mirror the resolver here so login and the session agree:
+  // reject up front with a clear message instead of minting a session that
+  // can't do anything.
   const [activeMembership] = await db
     .select({ org_id: organizationMemberships.org_id })
     .from(organizationMemberships)
@@ -282,23 +380,12 @@ export async function login(
     .where(and(eq(organizationMemberships.user_id, user.id), isNull(organizations.deleted_at)))
     .limit(1);
   if (!activeMembership) {
-    let hasActiveLegacyOrg = false;
-    if (user.org_id) {
-      const [activeOrg] = await db
-        .select({ id: organizations.id })
-        .from(organizations)
-        .where(and(eq(organizations.id, user.org_id), isNull(organizations.deleted_at)))
-        .limit(1);
-      hasActiveLegacyOrg = !!activeOrg;
-    }
-    if (!hasActiveLegacyOrg) {
-      throw new AuthError(
-        'NO_ACTIVE_ORG',
-        'Your account is not attached to an active organization. Contact an administrator.',
-        403,
-        'no_active_org',
-      );
-    }
+    throw new AuthError(
+      'NO_ACTIVE_ORG',
+      'Your account is not attached to an active organization. Contact an administrator.',
+      403,
+      'no_active_org',
+    );
   }
 
   let session: typeof sessions.$inferSelect;

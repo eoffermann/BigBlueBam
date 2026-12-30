@@ -49,7 +49,8 @@ function formatCustomFieldForCsv(value: unknown): string {
 export default async function exportRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/export',
-    { preHandler: [requireAuth, requireProjectAccess(), shadowOnly('bam.project.export')], config: { rateLimit: { max: 3, timeWindow: '1 minute' } } },
+    // Export only reads the project, so every project member may run it.
+    { preHandler: [requireAuth, requireProjectAccess('id', 'read'), shadowOnly('bam.project.export')], config: { rateLimit: { max: 3, timeWindow: '1 minute' } } },
     async (request, reply) => {
       const schema = z.object({
         format: z.enum(['json', 'csv']),

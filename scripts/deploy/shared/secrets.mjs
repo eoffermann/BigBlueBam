@@ -27,6 +27,10 @@ export function generateSecrets() {
     REDIS_PASSWORD: randomHex(24),
     LIVEKIT_API_KEY: 'API' + randomHex(16),
     LIVEKIT_API_SECRET: randomHex(32),
+    // One-time setup token for creating the first SuperUser through the
+    // website (/b3/bootstrap). Printed in the setup link when the operator
+    // defers admin creation; useless once a SuperUser exists.
+    BOOTSTRAP_TOKEN: randomHex(24),
   };
 }
 
@@ -188,7 +192,19 @@ export async function promptRootRedirect() {
  * Build a complete env config object from all collected choices.
  */
 export function buildEnvConfig(choices) {
-  const { secrets, storage, vectorDb, livekit, integrations, domain, portMapping, tlsConfig } = choices;
+  const {
+    secrets,
+    storage,
+    vectorDb,
+    livekit,
+    integrations,
+    domain,
+    portMapping,
+    tlsConfig,
+    // True for docker-compose, whose stack always runs the bundled LiveKit
+    // container; false on Railway.
+    bundledLiveKit = true,
+  } = choices;
 
   // Port mapping — null/undefined means "use the laptop defaults". The
   // advanced-port-mapping flow returns { ports: { HTTP_PORT, HTTPS_PORT,
@@ -237,6 +253,7 @@ export function buildEnvConfig(choices) {
     SESSION_SECRET: secrets.SESSION_SECRET,
     INTERNAL_HELPDESK_SECRET: secrets.INTERNAL_HELPDESK_SECRET,
     INTERNAL_SERVICE_SECRET: secrets.INTERNAL_SERVICE_SECRET,
+    ...(secrets.BOOTSTRAP_TOKEN ? { BOOTSTRAP_TOKEN: secrets.BOOTSTRAP_TOKEN } : {}),
 
     // Node environment
     NODE_ENV: 'production',
@@ -277,6 +294,14 @@ export function buildEnvConfig(choices) {
     env.LIVEKIT_URL = livekit.LIVEKIT_URL;
     env.LIVEKIT_API_KEY = livekit.LIVEKIT_API_KEY;
     env.LIVEKIT_API_SECRET = livekit.LIVEKIT_API_SECRET;
+  } else if (bundledLiveKit) {
+    // "Skip for now" on docker-compose: the bundled LiveKit container is
+    // still part of the stack and its port is published, so it gets a
+    // generated pair too. docker compose refuses to start without one, and
+    // nothing falls back to LiveKit's public development pair. (Railway has
+    // no bundled LiveKit, so skipping there leaves the keys unset.)
+    env.LIVEKIT_API_KEY = secrets.LIVEKIT_API_KEY;
+    env.LIVEKIT_API_SECRET = secrets.LIVEKIT_API_SECRET;
   }
 
   // Integrations

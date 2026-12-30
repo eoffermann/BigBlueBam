@@ -29,6 +29,7 @@
 import { randomBytes } from 'node:crypto';
 import argon2 from 'argon2';
 import { and, eq, isNull, lt, sql } from 'drizzle-orm';
+import { apiKeyStorageFields } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { apiKeys } from '../db/schema/api-keys.js';
 import { users } from '../db/schema/users.js';
@@ -271,9 +272,10 @@ export async function mintRunCredential(
     .where(and(eq(apiKeys.name, RUN_CREDENTIAL_KEY_NAME), lt(apiKeys.expires_at, new Date())));
 
   // Same shape as a user-created key (api-key.routes.ts): random base64url,
-  // first 8 characters stored as the lookup prefix.
+  // stored with its 8-char prefix and its key_lookup hash.
   const token = randomBytes(32).toString('base64url');
   const keyHash = await argon2.hash(token);
+  const storage = await apiKeyStorageFields(token);
   const expiresAt = new Date(Date.now() + RUN_CREDENTIAL_TTL_SECONDS * 1000);
 
   const [row] = await db
@@ -283,7 +285,8 @@ export async function mintRunCredential(
       org_id: decision.orgId,
       name: RUN_CREDENTIAL_KEY_NAME,
       key_hash: keyHash,
-      key_prefix: token.slice(0, 8),
+      key_prefix: storage.key_prefix,
+      key_lookup: storage.key_lookup,
       scope: decision.scope,
       project_ids: null,
       expires_at: expiresAt,

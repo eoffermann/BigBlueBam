@@ -7,27 +7,27 @@
  *   a Brief document; we answer { allowed, can_share } so recipients
  *   without access are quietly filtered (§10 step 3).
  *
- * The decision mirrors middleware/authorize.ts::requireDocumentAccess
+ * The decision is the shared Brief access rule in lib/document-access.ts
  * (private = creator + collaborators, project = project members or
  * collaborators, organization = whole org; org admins/owners and
- * superusers always pass). Keep the two in sync when the visibility
- * model changes.
+ * superusers always pass), the same one the REST guards and the Yjs
+ * WebSocket use.
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { isOrgMember } from '@bigbluebam/db-stubs';
 import { db } from '../db/index.js';
 import {
   accountGroupMemberships,
-  briefCollaborators,
   briefDocuments,
   permissionGroups,
-  projectMemberships,
   users,
 } from '../db/schema/index.js';
 import { env } from '../env.js';
+import { computeDocumentAccess } from '../lib/document-access.js';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -87,12 +87,6 @@ function parseDocumentRefFromUrl(targetUrl: string): string | null {
   return m?.[1] ?? null;
 }
 
-const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
-function roleLevel(role: string): number {
-  const idx = ROLE_HIERARCHY.indexOf(role as (typeof ROLE_HIERARCHY)[number]);
-  return idx >= 0 ? idx : -1;
-}
-
 export default async function internalRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/internal/can-read',
@@ -142,6 +136,11 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         return reply.send({ allowed: true, can_share: true, reason: 'superuser' });
       }
 
+      // The user must still be a member of the org (by membership;
+      // users.org_id is only the home org). A member removed since the
+      // summon was planned is refused.
+      if (!(await isOrgMember(db, user.id, body.org_id))) return deny('not_org_member');
+
       let role = 'member';
       const [roleRow] = await db
         .select({ legacy_role: permissionGroups.legacy_role })
@@ -160,42 +159,15 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         .limit(1);
       if (roleRow?.legacy_role) role = roleRow.legacy_role;
 
-      const isCreator = doc.created_by === user.id;
-      const isOrgAdmin = roleLevel(role) >= roleLevel('admin');
-      const canShare = isCreator || isOrgAdmin;
-
-      if (isCreator || isOrgAdmin) {
-        return reply.send({ allowed: true, can_share: canShare });
-      }
-
-      if (doc.visibility === 'organization') {
-        return reply.send({ allowed: true, can_share: false });
-      }
-
-      const [collab] = await db
-        .select({ id: briefCollaborators.id })
-        .from(briefCollaborators)
-        .where(
-          and(
-            eq(briefCollaborators.document_id, doc.id),
-            eq(briefCollaborators.user_id, user.id),
-          ),
-        )
-        .limit(1);
-      if (collab) return reply.send({ allowed: true, can_share: false });
-
-      if (doc.visibility === 'project' && doc.project_id) {
-        const [membership] = await db
-          .select({ id: projectMemberships.id })
-          .from(projectMemberships)
-          .where(
-            and(
-              eq(projectMemberships.project_id, doc.project_id),
-              eq(projectMemberships.user_id, user.id),
-            ),
-          )
-          .limit(1);
-        if (membership) return reply.send({ allowed: true, can_share: false });
+      // Same rule as the REST guards and the WebSocket (lib/document-access.ts).
+      const access = await computeDocumentAccess(doc, {
+        id: user.id,
+        org_id: body.org_id,
+        role,
+        is_superuser: false,
+      });
+      if (access.canView || access.canEdit) {
+        return reply.send({ allowed: true, can_share: access.isOwnerOrAdmin });
       }
 
       return deny('no_access');

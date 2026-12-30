@@ -20,8 +20,10 @@ import { generatePassword } from './password-generator.service.js';
 import { refreshPermissionContext } from './permission-context-refresh.js';
 import { checkAdminDeletionEligibility } from './user-deletion.service.js';
 import { checkRankAbove, ROLE_HIERARCHY } from './role-rank.js';
+import { isOrgPrivileged, orgRoleWithin } from './org-permissions.js';
 import { disableAccountValues } from './account-disable.js';
 import { RUN_CREDENTIAL_KEY_NAME } from '../lib/run-credential-name.js';
+import { apiKeyStorageFields } from '@bigbluebam/shared';
 
 /**
  * The columns of a users row that member-management responses may carry.
@@ -225,10 +227,12 @@ function lowerRole(a: string, b: string): string {
 }
 
 /** An invited role may not exceed the inviter's own role in the org
- *  (SuperUsers excepted). Checked when the invitation is sent and again
- *  when it is accepted. */
-function inviteRoleAllowed(role: string, inviterRole: string, inviterIsSuperuser: boolean): boolean {
-  return inviterIsSuperuser || lowerRole(role, inviterRole) === role;
+ *  (SuperUsers excepted), and must be a known role below owner. Checked
+ *  when the invitation is sent and again when it is accepted. The route
+ *  layer applies the same rule before calling the service. */
+export function inviteRoleAllowed(role: string, inviterRole: string, inviterIsSuperuser: boolean): boolean {
+  if (role === 'owner' || !orgRoleWithin(role, 'admin')) return false;
+  return inviterIsSuperuser || orgRoleWithin(role, inviterRole);
 }
 
 /** A brand-new account created by an invite (no account existed for the email). */
@@ -309,6 +313,18 @@ export async function inviteMember(
   if (uniqueProjectIds.length > 0) {
     const bad = await findCrossOrgProjects(orgId, uniqueProjectIds);
     if (bad.length > 0) throw new CrossOrgProjectError(bad);
+    // A non-admin inviter (a member allowed to invite) may only add the
+    // invitee to projects where they are a project admin themselves.
+    if (
+      opts.inviterRole !== undefined &&
+      !opts.inviterIsSuperuser &&
+      !isOrgPrivileged(opts.inviterRole)
+    ) {
+      const notGrantable = opts.invitedBy
+        ? await projectsInviterCannotGrant(db, opts.invitedBy, uniqueProjectIds)
+        : uniqueProjectIds;
+      if (notGrantable.length > 0) throw new ProjectGrantNotAllowedError(notGrantable);
+    }
   }
   const [existingUser] = await db
     .select()
@@ -339,6 +355,7 @@ export async function inviteMember(
       .values({
         org_id: orgId,
         user_id: existingUser.id,
+        invited_email: normalizedEmail,
         role,
         project_ids: uniqueProjectIds,
         invited_by: opts.invitedBy ?? null,
@@ -347,6 +364,7 @@ export async function inviteMember(
       .onConflictDoUpdate({
         target: [orgMemberInvitations.org_id, orgMemberInvitations.user_id],
         set: {
+          invited_email: normalizedEmail,
           role,
           project_ids: uniqueProjectIds,
           invited_by: opts.invitedBy ?? null,
@@ -378,6 +396,10 @@ export async function inviteMember(
   // Brand-new user — create the user row + their first membership. This
   // org becomes their default. users.org_id is filled in as the legacy
   // single-org fallback; per-org role lives in account_group_memberships.
+  //
+  // The address starts unconfirmed: the inviter typed it, nobody has shown
+  // they receive mail there. Redeeming the onboarding link (mailed to this
+  // address) confirms it; an admin setting the password does not.
   return await db.transaction(async (tx) => {
     const [user] = await tx
       .insert(users)
@@ -385,6 +407,7 @@ export async function inviteMember(
         org_id: orgId,
         email: normalizedEmail,
         display_name: displayName ?? normalizedEmail.split('@')[0]!,
+        email_verified: false,
       })
       .returning();
 
@@ -428,6 +451,80 @@ export class OrgInvitationNotFoundError extends Error {
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Raised when an account whose email address is not confirmed tries to
+ *  answer an invitation. Routes map it to 403 EMAIL_NOT_VERIFIED. */
+export class InviteeEmailNotVerifiedError extends Error {
+  constructor(
+    message = 'Confirm your email address before answering an invitation. Use the link we emailed you, or ask for a new one.',
+  ) {
+    super(message);
+    this.name = 'InviteeEmailNotVerifiedError';
+  }
+}
+
+/**
+ * The account's current address and whether its owner has shown they
+ * receive mail there. null when the account does not exist.
+ */
+async function loadAccountAddress(
+  userId: string,
+  executor: Tx | typeof db = db,
+): Promise<{ email: string; email_verified: boolean } | null> {
+  const [row] = await executor
+    .select({ email: users.email, email_verified: users.email_verified })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!row) return null;
+  return { email: row.email, email_verified: row.email_verified === true };
+}
+
+/**
+ * Invitations are addressed by email, so only an account that has shown it
+ * receives mail at its current address may see or answer them. A
+ * self-registered or invite-created account starts unconfirmed
+ * (users.email_verified = false) until its owner redeems the confirmation
+ * link, the onboarding link, or a password reset link mailed to it.
+ */
+export async function accountEmailVerified(
+  userId: string,
+  executor: Tx | typeof db = db,
+): Promise<boolean> {
+  return (await loadAccountAddress(userId, executor))?.email_verified === true;
+}
+
+/**
+ * The one rule for who may see or answer an invitation: the account's
+ * current address is confirmed AND it is the address the invitation was
+ * sent to. An account that has since moved to another mailbox does not
+ * carry the invitation along.
+ */
+function invitationAddressedTo(
+  inv: { invited_email: string | null },
+  account: { email: string; email_verified: boolean },
+): boolean {
+  return (
+    account.email_verified &&
+    !!inv.invited_email &&
+    inv.invited_email.toLowerCase() === account.email.toLowerCase().trim()
+  );
+}
+
+/**
+ * Load an open invitation the account may answer, or throw:
+ * InviteeEmailNotVerifiedError when the account's address is unconfirmed,
+ * OrgInvitationNotFoundError when the invitation is not open or was sent to
+ * a different address.
+ */
+async function loadAnswerableInvitation(tx: Tx, invitationId: string, userId: string) {
+  const account = await loadAccountAddress(userId, tx);
+  if (!account) throw new OrgInvitationNotFoundError();
+  if (!account.email_verified) throw new InviteeEmailNotVerifiedError();
+  const inv = await loadOpenInvitationFor(tx, invitationId, userId);
+  if (!invitationAddressedTo(inv, account)) throw new OrgInvitationNotFoundError();
+  return inv;
+}
 
 /**
  * Load an open invitation addressed to `userId` from an org that still
@@ -473,14 +570,14 @@ async function loadOpenInvitationFor(tx: Tx, invitationId: string, userId: strin
 async function roleForAcceptedInvitation(
   tx: Tx,
   inv: { org_id: string; role: string; invited_by: string | null },
-): Promise<string> {
-  if (!inv.invited_by) return lowerRole(inv.role, 'member');
+): Promise<{ role: string; inviterGrantsAnyProject: boolean }> {
+  if (!inv.invited_by) return { role: lowerRole(inv.role, 'member'), inviterGrantsAnyProject: true };
   const [inviter] = await tx
     .select({ is_superuser: users.is_superuser })
     .from(users)
     .where(eq(users.id, inv.invited_by))
     .limit(1);
-  if (inviter?.is_superuser) return inv.role;
+  if (inviter?.is_superuser) return { role: inv.role, inviterGrantsAnyProject: true };
   const [membership] = await tx
     .select({ id: organizationMemberships.id })
     .from(organizationMemberships)
@@ -494,7 +591,44 @@ async function roleForAcceptedInvitation(
   const inviterRole = membership
     ? ((await resolveUserOrgRole(inv.invited_by, inv.org_id, tx)) ?? 'member')
     : 'member';
-  return lowerRole(inv.role, inviterRole);
+  return {
+    role: lowerRole(inv.role, inviterRole),
+    inviterGrantsAnyProject: membership !== undefined && isOrgPrivileged(inviterRole),
+  };
+}
+
+/** Raised when an inviter lists projects they may not add people to. Routes map it to 403. */
+export class ProjectGrantNotAllowedError extends Error {
+  constructor(public readonly projectIds: string[]) {
+    super('You can only add people to projects where you are a project admin');
+    this.name = 'ProjectGrantNotAllowedError';
+  }
+}
+
+/**
+ * The project ids in `projectIds` that `inviterId` may NOT hand out with an
+ * invitation. Adding someone to a project is a project admin action, so an
+ * inviter who is not an org admin or owner may only list projects where
+ * they hold the project admin role (the same rule as
+ * POST /projects/:id/members). Org admins, owners and SuperUsers skip this.
+ */
+async function projectsInviterCannotGrant(
+  tx: Tx | typeof db,
+  inviterId: string,
+  projectIds: string[],
+): Promise<string[]> {
+  if (projectIds.length === 0) return [];
+  const rows = await tx
+    .select({ project_id: projectMemberships.project_id, role: projectMemberships.role })
+    .from(projectMemberships)
+    .where(
+      and(
+        eq(projectMemberships.user_id, inviterId),
+        inArray(projectMemberships.project_id, projectIds),
+      ),
+    );
+  const adminOf = new Set(rows.filter((r) => r.role === 'admin').map((r) => r.project_id));
+  return projectIds.filter((id) => !adminOf.has(id));
 }
 
 /**
@@ -508,7 +642,7 @@ export async function acceptOrgInvitation(opts: {
   userId: string;
 }): Promise<{ org_id: string; role: string; projects_added: string[] }> {
   return await db.transaction(async (tx) => {
-    const inv = await loadOpenInvitationFor(tx, opts.invitationId, opts.userId);
+    const inv = await loadAnswerableInvitation(tx, opts.invitationId, opts.userId);
 
     const [existing] = await tx
       .select({ id: organizationMemberships.id })
@@ -522,7 +656,7 @@ export async function acceptOrgInvitation(opts: {
       .limit(1);
 
     let projectsAdded: string[] = [];
-    const role = await roleForAcceptedInvitation(tx, inv);
+    const { role, inviterGrantsAnyProject } = await roleForAcceptedInvitation(tx, inv);
     if (!existing) {
       await tx.insert(organizationMemberships).values({
         user_id: opts.userId,
@@ -534,6 +668,13 @@ export async function acceptOrgInvitation(opts: {
       const projectIds = inv.project_ids ?? [];
       if (projectIds.length > 0) {
         const stale = new Set(await findCrossOrgProjects(inv.org_id, projectIds));
+        // The inviter's rights are checked again here: only projects the
+        // inviter may still add people to are joined.
+        if (!inviterGrantsAnyProject && inv.invited_by) {
+          for (const id of await projectsInviterCannotGrant(tx, inv.invited_by, projectIds)) {
+            stale.add(id);
+          }
+        }
         const valid = projectIds.filter((id) => !stale.has(id));
         projectsAdded = (await insertProjectMemberships(tx, opts.userId, valid)).added;
       }
@@ -554,7 +695,7 @@ export async function declineOrgInvitation(opts: {
   userId: string;
 }): Promise<{ id: string }> {
   return await db.transaction(async (tx) => {
-    const inv = await loadOpenInvitationFor(tx, opts.invitationId, opts.userId);
+    const inv = await loadAnswerableInvitation(tx, opts.invitationId, opts.userId);
     await tx
       .update(orgMemberInvitations)
       .set({ declined_at: new Date() })
@@ -563,8 +704,15 @@ export async function declineOrgInvitation(opts: {
   });
 }
 
-/** Open invitations addressed to `userId`, with the org and inviter names. */
+/**
+ * Open invitations addressed to `userId`, with the org and inviter names.
+ * An account whose email is not confirmed sees none, and a confirmed account
+ * sees only those sent to its current address (invitationAddressedTo).
+ */
 export async function listMyOrgInvitations(userId: string) {
+  const account = await loadAccountAddress(userId);
+  if (!account?.email_verified) return [];
+  const currentAddress = account.email.toLowerCase().trim();
   const rows = await db
     .select({
       id: orgMemberInvitations.id,
@@ -582,6 +730,7 @@ export async function listMyOrgInvitations(userId: string) {
     .where(
       and(
         eq(orgMemberInvitations.user_id, userId),
+        eq(orgMemberInvitations.invited_email, currentAddress),
         isNull(orgMemberInvitations.accepted_at),
         isNull(orgMemberInvitations.declined_at),
         sql`${orgMemberInvitations.expires_at} > now()`,
@@ -597,7 +746,9 @@ export async function listPendingOrgInvitations(orgId: string) {
   return await db
     .select({
       id: orgMemberInvitations.id,
-      email: users.email,
+      // The address the invitation was sent to (the account may have moved
+      // to another address since; then the invitation no longer applies).
+      email: orgMemberInvitations.invited_email,
       role: orgMemberInvitations.role,
       invited_by: orgMemberInvitations.invited_by,
       created_at: orgMemberInvitations.created_at,
@@ -700,6 +851,21 @@ export class VersionConflictError extends Error {
 
 // The rank rule lives in role-rank.ts; re-exported for existing callers.
 export { checkRankAbove } from './role-rank.js';
+
+/** True when `userId` holds an organization_memberships row in `orgId`. */
+export async function isOrgMember(orgId: string, userId: string): Promise<boolean> {
+  const [m] = await db
+    .select({ id: organizationMemberships.id })
+    .from(organizationMemberships)
+    .where(
+      and(
+        eq(organizationMemberships.user_id, userId),
+        eq(organizationMemberships.org_id, orgId),
+      ),
+    )
+    .limit(1);
+  return m !== undefined;
+}
 
 /** Fetches a user's membership role for a given org, or null if not a member.
  *  Wave E.F: role is resolved from account_group_memberships → permission_groups. */
@@ -840,7 +1006,7 @@ async function requireGlobalAccountAuthority(opts: {
 
 /** Validates that every project in `projectIds` belongs to `orgId`. Returns
  *  the list of project IDs that do NOT belong (empty = all valid). */
-async function findCrossOrgProjects(orgId: string, projectIds: string[]): Promise<string[]> {
+export async function findCrossOrgProjects(orgId: string, projectIds: string[]): Promise<string[]> {
   if (projectIds.length === 0) return [];
   const rows = await db
     .select({ id: projects.id, org_id: projects.org_id })
@@ -1764,7 +1930,7 @@ export async function createMemberApiKey(
   }
 
   const rawToken = `bbam_${randomBytes(32).toString('base64url')}`;
-  const keyPrefix = rawToken.slice(0, 8);
+  const { key_prefix: keyPrefix, key_lookup: keyLookup } = await apiKeyStorageFields(rawToken);
   const keyHash = await argon2.hash(rawToken);
 
   const expiresAt =
@@ -1780,6 +1946,7 @@ export async function createMemberApiKey(
       name: data.name,
       key_hash: keyHash,
       key_prefix: keyPrefix,
+      key_lookup: keyLookup,
       scope: data.scope,
       project_ids: data.project_ids ?? null,
       expires_at: expiresAt,

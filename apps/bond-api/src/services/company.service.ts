@@ -159,7 +159,13 @@ export async function getCompany(id: string, orgId: string) {
       closed_at: bondDeals.closed_at,
     })
     .from(bondDeals)
-    .where(and(eq(bondDeals.company_id, id), isNull(bondDeals.deleted_at)))
+    .where(
+      and(
+        eq(bondDeals.company_id, id),
+        eq(bondDeals.organization_id, orgId),
+        isNull(bondDeals.deleted_at),
+      ),
+    )
     .orderBy(desc(bondDeals.created_at));
 
   return { ...company, contacts, deals };

@@ -34,7 +34,7 @@ This document describes what the Bay web app actually does today, across stills,
 
 Bay lives at `/bay/`. Open it from the Launchpad app switcher, or go straight to the URL. You must be signed in to BigBlueBam; Bay is org-scoped, so use the OrgSwitcher in the header to change which organization's data you see. Guests reach a single shared review at `/bay/r/:token` with no login.
 
-Roles and authority: viewing assets, versions, annotations, and decisions is member-level. Resolving (opening) a review, creating assets and versions, annotating, resolving annotations, setting your own decision, and minting or revoking share links are read/write actions, each gated by a named `bay.*` capability that is delegatable per the standard permission model.
+Roles and authority: viewing assets, versions, annotations, and decisions is open to everyone in the org. Resolving (opening) a review, creating assets and versions, annotating, resolving annotations, setting your own decision, and minting or revoking share links are read/write actions that need the member role or higher, each also gated by a named `bay.*` capability that is delegatable per the standard permission model. Viewers and guests are read-only. Archiving an asset is limited to the person who created it or an org admin or owner.
 
 ## Feature reference
 

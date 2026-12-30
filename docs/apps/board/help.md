@@ -4,7 +4,7 @@
 
 ## Overview
 
-Board is BigBlueBam's whiteboarding app. Each board is one infinite canvas powered by Excalidraw, where you place sticky notes, text, shapes, arrows, freehand drawings, frames, and images. Boards auto-save as you work and sync in real time, so several people can edit the same canvas at once and see each other's cursors.
+Board is BigBlueBam's whiteboarding app. Each board is one infinite canvas powered by Excalidraw, where you place sticky notes, text, shapes, arrows, freehand drawings, frames, and images. Boards auto-save as you work and sync in real time, so everyone with edit access can draw on the same canvas at once and see each other's cursors. People who can only view a board watch the same live canvas in view mode.
 
 Boards live inside your BigBlueBam organization and can optionally be scoped to a Bam project. Because projects, project members, phases, and tasks all live in Bam, Board can hand work back to Bam: sticky notes from a brainstorm can be promoted into Bam tasks in a named project and phase. You organize boards with stars, archive, templates, and named version snapshots.
 
@@ -20,8 +20,9 @@ Board does not have its own login. It reads your shared BigBlueBam session, and 
 - **Shape** - a rectangle, diamond, ellipse, or freehand drawing from Excalidraw's toolbar.
 - **Frame** - a labeled region on the canvas that groups the elements inside it. Frames are used when reading or summarizing a board by section.
 - **Background** - the canvas backdrop pattern. One of `dots` (default), `grid`, `lines`, or `plain`.
-- **Visibility** - who can see a board. `private` (creator plus explicitly added collaborators), `project` (project members plus collaborators plus creator), or `organization` (every member of your org). The default is `project`.
-- **Collaborator** - a person granted access to a single board with either `view` or `edit` permission. There is no in-app screen to manage collaborators today; manage them through the visibility setting or have an agent or API client do it (see Feature reference).
+- **Visibility** - who can see a board. `private` (creator plus explicitly added collaborators), `project` (project members plus collaborators plus creator), or `organization` (every member of your org). The default is `project`. Visibility lets people view a board; it does not let them draw on it.
+- **Edit access** - who can change a board: the board's creator, org admins and owners, and collaborators added with `edit` permission. Everyone else who can see the board opens it in view mode, with a "View only" notice at the top of the canvas.
+- **Collaborator** - a person granted access to a single board with either `view` or `edit` permission. Adding someone as an `edit` collaborator is how a teammate who did not create the board gets to draw on it. There is no in-app screen to manage collaborators today; ask an org admin, or have an agent or API client do it (see Feature reference).
 - **Lock** - a board-level read-only switch. When a board is locked, only the board creator or an org admin or owner can edit it.
 - **Star** - your personal favorite marker on a board.
 - **Version** - a named snapshot of a board's canvas that you can restore later.
@@ -37,7 +38,7 @@ Prerequisites:
 
 - A signed-in BigBlueBam session. Board uses the shared Bam session cookie.
 - An organization. To scope a board to a project, that project must exist in Bam and belong to your org.
-- Edit access to a board to change it. Locked boards are editable only by the creator or an org admin or owner.
+- Edit access to a board to change it (you created it, you are an org admin or owner, or you were added as an `edit` collaborator). Locked boards are editable only by the creator or an org admin or owner.
 
 The left sidebar has four nav items: **All Boards**, **Starred**, **Templates**, and **Archive**. A project scope selector at the top of the sidebar lets you switch between "All Projects" and a single project to filter the list and stats. Press `?` anywhere outside a text field to open the in-app help.
 
@@ -264,7 +265,7 @@ Export is also available to AI agents: an agent renders SVG or PNG with the `boa
 
 ### Collaborators (no in-app management today)
 
-A board's visibility (`private`, `project`, `organization`) controls who can reach it, and a board can also have explicit per-person collaborators with `view` or `edit` permission. There is a complete backend for adding, listing, changing, and removing collaborators, but there is no screen in the Board app to manage them today. The toolbar's **Share** button copies the board's link rather than opening a collaborator manager. Until a sharing screen ships, control who can see a board through its **visibility** setting, or have an agent or API client manage collaborators directly (the `board_add_collaborator`, `board_list_collaborators`, `board_update_collaborator`, and `board_remove_collaborator` tools, covered under Working with AI agents).
+A board's visibility (`private`, `project`, `organization`) controls who can view it, and a board can also have explicit per-person collaborators with `view` or `edit` permission. Visibility never grants drawing: apart from the creator and org admins and owners, only `edit` collaborators can change the board, and everyone else sees it in view mode. There is a complete backend for adding, listing, changing, and removing collaborators, but there is no screen in the Board app to manage them today. The toolbar's **Share** button copies the board's link rather than opening a collaborator manager. Until a sharing screen ships, control who can view a board through its **visibility** setting, and to let a teammate draw, have an org admin, an agent or an API client add them as an `edit` collaborator (the `board_add_collaborator`, `board_list_collaborators`, `board_update_collaborator`, and `board_remove_collaborator` tools, covered under Working with AI agents).
 
 ### Real-time presence and audio
 
@@ -398,7 +399,7 @@ BigBlueBam treats collaboration as ambient, not as a scheduled meeting. The canv
 
 **Result:** Your teammate has a direct link that opens the board's canvas, subject to the board's visibility and collaborator rules.
 
-**Related:** There is no in-app collaborator manager yet; widen who can open the link through the board's **visibility** setting, or have an agent add explicit collaborators with `board_add_collaborator`.
+**Related:** There is no in-app collaborator manager yet; widen who can view the board through its **visibility** setting. A teammate who should draw on it needs to be added as an `edit` collaborator (an agent can do this with `board_add_collaborator`); otherwise the link opens the board in view mode.
 
 ### Story: Chat while you whiteboard
 

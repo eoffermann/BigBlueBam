@@ -37,7 +37,12 @@ import {
 } from '../middleware/room-access.js';
 import { getCallingConfig } from '../services/calling-settings.service.js';
 import { getDoorState } from '../services/presence.service.js';
-import { isUserOnSurfaceWithGrace } from '../services/surface-presence.service.js';
+import {
+  SURFACE_APPS,
+  SURFACE_ID_REGEX,
+  checkSurfaceAccess,
+} from '../services/surface-access.service.js';
+import { buildSurfaceHuddleRoomName } from '@bigbluebam/shared';
 
 /** D-1: 503 sent by every mint path while the platform kill switch is OFF. */
 function callingDisabled(request: FastifyRequest, reply: FastifyReply) {
@@ -57,49 +62,13 @@ export function buildBureauRoomName(roomId: string): string {
   return `bureau-room-${roomId}`;
 }
 
-/**
- * Allowed surface apps for surface-scoped huddles. Each one is a content
- * surface a user can be co-present on — the URL of the surface itself is
- * already the access gate, since the recipient must be on that URL (and
- * therefore have access to it) for their bureau-client to be reporting the
- * matching locationUrl in the first place.
- */
-const SURFACE_APPS = [
-  'brief',
-  'blueprint',
-  'board',
-  'bond',
-  'bam',
-  'beacon',
-  'helpdesk',
-  // D-14 follow-up: ring.routes.ts accepts banter surfaces, so the huddle
-  // token mint must too (the SDK joins huddle-banter-{channelId} on accept).
-  'banter',
-  // D-4: Book event pages advertise the event id as surface_id; the
-  // event's meeting_url deep-links there and the docked box joins
-  // huddle-book-{eventId}.
-  'book',
-  // "Every place is a room": pages with no entity-specific surface get a
-  // synthetic surface derived from the URL path (see @bigbluebam/shared
-  // bureau-surface.ts). The room is org-scoped at mint time below —
-  // unlike entity ids, URL paths are NOT unique across tenants.
-  'url',
-] as const;
-
-/** uuid or 1-64 char lowercase-alphanumeric-and-dash slug. */
-const SURFACE_ID_REGEX = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9][a-z0-9-]{0,63})$/;
-
+// Allowed surface apps and the surface id shape live with the shared surface
+// access rule (services/surface-access.service.ts), which the chat join on the
+// Bureau socket uses too.
 const surfaceHuddleBody = z.object({
   surface_app: z.enum(SURFACE_APPS),
   surface_id: z.string().regex(SURFACE_ID_REGEX, 'Invalid surface_id'),
 });
-
-export function buildSurfaceHuddleRoomName(
-  surfaceApp: string,
-  surfaceId: string,
-): string {
-  return `huddle-${surfaceApp}-${surfaceId}`;
-}
 
 export default async function livekitRoutes(fastify: FastifyInstance) {
   fastify.post(
@@ -187,34 +156,33 @@ export default async function livekitRoutes(fastify: FastifyInstance) {
    * deterministic from (surface_app, surface_id), so any two callers on the
    * same surface end up in the same LiveKit room without prior coordination.
    *
-   * In the v2 unified-call model (Phase 3), `huddle-{surface_app}-{surface_id}`
-   * IS the canonical LiveKit room for that surface — there is no separate
+   * In the v2 unified-call model (Phase 3), `huddle-{surface_app}-{org_id}-{surface_id}`
+   * (buildSurfaceHuddleRoomName in @bigbluebam/shared) IS the canonical
+   * LiveKit room for that surface in the caller's org — there is no separate
    * "private call" room concept. The bureau-client SDK's ActiveCallManager
    * (packages/bureau-client/src/active-room.ts) calls this endpoint
    * automatically whenever the user navigates to a surface URL whose
-   * describeLocation() returns a `surface_id`. Ring/accept and direct
-   * navigation funnel into the same room because they target the same name.
+   * describeLocation() returns a `surface_id`, and connects with the minted
+   * token (which carries the room). Ring/accept and direct navigation funnel
+   * into the same room because they mint the same name.
    *
-   * Symmetric-auth gate (cross-org eavesdropping fix, bureau troubleshooting
-   * 2026-06-10). The huddle room name `huddle-{app}-{id}` is fully derivable
-   * from a guessed/leaked (surface_app, surface_id) pair, and those ids are
-   * NOT org-namespaced. Without a check, any authenticated user in ANY org
-   * could mint a token for the room and listen in. We therefore require the
-   * caller to actually be present on the surface they claim — at least one of
-   * their live, ORG-SCOPED Bureau presence sessions must report the matching
-   * `locationApp` + a `locationUrl` containing the `surface_id`. Because the
-   * SDK derives BOTH the huddle target's `surface_app` and the WS
-   * `location_update`'s `app` from the same `describeLocation().app`, the
-   * symmetric match holds by construction for legitimate callers; a cross-org
-   * probe has no such session and is refused with 403 `NOT_ON_SURFACE`.
+   * Three checks, all required:
    *
-   * The check is grace-polled (see isUserOnSurfaceWithGrace) so the REST mint
-   * racing the separate-WS `location_update` does not 403 a real auto-join;
-   * the client also retries once on a 403 to cover a slow WS handshake.
-   *
-   * The surface itself (Board, Brief, etc.) still enforces resource access at
-   * its own REST layer; this gate is the Bureau-side floor that stops the
-   * cross-tenant audio leak the unified-call refactor opened.
+   *   1. Org-bound room. The caller's active org is part of the room name,
+   *      so a surface id from another org can only ever lead into a room of
+   *      the caller's own org.
+   *   2. Presence. At least one of the caller's live, org-scoped Bureau
+   *      presence sessions must report the matching `locationApp` and a
+   *      `locationUrl` containing the `surface_id` (403 `NOT_ON_SURFACE`).
+   *      This is grace-polled (see isUserOnSurfaceWithGrace) so the REST mint
+   *      racing the separate-WS `location_update` does not 403 a real
+   *      auto-join; the client also retries once on a 403.
+   *   3. Entity access. The presence session holds what the caller's own
+   *      socket reported, so it is not proof of access. For entity surfaces
+   *      the owning app's read rule is asked for this caller in this org
+   *      (canReadSurfaceEntity; fails closed) and a caller who cannot open
+   *      the page gets 403 `NO_SURFACE_ACCESS`. URL surfaces name no entity
+   *      and rely on checks 1 and 2.
    */
   fastify.post(
     '/surface-huddle/token',
@@ -239,37 +207,28 @@ export default async function livekitRoutes(fastify: FastifyInstance) {
       }
       const { surface_app, surface_id } = parsed.data;
 
-      // Symmetric-auth gate: the caller must be present on this surface.
-      // Org-scoped + grace-polled so cross-org probes fail while a racing
-      // legitimate auto-join still resolves.
-      const onSurface = await isUserOnSurfaceWithGrace(
-        fastify.redis,
-        user.id,
-        user.org_id,
-        surface_app,
-        surface_id,
-      );
-      if (!onSurface) {
+      // Checks 2 and 3 (presence, then entity read access; fails closed),
+      // shared with the chat join on the Bureau socket.
+      const access = await checkSurfaceAccess(fastify.redis, user, surface_app, surface_id);
+      if (!access.ok) {
         return reply.status(403).send({
           error: {
-            code: 'NOT_ON_SURFACE',
+            code: access.code,
             message:
-              'You must be on this surface to join its huddle',
+              access.code === 'NOT_ON_SURFACE'
+                ? 'You must be on this surface to join its huddle'
+                : 'You do not have access to this page, so you cannot join its call',
             details: [],
             request_id: request.id,
           },
         });
       }
 
-      // URL-derived rooms get the org id baked into the room name:
-      // entity surface ids are globally-unique UUIDs, but two orgs can
-      // be on the same PATH (e.g. /b3/projects) and must never share a
-      // call. Both sides of a same-org pair still converge because the
-      // name is derived server-side from the caller's active org.
-      const roomName =
-        surface_app === 'url'
-          ? `huddle-url-${user.org_id}-${surface_id}`
-          : buildSurfaceHuddleRoomName(surface_app, surface_id);
+      // Every huddle room name carries the caller's active org (shared
+      // helper, @bigbluebam/shared), so two orgs never share a room even
+      // when they name the same surface id or the same URL path. Both
+      // sides of a same-org pair still converge on one name.
+      const roomName = buildSurfaceHuddleRoomName(user.org_id, surface_app, surface_id);
       const token = await mintRoomToken(
         calling.livekitApiKey,
         calling.livekitApiSecret,

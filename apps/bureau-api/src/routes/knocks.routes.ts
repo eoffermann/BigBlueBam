@@ -302,6 +302,17 @@ export default async function knocksRoutes(fastify: FastifyInstance) {
           });
           if (res.ok) {
             delivered = true;
+          } else if (res.status === 403) {
+            // Banter refused to open the DM (a guest may only message people
+            // they share a channel with). Say so instead of "queued".
+            return reply.status(403).send({
+              error: {
+                code: 'FORBIDDEN',
+                message: 'Guests can only message people they share a channel with',
+                details: [],
+                request_id: request.id,
+              },
+            });
           } else {
             request.log.warn(
               { status: res.status, banterInternalUrl },

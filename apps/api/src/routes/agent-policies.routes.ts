@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isProjectRestrictedKey } from '@bigbluebam/shared';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import {
@@ -97,10 +99,32 @@ export default async function agentPoliciesRoutes(fastify: FastifyInstance) {
   // ────────────────────────────────────────────────────────────────────
   // POST /v1/agent-policies/:agent_user_id (upsert)
   // ────────────────────────────────────────────────────────────────────
+  // Policy writes (the kill switch and the tool allowlist) belong to org
+  // admins and owners, checked here directly so the rule holds whatever
+  // BBB_PERMISSIONS_ENFORCE is set to. No caller may change the policy that
+  // governs their own account, so a disabled agent cannot turn itself back on.
   fastify.post<{ Params: { agent_user_id: string } }>(
     '/v1/agent-policies/:agent_user_id',
-    { preHandler: [requireAuth, requireScope('read_write'), shadowOnly('bam.agent_policy.create')] },
+    {
+      preHandler: [
+        requireAuth,
+        requireScope('read_write'),
+        requireOrgRole('admin'),
+        shadowOnly('bam.agent_policy.create'),
+      ],
+    },
     async (request, reply) => {
+      // uuids compare case-insensitively in Postgres, so compare them that way here.
+      if (request.params.agent_user_id.toLowerCase() === request.user!.id.toLowerCase()) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You cannot change the agent policy that applies to your own account',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
       const parsed = patchSchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({
@@ -145,6 +169,21 @@ export default async function agentPoliciesRoutes(fastify: FastifyInstance) {
           },
         });
       }
+
+      // Audit line for every policy change: who changed which agent, and
+      // the fields they sent. The row itself keeps updated_by/updated_at.
+      request.log.info(
+        {
+          event: 'agent_policy.changed',
+          actor_id: user.id,
+          actor_role: user.role,
+          org_id: result.org_id,
+          agent_user_id: result.agent_user_id,
+          changed_fields: Object.keys(parsed.data),
+          enabled: result.enabled,
+        },
+        'agent policy changed',
+      );
 
       return reply.send({
         data: {
@@ -209,8 +248,25 @@ export default async function agentPoliciesRoutes(fastify: FastifyInstance) {
     Querystring: { tool?: string };
   }>(
     '/v1/agent-policies/:agent_user_id/check',
-    { preHandler: [requireAuth, requireScope('read'), shadowOnly('bam.agent_policy_check.create')] },
+    {
+      preHandler: [requireAuth, requireScope('read'), shadowOnly('bam.agent_policy_check.create')],
+      // A read-only check: 'read' API keys may call it. The MCP PolicyGate
+      // runs it before every tool, so project-restricted keys may call it
+      // too, for their own account only (checked below).
+      config: { readScopeAllowed: true, projectRestrictedKeyAllowed: true },
+    },
     async (request, reply) => {
+      const caller = request.user!;
+      if (isProjectRestrictedKey({ project_ids: caller.api_key_project_ids }) && request.params.agent_user_id !== caller.id) {
+        return reply.status(403).send({
+          error: {
+            code: 'API_KEY_PROJECT_RESTRICTED',
+            message: 'This API key is limited to specific projects and may only check its own policy.',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
       const parsed = checkQuerySchema.safeParse(request.query);
       if (!parsed.success) {
         return reply.status(400).send({

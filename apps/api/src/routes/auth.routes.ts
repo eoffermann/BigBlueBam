@@ -18,15 +18,17 @@ import {
   sendPasswordResetEmail,
   sendEmailVerificationEmail,
   sendEmailChangeNoticeEmail,
+  sendSignupConfirmationEmail,
   isSmtpConfigured,
 } from '../lib/email-queue.js';
 import { randomBytes } from 'node:crypto';
 import {
   initiateEmailChange,
+  cancelEmailChange,
   findUserByEmail,
 } from '../services/superuser-users.service.js';
 import { computePermissionMatrix } from '../services/permissions.service.js';
-import { requireAuth } from '../plugins/auth.js';
+import { requireAuth, requireScope } from '../plugins/auth.js';
 import { env } from '../env.js';
 import { db } from '../db/index.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
@@ -45,6 +47,8 @@ import {
 import { issueCsrfToken } from '../plugins/csrf.js';
 import { isPublicSignupDisabled } from '../services/platform-settings.service.js';
 import { invalidateBootstrapRequiredCache } from '../services/bootstrap-status.service.js';
+import { checkBootstrapSetupToken } from '../lib/bootstrap-token.js';
+import { isSetupTokenSpent, markSetupTokenSpent } from '../services/bootstrap-setup-token.service.js';
 import { logSuperuserAction } from '../services/superuser-audit.service.js';
 
 const tokenLoginSchema = loginSchema.extend({
@@ -52,6 +56,23 @@ const tokenLoginSchema = loginSchema.extend({
   platform: z.enum(DEVICE_PLATFORMS),
   app_id: z.string().trim().min(1).max(200).optional(),
 });
+
+/**
+ * Route rate limit counted per signed-in account. @fastify/rate-limit runs
+ * at onRequest by default, before the auth plugin's preHandler sets
+ * request.user, so a user-id key there silently fell back to the client IP.
+ * Running the limiter as a preHandler (after requireAuth in the route's
+ * preHandler list) makes the per-account key real, and unauthenticated
+ * requests are refused before they are counted.
+ */
+function perAccountRateLimit(max: number, timeWindow: string) {
+  return {
+    max,
+    timeWindow,
+    hook: 'preHandler' as const,
+    keyGenerator: (req: FastifyRequest) => (req.user?.id ? `user:${req.user.id}` : req.ip),
+  };
+}
 
 export default async function authRoutes(fastify: FastifyInstance) {
   const cookieOptions = {
@@ -103,10 +124,57 @@ export default async function authRoutes(fastify: FastifyInstance) {
     const ipAddress = request.ip;
     const userAgent = truncateUA(request.headers['user-agent']);
 
+    // First-run setup through the website needs the setup token the
+    // operator got from the deploy script (BOOTSTRAP_TOKEN). Without a
+    // configured token the endpoint stays closed; the first SuperUser is
+    // then created with `cli create-admin`. While any real SuperUser exists
+    // bootstrap() refuses with 409, and a token that has already created a
+    // SuperUser is refused for good (bootstrap-setup-token.service).
+    let setupCheck: ReturnType<typeof checkBootstrapSetupToken> | 'spent' =
+      checkBootstrapSetupToken(env.BOOTSTRAP_TOKEN, data.setup_token);
+    if (setupCheck === 'ok' && (await isSetupTokenSpent(env.BOOTSTRAP_TOKEN!))) {
+      setupCheck = 'spent';
+    }
+    if (setupCheck !== 'ok') {
+      request.log.warn(
+        { event: 'auth.bootstrap_refused', reason: setupCheck, ip: ipAddress },
+        'First-run bootstrap refused',
+      );
+      return reply.status(403).send({
+        error: {
+          code:
+            setupCheck === 'not_configured'
+              ? 'BOOTSTRAP_NOT_ENABLED'
+              : setupCheck === 'spent'
+                ? 'SETUP_TOKEN_USED'
+                : 'INVALID_SETUP_TOKEN',
+          message:
+            setupCheck === 'not_configured'
+              ? 'First-run setup through the website is not enabled on this server. ' +
+                'Create the first SuperUser with the command-line tool (cli create-admin), ' +
+                'or set BOOTSTRAP_TOKEN on the api service and use the setup link.'
+              : setupCheck === 'spent'
+                ? 'This setup link has already been used. Create a SuperUser with the ' +
+                  'command-line tool (cli create-admin), or set a new BOOTSTRAP_TOKEN on the api service.'
+                : 'The setup token is missing or does not match. Use the setup link printed by the deploy script.',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
     try {
       const result = await authService.bootstrap(data, { ipAddress, userAgent });
 
       invalidateBootstrapRequiredCache();
+
+      // A failure here leaves the token usable only while no SuperUser
+      // exists (bootstrap() still answers 409), so it is logged, not fatal.
+      try {
+        await markSetupTokenSpent(env.BOOTSTRAP_TOKEN!, result.user.id);
+      } catch (err) {
+        request.log.error({ err }, 'could not record the setup token as used');
+      }
 
       reply.setCookie('session', result.session.id, cookieOptions);
       issueCsrfToken(reply);
@@ -185,6 +253,19 @@ export default async function authRoutes(fastify: FastifyInstance) {
     const userAgent = truncateUA(request.headers['user-agent']);
     const result = await authService.register(data, { ipAddress, userAgent });
 
+    // The account starts unconfirmed. Mail the confirmation link; a failed
+    // enqueue is not fatal (POST /auth/resend-verification sends a new one).
+    let verificationEmailSent = false;
+    try {
+      verificationEmailSent = await sendSignupConfirmationEmail({
+        to: result.user.email,
+        token: result.verificationToken,
+        userName: result.user.display_name || result.user.email,
+      });
+    } catch (err) {
+      request.log.error({ err, user_id: result.user.id }, 'signup confirmation email enqueue threw');
+    }
+
     reply.setCookie('session', result.session.id, cookieOptions);
     issueCsrfToken(reply);
 
@@ -208,15 +289,58 @@ export default async function authRoutes(fastify: FastifyInstance) {
           org_id: result.user.org_id,
           is_superuser: result.user.is_superuser,
           active_org_id: result.user.org_id,
+          email_verified: false,
         },
         organization: {
           id: result.org.id,
           name: result.org.name,
           slug: result.org.slug,
         },
+        verification_email_sent: verificationEmailSent,
       },
     });
   });
+
+  // Send a new signup confirmation link to the signed-in account's own
+  // address. Answers 200 with already_verified when there is nothing to
+  // confirm. Rate-limited per account.
+  fastify.post(
+    '/auth/resend-verification',
+    {
+      preHandler: [requireAuth],
+      config: { rateLimit: perAccountRateLimit(3, '15 minutes') },
+    },
+    async (request, reply) => {
+      const user = request.user!;
+      const result = await authService.reissueEmailVerificationToken(user.id);
+      if (result.status === 'already_verified' || result.status === 'not_found') {
+        return reply.send({
+          data: { already_verified: true, email_sent: false, pending_email: null },
+        });
+      }
+      if (result.status === 'change_pending') {
+        // The current address is unconfirmed and a change is in flight: the
+        // link that confirms the account is the one mailed to the new
+        // address. Changing back to the current address cancels the change.
+        return reply.send({
+          data: { already_verified: false, email_sent: false, pending_email: result.pending_email },
+        });
+      }
+      let emailSent = false;
+      try {
+        emailSent = await sendSignupConfirmationEmail({
+          to: user.email,
+          token: result.token,
+          userName: user.display_name || user.email,
+        });
+      } catch (err) {
+        request.log.error({ err, user_id: user.id }, 'resend confirmation email enqueue threw');
+      }
+      return reply.send({
+        data: { already_verified: false, email_sent: emailSent, pending_email: null },
+      });
+    },
+  );
 
   /**
    * Credential check shared by web login (cookie) and device login (Bearer
@@ -457,7 +581,8 @@ export default async function authRoutes(fastify: FastifyInstance) {
     return reply.send({ data: { success: true } });
   });
 
-  fastify.get('/auth/me', { preHandler: [requireAuth] }, async (request, reply) => {
+  // Open to project-restricted API keys: MCP clients identify the caller here.
+  fastify.get('/auth/me', { preHandler: [requireAuth], config: { projectRestrictedKeyAllowed: true } }, async (request, reply) => {
     const me = await buildMePayload(request);
     if (!me) {
       return reply.status(404).send({
@@ -584,13 +709,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
 
   fastify.post('/auth/switch-org', {
     preHandler: [requireAuth],
-    config: {
-      rateLimit: {
-        max: 10,
-        timeWindow: '1 minute',
-        keyGenerator: (req) => req.user?.id ?? req.ip,
-      },
-    },
+    config: { rateLimit: perAccountRateLimit(10, '1 minute') },
   }, async (request, reply) => {
     const bodySchema = z.object({ org_id: z.string().uuid() });
     const parsed = bodySchema.safeParse(request.body);
@@ -703,15 +822,10 @@ export default async function authRoutes(fastify: FastifyInstance) {
     });
   });
 
+  // Account security: a web session or an 'admin' API key only.
   fastify.post('/auth/change-password', {
-    preHandler: [requireAuth],
-    config: {
-      rateLimit: {
-        max: 5,
-        timeWindow: '1 minute',
-        keyGenerator: (req) => req.user?.id ?? req.ip,
-      },
-    },
+    preHandler: [requireAuth, requireScope('admin')],
+    config: { rateLimit: perAccountRateLimit(5, '1 minute') },
   }, async (request, reply) => {
     const schema = z.object({
       current_password: z.string().min(1).max(200),
@@ -964,14 +1078,10 @@ export default async function authRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/auth/me/email',
     {
-      preHandler: [requireAuth],
-      config: {
-        rateLimit: {
-          max: 5,
-          timeWindow: '5 minutes',
-          keyGenerator: (req) => req.user?.id ?? req.ip,
-        },
-      },
+      // Account security: changing the sign-in address needs a web session
+      // or an 'admin' API key, never a 'read' or 'read_write' key.
+      preHandler: [requireAuth, requireScope('admin')],
+      config: { rateLimit: perAccountRateLimit(5, '5 minutes') },
     },
     async (request, reply) => {
       const schema = z.object({ new_email: z.string().email().max(320) });
@@ -994,7 +1104,12 @@ export default async function authRoutes(fastify: FastifyInstance) {
       const userId = request.user!.id;
 
       const [current] = await db
-        .select({ id: users.id, email: users.email, display_name: users.display_name })
+        .select({
+          id: users.id,
+          email: users.email,
+          display_name: users.display_name,
+          pending_email: users.pending_email,
+        })
         .from(users)
         .where(eq(users.id, userId))
         .limit(1);
@@ -1011,6 +1126,17 @@ export default async function authRoutes(fastify: FastifyInstance) {
       }
 
       if (newEmail === current.email.toLowerCase()) {
+        // Asking for the address you already have while a change is pending
+        // cancels that change (for example after a typo in the new address).
+        if (current.pending_email && (await cancelEmailChange(userId))) {
+          request.log.info(
+            { event: 'auth.email_change_cancelled', user_id: userId },
+            'Self-service email change cancelled',
+          );
+          return reply.send({
+            data: { user_id: userId, pending_email: null, email_sent: false, cancelled: true },
+          });
+        }
         return reply.status(400).send({
           error: {
             code: 'SAME_EMAIL',

@@ -72,6 +72,20 @@ export default async function threadRoutes(fastify: FastifyInstance) {
         .where(eq(banterChannels.id, parent.channel_id))
         .limit(1);
 
+      // The channel must belong to the caller's active org. A channel
+      // membership left over from an org the caller no longer belongs to
+      // grants nothing.
+      if (!channel || channel.org_id !== user.org_id) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Message not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
       const [membership] = await db
         .select()
         .from(banterChannelMemberships)
@@ -199,7 +213,16 @@ export default async function threadRoutes(fastify: FastifyInstance) {
         .where(and(eq(banterMessages.id, id), eq(banterMessages.is_deleted, false)))
         .limit(1);
 
-      if (!parent) {
+      // The parent's channel must belong to the caller's active org.
+      const [parentChannel] = parent
+        ? await db
+            .select({ org_id: banterChannels.org_id })
+            .from(banterChannels)
+            .where(eq(banterChannels.id, parent.channel_id))
+            .limit(1)
+        : [];
+
+      if (!parent || !parentChannel || parentChannel.org_id !== user.org_id) {
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',

@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { env } from '../env.js';
 import { NotFoundError } from './folder.service.js';
+import { assetVisibleTo, type AssetViewer } from './asset.service.js';
 
 // ---------------------------------------------------------------------------
 // AV scan policy + progress (Bin master §9.3, this slice).
@@ -102,9 +103,10 @@ export interface ScanOverview {
 /** Org-scoped scan progress: counts by status, oldest pending age, recent
  *  errored files, and the effective policy + caller override capability. */
 export async function getScanOverview(
-  orgId: string,
+  viewer: AssetViewer,
   canOverride: boolean,
 ): Promise<ScanOverview> {
+  const orgId = viewer.org_id;
   const policy = await resolveScanPolicy(orgId);
 
   const countsRaw = await db.execute(sql`
@@ -130,6 +132,7 @@ export async function getScanOverview(
     SELECT id, name, created_at
     FROM bin_assets
     WHERE org_id = ${orgId} AND archived_at IS NULL AND scan_status = 'error'
+      AND ${assetVisibleTo(viewer)}
     ORDER BY created_at DESC
     LIMIT 10
   `);

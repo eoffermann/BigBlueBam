@@ -33,11 +33,9 @@
  */
 
 import type { FastifyInstance } from 'fastify';
-import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../db/index.js';
-import { organizationMemberships, users } from '../db/schema/index.js';
 import { requireAuth } from '../plugins/auth.js';
+import { isActiveOrgMember } from '../services/org-membership.service.js';
 import { badRequest, notFound } from '../middleware/room-access.js';
 import { keys as presenceKeys } from '../services/presence.service.js';
 import { isUserInDnd } from '../services/dnd-check.service.js';
@@ -84,27 +82,8 @@ export default async function presenceWhereRoutes(fastify: FastifyInstance) {
         return badRequest(request, reply, 'You are already where you are');
       }
 
-      // Org membership gate — identical shape to ring.routes.ts.
-      const [target] = await db
-        .select({ id: users.id, org_id: users.org_id, is_active: users.is_active })
-        .from(users)
-        .where(eq(users.id, targetUserId))
-        .limit(1);
-      let targetInOrg = !!target && target.org_id === user.org_id;
-      if (target && !targetInOrg) {
-        const [membership] = await db
-          .select({ id: organizationMemberships.id })
-          .from(organizationMemberships)
-          .where(
-            and(
-              eq(organizationMemberships.user_id, targetUserId),
-              eq(organizationMemberships.org_id, user.org_id),
-            ),
-          )
-          .limit(1);
-        targetInOrg = !!membership;
-      }
-      if (!target || !target.is_active || !targetInOrg) {
+      // Org membership gate: the same rule as rings (org-membership.service).
+      if (!(await isActiveOrgMember(user.org_id, targetUserId))) {
         return notFound(request, reply, 'User not found in your organization');
       }
 
