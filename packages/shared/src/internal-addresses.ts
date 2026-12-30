@@ -4,7 +4,9 @@
  * Every address a service's code reads (`process.env.BOOK_API_INTERNAL_URL ??
  * 'http://book-api:4012'` and the like) falls back to a Docker Compose host.
  * Those hosts do not exist on Railway, so an unset key there means the calls
- * fail, usually with the error swallowed. The per-service key list is
+ * fail, usually with the error swallowed. The list also holds
+ * INTERNAL_SERVICE_SECRET wherever a service calls another (an unset secret
+ * makes the receiver refuse the call). The per-service key list is
  * generated from the code by scripts/check-internal-urls.mjs, which also fails
  * lint and deploy checks; this module is the runtime side.
  *
@@ -75,8 +77,8 @@ export function reportInternalAddressProblems(
   if (problems.length) {
     const list = problems.map((p) => `${p.key} (${p.problem})`).join(', ');
     const msg = [
-      `INTERNAL ADDRESS MISSING: ${service} has ${problems.length} internal address key(s)`,
-      `that do not reach a service on this deployment: ${list}.`,
+      `INTERNAL ADDRESS MISSING: ${service} has ${problems.length} internal address or secret`,
+      `key(s) that will not work on this deployment: ${list}.`,
       'Calls that use them will fail.',
       'Set them on the service (railway/env-vars.md lists the values).',
     ].join(' ');
