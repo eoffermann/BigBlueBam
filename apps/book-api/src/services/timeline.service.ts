@@ -2,6 +2,7 @@ import { eq, and, gte, lte, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bookEvents } from '../db/schema/index.js';
 import { env } from '../env.js';
+import { eventVisibleCondition } from '../lib/calendar-visibility.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,6 +46,7 @@ async function fetchInternalJson(
 
 export async function getTimeline(
   orgId: string,
+  viewerId: string,
   startDate: string,
   endDate: string,
   sessionCookie?: string,
@@ -53,13 +55,14 @@ export async function getTimeline(
   const rangeEnd = new Date(endDate);
   const items: TimelineItem[] = [];
 
-  // 1. Book events (local DB)
+  // 1. Book events (local DB), only those visible to the viewer
   const events = await db
     .select()
     .from(bookEvents)
     .where(
       and(
         eq(bookEvents.organization_id, orgId),
+        eventVisibleCondition(viewerId),
         gte(bookEvents.end_at, rangeStart),
         lte(bookEvents.start_at, rangeEnd),
         sql`${bookEvents.status} != 'cancelled'`,

@@ -29,7 +29,7 @@ export default async function decisionRoutes(fastify: FastifyInstance) {
   // GET /versions/:id/decisions — list review decisions on a version
   fastify.get<{ Params: { id: string } }>(
     '/versions/:id/decisions',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bay.version_decision.get')] },
     async (request, reply) => {
       try {
         const decisions = await decisionService.listDecisions(

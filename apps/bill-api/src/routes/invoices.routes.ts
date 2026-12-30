@@ -63,7 +63,7 @@ export default async function invoiceRoutes(fastify: FastifyInstance) {
   // GET /invoices
   fastify.get(
     '/invoices',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.invoice.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await invoiceService.listInvoices({
@@ -132,7 +132,7 @@ export default async function invoiceRoutes(fastify: FastifyInstance) {
   // GET /invoices/:id
   fastify.get<{ Params: { id: string } }>(
     '/invoices/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.invoice.get')] },
     async (request, reply) => {
       const invoice = await invoiceService.getInvoice(request.params.id, request.user!.org_id);
       return reply.send({ data: invoice });
@@ -399,7 +399,7 @@ export default async function invoiceRoutes(fastify: FastifyInstance) {
   // rows in a single request to keep the wire chat low.
   fastify.get<{ Params: { id: string } }>(
     '/invoices/:id/jobs',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.invoice_job.get')] },
     async (request, reply) => {
       const [pdf, email] = await Promise.all([
         workerJobService.latestJobForInvoice(
@@ -425,7 +425,7 @@ export default async function invoiceRoutes(fastify: FastifyInstance) {
   // GET /invoices/:id/pdf — generate and return invoice PDF
   fastify.get<{ Params: { id: string } }>(
     '/invoices/:id/pdf',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.invoice_pdf.get')] },
     async (request, reply) => {
       const pdfBytes = await pdfService.generateInvoicePdf(
         request.params.id,

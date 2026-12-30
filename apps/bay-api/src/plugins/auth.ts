@@ -17,6 +17,7 @@ import {
   agentDisabledBody,
 } from '@bigbluebam/shared';
 import { authenticateDeviceToken, deviceAuthFailures } from '../lib/device-auth.js';
+import { hasApiKeyScope } from '../lib/api-key-scope.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import argon2 from 'argon2';
@@ -480,7 +481,6 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply) 
 }
 // A SuperUser's API key is held to its scope like any other key.
 export function requireScope(minScope: string) {
-  const SCOPE_HIERARCHY = ['read', 'read_write', 'admin'] as const;
   return async function checkScope(request: FastifyRequest, reply: FastifyReply) {
     if (!request.user && request.deviceAuthError) {
       return reply.status(401).send(deviceAuthErrorBody(request.deviceAuthError, request.id));
@@ -495,12 +495,7 @@ export function requireScope(minScope: string) {
         },
       });
     }
-    if (request.user.api_key_scope === null) return;
-    const scopeLevel = SCOPE_HIERARCHY.indexOf(
-      request.user.api_key_scope as (typeof SCOPE_HIERARCHY)[number],
-    );
-    const requiredLevel = SCOPE_HIERARCHY.indexOf(minScope as (typeof SCOPE_HIERARCHY)[number]);
-    if (scopeLevel < requiredLevel) {
+    if (!hasApiKeyScope(request.user.api_key_scope, minScope)) {
       return reply.status(403).send({
         error: {
           code: 'FORBIDDEN',

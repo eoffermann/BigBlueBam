@@ -3,20 +3,29 @@ import { nanoid } from 'nanoid';
 import { db } from '../db/index.js';
 import { bookIcalTokens, bookEvents, bookCalendars } from '../db/schema/index.js';
 import { notFound } from '../lib/utils.js';
+import { isCalendarVisibleTo } from '../lib/calendar-visibility.js';
+import { memberStanding } from '../lib/member-standing.js';
+import { hasOrgRole } from '@bigbluebam/permissions';
 
 // ---------------------------------------------------------------------------
 // Generate iCal feed token
 // ---------------------------------------------------------------------------
 
 export async function generateIcalToken(calendarId: string, userId: string, orgId: string) {
-  // BOOK-005: Verify calendar belongs to user's org before generating token
+  // BOOK-005: the calendar must be in the caller's org and visible to the
+  // caller (their own, or a team or project calendar). A feed for another
+  // user's personal calendar is refused as not found.
   const [calendar] = await db
-    .select({ id: bookCalendars.id })
+    .select({
+      id: bookCalendars.id,
+      calendar_type: bookCalendars.calendar_type,
+      owner_user_id: bookCalendars.owner_user_id,
+    })
     .from(bookCalendars)
     .where(and(eq(bookCalendars.id, calendarId), eq(bookCalendars.organization_id, orgId)))
     .limit(1);
 
-  if (!calendar) throw notFound('Calendar not found');
+  if (!calendar || !isCalendarVisibleTo(calendar, userId)) throw notFound('Calendar not found');
 
   const token = nanoid(48);
 
@@ -52,6 +61,17 @@ export async function getIcalFeed(token: string): Promise<string> {
     .limit(1);
 
   if (!calendar) throw notFound('Calendar not found');
+
+  // The feed serves what its minting user may see: a token for a calendar
+  // that user cannot see (another user's personal calendar) serves nothing.
+  if (!isCalendarVisibleTo(calendar, tokenRow.user_id)) throw notFound('Invalid iCal feed token');
+
+  // The minting user must still be a viewer or higher in the calendar's org,
+  // the standing minting a token requires. A token minted by an org guest,
+  // or by a user who has since left the org or been deactivated, serves
+  // nothing.
+  const standing = await memberStanding(tokenRow.user_id, calendar.organization_id);
+  if (!hasOrgRole(standing, 'viewer')) throw notFound('Invalid iCal feed token');
 
   // Get events from the last 90 days to 365 days ahead
   const rangeStart = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);

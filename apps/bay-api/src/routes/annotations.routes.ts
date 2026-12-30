@@ -34,7 +34,7 @@ export default async function annotationRoutes(fastify: FastifyInstance) {
   // GET /versions/:id/annotations — list annotations on a version
   fastify.get<{ Params: { id: string } }>(
     '/versions/:id/annotations',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bay.version_annotation.get')] },
     async (request, reply) => {
       const q = request.query as Record<string, string>;
       try {

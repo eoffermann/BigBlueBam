@@ -24,7 +24,7 @@ export default async function settingsRoutes(fastify: FastifyInstance) {
   // GET /settings
   fastify.get(
     '/settings',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('bill.setting.list')] },
     async (request, reply) => {
       const settings = await settingsService.getSettings(request.user!.org_id);
       return reply.send({ data: settings });
