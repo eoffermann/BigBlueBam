@@ -1,19 +1,21 @@
--- 0421_permissions_period_and_report_writes_admin_only.sql
--- Why: Bearing period writes (create, update, delete, activate, complete) and
---   Bench scheduled-report writes (create, update, delete, send now) are
---   org-admin only in the code (requireOrgRole('admin') in
+-- 0421_permissions_grants_match_admin_and_run_history_rules.sql
+-- Why: Two sets of routes are stricter in the code than their built-in
+--   defaults said. Bearing period writes and Bench scheduled-report writes
+--   are org-admin only (requireOrgRole('admin') in
 --   apps/bearing-api/src/routes/periods.ts and
---   apps/bench-api/src/routes/reports.routes.ts). Their built-in defaults
---   still granted the Member group, so the grant record said Members could do
---   something every route refuses them. This records them as Owner and Admin
---   only, so the defaults, the permission editor and the routes agree.
--- Client impact: none in behavior; Members were already refused by the routes.
---   The built-in Member default for these nine ids becomes deny, as do
---   detached Members' snapshot rows (not operator overrides) and the
---   factory-defaults baseline used by "Reset to defaults". Owner, Admin,
---   Viewer and Guest rows are unchanged. Re-running is safe (plain UPDATEs).
+--   apps/bench-api/src/routes/reports.routes.ts), but the Member group was
+--   granted them. Bolt run history (execution lists and detail, event trace,
+--   recent events) is members and above (requireRunHistoryRole in
+--   apps/bolt-api/src/lib/automation-access.ts), but the Viewer group was
+--   granted it. This makes the grant record match the shipped routes.
+-- Client impact: none in behavior; the routes already refused these roles.
+--   The built-in Member default becomes deny for the nine period and report
+--   ids, and the built-in Viewer default becomes deny for the five Bolt run
+--   history ids. Detached users' snapshot rows (not operator overrides) and
+--   the factory-defaults baseline used by "Reset to defaults" follow. Other
+--   groups' rows are unchanged. Re-running is safe (plain UPDATEs).
 
--- Built-in Member group defaults.
+-- Built-in Member group: Bearing period and Bench report writes.
 UPDATE permission_group_defaults SET granted = false
  WHERE group_id = '33333333-3333-4333-8333-333333333333'
    AND permission_id IN (
@@ -26,6 +28,17 @@ UPDATE permission_group_defaults SET granted = false
        'bench.report.update',
        'bench.report.delete',
        'bench.report_send_now.create'
+   );
+
+-- Built-in Viewer group: Bolt run history.
+UPDATE permission_group_defaults SET granted = false
+ WHERE group_id = '44444444-4444-4444-8444-444444444444'
+   AND permission_id IN (
+       'bolt.execution.list',
+       'bolt.execution.get',
+       'bolt.automation_execution.get',
+       'bolt.event_trace.get',
+       'bolt.event_recent.list'
    );
 
 -- Detached memberships (users with a per-account override) read only their
@@ -56,7 +69,12 @@ UPDATE account_permissions ap
        'bench.report.create',
        'bench.report.update',
        'bench.report.delete',
-       'bench.report_send_now.create'
+       'bench.report_send_now.create',
+       'bolt.execution.list',
+       'bolt.execution.get',
+       'bolt.automation_execution.get',
+       'bolt.event_trace.get',
+       'bolt.event_recent.list'
    );
 
 -- Factory-defaults snapshot used by "Reset to defaults" in the permission
@@ -74,4 +92,15 @@ UPDATE permission_group_defaults_baseline
        'bench.report.update',
        'bench.report.delete',
        'bench.report_send_now.create'
+   );
+
+UPDATE permission_group_defaults_baseline
+   SET granted = false
+ WHERE group_id = '44444444-4444-4444-8444-444444444444'
+   AND permission_id IN (
+       'bolt.execution.list',
+       'bolt.execution.get',
+       'bolt.automation_execution.get',
+       'bolt.event_trace.get',
+       'bolt.event_recent.list'
    );

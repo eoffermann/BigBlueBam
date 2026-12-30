@@ -142,7 +142,13 @@ const MATRIX: Record<string, Record<string, string>> = {
   bolt: {
     'bolt.automation.create': 'AAADD',
     'bolt.automation.get': 'AAAAD',
-    'bolt.execution.list': 'AAAAD',
+    // Run history is members and above (requireRunHistoryRole in
+    // apps/bolt-api/src/lib/automation-access.ts).
+    'bolt.execution.list': 'AAADD',
+    'bolt.execution.get': 'AAADD',
+    'bolt.automation_execution.get': 'AAADD',
+    'bolt.event_trace.get': 'AAADD',
+    'bolt.event_recent.list': 'AAADD',
   },
   bond: {
     'bond.deal.create': 'AAADD',
