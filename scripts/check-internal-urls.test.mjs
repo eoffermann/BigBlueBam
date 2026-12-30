@@ -1,11 +1,17 @@
 // Tests for check-internal-urls.mjs. Run: node --test scripts/check-internal-urls.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findAddressReads, findCatalogGaps, isDockerOnlyUrl } from './check-internal-urls.mjs';
+import {
+  findAddressReads,
+  findCatalogGaps,
+  isDockerOnlyUrl,
+  renderKeysModule,
+  GENERATED_KEYS_FILE,
+} from './check-internal-urls.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -53,10 +59,38 @@ test('finds direct fallbacks, used env.ts defaults and Bolt senders; skips tests
       'BOLT_API_INTERNAL_URL',
       'BOND_API_INTERNAL_URL',
       'BOOK_API_INTERNAL_URL',
+      'INTERNAL_SERVICE_SECRET',
       'S3_ENDPOINT',
     ]);
     assert.equal(reads.has('bolt-api'), false, 'bolt-api needs no Bolt address');
     assert.equal(reads.has('beta-api'), false, 'a real hostname fallback is fine');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the internal secret: named in code outside env.ts, or a Bolt sender', () => {
+  const root = fakeApps({
+    // The bench-api shape of 2026-12-30: the permissions plugin is given the secret.
+    'gamma-api/src/plugins/permissions.ts': 'internalSecret: env.INTERNAL_SERVICE_SECRET ?? "",',
+    // Declared in env.ts only: not counted.
+    'delta-api/src/env.ts': '  INTERNAL_SERVICE_SECRET: z.string().optional(),',
+    // The helpdesk-api shape: sends Bolt events, never names the secret itself.
+    'epsilon-api/src/routes/t.ts': "void publishBoltEvent('ticket.created', 'helpdesk', {}, org);",
+  });
+  try {
+    const reads = findAddressReads(root);
+    assert.deepEqual(keysOf(reads, 'gamma-api'), ['INTERNAL_SERVICE_SECRET']);
+    assert.equal(reads.has('delta-api'), false);
+    assert.deepEqual(keysOf(reads, 'epsilon-api'), ['BOLT_API_INTERNAL_URL', 'INTERNAL_SERVICE_SECRET']);
+    const gaps = findCatalogGaps(
+      reads,
+      [{ name: 'gamma-api', env: { required: [] } }],
+      { INTERNAL_SERVICE_SECRET: { kind: 'secret', value: '<generate>' } },
+    );
+    assert.deepEqual(gaps, [
+      'gamma-api: reads INTERNAL_SERVICE_SECRET (gamma-api/src/plugins/permissions.ts) but its services.mjs entry does not list it',
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -89,7 +123,10 @@ test('gaps: key not listed, no hint value, hint value Docker-only', () => {
 test('mcp-server sends Bolt events through BOLT_API_URL', () => {
   const root = fakeApps({ 'mcp-server/src/t.ts': "publishBoltEvent('a', 'b', {}, 'o')" });
   try {
-    assert.deepEqual(keysOf(findAddressReads(root), 'mcp-server'), ['BOLT_API_URL']);
+    assert.deepEqual(keysOf(findAddressReads(root), 'mcp-server'), [
+      'BOLT_API_URL',
+      'INTERNAL_SERVICE_SECRET',
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -105,4 +142,23 @@ test('the real code, deploy catalog and env hints agree', async () => {
   const reads = findAddressReads(join(REPO, 'apps'));
   assert.ok(reads.get('worker')?.has('BOOK_API_INTERNAL_URL'), 'scanner sees the worker calendar sync read');
   assert.deepEqual(findCatalogGaps(reads, APP_SERVICES, ENV_HINTS), []);
+
+  // The boot check's key list is generated from the same scan.
+  const deployed = new Set(APP_SERVICES.map((s) => s.name));
+  const onDisk = readFileSync(join(REPO, GENERATED_KEYS_FILE), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(onDisk, renderKeysModule(reads, deployed), 'run pnpm gen:internal-urls');
+});
+
+test('the generated key list: deployed apps only, sorted, long lists split one per line', () => {
+  const reads = new Map([
+    ['zeta-api', new Map([['B_URL', []], ['A_URL', []]])],
+    ['harness', new Map([['X_URL', []]])],
+    ['worker', new Map(Array.from({ length: 9 }, (_, i) => [`SOME_LONG_ADDRESS_KEY_${i}_URL`, []]))],
+  ]);
+  const out = renderKeysModule(reads, new Set(['zeta-api', 'worker']));
+  assert.match(out, /^ {2}'zeta-api': \['A_URL', 'B_URL'\],$/m);
+  assert.match(out, /^ {2}worker: \[\n {4}'SOME_LONG_ADDRESS_KEY_0_URL',$/m);
+  assert.doesNotMatch(out, /harness/);
+  assert.ok(out.indexOf('worker') < out.indexOf("'zeta-api'"), 'apps sorted');
+  for (const line of out.split('\n')) assert.ok(line.length <= 100, `fits biome lineWidth: ${line}`);
 });

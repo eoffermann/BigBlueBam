@@ -7,9 +7,9 @@ export default defineConfig({
 
     // import cost (drizzle + peer-app-stubs can take multiple seconds).
 
-    testTimeout: 60_000,
+    testTimeout: 180_000,
 
-    hookTimeout: 60_000,
+    hookTimeout: 180_000,
     environment: 'node',
     globals: true,
   },

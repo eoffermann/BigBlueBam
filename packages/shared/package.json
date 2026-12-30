@@ -12,6 +12,11 @@
       "types": "./dist/outbound-url.d.ts",
       "import": "./dist/outbound-url.js",
       "require": "./dist/outbound-url.cjs"
+    },
+    "./internal-addresses": {
+      "types": "./dist/internal-addresses.d.ts",
+      "import": "./dist/internal-addresses.js",
+      "require": "./dist/internal-addresses.cjs"
     }
   },
   "main": "./dist/index.cjs",

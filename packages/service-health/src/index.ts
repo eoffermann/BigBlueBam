@@ -8,10 +8,21 @@
  *
  * Dependencies are checked with a configurable per-check timeout (default 5s).
  * A single failing check degrades readiness to 503.
+ *
+ * On Railway the plugin also checks, once at registration, that every internal
+ * service address this service reads is set (@bigbluebam/shared/internal-addresses).
+ * A missing one is logged as a loud error and fails the internal_addresses
+ * readiness check. /health stays 200, so the service keeps running and
+ * Railway's deploy healthcheck (/health) still passes.
  */
 
 import fp from 'fastify-plugin';
 import type { FastifyInstance } from 'fastify';
+import {
+  internalAddressCheckApplies,
+  reportInternalAddressProblems,
+  type InternalAddressProblem,
+} from '@bigbluebam/shared/internal-addresses';
 
 export interface HealthCheckFn {
   (): Promise<void> | void;
@@ -22,6 +33,8 @@ export interface HealthCheckPluginOptions {
   version?: string;
   readinessTimeoutMs?: number;
   checks?: Record<string, HealthCheckFn>;
+  /** Environment for the internal address check; defaults to process.env. */
+  env?: Record<string, string | undefined>;
 }
 
 async function runCheckWithTimeout(
@@ -58,7 +71,18 @@ export const healthCheckPlugin = fp<HealthCheckPluginOptions>(
     const service = options.service ?? 'unknown';
     const version = options.version ?? '0.0.0';
     const timeoutMs = options.readinessTimeoutMs ?? 5000;
-    const checks = options.checks ?? {};
+    const checks: Record<string, HealthCheckFn> = { ...(options.checks ?? {}) };
+    const env = options.env ?? process.env;
+
+    let addressProblems: InternalAddressProblem[] = [];
+    if (internalAddressCheckApplies(env)) {
+      addressProblems = reportInternalAddressProblems(service, fastify.log, env);
+      checks.internal_addresses = () => {
+        if (addressProblems.length) {
+          throw new Error(`${addressProblems.length} internal address key(s) not set`);
+        }
+      };
+    }
 
     fastify.get('/health', async (_req, reply) => {
       return reply.send({ status: 'ok', service, version, timestamp: new Date().toISOString() });
@@ -77,6 +101,7 @@ export const healthCheckPlugin = fp<HealthCheckPluginOptions>(
         service,
         version,
         checks: results,
+        ...(addressProblems.length ? { internal_address_problems: addressProblems } : {}),
         timestamp: new Date().toISOString(),
       });
     });

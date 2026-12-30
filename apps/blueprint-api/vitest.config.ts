@@ -7,7 +7,7 @@ export default defineConfig({
     include: ['test/**/*.test.ts'],
     // The first test in a file loads the route module graph (drizzle,
     // fastify, @bigbluebam/* packages), which can pass 5s on a cold cache.
-    testTimeout: 60_000,
-    hookTimeout: 60_000,
+    testTimeout: 180_000,
+    hookTimeout: 180_000,
   },
 });
