@@ -126,6 +126,7 @@ export default async function publicRoutes(fastify: FastifyInstance) {
   });
 
   // GET /forms/:slug — Render public form as HTML page
+  // read-gate: public published form page for respondents; the service enforces the form's own visibility
   fastify.get<{ Params: { slug: string } }>(
     '/forms/:slug',
     async (request, reply) => {
@@ -151,6 +152,7 @@ export default async function publicRoutes(fastify: FastifyInstance) {
   );
 
   // GET /forms/:slug/definition — Get form field definitions
+  // read-gate: public published form definition for respondents; the service enforces the form's own visibility
   fastify.get<{ Params: { slug: string } }>(
     '/forms/:slug/definition',
     async (request, reply) => {

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { publishBoltEvent } from '@bigbluebam/shared';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as svc from '../services/edge.service.js';
 import * as diagramSvc from '../services/diagram.service.js';
@@ -47,7 +48,7 @@ const updateEdgeSchema = z.object({
 export default async function edgeRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/edges',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = createEdgeSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -79,7 +80,7 @@ export default async function edgeRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { id: string; edgeId: string } }>(
     '/diagrams/:id/edges/:edgeId',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = updateEdgeSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -105,7 +106,7 @@ export default async function edgeRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string; edgeId: string } }>(
     '/diagrams/:id/edges/:edgeId',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;

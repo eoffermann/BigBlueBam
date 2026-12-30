@@ -27,6 +27,7 @@ function isSafeRedirectUrl(url: string): boolean {
  */
 export default async function trackingRoutes(fastify: FastifyInstance) {
   // GET /t/o/:token — Open tracking pixel
+  // read-gate: public email open pixel; the tracking token is the credential
   fastify.get<{ Params: { token: string } }>(
     '/t/o/:token',
     async (request, reply) => {
@@ -45,6 +46,7 @@ export default async function trackingRoutes(fastify: FastifyInstance) {
   );
 
   // GET /t/c/:token — Click tracking redirect
+  // read-gate: public email click redirect; the tracking token is the credential
   fastify.get<{ Params: { token: string }; Querystring: { url?: string } }>(
     '/t/c/:token',
     async (request, reply) => {
@@ -79,6 +81,7 @@ export default async function trackingRoutes(fastify: FastifyInstance) {
   );
 
   // GET /unsub/:token — Render unsubscribe confirmation page
+  // read-gate: public unsubscribe page for email recipients; the token is the credential
   fastify.get<{ Params: { token: string } }>(
     '/unsub/:token',
     async (request, reply) => {

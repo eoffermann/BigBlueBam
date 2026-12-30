@@ -81,8 +81,13 @@ function emitBolt(eventType: string, payload: Record<string, unknown>, orgId: st
 }
 
 export default async function diagramRoutes(fastify: FastifyInstance) {
+  // Blueprint has no permission ids, so the org role is the app-level gate,
+  // matching the role defaults other apps use: reads and comments take
+  // Viewer or higher (a Guest gets no Blueprint access), other writes take
+  // Member or higher. The per-diagram level from diagram.service decides
+  // within that.
   // ─── List + Create ──────────────────────────────────────────────────
-  fastify.get('/diagrams', { preHandler: [requireAuth] }, async (request, reply) => {
+  fastify.get('/diagrams', { preHandler: [requireAuth, requireOrgRole('viewer')] }, async (request, reply) => {
     const query = request.query as Record<string, string>;
     const rows = await svc.listDiagrams(request.user!.org_id, request.user!.id, {
       project_id: query.project_id,
@@ -95,7 +100,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/diagrams',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = createDiagramSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -120,7 +125,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
   // ─── Per-diagram ────────────────────────────────────────────────────
   fastify.get<{ Params: { id: string } }>(
     '/diagrams/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         // my_access tells the SPA which controls to offer (comment, edit,
@@ -142,7 +147,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { id: string } }>(
     '/diagrams/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = updateDiagramSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -201,7 +206,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
   // ─── Graph payload ──────────────────────────────────────────────────
   fastify.get<{ Params: { id: string } }>(
     '/diagrams/:id/graph',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
@@ -218,7 +223,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
   // ─── Nodes (read) ───────────────────────────────────────────────────
   fastify.get<{ Params: { id: string } }>(
     '/diagrams/:id/nodes',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
@@ -235,7 +240,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
   // ─── Edges (read) ───────────────────────────────────────────────────
   fastify.get<{ Params: { id: string } }>(
     '/diagrams/:id/edges',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
@@ -260,7 +265,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/layout',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = layoutSchema.parse(request.body ?? {});
       const orgId = request.user!.org_id;
@@ -333,7 +338,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/generate',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = generateSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -416,7 +421,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/import',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = importSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -438,7 +443,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { id: string }; Querystring: { format?: string } }>(
     '/diagrams/:id/export',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       const format = (request.query.format ?? 'json') as 'json' | 'mermaid' | 'svg' | 'png';
       try {
@@ -457,7 +462,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
   // ─── Versions ───────────────────────────────────────────────────────
   fastify.get<{ Params: { id: string } }>(
     '/diagrams/:id/versions',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
@@ -473,7 +478,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/versions',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = z.object({ label: z.string().max(200).nullable().optional() }).parse(request.body ?? {});
       try {
@@ -495,7 +500,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string; n: string } }>(
     '/diagrams/:id/versions/:n/restore',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const versionNumber = Number.parseInt(request.params.n, 10);
       if (!Number.isFinite(versionNumber)) {
@@ -527,7 +532,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
   // ─── Stars ──────────────────────────────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/star',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
@@ -543,7 +548,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string } }>(
     '/diagrams/:id/star',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         await svc.unstarDiagram(request.user!.org_id, request.user!.id, request.params.id);
@@ -559,7 +564,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
   // ─── Collaborators ──────────────────────────────────────────────────
   fastify.get<{ Params: { id: string } }>(
     '/diagrams/:id/collaborators',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
@@ -580,7 +585,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/collaborators',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = addCollabSchema.parse(request.body);
       try {
@@ -604,7 +609,9 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string; userId: string } }>(
     '/diagrams/:id/collaborators/:userId',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    // Leaving needs only read access; removing someone else needs manage,
+    // which an org Viewer never has.
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         // Anyone may leave a diagram they can see; removing someone else
@@ -631,7 +638,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
   // ─── Comments ───────────────────────────────────────────────────────
   fastify.get<{ Params: { id: string } }>(
     '/diagrams/:id/comments',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       try {
         await svc.assertCanRead(request.user!.org_id, request.user!.id, request.params.id, request.user!);
@@ -653,7 +660,8 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/comments',
-    { preHandler: [requireAuth] },
+    // Commenting is part of the Viewer role; the diagram level decides the rest.
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       const body = addCommentSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -690,7 +698,7 @@ export default async function diagramRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { id: string; cid: string } }>(
     '/diagrams/:id/comments/:cid',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer')] },
     async (request, reply) => {
       const body = patchCommentSchema.parse(request.body);
       try {

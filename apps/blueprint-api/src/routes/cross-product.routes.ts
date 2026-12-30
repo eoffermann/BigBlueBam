@@ -16,6 +16,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { publishBoltEvent } from '@bigbluebam/shared';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as diagramSvc from '../services/diagram.service.js';
 import * as crossSvc from '../services/cross-product.service.js';
@@ -74,7 +75,7 @@ export default async function crossProductRoutes(fastify: FastifyInstance) {
   // ─── Promote graph → Bam tasks (returns the plan) ────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/promote-to-tasks',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = promoteSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -107,7 +108,7 @@ export default async function crossProductRoutes(fastify: FastifyInstance) {
   // ─── Generate diagram ← Bam tasks ────────────────────────────────────
   fastify.post(
     '/diagrams/from-bam',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = generateSchema.parse(request.body);
       const orgId = request.user!.org_id;

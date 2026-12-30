@@ -18,6 +18,7 @@ export default async function icalRoutes(fastify: FastifyInstance) {
   );
 
   // GET /calendars/:id/ical — get iCal feed (public, authenticated by token query param)
+  // read-gate: public calendar feed for external calendar apps; the feed token is the credential
   fastify.get<{ Params: { id: string }; Querystring: { token?: string } }>(
     '/calendars/:id/ical',
     async (request, reply) => {
