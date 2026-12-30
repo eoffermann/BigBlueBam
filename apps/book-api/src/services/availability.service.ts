@@ -6,6 +6,7 @@ import {
   bookExternalEvents,
 } from '../db/schema/index.js';
 import { users } from '../db/schema/bbb-refs.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -28,6 +29,15 @@ export interface WorkingHoursInput {
 // Get available slots for a user
 // ---------------------------------------------------------------------------
 
+/**
+ * A user's free slots. Busy time is every Book event the user created or
+ * attends in any org the user is a member of (organization_memberships,
+ * the db-stubs orgMemberCondition rule), so a person in two orgs is not
+ * offered time they already spend in the other one. An event row in an org
+ * the user does not belong to never counts: createEvent refuses such
+ * attendees, and this also ignores any written before that check. The
+ * user's own synced external events and working hours always count.
+ */
 export async function getAvailability(
   userId: string,
   startDate: string,
@@ -46,7 +56,8 @@ export async function getAvailability(
     return []; // No working hours configured
   }
 
-  // 2. Get Book events where user is attendee or creator
+  // 2. Get Book events where user is attendee or creator, in orgs the user
+  //    is a member of
   const events = await db
     .select({
       start_at: bookEvents.start_at,
@@ -56,6 +67,7 @@ export async function getAvailability(
     .from(bookEvents)
     .where(
       and(
+        orgMemberCondition(sql`${userId}`, bookEvents.organization_id),
         gte(bookEvents.end_at, rangeStart),
         lte(bookEvents.start_at, rangeEnd),
         or(

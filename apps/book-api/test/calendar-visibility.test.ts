@@ -155,9 +155,10 @@ describe('event changes apply the visibility rule for the caller', () => {
   });
 
   it('an update and a cancel of a visible event write only through the same rule', async () => {
-    h.selectQueue.push([{ id: EVENT }], []);
+    // The caller created the event, so the edit rule (mayEditEvent) passes.
+    h.selectQueue.push([{ id: EVENT, created_by: VIEWER }], []);
     await updateEvent(EVENT, ORG, VIEWER, { title: 'Moved' } as never);
-    h.selectQueue.push([{ id: EVENT }], []);
+    h.selectQueue.push([{ id: EVENT, created_by: VIEWER }], []);
     await deleteEvent(EVENT, ORG, VIEWER);
     expect(h.updateWheres.length).toBe(2);
     for (const where of h.updateWheres) expectEventRuleFor(where, VIEWER);

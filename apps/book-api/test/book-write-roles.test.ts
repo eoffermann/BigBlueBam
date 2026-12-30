@@ -156,11 +156,31 @@ describe('Book write routes check the org role', () => {
     await app.inject({ method: 'PATCH', url: `/booking-pages/${PAGE}`, payload: { title: 'x' } });
     expect(pageSvc.updateBookingPage).toHaveBeenCalledWith(PAGE, ORG, { title: 'x' }, { id: CALLER, canManageAny: false });
 
+    const newEvent = { calendar_id: CAL, title: 'Sync', start_at: start, end_at: end };
+    await app.inject({ method: 'POST', url: '/events', payload: newEvent });
+    expect(eventSvc.createEvent).toHaveBeenLastCalledWith(newEvent, ORG, CALLER, false);
+
     currentRole = 'admin';
+    await app.inject({ method: 'POST', url: '/events', payload: newEvent });
+    expect(eventSvc.createEvent).toHaveBeenLastCalledWith(newEvent, ORG, CALLER, true);
     await app.inject({ method: 'PATCH', url: `/calendars/${CAL}`, payload: { name: 'y' } });
     expect(calSvc.updateCalendar).toHaveBeenCalledWith(CAL, ORG, { name: 'y' }, { id: CALLER, canManageAny: true });
     await app.inject({ method: 'DELETE', url: `/booking-pages/${PAGE}` });
     expect(pageSvc.deleteBookingPage).toHaveBeenCalledWith(PAGE, ORG, { id: CALLER, canManageAny: true });
+  });
+
+  it('passes the caller standing to event update and cancel', async () => {
+    currentRole = 'member';
+    await app.inject({ method: 'PATCH', url: `/events/${EVENT}`, payload: { title: 'x' } });
+    expect(eventSvc.updateEvent).toHaveBeenLastCalledWith(EVENT, ORG, CALLER, { title: 'x' }, false);
+    await app.inject({ method: 'DELETE', url: `/events/${EVENT}` });
+    expect(eventSvc.deleteEvent).toHaveBeenLastCalledWith(EVENT, ORG, CALLER, false);
+
+    currentRole = 'admin';
+    await app.inject({ method: 'PATCH', url: `/events/${EVENT}`, payload: { title: 'y' } });
+    expect(eventSvc.updateEvent).toHaveBeenLastCalledWith(EVENT, ORG, CALLER, { title: 'y' }, true);
+    await app.inject({ method: 'DELETE', url: `/events/${EVENT}` });
+    expect(eventSvc.deleteEvent).toHaveBeenLastCalledWith(EVENT, ORG, CALLER, true);
   });
 });
 

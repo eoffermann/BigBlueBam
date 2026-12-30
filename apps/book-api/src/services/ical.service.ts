@@ -77,12 +77,16 @@ export async function getIcalFeed(token: string): Promise<string> {
   const rangeStart = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
   const rangeEnd = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
 
+  // Only the calendar's own org's events: an event row from another org that
+  // names this calendar is never served (event.service.ts checks the
+  // calendar on create and move; this also covers rows written before that).
   const events = await db
     .select()
     .from(bookEvents)
     .where(
       and(
         eq(bookEvents.calendar_id, tokenRow.calendar_id),
+        eq(bookEvents.organization_id, calendar.organization_id),
         gte(bookEvents.end_at, rangeStart),
         lte(bookEvents.start_at, rangeEnd),
       ),
