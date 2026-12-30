@@ -20,7 +20,7 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
   // GET /forms/:id/submissions — List submissions
   fastify.get<{ Params: { id: string } }>(
     '/forms/:id/submissions',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blank.form_submission.get')] },
     async (request, reply) => {
       const query = request.query as Record<string, string>;
       const result = await submissionService.listSubmissions(
@@ -40,7 +40,7 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
   // GET /submissions/:id — Get submission detail
   fastify.get<{ Params: { id: string } }>(
     '/submissions/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blank.submission.get')] },
     async (request, reply) => {
       const submission = await submissionService.getSubmission(request.params.id, request.user!.org_id);
       return reply.send({ data: submission });
@@ -53,7 +53,7 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
   // worker-populated processed_files.files array.
   fastify.get<{ Params: { id: string; idx: string } }>(
     '/submissions/:id/files/:idx',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blank.submission_file.get')] },
     async (request, reply) => {
       const submission = await submissionService.getSubmission(
         request.params.id,
@@ -131,7 +131,7 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
   // GET /forms/:id/submissions/export — Export as CSV
   fastify.get<{ Params: { id: string } }>(
     '/forms/:id/submissions/export',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blank.form_submission.get')] },
     async (request, reply) => {
       const csv = await submissionService.exportSubmissions(
         request.params.id,
@@ -147,7 +147,7 @@ export default async function submissionRoutes(fastify: FastifyInstance) {
   // GET /forms/:id/analytics — Response aggregation
   fastify.get<{ Params: { id: string } }>(
     '/forms/:id/analytics',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blank.form_analytic.get')] },
     async (request, reply) => {
       const analytics = await submissionService.getFormAnalytics(
         request.params.id,

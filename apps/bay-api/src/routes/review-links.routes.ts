@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { requireOrgRole } from '@bigbluebam/permissions';
+import { hasOrgRole, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as reviewLinkService from '../services/review-link.service.js';
 import { NotFoundError, ConflictError } from '../services/errors.js';
@@ -49,7 +49,7 @@ export default async function reviewLinkRoutes(fastify: FastifyInstance) {
   // GET /review-links?asset_id=... — list a review's share links
   fastify.get<{ Querystring: { asset_id?: string } }>(
     '/review-links',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bay.review_link.list')] },
     async (request, reply) => {
       const assetId = (request.query as { asset_id?: string }).asset_id;
       if (!assetId) {
@@ -57,7 +57,11 @@ export default async function reviewLinkRoutes(fastify: FastifyInstance) {
           error: { code: 'BAD_REQUEST', message: 'asset_id is required', details: [], request_id: request.id },
         });
       }
-      const links = await reviewLinkService.listReviewLinks(request.user!.org_id, assetId);
+      // Minting and revoking a link needs an org member or higher (the
+      // routes beside this one); only those callers get working tokens.
+      const links = await reviewLinkService.listReviewLinks(request.user!.org_id, assetId, {
+        canManage: hasOrgRole(request.user, 'member'),
+      });
       return reply.send({ data: links });
     },
   );

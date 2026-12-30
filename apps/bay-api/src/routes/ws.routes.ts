@@ -16,6 +16,9 @@ import { env } from '../env.js';
 import { requireAuth } from '../plugins/auth.js';
 import { getVersion } from '../services/version.service.js';
 import { versionChannel } from '../lib/broadcast.js';
+import { checkPermission } from '../lib/read-permission.js';
+
+const VERSION_READ_PERMISSION = 'bay.version.get';
 
 const subscribeSchema = z.object({
   type: z.literal('subscribe'),
@@ -51,6 +54,24 @@ export default async function wsRoutes(fastify: FastifyInstance) {
 
     const pingTimer = setInterval(() => send({ type: 'ping' }), PING_INTERVAL_MS);
 
+    // The socket streams version annotations and decisions, so it needs the
+    // same read permission as GET /versions/:id. Checked once on connect
+    // (the permission is org-wide); every subscribe waits for the answer.
+    // Not allowed closes 4003; a resolver that cannot answer closes 1011.
+    const readAllowed = checkPermission(user, VERSION_READ_PERMISSION, { method: 'GET', path: '/ws' })
+      .catch(() => 'unavailable' as const)
+      .then((result) => {
+        if (result === 'allow') return true;
+        if (result === 'deny') {
+          send({ type: 'error', code: 'FORBIDDEN', message: 'No access to Bay reviews' });
+          socket.close(4003, 'Permission denied');
+        } else {
+          send({ type: 'error', code: 'PERMISSION_CHECK_UNAVAILABLE', message: 'Try again' });
+          socket.close(1011, 'Permission check unavailable');
+        }
+        return false;
+      });
+
     socket.on('message', (raw: Buffer | string) => {
       void (async () => {
         let parsed: unknown;
@@ -63,6 +84,7 @@ export default async function wsRoutes(fastify: FastifyInstance) {
         const sub = subscribeSchema.safeParse(parsed);
         if (!sub.success) return; // tolerate unknown frames (e.g. client pong)
         const versionId = sub.data.version_id;
+        if (!(await readAllowed) || closed) return;
         try {
           // Same org gate the REST routes use — getVersion throws when the
           // version is not in the caller's org.

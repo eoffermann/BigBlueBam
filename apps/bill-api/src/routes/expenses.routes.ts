@@ -32,7 +32,7 @@ export default async function expenseRoutes(fastify: FastifyInstance) {
   // GET /expenses
   fastify.get(
     '/expenses',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bill.expense.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await expenseService.listExpenses({

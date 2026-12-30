@@ -55,7 +55,7 @@ function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
 
 export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /assets — list assets (optionally by project)
-  fastify.get('/assets', { preHandler: [requireAuth] }, async (request, reply) => {
+  fastify.get('/assets', { preHandler: [requireAuth, fastify.requireCan('bay.asset.list')] }, async (request, reply) => {
     const q = request.query as Record<string, string>;
     const assets = await assetService.listAssets(request.user!.org_id, {
       project_id: q.project_id,
@@ -110,7 +110,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /assets/:id — get a single asset
   fastify.get<{ Params: { id: string } }>(
     '/assets/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bay.asset.get')] },
     async (request, reply) => {
       try {
         const asset = await assetService.getAsset(request.params.id, request.user!.org_id);
@@ -143,7 +143,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /assets/:id/versions — list versions for an asset (newest first)
   fastify.get<{ Params: { id: string } }>(
     '/assets/:id/versions',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bay.asset_version.get')] },
     async (request, reply) => {
       try {
         const versions = await versionService.listVersions(request.params.id, request.user!.org_id);
@@ -178,7 +178,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /versions/:id — get a single version
   fastify.get<{ Params: { id: string } }>(
     '/versions/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bay.version.get')] },
     async (request, reply) => {
       try {
         const version = await versionService.getVersion(request.params.id, request.user!.org_id);
