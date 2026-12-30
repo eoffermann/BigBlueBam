@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { checkPlaceholderSecrets } from '@bigbluebam/shared';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -46,6 +47,18 @@ function loadEnv(): Env {
   if (!result.success) {
     const formatted = result.error.format();
     console.error('Invalid environment variables:', JSON.stringify(formatted, null, 2));
+    process.exit(1);
+  }
+  // Example secrets from .env.example or development defaults are public;
+  // a production process refuses to start with one (warning elsewhere).
+  const placeholderError = checkPlaceholderSecrets({
+    service: 'brief-api',
+    values: result.data,
+    nodeEnv: process.env.NODE_ENV,
+    refuse: ['SESSION_SECRET', 'INTERNAL_SERVICE_SECRET'],
+  });
+  if (placeholderError) {
+    console.error(placeholderError);
     process.exit(1);
   }
   return result.data;

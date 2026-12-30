@@ -41,6 +41,7 @@ export const APP_SERVICES = [
       optional: [
         'CORS_ORIGIN', 'LOG_LEVEL', 'PUBLIC_URL',
         'INTERNAL_SERVICE_SECRET',
+        'BOOTSTRAP_TOKEN',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         'OAUTH_GITHUB_CLIENT_ID', 'OAUTH_GITHUB_CLIENT_SECRET',
         'OAUTH_GOOGLE_CLIENT_ID', 'OAUTH_GOOGLE_CLIENT_SECRET',
@@ -48,6 +49,9 @@ export const APP_SERVICES = [
         // shared @bigbluebam/smtp-resolver key). The DB system_settings.smtp_from
         // (set in the UI) takes precedence over it.
         'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM',
+        // Operator exemptions for LLM provider endpoints and agent webhook
+        // receivers on the private network (unset = public hosts only).
+        'BBB_OUTBOUND_ALLOWED_LLM_HOSTS', 'BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS',
       ],
     },
   },
@@ -88,6 +92,8 @@ export const APP_SERVICES = [
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         'LIVEKIT_HOST', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'LIVEKIT_WS_URL',
         'VOICE_AGENT_URL',
+        // Operator exemption for self-hosted STT/TTS provider probes.
+        'BBB_OUTBOUND_ALLOWED_LLM_HOSTS',
       ],
     },
   },
@@ -253,6 +259,9 @@ export const APP_SERVICES = [
         'INTERNAL_SERVICE_SECRET',
         'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
         'MICROSOFT_CLIENT_ID', 'MICROSOFT_CLIENT_SECRET',
+        // Operator exemption: exact URL prefixes of calendar feeds on the
+        // private network (unset = public hosts only).
+        'BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES',
       ],
     },
   },
@@ -333,6 +342,8 @@ export const APP_SERVICES = [
         'LIVEKIT_URL',
         'BOLT_API_INTERNAL_URL',
         'BOOK_INTERNAL_URL', 'BOARD_INTERNAL_URL', 'BRIEF_INTERNAL_URL',
+        // Leave-a-note relays through banter-api's /v1/internal/dm.
+        'BANTER_INTERNAL_URL',
         'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS',
       ],
     },
@@ -480,6 +491,9 @@ export const APP_SERVICES = [
         // Lets the daily turn-cert-expiry watchdog warn before the LiveKit
         // TURN cert lapses; no-op until set (format turn.example.com:port).
         'LIVEKIT_TURN_CHECK_TARGET',
+        // Operator exemption for agent webhook receivers on the private
+        // network (unset = public hosts only).
+        'BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS',
       ],
     },
   },

@@ -12,7 +12,7 @@
  *      same workstream).
  *   2. On Accept: calls the host adapter's `navigate(...)` callback with the
  *      surface URL. The SDK's ActiveCallManager observes the location change
- *      and auto-joins `huddle-{surface_app}-{surface_id}` — there is no
+ *      and auto-joins `huddle-{surface_app}-{org_id}-{surface_id}`; there is no
  *      separate token POST here anymore.
  *   3. On Decline / AutoDecline: posts `ring_respond` back through the WS
  *      so the caller's UI can close the outgoing-ring toast.
@@ -114,7 +114,7 @@ function surfaceUrlFor(app: string, id: string): string {
     case 'helpdesk':
       return `/helpdesk/tickets/${id}`;
     case 'book':
-      // Book event-detail page (D-4); the docked box joins huddle-book-{id}.
+      // Book event-detail page (D-4); the docked box joins huddle-book-{orgId}-{id}.
       return `/book/events/${id}`;
     case 'banter':
       // surface_id is the channel id; Banter routes channels by slug, so we
@@ -196,7 +196,7 @@ export function RingHandler({
     // Tell the WS hub we accepted so the caller's outgoing-ring toast closes.
     // In the unified-call model (Phase 3) we DO NOT POST surface-huddle/token
     // here — the SDK's ActiveCallManager joins the canonical LiveKit room
-    // `huddle-{surface_app}-{surface_id}` automatically when the destination
+    // `huddle-{surface_app}-{org_id}-{surface_id}` automatically when the destination
     // describeLocation() reports a matching surface_id. Navigation alone is
     // sufficient; the token mint happens inside the manager on URL change.
     try {

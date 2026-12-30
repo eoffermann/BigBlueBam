@@ -63,8 +63,7 @@ function StepItem({ step }: { step: BoltExecutionStep }) {
           <div className="mt-3 space-y-3">
             {step.detail_hidden ? (
               <p className="text-xs text-zinc-500 bg-zinc-50 dark:bg-zinc-800 rounded-lg p-3 border border-zinc-200 dark:border-zinc-700">
-                Step details are shown only to the automation&apos;s owner, the person it runs as,
-                and org admins.
+                Step details are shown only to the automation&apos;s owner and the person it runs as.
               </p>
             ) : (
               /* Parameters */

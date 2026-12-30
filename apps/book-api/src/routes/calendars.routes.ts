@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as calendarService from '../services/calendar.service.js';
 
@@ -42,7 +43,7 @@ export default async function calendarRoutes(fastify: FastifyInstance) {
   // POST /calendars
   fastify.post(
     '/calendars',
-    { preHandler: [requireAuth, fastify.requireCan('book.calendar.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.calendar.create'), requireScope('read_write')] },
     async (request, reply) => {
       const body = createCalendarSchema.parse(request.body);
       const calendar = await calendarService.createCalendar(
@@ -57,13 +58,14 @@ export default async function calendarRoutes(fastify: FastifyInstance) {
   // PATCH /calendars/:id
   fastify.patch<{ Params: { id: string } }>(
     '/calendars/:id',
-    { preHandler: [requireAuth, fastify.requireCan('book.calendar.update'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.calendar.update'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateCalendarSchema.parse(request.body);
       const calendar = await calendarService.updateCalendar(
         request.params.id,
         request.user!.org_id,
         body,
+        { id: request.user!.id, canManageAny: isOrgAdminOrOwner(request.user) },
       );
       return reply.send({ data: calendar });
     },
@@ -72,9 +74,12 @@ export default async function calendarRoutes(fastify: FastifyInstance) {
   // DELETE /calendars/:id
   fastify.delete<{ Params: { id: string } }>(
     '/calendars/:id',
-    { preHandler: [requireAuth, fastify.requireCan('book.calendar.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('book.calendar.delete'), requireScope('read_write')] },
     async (request, reply) => {
-      await calendarService.deleteCalendar(request.params.id, request.user!.org_id);
+      await calendarService.deleteCalendar(request.params.id, request.user!.org_id, {
+        id: request.user!.id,
+        canManageAny: isOrgAdminOrOwner(request.user),
+      });
       return reply.send({ data: { deleted: true } });
     },
   );

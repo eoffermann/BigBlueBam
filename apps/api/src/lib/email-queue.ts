@@ -234,6 +234,48 @@ This link expires in 7 days. If you did not expect this, ignore this email.`;
   return enqueueEmail('email-verification', { to, subject, html, text });
 }
 
+/**
+ * Enqueue the signup confirmation email: proves the person who registered
+ * receives mail at the account's address. Rides the same platform-relay-only
+ * 'email-verification' job as the email-change flow, and lands on the same
+ * /verify-email/:token page.
+ */
+export async function sendSignupConfirmationEmail(
+  params: EmailVerificationParams,
+): Promise<boolean> {
+  const { to, token, userName } = params;
+  const verifyUrl = `${spaBase()}/verify-email/${token}`;
+
+  const safeName = escapeHtml(userName);
+  const safeUrl = escapeHtml(verifyUrl);
+
+  const subject = 'Confirm your email address for BigBlueBam';
+  const html = `<!doctype html>
+<html><body style="font-family:system-ui,sans-serif;line-height:1.5;color:#111;">
+<h2>Confirm your email</h2>
+<p>Hi ${safeName},</p>
+<p>Thanks for signing up for BigBlueBam. Please confirm that this address
+belongs to you by clicking the button below. This link will expire in 7 days.</p>
+<p>
+  <a href="${safeUrl}"
+     style="display:inline-block;padding:10px 16px;background:#2563eb;color:#fff;border-radius:6px;text-decoration:none;">
+    Confirm email
+  </a>
+</p>
+<p>Or copy this link into your browser:<br/><code>${safeUrl}</code></p>
+<p style="color:#666;font-size:12px;">Until you confirm, your account cannot join other organizations by invitation. If you did not sign up, you can ignore this email.</p>
+</body></html>`;
+
+  const text = `Hi ${userName},
+
+Thanks for signing up for BigBlueBam. Confirm this address: ${verifyUrl}
+
+This link expires in 7 days. Until you confirm, your account cannot join other
+organizations by invitation. If you did not sign up, ignore this email.`;
+
+  return enqueueEmail('email-verification', { to, subject, html, text });
+}
+
 export interface EmailChangeNoticeParams {
   to: string;
   userName: string;

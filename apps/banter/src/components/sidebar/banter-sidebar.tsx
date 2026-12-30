@@ -20,6 +20,7 @@ import {
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { SidebarPlatformFooter } from '@bigbluebam/ui/sidebar-footer';
 import { useCan } from '@bigbluebam/ui/use-can';
+import { isOrgAdminOrOwner } from '@/lib/org-role';
 import { useChannels, useCreateChannel, channelDisplayName, type Channel } from '@/hooks/use-channels';
 import { useAuthStore } from '@/stores/auth.store';
 import { useChannelStore } from '@/stores/channel.store';
@@ -36,15 +37,16 @@ export function BanterSidebar({ onNavigate, activeRoute }: BanterSidebarProps) {
   const user = useAuthStore((s) => s.user);
   const unreadCounts = useChannelStore((s) => s.unreadCounts);
   const { data: channels } = useChannels();
-  // Org admins (or anyone with the explicit permission) see the calling
-  // settings entry. Permission matches the API gate on PATCH /v1/admin/settings.
-  const canEditCallingSettings = useCan('banter.admin_setting.update');
+  // The calling settings entry needs both the permission and the org
+  // owner/admin (or SuperUser) role, matching the API gates on
+  // GET/PATCH /v1/admin/settings.
+  const hasAdminSettingPermission = useCan('banter.admin_setting.update');
+  const canEditCallingSettings = hasAdminSettingPermission && isOrgAdminOrOwner(user);
 
-  // Right-click "Add many" is gated on the same admin-setting permission as
-  // the calling-settings entry above; only org admins/owners get the bulk
-  // affordance. Everyone with banter.channel.create still gets left-click
-  // single-create.
-  const canBulkCreate = canEditCallingSettings;
+  // Right-click "Add many" is gated on the admin-setting permission; only
+  // org admins/owners get the bulk affordance. Everyone with
+  // banter.channel.create still gets left-click single-create.
+  const canBulkCreate = hasAdminSettingPermission;
 
   const [channelsOpen, setChannelsOpen] = useState(true);
   const [dmsOpen, setDmsOpen] = useState(true);

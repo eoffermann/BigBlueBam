@@ -33,11 +33,18 @@ delegates to `POST /v1/visibility/can_access` on the Bam API. Response:
     "reason": "ok" | "not_found" | "cross_org" | "not_project_member" |
               "private_document_no_collaborator" | "bond_restricted_role_not_owner" |
               "beacon_private_not_owner" | "beacon_project_not_member" |
-              "unsupported_entity_type",
+              "blueprint_private_no_collaborator" | "unsupported_entity_type",
     "entity_org_id": "<uuid, when resolvable>"
   }
 }
 ```
+
+The answer is limited to the org the calling session or API key is acting
+in. "Same org" in the table below means that org: an entity in any other
+org returns `not_found`, even when the asker is also a member of that
+other org. The asker must hold a membership (an `organization_memberships`
+row) in the entity's org; the asker's home org (`users.org_id`) plays no
+part.
 
 Every non-`ok` reason means "do not surface". The reason code is for
 telemetry (and, when applicable, for deciding whether to escalate to a
@@ -60,7 +67,7 @@ returns `allowed: false, reason: 'unsupported_entity_type'` (with a
 | `bond.company`       | `bond_companies`        | same org                                                                           |
 | `brief.document`     | `brief_documents`       | mirrors `documentVisibilityPredicate` (org / private / project with collaborators) |
 | `beacon.entry`       | `beacon_entries`        | mirrors Beacon graph visibility (Organization / Private owner / Project member)    |
-| `blueprint.diagram`  | `blueprint_diagrams`    | same org (per-diagram collab rules enforced authoritatively by blueprint-api)      |
+| `blueprint.diagram`  | `blueprint_diagrams`    | mirrors blueprint-api read access: creator; private = collaborators only; project = project member, collaborator, or org admin/owner; organization = org |
 | `blueprint.node`     | `blueprint_nodes`       | reachable iff its parent diagram is                                                |
 | `banter.channel`     | `banter_channels`       | mirrors `requireChannelMember`: member-only; SuperUser bypass; archived hidden; non-member org admins NOT elevated |
 | `banter.message`     | `banter_messages`       | inherits parent channel access; soft-deleted messages are `not_found`              |

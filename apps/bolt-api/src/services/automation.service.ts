@@ -1,4 +1,4 @@
-import { eq, and, or, sql, asc, desc, gt, ilike } from 'drizzle-orm';
+import { eq, and, or, sql, asc, desc, gt, ilike, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   boltAutomations,
@@ -69,11 +69,19 @@ export function validateActionTools(actions: ActionInput[]): void {
 /** UUID v4 pattern for quick structural check. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Parameter keys that reference cross-app entities we can verify. */
-const ORG_SCOPED_ENTITY_KEYS: Record<string, { table: string; orgColumn: string }> = {
-  project_id: { table: 'projects', orgColumn: 'org_id' },
-  user_id: { table: 'users', orgColumn: 'org_id' },
-  assignee_id: { table: 'users', orgColumn: 'org_id' },
+/**
+ * Parameter keys that reference cross-app entities we can verify, and the
+ * lookup that proves the entity belongs to the org. A user belongs to an
+ * org through an organization_memberships row; users.org_id is only their
+ * home org and is not checked.
+ */
+const ORG_SCOPED_ENTITY_KEYS: Record<string, (id: string, orgId: string) => SQL> = {
+  project_id: (id, orgId) =>
+    sql`SELECT id FROM projects WHERE id = ${id} AND org_id = ${orgId} LIMIT 1`,
+  user_id: (id, orgId) =>
+    sql`SELECT user_id AS id FROM organization_memberships WHERE user_id = ${id} AND org_id = ${orgId} LIMIT 1`,
+  assignee_id: (id, orgId) =>
+    sql`SELECT user_id AS id FROM organization_memberships WHERE user_id = ${id} AND org_id = ${orgId} LIMIT 1`,
 };
 
 /**
@@ -114,17 +122,12 @@ export async function validateActionParameters(
     if (!action.parameters) continue;
 
     for (const [key, value] of Object.entries(action.parameters)) {
-      const entityDef = ORG_SCOPED_ENTITY_KEYS[key];
-      if (!entityDef) continue;
+      const lookup = ORG_SCOPED_ENTITY_KEYS[key];
+      if (!lookup) continue;
       if (typeof value !== 'string' || !UUID_RE.test(value)) continue;
 
-      // Query the referenced table to verify org ownership.
-      // Table/column names come from our own hardcoded constant, so sql.raw() is safe.
-      const rows: any[] = await db.execute(
-        sql`SELECT id FROM ${sql.raw(entityDef.table)}
-            WHERE id = ${value} AND ${sql.raw(entityDef.orgColumn)} = ${orgId}
-            LIMIT 1`,
-      );
+      // Verify the referenced entity belongs to the org.
+      const rows: any[] = await db.execute(lookup(value, orgId));
 
       if (rows.length === 0) {
         const msg =

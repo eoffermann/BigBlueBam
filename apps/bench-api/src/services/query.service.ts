@@ -1,12 +1,63 @@
 import { readConnection } from '../db/index.js';
 import { env } from '../env.js';
-import { DEFAULT_ORG_COLUMN, getDataSource } from '../lib/data-source-registry.js';
+import {
+  DEFAULT_ORG_COLUMN,
+  declaredPlainFields,
+  getDataSource,
+} from '../lib/data-source-registry.js';
 import type { BenchDataSource } from '../lib/data-source-registry.js';
-import { badRequest } from '../lib/utils.js';
+import { badRequest, forbidden } from '../lib/utils.js';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+
+/**
+ * The person a query runs for. Every query is built for a viewer so the row
+ * rule of the source (data-source-registry.ts `rowVisibility`) can be applied.
+ */
+export interface QueryViewer {
+  userId: string;
+  role: string;
+  isSuperuser: boolean;
+}
+
+export function viewerFromUser(user: {
+  id: string;
+  role: string;
+  is_superuser: boolean;
+}): QueryViewer {
+  return { userId: user.id, role: user.role, isSuperuser: user.is_superuser };
+}
+
+function isOrgAdminRole(role: string): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+/**
+ * Whether the source's row rule narrows rows for this viewer. When it does not,
+ * every viewer in the org gets the same rows, so cached results may be shared
+ * across the org; when it does, they are cached per viewer.
+ */
+export function rowRuleApplies(source: BenchDataSource, viewer: QueryViewer): boolean {
+  const rule = source.rowVisibility;
+  if (!rule || viewer.isSuperuser) return false;
+  if (rule.kind === 'beacon') return true;
+  return !isOrgAdminRole(viewer.role);
+}
+
+/**
+ * The cache partition for a viewer on a source: 'org' when results are the same
+ * for the whole org, otherwise one partition per user.
+ */
+export function cacheScopeFor(product: string, entity: string, viewer: QueryViewer): string {
+  // Callers look up a cache entry with this scope before building the query,
+  // so the viewer check has to happen here too.
+  assertViewerMayQuery(viewer);
+  const source = getDataSource(product, entity);
+  if (!source) throw badRequest(`Unknown data source: ${product}.${entity}`);
+  return rowRuleApplies(source, viewer) ? `u:${viewer.userId}` : 'org';
+}
 
 // ---------------------------------------------------------------------------
 // Field references
@@ -158,8 +209,11 @@ function resolveFieldExpr(
   defaultCast?: FieldCast,
 ): string {
   if (!ref.path || ref.path.length === 0) {
-    // Plain column; a cast may still be requested (rare, but harmless).
+    // Plain column: it must be one the registry declares for this source.
+    // Other columns of the base table are not part of Bench's surface.
     const col = validateIdent(ref.field);
+    assertDeclaredField(source, col);
+    // A cast may still be requested (rare, but harmless).
     if (ref.cast) return `${col}::${CAST_SQL[ref.cast] ?? invalidCast(ref.cast)}`;
     return col;
   }
@@ -185,6 +239,81 @@ function resolveFieldExpr(
 
 function invalidCast(cast: string): never {
   throw badRequest(`Invalid cast: ${cast}`);
+}
+
+function assertDeclaredField(source: BenchDataSource, field: string): void {
+  if (!declaredPlainFields(source).has(field)) {
+    throw badRequest(
+      `Field not available on ${source.product}.${source.entity}: ${field}`,
+    );
+  }
+}
+
+/**
+ * Guests have no Bench grants in the built-in permission groups, so Bench
+ * queries are refused for them here as well, whatever the route gate decides.
+ */
+export function assertViewerMayQuery(viewer: QueryViewer | undefined): asserts viewer is QueryViewer {
+  if (!viewer || !viewer.userId) {
+    throw forbidden('A Bench query needs a signed-in viewer');
+  }
+  if (viewer.role === 'guest' && !viewer.isSuperuser) {
+    throw forbidden('Guests cannot run Bench queries');
+  }
+}
+
+/**
+ * The WHERE fragments that tie rows to the caller's org and, when the source
+ * has a row rule that applies to this viewer, to the rows the viewer may see.
+ * Column names come from the trusted registry and still pass validateIdent;
+ * org and user ids are bound parameters.
+ */
+function scopeClauses(
+  source: BenchDataSource,
+  orgId: string,
+  viewer: QueryViewer,
+  pq: ParameterizedQuery,
+): string[] {
+  const clauses: string[] = [];
+  const orgParam = addParam(pq, orgId);
+  if (source.orgViaProjectColumn) {
+    const col = validateIdent(source.orgViaProjectColumn);
+    clauses.push(`${col} IN (SELECT p.id FROM projects p WHERE p.org_id = ${orgParam})`);
+  } else {
+    const orgColumn = validateIdent(source.orgColumn ?? DEFAULT_ORG_COLUMN);
+    clauses.push(`${orgColumn} = ${orgParam}`);
+  }
+
+  const rule = source.rowVisibility;
+  if (!rule || !rowRuleApplies(source, viewer)) return clauses;
+
+  const userParam = addParam(pq, viewer.userId);
+  const memberProjects = `SELECT pm.project_id FROM project_memberships pm WHERE pm.user_id = ${userParam}`;
+  switch (rule.kind) {
+    case 'project_member': {
+      const col = validateIdent(rule.projectColumn);
+      clauses.push(`${col} IN (${memberProjects})`);
+      break;
+    }
+    case 'owner_only': {
+      const col = validateIdent(rule.ownerColumn);
+      clauses.push(`${col} = ${userParam}`);
+      break;
+    }
+    case 'beacon': {
+      const ownerOrCreator = `(owned_by = ${userParam} OR created_by = ${userParam})`;
+      const publicOrOrg = `visibility IN ('Public', 'Organization')`;
+      const privateRule = `(visibility = 'Private' AND ${ownerOrCreator})`;
+      const projectRule = `(visibility = 'Project' AND (${ownerOrCreator} OR project_id IS NULL OR project_id IN (${memberProjects})))`;
+      clauses.push(`(${publicOrOrg} OR ${privateRule} OR ${projectRule})`);
+      break;
+    }
+    default: {
+      // An unknown rule kind must not widen access.
+      throw forbidden(`Unsupported row rule on ${source.product}.${source.entity}`);
+    }
+  }
+  return clauses;
 }
 
 const PERCENTILE_FRACTION: Record<string, number> = { p50: 0.5, p90: 0.9, p95: 0.95, p99: 0.99 };
@@ -300,23 +429,27 @@ function resolveTemporalColumn(source: BenchDataSource): string | null {
  *
  * @param orgId - The authenticated user's organization ID, always injected as
  *   a WHERE filter to enforce tenant isolation.
+ * @param viewer - The user the query runs for. The source's row rule (if any)
+ *   narrows the rows to the ones this user may see in the owning app.
  */
 export function buildQuery(
   product: string,
   entity: string,
   config: QueryConfig,
   orgId: string,
+  viewer: QueryViewer,
 ): ParameterizedQuery {
+  assertViewerMayQuery(viewer);
   const source = getDataSource(product, entity);
   if (!source) throw badRequest(`Unknown data source: ${product}.${entity}`);
 
   const table = validateIdent(source.baseTable);
   const pq: ParameterizedQuery = { text: '', params: [] };
 
-  // Build SELECT columns
+  // Build SELECT columns. The time bucket and the dimensions come first, so
+  // they occupy SELECT positions 1..n and GROUP BY refers to them by position.
   const selectParts: string[] = [];
-  // GROUP BY references the SELECT aliases (Postgres allows grouping by output
-  // name), so a JSONB dimension expression is emitted once and never duplicated.
+  // Output names of the grouped columns, used only to accept them as sort keys.
   const groupByAliases: string[] = [];
 
   // Time dimension — plain column or a JSONB path cast to a timestamp.
@@ -353,19 +486,20 @@ export function buildQuery(
   }
 
   // Measures
+  const measureAliases: string[] = [];
   for (const m of config.measures) {
     const alias = validateIdent(m.alias ?? `${m.agg}_${m.path ? aliasFromPath(m.path) : m.field}`);
     selectParts.push(`${measureSql(m, source, pq)} AS ${alias}`);
+    measureAliases.push(alias);
   }
 
   if (selectParts.length === 0) throw badRequest('Query must have at least one measure');
 
   // Build WHERE — always starts with tenant isolation on the source's org
-  // column. Most sources use `organization_id`; bureau_* tables use `org_id`.
-  // The literal comes from the trusted registry (not user input) but we still
-  // run it through validateIdent as defense-in-depth.
-  const orgColumn = validateIdent(source.orgColumn ?? DEFAULT_ORG_COLUMN);
-  const whereParts: string[] = [`${orgColumn} = ${addParam(pq, orgId)}`];
+  // column (most sources use `organization_id`; bureau_* tables use `org_id`;
+  // tickets go through their project), then the source's row rule for this
+  // viewer. See scopeClauses.
+  const whereParts: string[] = scopeClauses(source, orgId, viewer, pq);
 
   if (config.filters) {
     for (const f of config.filters) {
@@ -402,17 +536,27 @@ export function buildQuery(
     }
   }
 
-  // Build GROUP BY — references the SELECT-list aliases emitted above so JSONB
-  // dimension expressions are never duplicated (and never mismatched).
-  const groupByParts: string[] = [];
-  if (config.time_dimension) groupByParts.push('time_bucket');
-  groupByParts.push(...groupByAliases);
+  // Build GROUP BY from SELECT-list positions, never from alias names.
+  // PostgreSQL resolves a GROUP BY name that matches both an output alias and
+  // an input column to the input column, so grouping by alias would let a
+  // dimension alias such as `title` group by a column the source does not
+  // declare. Positions also keep JSONB dimension expressions from being
+  // repeated. The time bucket and dimensions are the first SELECT entries.
+  const groupedNames: string[] = [];
+  if (config.time_dimension) groupedNames.push('time_bucket');
+  groupedNames.push(...groupByAliases);
+  const groupByParts = groupedNames.map((_, i) => String(i + 1));
 
   // Build ORDER BY
   let orderBy = '';
   if (config.sort && config.sort.length > 0) {
+    // Sort by an output alias of this query or by a declared field. ORDER BY
+    // resolves a bare name to the output column first, so an alias here always
+    // means the expression this query selected.
+    const outputAliases = new Set<string>([...groupedNames, ...measureAliases]);
     const sortParts = config.sort.map((s) => {
       const f = validateIdent(s.field);
+      if (!outputAliases.has(f)) assertDeclaredField(source, f);
       return `${f} ${s.dir === 'desc' ? 'DESC' : 'ASC'}`;
     });
     orderBy = `ORDER BY ${sortParts.join(', ')}`;
@@ -451,20 +595,31 @@ export async function executeQuery(
   entity: string,
   config: QueryConfig,
   orgId: string,
+  viewer: QueryViewer,
 ): Promise<{ rows: Record<string, unknown>[]; sql?: string; duration_ms: number; cached?: boolean }> {
-  // Try date-range-aware cache before hitting the DB
-  if (_cacheService && config.date_range) {
-    const configHash = _cacheService.hashQueryConfig(config as unknown as Record<string, unknown>);
-    const cacheKey = _cacheService.buildAdHocCacheKey(configHash, config.date_range, orgId);
-    if (cacheKey) {
-      const cached = await _cacheService.getAdHoc(cacheKey);
-      if (cached) {
-        return cached as { rows: Record<string, unknown>[]; duration_ms: number; cached: boolean };
-      }
+  // Build (and so validate) the query before anything else, cache included:
+  // a cached result must never answer a query that would be refused.
+  const pq = buildQuery(product, entity, config, orgId, viewer);
+
+  // Date-range-aware cache. The key hashes the exact SQL text and its bound
+  // parameters (which carry the org id, the viewer id when a row rule applies,
+  // and every filter value), plus the product and entity, so two different
+  // queries can never share an entry.
+  const cacheKey =
+    _cacheService && config.date_range
+      ? _cacheService.buildAdHocCacheKey(
+          _cacheService.hashQueryConfig({ product, entity, sql: pq.text, params: pq.params }),
+          config.date_range,
+          orgId,
+        )
+      : null;
+  if (_cacheService && cacheKey) {
+    const cached = await _cacheService.getAdHoc(cacheKey);
+    if (cached) {
+      return cached as { rows: Record<string, unknown>[]; duration_ms: number; cached: boolean };
     }
   }
 
-  const pq = buildQuery(product, entity, config, orgId);
   const start = Date.now();
 
   try {
@@ -481,16 +636,12 @@ export async function executeQuery(
     };
 
     // Cache the result if the date range is historical (not including today)
-    if (_cacheService && config.date_range) {
-      const configHash = _cacheService.hashQueryConfig(config as unknown as Record<string, unknown>);
-      const cacheKey = _cacheService.buildAdHocCacheKey(configHash, config.date_range, orgId);
-      if (cacheKey) {
-        // Store without the sql field for security
-        const toCache = { rows: output.rows, duration_ms: output.duration_ms, cached: true };
-        _cacheService.setAdHoc(cacheKey, toCache).catch(() => {
-          // Best-effort cache write
-        });
-      }
+    if (_cacheService && cacheKey) {
+      // Store without the sql field for security
+      const toCache = { rows: output.rows, duration_ms: output.duration_ms, cached: true };
+      _cacheService.setAdHoc(cacheKey, toCache).catch(() => {
+        // Best-effort cache write
+      });
     }
 
     return output;

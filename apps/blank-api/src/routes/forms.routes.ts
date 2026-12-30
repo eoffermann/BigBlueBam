@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as formService from '../services/form.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -129,7 +130,7 @@ export default async function formRoutes(fastify: FastifyInstance) {
     '/forms',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')],
     },
     async (request, reply) => {
       const body = createFormSchema.parse(request.body);
@@ -151,7 +152,7 @@ export default async function formRoutes(fastify: FastifyInstance) {
   // PATCH /forms/:id — Update form
   fastify.patch<{ Params: { id: string } }>(
     '/forms/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateFormSchema.parse(request.body);
       // BLANK-005: Sanitize custom_css before storage
@@ -166,9 +167,12 @@ export default async function formRoutes(fastify: FastifyInstance) {
   // DELETE /forms/:id — Delete form
   fastify.delete<{ Params: { id: string } }>(
     '/forms/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
-      await formService.deleteForm(request.params.id, request.user!.org_id);
+      await formService.deleteForm(request.params.id, request.user!.org_id, {
+        id: request.user!.id,
+        canDeleteAny: isOrgAdminOrOwner(request.user),
+      });
       return reply.send({ data: { deleted: true } });
     },
   );
@@ -176,7 +180,7 @@ export default async function formRoutes(fastify: FastifyInstance) {
   // POST /forms/:id/publish — Publish form
   fastify.post<{ Params: { id: string } }>(
     '/forms/:id/publish',
-    { preHandler: [requireAuth, fastify.requireCan('blank.form.publish')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blank.form.publish')] },
     async (request, reply) => {
       const form = await formService.publishForm(request.params.id, request.user!.org_id);
       // Fire-and-forget enriched Bolt event (Phase B / Tier 1)
@@ -212,7 +216,7 @@ export default async function formRoutes(fastify: FastifyInstance) {
   // POST /forms/:id/close — Close form
   fastify.post<{ Params: { id: string } }>(
     '/forms/:id/close',
-    { preHandler: [requireAuth, fastify.requireCan('blank.form.close')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blank.form.close')] },
     async (request, reply) => {
       const form = await formService.closeForm(request.params.id, request.user!.org_id);
       // Fire-and-forget enriched Bolt event. The submission count is the
@@ -250,7 +254,7 @@ export default async function formRoutes(fastify: FastifyInstance) {
   // POST /forms/:id/duplicate — Clone form
   fastify.post<{ Params: { id: string } }>(
     '/forms/:id/duplicate',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const form = await formService.duplicateForm(
         request.params.id,

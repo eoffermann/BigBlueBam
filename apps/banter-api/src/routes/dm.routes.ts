@@ -7,8 +7,10 @@ import {
   banterChannelMemberships,
   users,
 } from '../db/schema/index.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { getEffectiveBanterPermissions } from '../services/org-permissions-bridge.js';
+import { guestMayStartConversationWith } from '../lib/guest-access.js';
 
 const createDmSchema = z.object({
   user_id: z.string().uuid(),
@@ -38,14 +40,15 @@ export default async function dmRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // P2-9: Validate target exists, is active, and belongs to the same org.
+      // P2-9: Validate target exists, is active, and is a member of the
+      // caller's active org (by membership; users.org_id is only the home org).
       const [targetUser] = await db
-        .select({ id: users.id, is_active: users.is_active, org_id: users.org_id })
+        .select({ id: users.id, is_active: users.is_active })
         .from(users)
-        .where(eq(users.id, body.user_id))
+        .where(and(eq(users.id, body.user_id), orgMemberCondition(users.id, user.org_id)))
         .limit(1);
 
-      if (!targetUser || !targetUser.is_active || targetUser.org_id !== user.org_id) {
+      if (!targetUser || !targetUser.is_active) {
         return reply.status(400).send({
           error: {
             code: 'BAD_REQUEST',
@@ -91,6 +94,19 @@ export default async function dmRoutes(fastify: FastifyInstance) {
 
           return reply.send({ data: channel });
         }
+      }
+
+      // Guests may only start a DM with people they already share a channel
+      // with (lib/guest-access.ts). Opening an existing DM is fine (above).
+      if (!(await guestMayStartConversationWith(user, [body.user_id]))) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Guests can only message people they share a channel with',
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       // Get the other user's info for the channel name
@@ -191,15 +207,16 @@ export default async function dmRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // P2-9: Validate all targets exist, are active, and belong to the same org.
+      // P2-9: Validate all targets exist, are active, and are members of the
+      // caller's active org (by membership; users.org_id is only the home org).
       const targets = await db
-        .select({ id: users.id, is_active: users.is_active, org_id: users.org_id })
+        .select({ id: users.id, is_active: users.is_active })
         .from(users)
-        .where(inArray(users.id, body.user_ids));
+        .where(and(inArray(users.id, body.user_ids), orgMemberCondition(users.id, user.org_id)));
 
       for (const userId of body.user_ids) {
         const target = targets.find((t) => t.id === userId);
-        if (!target || !target.is_active || target.org_id !== user.org_id) {
+        if (!target || !target.is_active) {
           return reply.status(400).send({
             error: {
               code: 'BAD_REQUEST',
@@ -209,6 +226,19 @@ export default async function dmRoutes(fastify: FastifyInstance) {
             },
           });
         }
+      }
+
+      // Guests may only start a group DM with people they already share a
+      // channel with (lib/guest-access.ts).
+      if (!(await guestMayStartConversationWith(user, body.user_ids))) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Guests can only message people they share a channel with',
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       // Get display names for channel name

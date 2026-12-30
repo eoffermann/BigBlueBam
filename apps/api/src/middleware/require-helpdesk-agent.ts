@@ -1,0 +1,87 @@
+/**
+ * Helpdesk agent check for the Bam helpdesk proxy
+ * (routes/internal-helpdesk.routes.ts: GET /internal/helpdesk/queue,
+ * GET /tickets/:id, POST /tickets/:id/messages).
+ *
+ * The rule itself (who is a helpdesk agent in an org) lives in
+ * packages/shared/src/helpdesk-agent.ts and is shared with helpdesk-api,
+ * which applies it again to every proxied call. This module only supplies
+ * the facts for the caller's active org from request.user (role, SuperUser)
+ * and, when the rule needs it, whether the caller holds a live helpdesk
+ * agent key.
+ */
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { sql } from 'drizzle-orm';
+import {
+  isHelpdeskAgent,
+  HELPDESK_AGENT_REQUIRED_MESSAGE,
+  type HelpdeskAgentFacts,
+} from '@bigbluebam/shared';
+import { db } from '../db/index.js';
+
+function firstRow(result: unknown): Record<string, unknown> | undefined {
+  if (Array.isArray(result)) return result[0] as Record<string, unknown> | undefined;
+  const rows = (result as { rows?: unknown } | null | undefined)?.rows;
+  return Array.isArray(rows) ? (rows[0] as Record<string, unknown> | undefined) : undefined;
+}
+
+/**
+ * True when the user holds at least one helpdesk agent key that is not
+ * revoked and not expired (the same tests helpdesk-api applies when it
+ * verifies a key).
+ */
+export async function userHoldsActiveHelpdeskAgentKey(userId: string): Promise<boolean> {
+  const result = await db.execute(
+    sql`SELECT EXISTS (
+          SELECT 1 FROM helpdesk_agent_api_keys k
+          WHERE k.bbb_user_id = ${userId}
+            AND (k.revoked_at IS NULL OR k.revoked_at > now())
+            AND (k.expires_at IS NULL OR k.expires_at > now())
+        ) AS has_agent_key`,
+  );
+  return firstRow(result)?.has_agent_key === true;
+}
+
+/**
+ * Fastify preHandler: 403 unless request.user is a helpdesk agent in their
+ * active org (request.user.org_id, the org the proxy names to helpdesk-api).
+ * Viewers and guests are refused without a database round trip; owners,
+ * admins and SuperUsers pass without one; members need a live agent key.
+ */
+export async function requireHelpdeskAgent(request: FastifyRequest, reply: FastifyReply) {
+  const user = request.user;
+  if (!user) {
+    return reply.status(401).send({
+      error: { code: 'UNAUTHORIZED', message: 'Sign in required', details: [], request_id: request.id },
+    });
+  }
+
+  // request.user.org_id is always an org the auth plugin resolved for this
+  // caller (a membership, or a SuperUser's viewed org), and user.role is the
+  // role there.
+  const base: Omit<HelpdeskAgentFacts, 'hasActiveAgentKey'> = {
+    isSuperuser: user.is_superuser === true,
+    isMember: true,
+    orgRole: user.role ?? null,
+  };
+
+  let allowed: boolean;
+  if (!isHelpdeskAgent({ ...base, hasActiveAgentKey: true })) {
+    allowed = false;
+  } else if (isHelpdeskAgent({ ...base, hasActiveAgentKey: false })) {
+    allowed = true;
+  } else {
+    allowed = await userHoldsActiveHelpdeskAgentKey(user.id);
+  }
+
+  if (!allowed) {
+    return reply.status(403).send({
+      error: {
+        code: 'FORBIDDEN',
+        message: HELPDESK_AGENT_REQUIRED_MESSAGE,
+        details: [],
+        request_id: request.id,
+      },
+    });
+  }
+}

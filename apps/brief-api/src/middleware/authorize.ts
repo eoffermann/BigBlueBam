@@ -1,19 +1,10 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import {
-  briefDocuments,
-  briefCollaborators,
-  projectMemberships,
-} from '../db/schema/index.js';
+import { briefDocuments } from '../db/schema/index.js';
+import { computeDocumentAccess } from '../lib/document-access.js';
 
-const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function roleLevel(role: string): number {
-  const idx = ROLE_HIERARCHY.indexOf(role as (typeof ROLE_HIERARCHY)[number]);
-  return idx >= 0 ? idx : -1;
-}
 
 
 declare module 'fastify' {
@@ -33,6 +24,8 @@ declare module 'fastify' {
       word_count: number;
       [key: string]: unknown;
     };
+    /** The caller's rights on request.document (set by requireDocumentAccess). */
+    documentAccess?: { canView: boolean; canEdit: boolean };
   }
 }
 
@@ -109,67 +102,22 @@ export function requireDocumentAccess() {
 
     (request as any).document = doc;
 
-    if (request.user.is_superuser) return;
-
-    // Organization visibility — all org members can see
-    if (doc.visibility === 'organization') return;
-
-    // Check if user is owner or collaborator
-    const isOwner = doc.created_by === request.user.id;
-    if (isOwner) return;
-
-    const [collab] = await db
-      .select({ id: briefCollaborators.id })
-      .from(briefCollaborators)
-      .where(
-        and(
-          eq(briefCollaborators.document_id, doc.id),
-          eq(briefCollaborators.user_id, request.user.id),
-        ),
-      )
-      .limit(1);
-
-    if (collab) return;
-
-    // Project visibility — require project membership
-    if (doc.visibility === 'project') {
-      if (doc.project_id) {
-        const [membership] = await db
-          .select({ id: projectMemberships.id })
-          .from(projectMemberships)
-          .where(
-            and(
-              eq(projectMemberships.project_id, doc.project_id),
-              eq(projectMemberships.user_id, request.user.id),
-            ),
-          )
-          .limit(1);
-
-        if (membership) return;
-      }
-
-      // No project_id and not owner/collaborator — deny
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Document not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
+    // The shared rule (lib/document-access.ts), also used by the WebSocket.
+    const access = await computeDocumentAccess(doc, request.user);
+    if (access.canView) {
+      request.documentAccess = { canView: access.canView, canEdit: access.canEdit };
+      return;
     }
 
-    // Private visibility — only owner/collaborator (already checked above)
-    if (doc.visibility === 'private') {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Document not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
+    // Not visible to this caller: 404 so the document's existence stays private.
+    return reply.status(404).send({
+      error: {
+        code: 'NOT_FOUND',
+        message: 'Document not found',
+        details: [],
+        request_id: request.id,
+      },
+    });
   };
 }
 
@@ -181,7 +129,11 @@ export function requireDocumentAccess() {
  *   - Admin / Owner (org role): allowed on any document in their org
  *   - Creator: always allowed on own documents
  *   - Collaborator with 'edit' permission: allowed
- *   - Everyone else: denied
+ *   - Everyone else (including viewers of an organization or project
+ *     document): denied
+ *
+ * The rule itself lives in lib/document-access.ts and is shared with the
+ * Yjs WebSocket, so REST and realtime editing cannot drift apart.
  */
 export function requireDocumentEditAccess() {
   return async function checkDocumentEditAccess(request: FastifyRequest, reply: FastifyReply) {
@@ -249,27 +201,9 @@ export function requireDocumentEditAccess() {
       });
     }
 
-    if (request.user.is_superuser) return;
-
-    // Admin / Owner org role can edit any document in org
-    if (roleLevel(request.user.role) >= roleLevel('admin')) return;
-
-    // Creator can always edit
-    if (doc.created_by === request.user.id) return;
-
-    // Check collaborator with edit permission
-    const [collab] = await db
-      .select({ permission: briefCollaborators.permission })
-      .from(briefCollaborators)
-      .where(
-        and(
-          eq(briefCollaborators.document_id, doc.id),
-          eq(briefCollaborators.user_id, request.user.id),
-        ),
-      )
-      .limit(1);
-
-    if (collab && collab.permission === 'edit') return;
+    // The shared rule (lib/document-access.ts), also used by the WebSocket.
+    const access = await computeDocumentAccess(doc, request.user);
+    if (access.canEdit) return;
 
     return reply.status(403).send({
       error: {

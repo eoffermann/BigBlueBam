@@ -158,6 +158,8 @@ To find and join open channels:
 
 When nothing matches you see "No channels found" and "Try a different search term". Joining is only allowed on public channels; private channels require an invitation.
 
+Guests (people invited to the organization as guests) only see and use the channels they were invited to or added to by a channel admin. They cannot browse or join other public channels, they cannot create channels, and they can only start a direct message (or leave a Bureau note) with people they share a channel with. An org admin can open every public channel to guests: go to **Banter Administration**, turn on **Let guests use every public channel** under **Channel Settings**, and click **Save**.
+
 ### Start a direct message or group DM
 
 To start a one-to-one DM:
@@ -255,7 +257,7 @@ Org admins open **Banter Administration** from the Admin link.
 To set org-wide policy:
 
 1. Go to **Banter Administration**.
-2. Under **Channel Settings**, set **Who can create channels** (`Everyone`, `Admins only`, or `Organization owners only`) and the **Default Channel**.
+2. Under **Channel Settings**, set **Who can create channels** (`Everyone`, `Admins only`, or `Organization owners only`), the **Default Channel**, and whether to **Let guests use every public channel** (off by default).
 3. Under **Message Settings**, set message retention days and the maximum file size.
 4. The **Voice & Video** section and the Voice Agent / STT / TTS / LLM block configure the external audio integration used by the Bureau audio layer (LiveKit host/key/secret, plus STT, TTS, and LLM providers). Set these only if you run that integration. **Test Connection** validates LiveKit credentials.
 5. Save your changes.

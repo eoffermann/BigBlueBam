@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { env } from '../env.js';
 import { db } from '../db/index.js';
 import {
@@ -49,7 +49,13 @@ export async function buildBoardEventPayload(
     })
     .from(boards)
     .leftJoin(projects, eq(boards.project_id, projects.id))
-    .leftJoin(boardTemplates, eq(boards.template_id, boardTemplates.id))
+    .leftJoin(
+      boardTemplates,
+      and(
+        eq(boards.template_id, boardTemplates.id),
+        or(isNull(boardTemplates.org_id), eq(boardTemplates.org_id, boards.organization_id)),
+      ),
+    )
     .where(eq(boards.id, boardId))
     .limit(1);
 

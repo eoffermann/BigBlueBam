@@ -13,6 +13,7 @@ const { files } = vi.hoisted(() => ({
     { filename: 'data.csv', storage_key: 'blank/o1/f1/3-data.csv', content_type: 'text/csv' },
     { filename: 'other.pdf', storage_key: 'blank/o2/f9/4-other.pdf', content_type: 'application/pdf' },
     { filename: 'dump', storage_key: 'backups/platform/x.dump', content_type: 'application/octet-stream' },
+    { filename: 'sibling.pdf', storage_key: 'blank/o1/f2/5-sibling.pdf', content_type: 'application/pdf' },
   ],
 }));
 
@@ -24,7 +25,7 @@ vi.mock('../src/plugins/auth.js', () => ({
   requireMinRole: () => async () => {},
 }));
 vi.mock('../src/services/submission.service.js', () => ({
-  getSubmission: vi.fn(async () => ({ id: 's1', processed_files: { files } })),
+  getSubmission: vi.fn(async () => ({ id: 's1', form_id: 'f1', processed_files: { files } })),
 }));
 vi.mock('../src/lib/storage.js', () => ({
   getFileStream: vi.fn(async () => ({
@@ -75,8 +76,8 @@ describe('Blank submission file headers', () => {
     expect(res.headers['content-disposition']).toBe('attachment; filename="data.csv"');
   });
 
-  it("only streams objects stored under the caller org's Blank prefix", async () => {
-    for (const idx of [3, 4]) {
+  it("only streams objects uploaded to the submission's own form", async () => {
+    for (const idx of [3, 4, 5]) {
       const res = await app.inject({ method: 'GET', url: `/submissions/s1/files/${idx}` });
       expect(res.statusCode).toBe(404);
     }

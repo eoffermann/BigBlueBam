@@ -1,9 +1,10 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import argon2 from 'argon2';
 import { db } from '../db/index.js';
 import { helpdeskAgentApiKeys } from '../db/schema/helpdesk-agent-api-keys.js';
 import { users } from '../db/schema/bbb-refs.js';
+import { ensureAgentKeyUserIsHelpdeskAgent, resolveAgentKeyOrgId } from './helpdesk-agent-access.js';
 
 /**
  * Verify a per-agent helpdesk API key (HB-28 + HB-49).
@@ -43,6 +44,10 @@ export async function verifyAgentApiKey(
       expires_at: helpdeskAgentApiKeys.expires_at,
       revoked_at: helpdeskAgentApiKeys.revoked_at,
       user_is_active: users.is_active,
+      // Agent kill switch: an org admin disabled this agent (see
+      // agentDisabledBody in @bigbluebam/shared). Its key stops working here
+      // too. routes/agent.routes.ts repeats this lookup and the same check.
+      agent_disabled: sql<boolean>`exists (select 1 from agent_policies ap where ap.agent_user_id = ${users.id} and ap.enabled = false)`,
     })
     .from(helpdeskAgentApiKeys)
     .innerJoin(users, eq(users.id, helpdeskAgentApiKeys.bbb_user_id))
@@ -72,6 +77,7 @@ export async function verifyAgentApiKey(
     if (candidate.revoked_at && new Date(candidate.revoked_at) <= now) continue;
     if (candidate.expires_at && new Date(candidate.expires_at) <= now) continue;
     if (!candidate.user_is_active) continue;
+    if (candidate.agent_disabled) continue;
 
     // Fire-and-forget last_used_at update — don't block the response.
     db.update(helpdeskAgentApiKeys)
@@ -88,10 +94,29 @@ export async function verifyAgentApiKey(
 }
 
 /**
- * Fastify preHandler that rejects requests without a valid per-agent
- * helpdesk API key. On success, does not touch the request (callers
- * that need the owning bbb_user_id should call verifyAgentApiKey
- * directly).
+ * The verified key user and the org a request acts in, recorded by
+ * requireAgentAuth once it has checked the helpdesk agent rule there.
+ * Kept off the request object so routes registered outside agent.routes.ts
+ * (which owns the request decorators) can read it.
+ */
+const verifiedAgentKeyRequests = new WeakMap<FastifyRequest, { userId: string; orgId: string }>();
+
+/**
+ * The org requireAgentAuth checked the key's user is a helpdesk agent of,
+ * or null when requireAgentAuth has not authorized this request.
+ */
+export function verifiedAgentKeyOrgId(request: FastifyRequest): string | null {
+  return verifiedAgentKeyRequests.get(request)?.orgId ?? null;
+}
+
+/**
+ * Fastify preHandler for agent routes outside agent.routes.ts. Rejects a
+ * request without a valid per-agent helpdesk API key (401), then applies
+ * the helpdesk agent rule (packages/shared/src/helpdesk-agent.ts) in the
+ * org the request acts in (lib/helpdesk-agent-access.ts), the same check
+ * agent.routes.ts requireAgentAuth makes: a viewer or guest of that org is
+ * refused with 403, key or not. Read the checked org with
+ * verifiedAgentKeyOrgId.
  */
 export async function requireAgentAuth(request: FastifyRequest, reply: FastifyReply) {
   const token = request.headers['x-agent-key'] as string | undefined;
@@ -106,4 +131,9 @@ export async function requireAgentAuth(request: FastifyRequest, reply: FastifyRe
       },
     });
   }
+  const orgId = await resolveAgentKeyOrgId(request, userId);
+  if (!(await ensureAgentKeyUserIsHelpdeskAgent(request, reply, userId, orgId)) || !orgId) {
+    return reply;
+  }
+  verifiedAgentKeyRequests.set(request, { userId, orgId });
 }

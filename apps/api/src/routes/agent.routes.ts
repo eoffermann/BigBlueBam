@@ -1,12 +1,18 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { and, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { apiKeyAllowsProject } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { activityLog } from '../db/schema/activity-log.js';
 import { agentRunners } from '../db/schema/agent-runners.js';
+import { projectMemberships } from '../db/schema/project-memberships.js';
+import { projects } from '../db/schema/projects.js';
 import { users } from '../db/schema/users.js';
 import { requireAuth, type AuthUser } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
+import { isOrgMember } from '../services/org-membership.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Agent identity / audit / heartbeat routes (AGENTIC_TODO §10, Wave 1).
@@ -14,7 +20,8 @@ import { shadowOnly } from '../middleware/dual-read.js';
  * Surface:
  *   POST /v1/agents/heartbeat       (service-account only — upsert agent_runners)
  *   POST /v1/agents/self-report     (service-account only — append activity_log)
- *   GET  /v1/agents/:id/audit       (any authed user, org-scoped — read activity_log)
+ *   GET  /v1/agents/:id/audit       (any authed user; agent/service targets in the caller's
+ *                                    org only; rows limited to projects the caller can see)
  *   GET  /v1/agents                 (any authed user — list runners in caller's org)
  *
  * Canonical "is this caller a service account?" check goes through
@@ -67,7 +74,9 @@ export default async function agentRoutes(fastify: FastifyInstance) {
   // ────────────────────────────────────────────────────────────────────
   fastify.post(
     '/v1/agents/heartbeat',
-    { preHandler: [requireAuth] },
+    // Touches only the caller's own runner row, so a project-restricted
+    // key may call it (MCP's always-permitted agent_heartbeat tool).
+    { preHandler: [requireAuth], config: { projectRestrictedKeyAllowed: true } },
     async (request, reply) => {
       if (!requireServiceKind(request, reply)) return;
 
@@ -146,7 +155,12 @@ export default async function agentRoutes(fastify: FastifyInstance) {
   // under.
   fastify.post(
     '/v1/agents/self-report',
-    { preHandler: [requireAuth, shadowOnly('bam.agent_self_report.create')] },
+    {
+      preHandler: [requireAuth, shadowOnly('bam.agent_self_report.create')],
+      // The body names the project; a project-restricted key is held to
+      // its projects below.
+      config: { projectRestrictedKeyAllowed: true },
+    },
     async (request, reply) => {
       if (!requireServiceKind(request, reply)) return;
 
@@ -170,6 +184,17 @@ export default async function agentRoutes(fastify: FastifyInstance) {
 
       const user = request.user!;
       const { summary, metrics, project_id } = parsed.data;
+
+      if (!apiKeyAllowsProject(user.api_key_project_ids, project_id)) {
+        return reply.status(403).send({
+          error: {
+            code: 'API_KEY_PROJECT_RESTRICTED',
+            message: 'This API key is limited to specific projects and cannot report into this one.',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
 
       const [entry] = await db
         .insert(activityLog)
@@ -205,20 +230,12 @@ export default async function agentRoutes(fastify: FastifyInstance) {
     '/v1/agents/:agent_user_id/audit',
     { preHandler: [requireAuth, shadowOnly('bam.agent_audit.get')] },
     async (request, reply) => {
-      const callerOrgId = request.user!.active_org_id;
+      const caller = request.user!;
+      const callerOrgId = caller.active_org_id;
       const { agent_user_id } = request.params;
 
-      // Verify the target agent belongs to the caller's active org. This is a
-      // 404 rather than a 403 so we do not disclose existence of agents in
-      // other orgs via timing / response-code probes.
-      const targetRow = await db
-        .select({ org_id: users.org_id, kind: users.kind })
-        .from(users)
-        .where(eq(users.id, agent_user_id))
-        .limit(1);
-
-      if (targetRow.length === 0 || targetRow[0]!.org_id !== callerOrgId) {
-        return reply.status(404).send({
+      const notFound = () =>
+        reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
             message: 'Agent user not found',
@@ -226,14 +243,59 @@ export default async function agentRoutes(fastify: FastifyInstance) {
             request_id: request.id,
           },
         });
+
+      if (!UUID_RE.test(agent_user_id)) return notFound();
+
+      // The target must be an agent or service account. Human users are not
+      // audited here: their activity is read through the activity views,
+      // which apply the caller's own visibility. This is a 404 rather than
+      // a 403 so the response does not disclose which accounts exist.
+      const targetRow = await db
+        .select({ kind: users.kind })
+        .from(users)
+        .where(eq(users.id, agent_user_id))
+        .limit(1);
+
+      const target = targetRow[0];
+      if (!target || (target.kind !== 'agent' && target.kind !== 'service')) {
+        return notFound();
       }
 
+      // Only rows in projects of the caller's active org, and for callers
+      // who are not org admins, only projects the caller is a member of.
+      const conditions = [
+        eq(activityLog.actor_id, agent_user_id),
+        eq(projects.org_id, callerOrgId),
+      ];
+      const seesAllProjects =
+        caller.is_superuser || caller.role === 'owner' || caller.role === 'admin';
+      if (!seesAllProjects) {
+        conditions.push(
+          sql`exists (select 1 from ${projectMemberships} where ${projectMemberships.project_id} = ${activityLog.project_id} and ${projectMemberships.user_id} = ${caller.id})`,
+        );
+      }
+
+      // The agent must be a member of the caller's org, or have activity
+      // in it that the caller can see. The second case keeps the audit
+      // available after an agent is removed or decommissioned, which is
+      // when an org most needs to review what it did. The rows themselves
+      // are limited by the conditions above either way, so an agent from
+      // another org with no activity here is still a 404.
+      if (!(await isOrgMember(agent_user_id, callerOrgId))) {
+        const anyVisible = await db
+          .select({ id: activityLog.id })
+          .from(activityLog)
+          .innerJoin(projects, eq(projects.id, activityLog.project_id))
+          .where(and(...conditions))
+          .limit(1);
+        if (anyVisible.length === 0) return notFound();
+      }
+
+      const parsedLimit = request.query.limit ? Number.parseInt(request.query.limit, 10) : 50;
       const limit = Math.min(
-        request.query.limit ? Number.parseInt(request.query.limit, 10) : 50,
+        Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 50,
         200,
       );
-
-      const conditions = [eq(activityLog.actor_id, agent_user_id)];
 
       if (request.query.since) {
         const sinceDate = new Date(request.query.since);
@@ -249,8 +311,9 @@ export default async function agentRoutes(fastify: FastifyInstance) {
       }
 
       const rows = await db
-        .select()
+        .select(getTableColumns(activityLog))
         .from(activityLog)
+        .innerJoin(projects, eq(projects.id, activityLog.project_id))
         .where(and(...conditions))
         .orderBy(desc(activityLog.created_at), desc(activityLog.id))
         .limit(limit + 1);

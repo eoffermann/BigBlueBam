@@ -231,8 +231,21 @@ describe('project member without the admin role', () => {
     await app.close();
   });
 
-  it('can still create a phase in a project it belongs to', async () => {
+  it('cannot create a phase (project configuration needs the project admin role)', async () => {
     seedProject(ORG, 'member');
+    const app = await buildApp(caller({ role: 'member' }));
+    const res = await app.inject({
+      method: 'POST',
+      url: `${P}/phases`,
+      payload: { name: 'Review', position: 1 },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(calls.some((c) => c.op === 'insert' && c.table === 'phases')).toBe(false);
+    await app.close();
+  });
+
+  it('a project admin creates a phase', async () => {
+    seedProject(ORG, 'admin');
     const app = await buildApp(caller({ role: 'member' }));
     const res = await app.inject({
       method: 'POST',
@@ -244,8 +257,8 @@ describe('project member without the admin role', () => {
     await app.close();
   });
 
-  it('can read the phase list through reorder', async () => {
-    seedProject(ORG, 'member');
+  it('a project admin reads the phase list through reorder', async () => {
+    seedProject(ORG, 'admin');
     const app = await buildApp(caller({ role: 'member' }));
     const res = await app.inject({ method: 'POST', url: `${P}/phases/reorder`, payload: { phase_ids: [PHASE] } });
     expect(res.statusCode).toBe(200);
@@ -364,6 +377,8 @@ describe('project admin', () => {
   it('can add a member to its own project', async () => {
     seedProject(ORG, 'admin');
     setRows('users', [{ id: CALLER, org_id: ORG }]);
+    // The person being added belongs to the project's org.
+    setRows('organization_memberships', [{ id: 'membership-of-new-member' }]);
     const app = await buildApp(caller());
     const res = await app.inject({
       method: 'POST',

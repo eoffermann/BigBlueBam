@@ -201,7 +201,9 @@ function CommentNodeView({
 }: CommentNodeViewProps) {
   const canDelete = isAdmin || node.author_id === currentUserId;
   const canReply = depth < 4;
-  const bodyHtml = node.body_html ?? sanitizeHtml(markdownToHtml(node.body_markdown));
+  // body_html is sanitized by beacon-api on write; it is sanitized again
+  // here so the DOM sink never depends on how a stored row was produced.
+  const bodyHtml = sanitizeHtml(node.body_html ?? markdownToHtml(node.body_markdown));
   const isReplying = replyingTo === node.id;
 
   return (

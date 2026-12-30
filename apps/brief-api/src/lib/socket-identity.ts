@@ -2,7 +2,8 @@
  * Who is opening a WebSocket on this service, resolved with the same org
  * order as REST (#518): X-Org-Id (member only), then sessions.active_org_id
  * (Bam's switch-org), then the default membership, then the first
- * membership, then users.org_id.
+ * membership. A user with no membership is refused (users.org_id, the home
+ * org, is not membership).
  *
  * The auth plugin's preHandler has already run on the upgrade (Fastify runs
  * it before @fastify/websocket hands over the socket). It authenticated a

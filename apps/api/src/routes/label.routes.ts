@@ -6,9 +6,16 @@ import { labels } from '../db/schema/labels.js';
 import { projects } from '../db/schema/projects.js';
 import { projectMemberships } from '../db/schema/project-memberships.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  requireProjectAccess,
+  requireProjectAccessForEntity,
+  requireProjectAdminForEntity,
+} from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
+// Project members create and rename labels while tagging tasks; deleting a
+// label removes it from every task in the project, so only project admins
+// may do it.
 export default async function labelRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id/labels',
@@ -141,7 +148,7 @@ export default async function labelRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string } }>(
     '/labels/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.label.delete'), requireScope('read_write'), requireProjectAccessForEntity('label')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.label.delete'), requireScope('read_write'), requireProjectAdminForEntity('label')] },
     async (request, reply) => {
       const [deleted] = await db
         .delete(labels)

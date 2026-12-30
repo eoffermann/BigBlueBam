@@ -3,6 +3,8 @@ import { Plus, Play, Trash2, Clock, Mail, MessageCircle, FileText, X } from 'luc
 import { useReports, useCreateReport, useDeleteReport, useSendReportNow } from '@/hooks/use-reports';
 import { useDashboards } from '@/hooks/use-dashboards';
 import { formatRelativeTime } from '@/lib/utils';
+import { isOrgAdminOrOwner } from '@/lib/org-role';
+import { useAuthStore } from '@/stores/auth.store';
 
 interface ReportsPageProps {
   onNavigate: (path: string) => void;
@@ -267,6 +269,9 @@ export function ReportsPage({ onNavigate: _onNavigate }: ReportsPageProps) {
   const sendNowMutation = useSendReportNow();
   const reports = data?.data ?? [];
   const [showCreateDialog, setShowCreateDialog] = useState(false);
+  // Scheduled reports send org data out on a schedule: only an org admin or
+  // owner may create, send or delete one.
+  const canManage = isOrgAdminOrOwner(useAuthStore((s) => s.user));
 
   return (
     <div className="p-6 max-w-5xl mx-auto">
@@ -274,14 +279,21 @@ export function ReportsPage({ onNavigate: _onNavigate }: ReportsPageProps) {
         <div>
           <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">Scheduled Reports</h1>
           <p className="text-sm text-zinc-500 mt-1">Automated dashboard snapshots delivered on a schedule.</p>
+          {!canManage && (
+            <p className="text-sm text-zinc-500 mt-1">
+              Only an org admin or owner can create, send or delete scheduled reports.
+            </p>
+          )}
         </div>
-        <button
-          onClick={() => setShowCreateDialog(true)}
-          className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors text-sm font-medium"
-        >
-          <Plus className="h-4 w-4" />
-          New Report
-        </button>
+        {canManage && (
+          <button
+            onClick={() => setShowCreateDialog(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors text-sm font-medium"
+          >
+            <Plus className="h-4 w-4" />
+            New Report
+          </button>
+        )}
       </div>
 
       {isLoading ? (
@@ -338,21 +350,25 @@ export function ReportsPage({ onNavigate: _onNavigate }: ReportsPageProps) {
                 <div className={`px-2 py-0.5 rounded text-[10px] font-semibold ${report.enabled ? 'bg-green-100 text-green-700 dark:bg-green-950/30 dark:text-green-400' : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-700'}`}>
                   {report.enabled ? 'Active' : 'Paused'}
                 </div>
-                <button
-                  onClick={() => sendNowMutation.mutate(report.id)}
-                  disabled={sendNowMutation.isPending}
-                  className="p-1.5 text-zinc-400 hover:text-primary-600 transition-colors"
-                  title="Send now"
-                >
-                  <Play className="h-4 w-4" />
-                </button>
-                <button
-                  onClick={() => deleteMutation.mutate(report.id)}
-                  className="p-1.5 text-zinc-400 hover:text-red-500 transition-colors"
-                  title="Delete"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                {canManage && (
+                  <>
+                    <button
+                      onClick={() => sendNowMutation.mutate(report.id)}
+                      disabled={sendNowMutation.isPending}
+                      className="p-1.5 text-zinc-400 hover:text-primary-600 transition-colors"
+                      title="Send now"
+                    >
+                      <Play className="h-4 w-4" />
+                    </button>
+                    <button
+                      onClick={() => deleteMutation.mutate(report.id)}
+                      className="p-1.5 text-zinc-400 hover:text-red-500 transition-colors"
+                      title="Delete"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </>
+                )}
               </div>
             );
           })}

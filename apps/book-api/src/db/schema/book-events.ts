@@ -27,7 +27,7 @@ export const bookEvents = pgTable(
     meeting_url: text('meeting_url'),
     /**
      * Canonical LiveKit room for this event (D-4). Book-native events get
-     * `huddle-book-{eventId}` (joined by the Bureau docked box when anyone
+     * `huddle-book-{orgId}-{eventId}` (joined by the Bureau docked box when anyone
      * opens /book/events/{id}); Bureau room reservations carry
      * `bureau-room-{roomId}`. Null when the organizer supplied an external
      * meeting_url (Zoom et al.) — we don't double-book a room for those.

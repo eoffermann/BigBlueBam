@@ -1,7 +1,7 @@
 import { eq, and, desc, gte, lte } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { billExpenses } from '../db/schema/index.js';
-import { notFound, badRequest } from '../lib/utils.js';
+import { notFound, badRequest, forbidden } from '../lib/utils.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -147,11 +147,22 @@ export async function deleteExpense(id: string, orgId: string) {
 // Approve / Reject
 // ---------------------------------------------------------------------------
 
+/**
+ * Approving or reimbursing an expense is a sign-off by someone other than
+ * the person who submitted it, whatever their role.
+ */
+function assertNotOwnExpense(expense: { submitted_by: string | null }, userId: string, action: string) {
+  if (expense.submitted_by && expense.submitted_by === userId) {
+    throw forbidden(`You cannot ${action} an expense you submitted; another admin or owner must do it`);
+  }
+}
+
 export async function approveExpense(id: string, orgId: string, userId: string) {
   const existing = await getExpense(id, orgId);
   if (existing.status !== 'pending') {
     throw badRequest('Only pending expenses can be approved');
   }
+  assertNotOwnExpense(existing, userId, 'approve');
 
   const [approved] = await db
     .update(billExpenses)
@@ -183,11 +194,12 @@ export async function rejectExpense(id: string, orgId: string, userId: string) {
 // pending -> approved -> reimbursed.
 // ---------------------------------------------------------------------------
 
-export async function reimburseExpense(id: string, orgId: string) {
+export async function reimburseExpense(id: string, orgId: string, userId: string) {
   const existing = await getExpense(id, orgId);
   if (existing.status !== 'approved') {
     throw badRequest('Only approved expenses can be marked reimbursed');
   }
+  assertNotOwnExpense(existing, userId, 'reimburse');
 
   const [reimbursed] = await db
     .update(billExpenses)

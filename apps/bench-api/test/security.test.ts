@@ -20,6 +20,7 @@ vi.mock('../src/env.js', () => ({
 }));
 
 const ORG_ID = '00000000-0000-0000-0000-000000000001';
+const ADMIN = { userId: '00000000-0000-0000-0000-0000000000c1', role: 'admin', isSuperuser: false };
 
 describe('Query Security', () => {
   it('rejects identifiers with spaces', async () => {
@@ -32,6 +33,7 @@ describe('Query Security', () => {
           measures: [{ field: 'id name', agg: 'count' }],
         },
         ORG_ID,
+        ADMIN,
       ),
     ).toThrow('Invalid identifier');
   });
@@ -46,6 +48,7 @@ describe('Query Security', () => {
           measures: [{ field: 'id;', agg: 'count' }],
         },
         ORG_ID,
+        ADMIN,
       ),
     ).toThrow('Invalid identifier');
   });
@@ -60,6 +63,7 @@ describe('Query Security', () => {
           measures: [{ field: '1invalid', agg: 'count' }],
         },
         ORG_ID,
+        ADMIN,
       ),
     ).toThrow('Invalid identifier');
   });
@@ -71,13 +75,14 @@ describe('Query Security', () => {
       'tasks',
       {
         measures: [{ field: 'id', agg: 'count' }],
-        filters: [{ field: 'state', op: 'eq', value: "it's" }],
+        filters: [{ field: 'state_id', op: 'eq', value: "it's" }],
       },
       ORG_ID,
+      ADMIN,
     );
 
     // Value must be carried as a positional parameter, never inlined into SQL.
-    expect(pq.text).toMatch(/state = \$\d+/);
+    expect(pq.text).toMatch(/state_id = \$\d+/);
     expect(pq.text).not.toContain("it's");
     expect(pq.params).toContain("it's");
   });
@@ -92,6 +97,7 @@ describe('Query Security', () => {
         filters: [{ field: 'priority', op: 'in', value: ['high', 'critical'] }],
       },
       ORG_ID,
+      ADMIN,
     );
 
     expect(pq.text).toMatch(/priority IN \(\$\d+, \$\d+\)/);
@@ -110,6 +116,7 @@ describe('Query Security', () => {
           filters: [{ field: 'priority', op: 'in', value: 'high' }],
         },
         ORG_ID,
+        ADMIN,
       ),
     ).toThrow('IN filter requires an array value');
   });

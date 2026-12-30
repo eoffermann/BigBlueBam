@@ -30,13 +30,14 @@
  * Operator one-liner after a network change:
  *   node scripts/livekit/render-config.mjs && docker compose up -d --force-recreate livekit-config livekit
  *
- * Env contract (all optional):
+ * Env contract (optional unless marked required):
  *   LIVEKIT_NODE_IP        auto (default) | none | <ip>   LAN/host candidate
  *   LIVEKIT_EXTERNAL_IP    auto (default) | none | <ip>   public candidate
  *   LIVEKIT_UDP_PORT_RANGE 51000-51100 (default)          must match compose mapping (it does — same var)
  *   LIVEKIT_TURN_DOMAIN / LIVEKIT_TURN_CERT_FILE / LIVEKIT_TURN_KEY_FILE
  *                          all three set → TURN-TLS block rendered on :5349
- *   LIVEKIT_API_KEY / LIVEKIT_API_SECRET                  devkey/secret fallback
+ *   LIVEKIT_API_KEY / LIVEKIT_API_SECRET                  required, real values
+ *   LIVEKIT_ALLOW_DEV_KEYS=1                              local stacks only: accept devkey/secret
  *   INTERNAL_SERVICE_SECRET + BBB_API_INTERNAL_URL        enables Log reporting (container mode)
  *
  * Zero npm dependencies — node:dgram + node:https + global fetch only —
@@ -206,6 +207,41 @@ export function renderTemplate(template, vars) {
     throw new Error(`renderTemplate: unsubstituted placeholder ${leftover[0]}`);
   }
   return out;
+}
+
+// LiveKit's public development pairs. Anyone who has them can mint a token
+// for any room on a server that accepts them, and the server's signalling
+// port is published, so the rendered config never uses them by default.
+const DEV_LIVEKIT_VALUES = new Set(['devkey', 'secret', 'devsecret']);
+
+/**
+ * The API key pair to render into livekit.yaml. LIVEKIT_API_KEY and
+ * LIVEKIT_API_SECRET must be set to real values. A local, non-public stack
+ * may set LIVEKIT_ALLOW_DEV_KEYS=1 to accept the development pair (and to
+ * fall back to devkey/secret when the keys are unset). Throws otherwise;
+ * the message names the variables, never their values.
+ */
+export function resolveLiveKitKeys(env) {
+  const allowDev = /^(1|true|yes)$/i.test(String(env.LIVEKIT_ALLOW_DEV_KEYS ?? '').trim());
+  const key = String(env.LIVEKIT_API_KEY ?? '').trim();
+  const secret = String(env.LIVEKIT_API_SECRET ?? '').trim();
+  if (allowDev) {
+    return { key: key || 'devkey', secret: secret || 'secret' };
+  }
+  const fix =
+    'Generate a pair (for example LIVEKIT_API_KEY=API$(openssl rand -hex 8) and ' +
+    'LIVEKIT_API_SECRET=$(openssl rand -hex 32)) in .env, or set LIVEKIT_ALLOW_DEV_KEYS=1 ' +
+    'for a local stack that is not reachable from other machines.';
+  if (!key || !secret) {
+    throw new Error(`LIVEKIT_API_KEY and LIVEKIT_API_SECRET must both be set. ${fix}`);
+  }
+  const dev = [];
+  if (DEV_LIVEKIT_VALUES.has(key.toLowerCase())) dev.push('LIVEKIT_API_KEY');
+  if (DEV_LIVEKIT_VALUES.has(secret.toLowerCase())) dev.push('LIVEKIT_API_SECRET');
+  if (dev.length > 0) {
+    throw new Error(`${dev.join(' and ')} hold a public LiveKit development value. ${fix}`);
+  }
+  return { key, secret };
 }
 
 /**
@@ -476,6 +512,10 @@ export async function runRender({ mode = 'host', env = process.env, workdir, rep
     throw new Error(`LiveKit template missing: ${templatePath}`);
   }
 
+  // Refuse before detecting anything: no config is written with a missing
+  // or public development key pair (unless LIVEKIT_ALLOW_DEV_KEYS=1).
+  const keys = resolveLiveKitKeys(env);
+
   // ── LAN address ──
   const nodeIpEnv = env.LIVEKIT_NODE_IP ?? 'auto';
   let detectedLan = null;
@@ -508,8 +548,8 @@ export async function runRender({ mode = 'host', env = process.env, workdir, rep
   const range = parseUdpRange(env.LIVEKIT_UDP_PORT_RANGE);
 
   const rendered = renderTemplate(fs.readFileSync(templatePath, 'utf8'), {
-    __LIVEKIT_API_KEY__: env.LIVEKIT_API_KEY || 'devkey',
-    __LIVEKIT_API_SECRET__: env.LIVEKIT_API_SECRET || 'secret',
+    __LIVEKIT_API_KEY__: keys.key,
+    __LIVEKIT_API_SECRET__: keys.secret,
     __LIVEKIT_UDP_RANGE_START__: String(range.start),
     __LIVEKIT_UDP_RANGE_END__: String(range.end),
     __LIVEKIT_RTC_ADVERTISE__: buildRtcAdvertiseBlock(decision),

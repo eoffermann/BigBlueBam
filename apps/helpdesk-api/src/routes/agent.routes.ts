@@ -24,7 +24,13 @@ import {
 import { mirrorTicketMessageToTask, mirrorTicketClosedToTask } from '../lib/task-sync.js';
 import { logTicketActivity } from '../lib/ticket-activity.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
-import { resolveBamSessionIdentity, resolveKeyUserOrgId } from '../lib/bam-session.js';
+import { resolveBamSessionIdentity } from '../lib/bam-session.js';
+import {
+  ensureAgentKeyUserIsHelpdeskAgent,
+  loadHelpdeskAgentFacts,
+  resolveAgentKeyOrgId,
+} from '../lib/helpdesk-agent-access.js';
+import { isHelpdeskAgent, HELPDESK_AGENT_REQUIRED_MESSAGE } from '@bigbluebam/shared';
 
 const updateTicketSchema = z.object({
   status: z.enum(['open', 'in_progress', 'waiting_on_customer', 'resolved', 'closed']).optional(),
@@ -65,10 +71,18 @@ declare module 'fastify' {
     agentUserId: string | null;
     /**
      * Org the request acts in, set only on Bam-proxied calls (internal
-     * token + X-Acting-Org-Id). Bam has already verified the acting user
-     * belongs to it. Takes precedence over every other org source.
+     * token + X-Acting-Org-Id). tryInternalProxyAuth has verified the
+     * acting user is a helpdesk agent there. Takes precedence over every
+     * other org source.
      */
     agentOrgId: string | null;
+    /**
+     * Org a direct X-Agent-Key request acts in, set by requireAgentAuth
+     * after it has checked the key's user is a helpdesk agent there. Unlike
+     * agentOrgId it does not make the key user the message author (an
+     * X-Agent-Key-only reply still names its author_id).
+     */
+    agentKeyOrgId: string | null;
   }
 }
 
@@ -91,11 +105,14 @@ function headerValue(request: FastifyRequest, name: string): string | undefined 
 
 /**
  * Bam-proxied agent call (apps/api internal-helpdesk.routes.ts). The Bam
- * API authenticates the browser session and org membership, then calls
- * here with the shared INTERNAL_HELPDESK_SECRET plus the acting user and
- * org. Returns true when the request was handled (authorized, or a reply
- * was sent); false when no internal token is present and the caller should
- * fall through to X-Agent-Key verification.
+ * API authenticates the browser session and checks that the caller is a
+ * helpdesk agent of their org, then calls here with the shared
+ * INTERNAL_HELPDESK_SECRET plus the acting user and org. The agent check is
+ * repeated here against the database (401 for a non-member, 403 for a
+ * member who is not a helpdesk agent). Returns true when the request was
+ * handled (authorized, or a reply was sent); false when no internal token
+ * is present and the caller should fall through to X-Agent-Key
+ * verification.
  */
 async function tryInternalProxyAuth(request: FastifyRequest, reply: FastifyReply): Promise<boolean> {
   const token = headerValue(request, 'x-internal-token');
@@ -119,25 +136,25 @@ async function tryInternalProxyAuth(request: FastifyRequest, reply: FastifyReply
     return unauthorized('Internal agent calls must name the acting user and org');
   }
 
-  // Defense in depth: the acting user must exist, be active, and be a
-  // member of the acting org (or a SuperUser, who may view any org).
-  const result = await db.execute(
-    sql`SELECT u.id
-        FROM users u
-        WHERE u.id = ${actingUserId}
-          AND u.is_active = true
-          AND (
-            u.is_superuser = true
-            OR EXISTS (
-              SELECT 1 FROM organization_memberships m
-              WHERE m.user_id = u.id AND m.org_id = ${actingOrgId}
-            )
-          )
-        LIMIT 1`,
-  );
-  const row = Array.isArray(result) ? result[0] : (result as any).rows?.[0];
-  if (!row) {
+  // The Bam API has already checked this, but the decision is made again
+  // here from the database: the acting user must be active, belong to the
+  // acting org (or be a SuperUser, who may view any org), and be a helpdesk
+  // agent there (owner, admin, or member holding a live helpdesk agent key;
+  // never a viewer or guest). Rule: packages/shared/src/helpdesk-agent.ts.
+  const facts = await loadHelpdeskAgentFacts(actingUserId, actingOrgId);
+  if (!facts || (!facts.isMember && !facts.isSuperuser)) {
     return unauthorized('Acting user is not an active member of the acting org');
+  }
+  if (!isHelpdeskAgent(facts)) {
+    reply.status(403).send({
+      error: {
+        code: 'FORBIDDEN',
+        message: HELPDESK_AGENT_REQUIRED_MESSAGE,
+        details: [],
+        request_id: request.id,
+      },
+    });
+    return true;
   }
 
   request.agentUserId = actingUserId;
@@ -188,6 +205,11 @@ async function resolveSessionIdentity(request: FastifyRequest): Promise<AgentIde
  * Per-agent rows give us a real audit trail (bbb_user_id on the key),
  * per-key rotation via revoked_at / expires_at, and Argon2id hashing at
  * rest matching the bbam_ API key model.
+ *
+ * Once the key verifies, the key's user must also be a helpdesk agent of
+ * the org the request acts in (packages/shared/src/helpdesk-agent.ts, the
+ * rule the Bam proxy path applies too): 403 for a viewer or guest of that
+ * org, or someone with no membership in it.
  */
 async function requireAgentAuth(request: FastifyRequest, reply: FastifyReply) {
   if (await tryInternalProxyAuth(request, reply)) return;
@@ -215,6 +237,8 @@ async function requireAgentAuth(request: FastifyRequest, reply: FastifyReply) {
       expires_at: helpdeskAgentApiKeys.expires_at,
       revoked_at: helpdeskAgentApiKeys.revoked_at,
       user_is_active: users.is_active,
+      // Agent kill switch, as in lib/agent-auth.ts verifyAgentApiKey.
+      agent_disabled: sql<boolean>`exists (select 1 from agent_policies ap where ap.agent_user_id = ${users.id} and ap.enabled = false)`,
     })
     .from(helpdeskAgentApiKeys)
     .innerJoin(users, eq(users.id, helpdeskAgentApiKeys.bbb_user_id))
@@ -254,6 +278,7 @@ async function requireAgentAuth(request: FastifyRequest, reply: FastifyReply) {
     if (candidate.revoked_at && new Date(candidate.revoked_at) <= now) continue;
     if (candidate.expires_at && new Date(candidate.expires_at) <= now) continue;
     if (!candidate.user_is_active) continue;
+    if (candidate.agent_disabled) continue;
 
     request.agentUserId = candidate.bbb_user_id;
 
@@ -265,6 +290,17 @@ async function requireAgentAuth(request: FastifyRequest, reply: FastifyReply) {
         request.log.warn({ err }, 'Failed to update helpdesk_agent_api_keys.last_used_at');
       });
 
+    // The key proves who the caller is. Whether they may work the queue of
+    // the org this request acts in is the helpdesk agent rule
+    // (packages/shared/src/helpdesk-agent.ts), the same one the Bam proxy
+    // path applies: a viewer or guest of that org is refused, key or not.
+    // The org checked here is the org every route then acts in
+    // (resolveRequestOrgId reads request.agentKeyOrgId).
+    const orgId = await resolveAgentKeyOrgId(request, candidate.bbb_user_id);
+    if (!(await ensureAgentKeyUserIsHelpdeskAgent(request, reply, candidate.bbb_user_id, orgId))) {
+      return reply;
+    }
+    request.agentKeyOrgId = orgId;
     return;
   }
 
@@ -299,38 +335,14 @@ async function resolveAgentDisplayName(agentUserId: string | null): Promise<stri
 }
 
 /**
- * Resolve the org_id for the agent user associated with the authenticated
- * agent API key. The agent key's bbb_user_id is set on request.agentUserId
- * by requireAgentAuth. The org is one the user is a member of (default
- * membership, then first), or users.org_id when they have no memberships
- * yet. Returns null if the user cannot be found.
- */
-async function resolveAgentOrgId(agentUserId: string | null): Promise<string | null> {
-  if (!agentUserId) return null;
-  try {
-    const [row] = await db
-      .select({ org_id: users.org_id })
-      .from(users)
-      .where(eq(users.id, agentUserId))
-      .limit(1);
-    if (!row) return null;
-    return resolveKeyUserOrgId(agentUserId, (row.org_id as string) ?? null);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Determine the effective org_id for an agent request. Prefers the org a
- * Bam-proxied call acts in, then the session cookie's org (if present and
- * its user is the key's user), then the agent key user's org. Returns null
- * only if no source yields one.
+ * The org an agent request acts in: the org a Bam-proxied call names, or
+ * for an X-Agent-Key call the org requireAgentAuth resolved
+ * (lib/helpdesk-agent-access.ts resolveAgentKeyOrgId) and checked the key's
+ * user is a helpdesk agent of. Both are set before any route runs; null
+ * only when neither was set.
  */
 async function resolveRequestOrgId(request: FastifyRequest): Promise<string | null> {
-  if (request.agentOrgId) return request.agentOrgId;
-  const identity = await resolveSessionIdentity(request);
-  if (identity?.orgId) return identity.orgId;
-  return resolveAgentOrgId(request.agentUserId);
+  return request.agentOrgId ?? request.agentKeyOrgId ?? null;
 }
 
 /**
@@ -351,12 +363,13 @@ async function ticketBelongsToOrg(ticketId: string, orgId: string): Promise<bool
 export default async function agentRoutes(fastify: FastifyInstance) {
   fastify.decorateRequest('agentUserId', null);
   fastify.decorateRequest('agentOrgId', null);
+  fastify.decorateRequest('agentKeyOrgId', null);
 
 
   // GET /tickets — list tickets visible to the caller (HB-6: org-scoped).
   //
   // Scoping model: the caller's org is resolved from (1) a valid Bam session
-  // cookie or (2) the agent API key's bbb_user_id → users.org_id. If neither
+  // cookie or (2) the agent API key's bbb_user_id → their membership. If neither
   // yields an org, the request is rejected with 403 to prevent cross-org
   // data leaks. Tickets with no project_id (unlinked) are excluded from the
   // scoped view since they cannot be attributed to an org.
@@ -724,8 +737,15 @@ export default async function agentRoutes(fastify: FastifyInstance) {
         });
       }
 
+      // in_org: the author holds a membership in the ticket's org (the home
+      // org in users.org_id is not membership).
       const authorLookup = await db.execute(
-        sql`SELECT id, display_name, org_id FROM users WHERE id = ${data.author_id} LIMIT 1`,
+        sql`SELECT u.id, u.display_name,
+                   EXISTS (
+                     SELECT 1 FROM organization_memberships m
+                     WHERE m.user_id = u.id AND m.org_id = ${ticketOrg.org_id}
+                   ) AS in_org
+            FROM users u WHERE u.id = ${data.author_id} LIMIT 1`,
       );
       const authorRow = Array.isArray(authorLookup)
         ? (authorLookup[0] as any)
@@ -742,7 +762,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
         });
       }
 
-      if (authorRow.org_id !== ticketOrg.org_id) {
+      if (authorRow.in_org !== true) {
         return reply.status(403).send({
           error: {
             code: 'AUTHOR_ORG_MISMATCH',

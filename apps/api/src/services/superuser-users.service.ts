@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema/users.js';
 import { escapeLike } from '../lib/escape-like.js';
@@ -530,6 +530,11 @@ export async function findUserByEmail(email: string) {
   return row ?? null;
 }
 
+/**
+ * Stage an email change. users.email_verified is left alone: it describes
+ * the current address, which stays in use (and confirmed, if it was) until
+ * the link mailed to the new address is redeemed.
+ */
 export async function initiateEmailChange(
   userId: string,
   newEmail: string,
@@ -541,9 +546,26 @@ export async function initiateEmailChange(
       pending_email: newEmail,
       email_verification_token: token,
       email_verification_sent_at: new Date(),
-      email_verified: false,
     })
     .where(eq(users.id, userId));
+}
+
+/**
+ * Drop a pending email change (the link mailed to the new address stops
+ * working). Returns false when no change was pending.
+ */
+export async function cancelEmailChange(userId: string): Promise<boolean> {
+  const rows = await db
+    .update(users)
+    .set({
+      pending_email: null,
+      email_verification_token: null,
+      email_verification_sent_at: null,
+      updated_at: new Date(),
+    })
+    .where(and(eq(users.id, userId), isNotNull(users.pending_email)))
+    .returning({ id: users.id });
+  return rows.length > 0;
 }
 
 export async function findUserByVerificationToken(token: string) {

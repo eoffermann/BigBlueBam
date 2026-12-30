@@ -17,6 +17,12 @@ export interface BoltExecution {
   conditions_met: boolean;
   error_message: string | null;
   error_step: number | null;
+  /**
+   * True when the event content, condition values and step details are left
+   * out because the viewer is not the automation's owner or the person it
+   * runs as (an org admin looking at someone else's automation).
+   */
+  content_hidden?: boolean;
 }
 
 export interface BoltExecutionStep {
@@ -31,7 +37,7 @@ export interface BoltExecutionStep {
   duration_ms: number | null;
   /**
    * True when the viewer may not see this step's parameters and response
-   * (only the automation owner, the person it runs as, and org admins can).
+   * (only the automation owner and the person it runs as can).
    */
   detail_hidden?: boolean;
 }

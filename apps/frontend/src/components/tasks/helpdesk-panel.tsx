@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Send, Lock } from 'lucide-react';
 import { Button } from '@/components/common/button';
 import { cn, formatRelativeTime } from '@/lib/utils';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 
 interface TicketMessage {
   id: string;
@@ -78,7 +78,13 @@ export function HelpdeskPanel({ ticketId }: HelpdeskPanelProps) {
   }
 
   if (error || !ticket) {
-    return <p className="text-sm text-red-500 py-4">Failed to load ticket details.</p>;
+    // 403 means the viewer is not a helpdesk agent of this org; the API's
+    // message says how to get access.
+    const message =
+      error instanceof ApiError && error.status === 403
+        ? error.message
+        : 'Failed to load ticket details.';
+    return <p className="text-sm text-red-500 py-4">{message}</p>;
   }
 
   const allMessages = ticket.messages ?? [];

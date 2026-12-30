@@ -217,7 +217,9 @@ export default async function aiAssistRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/ai/explain',
     {
-      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+      // Explains the posted automation and writes nothing: 'read' API keys
+      // may call it.
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' }, readScopeAllowed: true },
       preHandler: [requireAuth, shadowOnly('bolt.ai_explain.create')],
     },
     async (request, reply) => {

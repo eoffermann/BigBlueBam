@@ -58,6 +58,8 @@ import { getTraceByEventId, listRecentEvents } from '../src/services/event-trace
 import { detectCatalogDrift } from '../src/services/catalog-drift-detector.js';
 import { getEventDefinition } from '../src/services/event-catalog.js';
 
+const ADMIN = { id: 'admin-1', role: 'admin', is_superuser: false };
+
 // ---------------------------------------------------------------------------
 // Event-catalog coverage for the new drift event
 // ---------------------------------------------------------------------------
@@ -212,6 +214,7 @@ describe('getTraceByEventId', () => {
     const out = await getTraceByEventId(
       'evt-1',
       'org-1',
+      ADMIN,
     );
 
     expect(out).toHaveLength(1);
@@ -231,6 +234,7 @@ describe('getTraceByEventId', () => {
     const out = await getTraceByEventId(
       '00000000-0000-0000-0000-000000000000',
       'org-1',
+      ADMIN,
     );
     expect(out).toEqual([]);
   });
@@ -263,11 +267,14 @@ describe('getTraceByEventId', () => {
         },
         automation_name: 'Big',
         org_id: 'org-1',
+        // The caller owns this automation, so condition values are shown.
+        created_by: ADMIN.id,
+        actions_updated_by: null,
       },
     ]);
     dbQueue.push([]);
 
-    const out = await getTraceByEventId('evt-2', 'org-1');
+    const out = await getTraceByEventId('evt-2', 'org-1', ADMIN);
     const c = out[0]!.rules[0]!.conditions[0]!;
     expect(typeof c.actual).toBe('string');
     expect((c.actual as string).length).toBeLessThanOrEqual(1025); // 1024 + ellipsis
@@ -286,7 +293,7 @@ describe('listRecentEvents', () => {
 
   it('clamps limit to the server-side max (500)', async () => {
     dbQueue.push([]);
-    const out = await listRecentEvents({ orgId: 'o', limit: 9999 });
+    const out = await listRecentEvents({ orgId: 'o', viewer: ADMIN, limit: 9999 });
     expect(out).toEqual([]);
     // We cannot assert the internal .limit() call directly without deeper
     // mocking; the clamp is exercised here to at least prove the path runs.
@@ -312,7 +319,7 @@ describe('listRecentEvents', () => {
       },
     ]);
 
-    const out = await listRecentEvents({ orgId: 'o', source: 'bond' });
+    const out = await listRecentEvents({ orgId: 'o', viewer: ADMIN, source: 'bond' });
     expect(out).toHaveLength(2);
     expect(out[0]!.source).toBe('bam');
     expect(out[0]!.matched_automations).toBe(2);

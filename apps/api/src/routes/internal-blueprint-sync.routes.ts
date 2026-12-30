@@ -13,12 +13,51 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { timingSafeEqual } from 'node:crypto';
+import { can } from '@bigbluebam/permissions';
 import { db } from '../db/index.js';
 import { tasks } from '../db/schema/tasks.js';
+import { projects } from '../db/schema/projects.js';
+import { projectMemberships } from '../db/schema/project-memberships.js';
 import { env } from '../env.js';
 import { broadcastToProject } from '../services/realtime.service.js';
+import { loadPermissionContextForUser } from '../services/permissions.service.js';
+
+/** The permission PATCH /tasks/:id requires; a synced edit needs it too. */
+export const TASK_UPDATE_PERMISSION = 'bam.task.update';
+
+/**
+ * True when the user may edit tasks in the project (which the caller has
+ * already confirmed lies in orgId). This is the same pair of checks
+ * PATCH /tasks/:id makes:
+ *   - the user is a member of the project, or a SuperUser
+ *     (requireProjectAccessForEntity), and
+ *   - the user holds bam.task.update in that org and project
+ *     (requireCan). The built-in Viewer and Guest groups do not, unless an
+ *     override grants it.
+ * The permission is resolved here on every call, whatever the
+ * BBB_PERMISSIONS_ENFORCE mode, because this route has no requireCan gate
+ * of its own.
+ */
+async function canSyncUserEditProject(
+  userId: string,
+  orgId: string,
+  projectId: string,
+): Promise<boolean> {
+  const scope = { org_id: orgId, project_id: projectId };
+  const ctx = await loadPermissionContextForUser(userId, scope);
+  if (!ctx) return false;
+  if (!ctx.subject.is_superuser) {
+    const [membership] = await db
+      .select({ user_id: projectMemberships.user_id })
+      .from(projectMemberships)
+      .where(and(eq(projectMemberships.project_id, projectId), eq(projectMemberships.user_id, userId)))
+      .limit(1);
+    if (!membership) return false;
+  }
+  return can(ctx, TASK_UPDATE_PERMISSION, scope);
+}
 
 function timingSafeStringEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
@@ -30,8 +69,14 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+// org_id is the org of the Blueprint diagram the edit came from, and user_id
+// the user who made it. A sync only lands on a task in a project of that
+// org that the user could edit through PATCH /tasks/:id (see
+// canSyncUserEditProject).
 const syncSchema = z.object({
   task_id: z.string().uuid(),
+  org_id: z.string().uuid(),
+  user_id: z.string().uuid(),
   title: z.string().max(500).optional(),
   description: z.string().nullable().optional(),
 });
@@ -89,11 +134,15 @@ export default async function internalBlueprintSyncRoutes(fastify: FastifyInstan
     // Skip if nothing changes from the canonical row — keeps the loop
     // guard tight even when the sync runs twice in quick succession.
     const [current] = await db
-      .select({ title: tasks.title, description: tasks.description })
+      .select({ title: tasks.title, description: tasks.description, project_id: tasks.project_id })
       .from(tasks)
-      .where(eq(tasks.id, parsed.data.task_id))
+      .innerJoin(projects, eq(tasks.project_id, projects.id))
+      .where(and(eq(tasks.id, parsed.data.task_id), eq(projects.org_id, parsed.data.org_id)))
       .limit(1);
-    if (!current) {
+    const allowed =
+      current !== undefined &&
+      (await canSyncUserEditProject(parsed.data.user_id, parsed.data.org_id, current.project_id));
+    if (!current || !allowed) {
       return reply.status(404).send({
         error: {
           code: 'NOT_FOUND',
@@ -114,7 +163,7 @@ export default async function internalBlueprintSyncRoutes(fastify: FastifyInstan
     const result = await db
       .update(tasks)
       .set(update)
-      .where(eq(tasks.id, parsed.data.task_id))
+      .where(and(eq(tasks.id, parsed.data.task_id), eq(tasks.project_id, current.project_id)))
       .returning({ id: tasks.id, project_id: tasks.project_id });
 
     // Live broadcast on the project channel so any open Bam board picks

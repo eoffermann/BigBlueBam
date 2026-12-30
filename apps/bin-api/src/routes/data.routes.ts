@@ -4,6 +4,7 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as dataService from '../services/data.service.js';
 import { NotFoundError, ConflictError, UnsupportedFormatError } from '../services/data.service.js';
 import { broadcastToAsset } from '../lib/broadcast.js';
+import { viewerOf } from '../services/asset.service.js';
 
 function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
   if (err instanceof NotFoundError) {
@@ -69,7 +70,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
         if (m) where[m[1]!] = v;
       }
       try {
-        const result = await dataService.readData(request.params.assetId, request.user!.org_id, {
+        const result = await dataService.readData(request.params.assetId, viewerOf(request.user!), {
           where,
           columns: q.columns ? q.columns.split(',').map((c) => c.trim()).filter(Boolean) : undefined,
           limit: q.limit ? Number(q.limit) : undefined,
@@ -88,7 +89,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.data_session.create')] },
     async (request, reply) => {
       try {
-        const result = await dataService.openSession(request.params.assetId, request.user!.org_id);
+        const result = await dataService.openSession(request.params.assetId, viewerOf(request.user!));
         return reply.status(201).send({ data: result });
       } catch (err) {
         return sendError(reply, request, err);
@@ -105,8 +106,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
       try {
         const result = await dataService.patchRows(
           request.params.assetId,
-          request.user!.org_id,
-          request.user!.id,
+          viewerOf(request.user!),
           body.patches,
         );
         await broadcastToAsset(fastify.redis, request.params.assetId, {
@@ -129,8 +129,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
       try {
         const result = await dataService.appendRows(
           request.params.assetId,
-          request.user!.org_id,
-          request.user!.id,
+          viewerOf(request.user!),
           body.rows,
         );
         await broadcastToAsset(fastify.redis, request.params.assetId, {
@@ -155,8 +154,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
       try {
         const result = await dataService.patchTree(
           request.params.assetId,
-          request.user!.org_id,
-          request.user!.id,
+          viewerOf(request.user!),
           body.patches,
         );
         await broadcastToAsset(fastify.redis, request.params.assetId, {
@@ -181,8 +179,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
       try {
         const result = await dataService.arrayRowOp(
           request.params.assetId,
-          request.user!.org_id,
-          request.user!.id,
+          viewerOf(request.user!),
           body,
         );
         await broadcastToAsset(fastify.redis, request.params.assetId, {
@@ -207,7 +204,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
       try {
         const comments = await dataService.listComments(
           request.params.assetId,
-          request.user!.org_id,
+          viewerOf(request.user!),
           q.include_resolved === 'true',
         );
         return reply.send({ data: comments });
@@ -226,8 +223,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
       try {
         const comment = await dataService.createComment(
           request.params.assetId,
-          request.user!.org_id,
-          request.user!.id,
+          viewerOf(request.user!),
           body,
         );
         return reply.status(201).send({ data: comment });
@@ -246,7 +242,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
       try {
         const comment = await dataService.resolveComment(
           request.params.assetId,
-          request.user!.org_id,
+          viewerOf(request.user!),
           request.params.commentId,
           resolved,
         );

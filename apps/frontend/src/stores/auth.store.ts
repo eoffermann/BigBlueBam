@@ -15,7 +15,13 @@ interface AuthState {
   error: AuthError | null;
   login: (email: string, password: string) => Promise<void>;
   register: (data: { email: string; password: string; display_name: string; org_name: string }) => Promise<void>;
-  bootstrap: (data: { email: string; password: string; display_name: string; org_name: string }) => Promise<void>;
+  bootstrap: (data: {
+    email: string;
+    password: string;
+    display_name: string;
+    org_name: string;
+    setup_token?: string;
+  }) => Promise<void>;
   logout: () => Promise<void>;
   fetchMe: () => Promise<void>;
   clearError: () => void;

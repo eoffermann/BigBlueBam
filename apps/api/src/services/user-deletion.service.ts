@@ -47,7 +47,11 @@ import { organizationMemberships } from '../db/schema/organization-memberships.j
 import { projectMemberships } from '../db/schema/project-memberships.js';
 import { passwordResetTokens } from '../db/schema/password-reset-tokens.js';
 import { notifications } from '../db/schema/notifications.js';
-import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
+import {
+  accountGroupMemberships,
+  accountPermissions,
+  permissionGroups,
+} from '../db/schema/permissions.js';
 import { resolveUserOrgRoles } from './role-resolver.js';
 import { outranksInEveryOrg } from './role-rank.js';
 
@@ -295,6 +299,11 @@ export async function softDeleteUser(opts: {
     await tx
       .delete(accountGroupMemberships)
       .where(eq(accountGroupMemberships.user_id, targetUserId));
+    // Per-account overrides and snapshots go with the group rows, so a
+    // reactivated account starts from whatever role it is given then.
+    await tx
+      .delete(accountPermissions)
+      .where(eq(accountPermissions.user_id, targetUserId));
 
     // 4. In-flight tokens dead.
     await tx

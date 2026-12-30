@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { eq, and, inArray, isNull, desc, ne } from 'drizzle-orm';
+import { eq, and, inArray, isNull, desc, ne, count } from 'drizzle-orm';
 import { z } from 'zod';
 import { randomBytes } from 'crypto';
 import argon2 from 'argon2';
@@ -8,9 +8,18 @@ import { users } from '../db/schema/users.js';
 import { apiKeys } from '../db/schema/api-keys.js';
 import { agentPolicies } from '../db/schema/agent-policies.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
-import { requireAuth, requireWebSession } from '../plugins/auth.js';
-import { getOrgPermissions, isOrgPrivileged } from '../services/org-permissions.js';
-import { setUserOrgRole } from '../services/role-resolver.js';
+import { requireAuth, requireScope, requireWebSession } from '../plugins/auth.js';
+import { apiKeyStorageFields, isApiKeyUsable, rotatedPredecessorExpiry } from '@bigbluebam/shared';
+import { deleteExpiredPredecessors } from '../lib/api-key-lookup.js';
+import {
+  getOrgPermissions,
+  isOrgPrivileged,
+  orgMemberSettingApplies,
+  orgRoleWithin,
+  type OrgPermissions,
+} from '../services/org-permissions.js';
+import { resolveUserOrgRole, setUserOrgRole } from '../services/role-resolver.js';
+import { isOrgMember } from '../services/org-membership.js';
 import { disableAccountValues } from '../services/account-disable.js';
 import * as orgService from '../services/org.service.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -28,24 +37,84 @@ import { RUN_CREDENTIAL_KEY_NAME } from '../lib/run-credential-name.js';
  * this route. A caller that can mint themselves a `bbam_` key with scope X
  * can mint a `bbam_svc_` key with scope X attached to a locked service-
  * account user they "own" (created_by = caller). Admin-scope agents still
- * require org owner or SuperUser, session callers capped at their role,
- * api-key callers capped at their own api_key_scope, members gated by
- * org-level members_can_create_api_keys + allowed_api_key_scopes.
+ * require org owner or SuperUser, api-key callers are capped at their own
+ * api_key_scope, members are gated by org-level members_can_create_api_keys
+ * + allowed_api_key_scopes, and viewers and guests cannot create service
+ * accounts at all.
+ *
+ * Org role: the creator picks the account's org role (`role`, default
+ * member). It is never above the creator's own org role, and an admin-role
+ * account needs an org owner or a SuperUser.
  *
  * Tools: the agent's allowed_tools is freeform and stored as-is. Runtime
- * enforcement happens at tool-call time (the tool's own role/scope gate),
- * so a viewer-created agent with ['*'] simply gets 403 on tools the viewer
- * couldn't have called themselves. The UI field is advisory.
+ * enforcement happens at tool-call time (the tool's own role/scope gate).
+ * The UI field is advisory.
  */
 
 const SCOPE_HIERARCHY = ['read', 'read_write', 'admin'] as const;
 
+/** Most active (not disabled) service accounts one org may hold. */
+export const MAX_SERVICE_ACCOUNTS_PER_ORG = 100;
+
+/** Org roles a service account may be given. Never owner. */
+const SERVICE_ACCOUNT_ROLES = ['viewer', 'member', 'admin'] as const;
+
 const createSchema = z.object({
   name: z.string().min(1).max(100),
   scope: z.enum(['read', 'read_write', 'admin']).default('read_write'),
+  /**
+   * The org role the account acts with. Defaults to member. It may not be
+   * above the creator's own org role, and admin needs an org owner (or a
+   * SuperUser), like admin-scope keys.
+   */
+  role: z.enum(SERVICE_ACCOUNT_ROLES).default('member'),
   allowed_tools: z.array(z.string().min(1).max(200)).max(512).optional(),
   project_ids: z.array(z.string().uuid()).max(100).optional(),
 });
+
+/**
+ * What a creator who is not an org admin, owner or SuperUser may hold in a
+ * service account: only the member role creates them (and only while
+ * members_can_create_api_keys is on), the account's org role is at or below
+ * the creator's, and its key scope is one the org allows members (never
+ * admin). Checked when the account is created and again on every key
+ * rotation, so a creator whose own role or org settings have since changed
+ * cannot mint a fresh key beyond what they could create today.
+ * Returns null when the creator is within the limits.
+ */
+function memberCreatorLimit(
+  callerRole: string,
+  perms: OrgPermissions,
+  accountRole: string | null,
+  scope: string,
+): { code: string; message: string } | null {
+  if (!orgMemberSettingApplies(callerRole)) {
+    return {
+      code: 'FORBIDDEN',
+      message: 'Your role in this organization does not allow creating service accounts.',
+    };
+  }
+  if (!accountRole || !orgRoleWithin(accountRole, callerRole)) {
+    return {
+      code: 'SERVICE_ACCOUNT_ROLE_NOT_ALLOWED',
+      message: 'A service account cannot have a role above your own.',
+    };
+  }
+  if (!perms.members_can_create_api_keys) {
+    return {
+      code: 'FORBIDDEN',
+      message: 'Your organization does not allow members to create API keys or service accounts.',
+    };
+  }
+  const allowed = perms.allowed_api_key_scopes || ['read', 'read_write'];
+  if (scope === 'admin' || !allowed.includes(scope)) {
+    return {
+      code: 'FORBIDDEN',
+      message: `Scope '${scope}' is not allowed for your role in this organization.`,
+    };
+  }
+  return null;
+}
 
 function slugify(value: string): string {
   return value
@@ -67,7 +136,9 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
       const orgId = caller.active_org_id;
       const canSeeAll = caller.is_superuser || isOrgPrivileged(caller.role);
 
-      // Base rows: all service-kind users in the active org.
+      // Base rows: all service-kind users the active org owns (users.org_id
+      // is the org that created the service account, not membership). A
+      // removed one stays listed so the org can still delete it.
       const rows = await db
         .select({
           id: users.id,
@@ -169,10 +240,11 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
 
   // ────────────────────────────────────────────────────────────────────
   // POST /auth/service-accounts
+  // Minting credentials is account security: a web session or an 'admin' key.
   // ────────────────────────────────────────────────────────────────────
   fastify.post(
     '/auth/service-accounts',
-    { preHandler: [requireAuth, requireWebSession, fastify.requireCan('bam.auth_service_account.create')] },
+    { preHandler: [requireAuth, requireWebSession, requireScope('admin'), fastify.requireCan('bam.auth_service_account.create')] },
     async (request, reply) => {
       const parsed = createSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -190,6 +262,40 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
       }
       const body = parsed.data;
       const caller = request.user!;
+
+      // The read-only viewer role and guests do not create service accounts;
+      // members_can_create_api_keys only ever applies to members.
+      if (!caller.is_superuser && !isOrgPrivileged(caller.role) && !orgMemberSettingApplies(caller.role)) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Your role in this organization does not allow creating service accounts.',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      // The account's org role: never above the creator's own role, and
+      // admin only from an owner or a SuperUser.
+      if (!caller.is_superuser) {
+        const tooHigh =
+          !orgRoleWithin(body.role, caller.role) ||
+          (body.role === 'admin' && caller.role !== 'owner');
+        if (tooHigh) {
+          return reply.status(403).send({
+            error: {
+              code: 'SERVICE_ACCOUNT_ROLE_NOT_ALLOWED',
+              message:
+                body.role === 'admin'
+                  ? 'Admin-role service accounts can only be created by an organization owner.'
+                  : 'A service account cannot have a role above your own.',
+              details: [{ field: 'role', issue: 'above_creator_role' }],
+              request_id: request.id,
+            },
+          });
+        }
+      }
 
       // Delegation gates — mirror api-key.routes.ts.
       if (body.scope === 'admin' && !caller.is_superuser && caller.role !== 'owner') {
@@ -223,27 +329,42 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
       if (!caller.is_superuser && !isOrgPrivileged(caller.role)) {
         const org = await orgService.getOrganizationCached(fastify.redis, caller.active_org_id);
         const perms = getOrgPermissions(org?.settings as Record<string, unknown> | null);
-        if (!perms.members_can_create_api_keys) {
+        const limit = memberCreatorLimit(caller.role, perms, body.role, body.scope);
+        if (limit) {
           return reply.status(403).send({
+            error: { ...limit, details: [], request_id: request.id },
+          });
+        }
+      }
+
+      // A service account can only be restricted to projects in this org.
+      if (body.project_ids && body.project_ids.length > 0) {
+        const bad = await orgService.findCrossOrgProjects(caller.active_org_id, body.project_ids);
+        if (bad.length > 0) {
+          return reply.status(400).send({
             error: {
-              code: 'FORBIDDEN',
-              message: 'Your organization does not allow members to create API keys or service accounts.',
-              details: [],
+              code: 'CROSS_ORG_PROJECT',
+              message: `Project(s) not in current org: ${bad.join(', ')}`,
+              details: bad.map(() => ({ field: 'project_ids', issue: 'not_in_org' })),
               request_id: request.id,
             },
           });
         }
-        const allowed = perms.allowed_api_key_scopes || ['read', 'read_write'];
-        if (!allowed.includes(body.scope)) {
-          return reply.status(403).send({
-            error: {
-              code: 'FORBIDDEN',
-              message: `Scope '${body.scope}' is not allowed for your role in this organization.`,
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
+      }
+
+      const [{ value: activeCount } = { value: 0 }] = await db
+        .select({ value: count() })
+        .from(users)
+        .where(and(eq(users.org_id, caller.active_org_id), eq(users.kind, 'service'), isNull(users.disabled_at)));
+      if (Number(activeCount) >= MAX_SERVICE_ACCOUNTS_PER_ORG) {
+        return reply.status(409).send({
+          error: {
+            code: 'SERVICE_ACCOUNT_LIMIT',
+            message: `This organization already has ${MAX_SERVICE_ACCOUNTS_PER_ORG} active service accounts. Revoke one before creating another.`,
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       // Build a deterministic-ish email so the UI can show who each account
@@ -259,7 +380,9 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
 
       const randomToken = randomBytes(32).toString('base64url');
       const fullToken = `bbam_svc_${randomToken}`;
-      const prefix = fullToken.slice(0, 8);
+      // Every svc token shares the 'bbam_svc' prefix; key_lookup is what
+      // finds this one row.
+      const { key_prefix: prefix, key_lookup: keyLookup } = await apiKeyStorageFields(fullToken);
       const keyHash = await argon2.hash(fullToken);
 
       const result = await db.transaction(async (tx) => {
@@ -282,7 +405,7 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
           is_default: true,
         });
         // Wave E.F: role lives in account_group_memberships.
-        await setUserOrgRole(svc!.id, caller.active_org_id, 'member', { grantedBy: caller.id }, tx);
+        await setUserOrgRole(svc!.id, caller.active_org_id, body.role, { grantedBy: caller.id }, tx);
 
         await tx.insert(agentPolicies).values({
           agent_user_id: svc!.id,
@@ -301,6 +424,7 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
             name: `${body.name} (service account)`,
             key_hash: keyHash,
             key_prefix: prefix,
+            key_lookup: keyLookup,
             scope: body.scope,
             project_ids: body.project_ids ?? null,
             expires_at: null,
@@ -316,6 +440,7 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
           name: result.user.display_name,
           email: result.user.email,
           created_at: result.user.created_at,
+          role: body.role,
           api_key: {
             id: result.key.id,
             name: result.key.name,
@@ -345,7 +470,7 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/auth/service-accounts/:id/rotate',
     {
-      preHandler: [requireAuth, requireWebSession, fastify.requireCan('bam.auth_service_account.create')],
+      preHandler: [requireAuth, requireWebSession, requireScope('admin'), fastify.requireCan('bam.auth_service_account.create')],
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
     },
     async (request, reply) => {
@@ -363,7 +488,16 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
         .where(eq(users.id, request.params.id))
         .limit(1);
 
-      if (!svc || svc.kind !== 'service' || svc.org_id !== caller.active_org_id) {
+      // users.org_id is the service account's owner org (the org that
+      // created it). Minting a new key also needs a live membership there:
+      // a service account removed from its org gets no new key. Deleting
+      // one (below) stays open to the owner org so it can be cleaned up.
+      if (
+        !svc ||
+        svc.kind !== 'service' ||
+        svc.org_id !== caller.active_org_id ||
+        !(await isOrgMember(svc.id, caller.active_org_id))
+      ) {
         return reply.status(404).send({
           error: { code: 'NOT_FOUND', message: 'Service account not found', details: [], request_id: request.id },
         });
@@ -404,16 +538,46 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
         });
       }
 
+      const now = new Date();
+      // Rotation never revives an expired key.
+      if (!isApiKeyUsable(existing, now)) {
+        return reply.status(409).send({
+          error: {
+            code: 'KEY_EXPIRED',
+            message: 'This key has expired and cannot be rotated.',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      // A creator who is not an org admin rotates only within the limits
+      // they would have to create this account today: their current role,
+      // the account's current org role, the key's scope and the org's
+      // member settings. Org admins, owners and SuperUsers are not limited
+      // here, as on revoke.
+      if (!caller.is_superuser && !isOrgPrivileged(caller.role)) {
+        const org = await orgService.getOrganizationCached(fastify.redis, caller.active_org_id);
+        const perms = getOrgPermissions(org?.settings as Record<string, unknown> | null);
+        const accountRole = await resolveUserOrgRole(svc.id, caller.active_org_id);
+        const limit = memberCreatorLimit(caller.role, perms, accountRole, existing.scope);
+        if (limit) {
+          return reply.status(403).send({
+            error: { ...limit, details: [], request_id: request.id },
+          });
+        }
+      }
+
       // Mint the successor token (same bbam_svc_ shape as the create path).
       const randomToken = randomBytes(32).toString('base64url');
       const fullToken = `bbam_svc_${randomToken}`;
-      const prefix = fullToken.slice(0, 8);
+      const { key_prefix: prefix, key_lookup: keyLookup } = await apiKeyStorageFields(fullToken);
       const keyHash = await argon2.hash(fullToken);
-      const now = new Date();
       const graceExpires = new Date(now.getTime() + env.API_KEY_ROTATION_GRACE_MS);
 
       // Transactional swap: insert the successor, then stamp the predecessor
-      // rotated_at + grace expiry so it keeps working during the grace window.
+      // rotated_at + grace expiry so it keeps working during the grace window
+      // and stops everywhere when the window ends (expires_at = grace end).
       const successor = await db.transaction(async (tx) => {
         const [inserted] = await tx
           .insert(apiKeys)
@@ -423,6 +587,7 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
             name: existing.name,
             key_hash: keyHash,
             key_prefix: prefix,
+            key_lookup: keyLookup,
             scope: existing.scope,
             project_ids: existing.project_ids,
             expires_at: existing.expires_at,
@@ -432,11 +597,17 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
 
         await tx
           .update(apiKeys)
-          .set({ rotated_at: now, rotation_grace_expires_at: graceExpires })
+          .set({
+            rotated_at: now,
+            rotation_grace_expires_at: graceExpires,
+            expires_at: rotatedPredecessorExpiry(existing.expires_at, graceExpires),
+          })
           .where(eq(apiKeys.id, existing.id));
 
         return inserted;
       });
+
+      await deleteExpiredPredecessors(svc.id, now);
 
       return reply.status(201).send({
         data: {
@@ -456,7 +627,7 @@ export default async function serviceAccountRoutes(fastify: FastifyInstance) {
   // ────────────────────────────────────────────────────────────────────
   fastify.delete<{ Params: { id: string } }>(
     '/auth/service-accounts/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.auth_service_account.delete')] },
+    { preHandler: [requireAuth, requireScope('admin'), fastify.requireCan('bam.auth_service_account.delete')] },
     async (request, reply) => {
       const caller = request.user!;
       const [svc] = await db

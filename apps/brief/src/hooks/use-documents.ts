@@ -33,6 +33,12 @@ export interface BriefDocument {
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+  /**
+   * Whether the caller may edit this document (single-document GET only).
+   * Visibility grants viewing; editing needs the creator, an org admin or
+   * owner, or an 'edit' collaborator.
+   */
+  can_edit?: boolean;
 }
 
 export interface BriefFolder {

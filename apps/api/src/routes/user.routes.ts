@@ -5,6 +5,7 @@ import { users } from '../db/schema/users.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { requireAuth } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
+import { orgMemberCondition } from '../services/org-membership.js';
 
 /**
  * Cross-app user resolver endpoints.
@@ -81,7 +82,8 @@ export default async function userRoutes(fastify: FastifyInstance) {
         200,
       );
 
-      const conditions = [eq(users.org_id, request.user!.org_id)];
+      // Org members by membership; users.org_id is only the home org.
+      const conditions = [orgMemberCondition(users.id, request.user!.org_id)];
       if (activeOnly) {
         conditions.push(eq(users.is_active, true));
       }
@@ -134,7 +136,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
         .where(
           and(
             eq(users.id, request.params.id),
-            eq(users.org_id, request.user!.org_id),
+            orgMemberCondition(users.id, request.user!.org_id),
           ),
         )
         .limit(1);
@@ -191,7 +193,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
         .leftJoin(permissionGroups, eq(permissionGroups.id, accountGroupMemberships.group_id))
         .where(
           and(
-            eq(users.org_id, request.user!.org_id),
+            orgMemberCondition(users.id, request.user!.org_id),
             sql`lower(${users.email}) = lower(${email})`,
           ),
         )
@@ -258,7 +260,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
         .leftJoin(permissionGroups, eq(permissionGroups.id, accountGroupMemberships.group_id))
         .where(
           and(
-            eq(users.org_id, request.user!.org_id),
+            orgMemberCondition(users.id, request.user!.org_id),
             eq(users.is_active, true),
             or(
               ilike(users.display_name, pattern),

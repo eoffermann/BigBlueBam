@@ -2,14 +2,9 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { boltAutomations } from '../db/schema/index.js';
+import { accessUserOf, canAuthorAutomations, isOrgAdmin } from '../lib/automation-access.js';
 
-const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function roleLevel(role: string): number {
-  const idx = ROLE_HIERARCHY.indexOf(role as (typeof ROLE_HIERARCHY)[number]);
-  return idx >= 0 ? idx : -1;
-}
 
 
 declare module 'fastify' {
@@ -108,8 +103,9 @@ export function requireAutomationAccess() {
  * Extends read access to verify the user has edit permission:
  *   - SuperUser: always allowed
  *   - Admin / Owner (org role): allowed on any automation in their org
- *   - Creator: always allowed on own automations
+ *   - Creator: allowed on own automations while a member or above
  *   - Everyone else: denied
+ * (rules live in lib/automation-access.ts)
  */
 export function requireAutomationEditAccess() {
   return async function checkAutomationEditAccess(request: FastifyRequest, reply: FastifyReply) {
@@ -172,13 +168,14 @@ export function requireAutomationEditAccess() {
       });
     }
 
-    if (request.user.is_superuser) return;
+    const user = accessUserOf(request);
 
-    // Admin / Owner org role can edit any automation in org
-    if (roleLevel(request.user.role) >= roleLevel('admin')) return;
+    // SuperUser, or an org admin / owner: any automation in the org
+    if (isOrgAdmin(user)) return;
 
-    // Creator can always edit
-    if (automation.created_by === request.user.id) return;
+    // The creator, while still allowed to author automations (a creator who
+    // has since become a viewer or guest can no longer change it).
+    if (automation.created_by === request.user.id && canAuthorAutomations(user)) return;
 
     return reply.status(403).send({
       error: {

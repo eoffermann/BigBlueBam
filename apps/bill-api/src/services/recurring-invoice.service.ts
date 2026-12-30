@@ -12,7 +12,7 @@ import type {
   BillRecurringCadence,
   BillRecurringStatus,
 } from '../db/schema/bill-recurring-invoices.js';
-import { notFound, badRequest } from '../lib/utils.js';
+import { notFound, badRequest, forbidden } from '../lib/utils.js';
 import { reserveInvoiceNumber } from './sequence.service.js';
 import { recalculateInvoiceTotals } from './invoice.service.js';
 import type Redis from 'ioredis';
@@ -236,10 +236,31 @@ export async function createRecurring(
 // Update
 // ---------------------------------------------------------------------------
 
-export async function updateRecurring(id: string, orgId: string, input: UpdateRecurringInput) {
+/**
+ * An auto-finalizing schedule finalizes every invoice it generates, and
+ * finalizing is an admin/owner step. Only a caller who may finalize can
+ * turn auto-finalize on, or edit a schedule that already has it on.
+ */
+export function assertMayAutoFinalize(canFinalize: boolean) {
+  if (!canFinalize) {
+    throw forbidden(
+      'Only an org admin or owner can set up or change an auto-finalizing schedule, since it finalizes invoices',
+    );
+  }
+}
+
+export async function updateRecurring(
+  id: string,
+  orgId: string,
+  input: UpdateRecurringInput,
+  opts: { canFinalize: boolean } = { canFinalize: false },
+) {
   const existing = await getRecurring(id, orgId);
   if (existing.status === 'cancelled') {
     throw badRequest('Cannot edit a cancelled schedule');
+  }
+  if (input.auto_finalize === true || existing.auto_finalize) {
+    assertMayAutoFinalize(opts.canFinalize);
   }
   if (input.cadence && !CADENCES.includes(input.cadence)) {
     throw badRequest(`Invalid cadence. Use one of: ${CADENCES.join(', ')}`);
@@ -316,9 +337,18 @@ export async function pauseRecurring(id: string, orgId: string) {
   return setStatus(id, orgId, 'paused');
 }
 
-export async function resumeRecurring(id: string, orgId: string) {
+/**
+ * Resume a paused schedule. Resuming an auto-finalizing schedule lets the
+ * worker finalize its next invoice, so it needs a caller who may finalize.
+ */
+export async function resumeRecurring(
+  id: string,
+  orgId: string,
+  opts: { canFinalize: boolean },
+) {
   const existing = await getRecurring(id, orgId);
   if (existing.status === 'cancelled') throw badRequest('Schedule is cancelled');
+  if (existing.auto_finalize) assertMayAutoFinalize(opts.canFinalize);
   return setStatus(id, orgId, 'active');
 }
 
@@ -346,17 +376,23 @@ export interface GenerateResult {
  *
  * `redis` is optional — passed through to reserveInvoiceNumber for the org lock
  * (graceful fallback to the SQL path when null).
+ *
+ * `opts.canFinalize` says whether the caller may finalize invoices (an org
+ * admin or owner). An auto-finalizing schedule is refused for anyone else,
+ * since the invoice it writes is numbered and marked sent.
  */
 export async function generateInvoiceFromSchedule(
   id: string,
   orgId: string,
   userId: string,
-  redis: Redis | null = null,
+  redis: Redis | null,
+  opts: { canFinalize: boolean },
 ): Promise<GenerateResult> {
   const schedule = await getRecurring(id, orgId);
   if (schedule.status === 'cancelled') {
     throw badRequest('Cannot generate from a cancelled schedule');
   }
+  if (schedule.auto_finalize) assertMayAutoFinalize(opts.canFinalize);
 
   const [client] = await db
     .select()

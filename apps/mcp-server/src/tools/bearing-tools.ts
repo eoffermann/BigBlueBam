@@ -17,14 +17,10 @@ function createBearingClient(bearingApiUrl: string, api: ApiClient) {
     const url = `${baseUrl}${path}`;
     const headers: Record<string, string> = {};
 
-    // Forward the bearer token from the main API client
+    // Forward the bearer token (and X-Org-Id when the client is bound to an
+    // org) from the main API client. An API key acts in its own org on
+    // bearing-api whatever X-Org-Id says.
     Object.assign(headers, outboundAuthHeaders(api));
-
-    // Forward org context
-    const orgId = (api as unknown as { orgId?: string }).orgId;
-    if (orgId) {
-      headers['X-Org-Id'] = orgId;
-    }
 
     const init: RequestInit = { method, headers };
     if (body !== undefined) {

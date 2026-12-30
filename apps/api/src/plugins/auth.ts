@@ -1,11 +1,9 @@
 import fp from 'fastify-plugin';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { eq, and, isNull, gt } from 'drizzle-orm';
-import argon2 from 'argon2';
 import { db } from '../db/index.js';
 import { sessions } from '../db/schema/sessions.js';
 import { users } from '../db/schema/users.js';
-import { apiKeys } from '../db/schema/api-keys.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { organizations } from '../db/schema/organizations.js';
 import { impersonationSessions } from '../db/schema/impersonation-sessions.js';
@@ -22,8 +20,13 @@ import {
   deviceAuthThrottledBody,
   isDeviceToken,
   apiKeyHolder,
+  apiKeyRequestRefusal,
+  impersonatedApiKeyScope,
+  PROJECT_RESTRICTED_ROUTE_FLAG,
+  agentDisabledBody,
 } from '@bigbluebam/shared';
 import { authenticateDeviceToken, touchDeviceSession } from '../services/device-session.service.js';
+import { findApiKeyForToken } from '../lib/api-key-lookup.js';
 
 const deviceAuthFailures = new DeviceAuthFailureLimiter();
 
@@ -59,6 +62,13 @@ export interface AuthUser {
    */
   kind: 'human' | 'agent' | 'service';
   api_key_scope: string | null;
+  /**
+   * The projects an API key is restricted to (api_keys.project_ids), or
+   * null/undefined when the request is not limited to projects. Project
+   * guards in middleware/authorize.ts refuse other projects, and routes with
+   * no project guard refuse such a key (enforceProjectRestrictedKey).
+   */
+  api_key_project_ids?: string[] | null;
   org_memberships: OrgMembership[];
   active_org_id: string;
   /**
@@ -97,6 +107,14 @@ declare module 'fastify' {
     deviceAuthError: DeviceAuthErrorCode | null;
     /** On a WebSocket upgrade: a refusal for the socket handler to close with. */
     wsRefusal: WsRefusal | null;
+    /** Set by a project guard once a project-restricted key's project was checked. */
+    apiKeyProjectChecked: boolean;
+  }
+  interface FastifyContextConfig {
+    /** A POST/PUT/PATCH/DELETE route that only reads: 'read' API keys may call it. */
+    readScopeAllowed?: boolean;
+    /** A route without a project guard that project-restricted API keys may still call. */
+    projectRestrictedKeyAllowed?: boolean;
   }
 }
 
@@ -125,11 +143,11 @@ interface BaseUserRow {
  *   1. X-Org-Id request header (if user is a member of that org)
  *   2. The user's default membership (is_default=true)
  *   3. The user's first membership (by joined_at)
- *   4. Fallback to users.org_id if no memberships exist yet (pre-migration)
+ * A user with no membership in a live org has no org context (403).
+ * users.org_id is never used here: it is the home org, not membership.
  */
 async function resolveOrgContext(
   userId: string,
-  fallbackOrgId: string,
   requestedOrgId: string | undefined,
 ): Promise<{ memberships: OrgMembership[]; activeOrgId: string; activeRole: string }> {
   // Wave E.F: role is no longer a column on organization_memberships. It
@@ -153,29 +171,20 @@ async function resolveOrgContext(
   ]);
 
   if (rows.length === 0) {
-    // User hasn't been backfilled yet — fall back to users.org_id.
-    // If users.org_id is also NULL/empty, the user has no valid org context.
-    if (!fallbackOrgId) {
-      throw new OrgMembershipError('User has no organization memberships and no fallback org_id');
-    }
-    // Don't fall back into a soft-deleted org (single-org member of a deleted
-    // org → orgless, not silently re-resolved into the dead org).
-    const [fallbackOrg] = await db
-      .select({ id: organizations.id })
-      .from(organizations)
-      .where(and(eq(organizations.id, fallbackOrgId), isNull(organizations.deleted_at)))
-      .limit(1);
-    if (!fallbackOrg) {
-      throw new OrgMembershipError('User has no active organization memberships');
-    }
-    const fallbackRole = rolesByOrg.get(fallbackOrgId) ?? 'member';
-    return {
-      memberships: [
-        { org_id: fallbackOrgId, role: fallbackRole, is_default: true },
-      ],
-      activeOrgId: fallbackOrgId,
-      activeRole: fallbackRole,
-    };
+    // No membership in any live org: the user has no org to act in.
+    // users.org_id (the home org) is not membership: a member removed from
+    // their home org still carries it, so it never grants access here.
+    //
+    // This applies to SuperUsers too, by design: a SuperUser whose last
+    // membership ends (removed, or their only org deleted) gets 403 on
+    // every request, /superuser included, until another SuperUser adds a
+    // membership back (SuperUser People page, addMembership). With no
+    // other SuperUser left, an operator creates a fresh account with
+    // `cli create-admin` or `cli create-user` and promotes it with
+    // `cli grant-superuser`, then adds the old account back. Letting
+    // SuperUser status alone stand in for an org would reopen the
+    // home-org fallback this replaced.
+    throw new OrgMembershipError('User has no active organization memberships');
   }
 
   // Sort by joined_at ascending so "first membership" is deterministic.
@@ -231,6 +240,7 @@ export async function buildAuthUser(
   request: FastifyRequest,
   sessionActiveOrgId: string | null = null,
   apiKeyOrgId: string | null = null,
+  apiKeyProjectIds: string[] | null = null,
 ): Promise<AuthUser> {
   // P2-8: For API-key auth on non-SuperUser callers, the key's own org_id
   // is authoritative — X-Org-Id header is ignored. For SuperUser API keys
@@ -240,7 +250,6 @@ export async function buildAuthUser(
     apiKeyOrgId && !row.is_superuser ? undefined : getRequestedOrgId(request);
   const { memberships, activeOrgId, activeRole } = await resolveOrgContext(
     row.id,
-    row.org_id,
     requestedOrgId,
   );
 
@@ -251,12 +260,14 @@ export async function buildAuthUser(
   let keyScopedRole: string | null = null;
   if (apiKeyOrgId && !row.is_superuser) {
     const keyMembership = memberships.find((m) => m.org_id === apiKeyOrgId);
-    // Use the user's role within the key's org. If the user is no longer
-    // a member of the key's org (revoked), fall back to 'viewer' — the
-    // key's own scope still gates write access, but org membership loss
-    // should strip role-derived privileges.
+    // A key acts in its own org with the user's role there. Once the user
+    // has left that org the key no longer works (same rule as the product
+    // apis), instead of keeping a reduced role in an org they left.
+    if (!keyMembership) {
+      throw new OrgMembershipError('The API key belongs to an organization this account is no longer a member of');
+    }
     keyScopedOrgId = apiKeyOrgId;
-    keyScopedRole = keyMembership?.role ?? 'viewer';
+    keyScopedRole = keyMembership.role;
   }
 
   // Resolve the effective org/role + SuperUser-viewing banner. The precedence
@@ -288,6 +299,7 @@ export async function buildAuthUser(
     is_superuser: row.is_superuser,
     kind: row.kind,
     api_key_scope: apiKeyScope,
+    api_key_project_ids: apiKeyProjectIds && apiKeyProjectIds.length > 0 ? apiKeyProjectIds : null,
     org_memberships: memberships,
     active_org_id: finalOrgId,
     is_superuser_viewing: isSuperuserViewing,
@@ -330,6 +342,19 @@ async function authPlugin(fastify: FastifyInstance) {
   fastify.decorateRequest('deviceSession', null);
   fastify.decorateRequest('deviceAuthError', null);
   fastify.decorateRequest('wsRefusal', null);
+  fastify.decorateRequest('apiKeyProjectChecked', false);
+
+  // A project-restricted API key may only use routes that confine it to a
+  // project: every route registered after this plugin gets a final
+  // preHandler that refuses such a key unless one of the project guards in
+  // middleware/authorize.ts checked its project (or the route opts in with
+  // config.projectRestrictedKeyAllowed, e.g. GET /auth/me).
+  fastify.addHook('onRoute', (routeOptions) => {
+    const existing = routeOptions.preHandler;
+    const list = existing ? (Array.isArray(existing) ? [...existing] : [existing]) : [];
+    list.push(enforceProjectRestrictedKey);
+    routeOptions.preHandler = list;
+  });
 
   // P1-19: is_active is checked at this auth preHandler on every request
   // (the JOIN fetches users.is_active fresh each time). Long-running handlers
@@ -461,125 +486,45 @@ async function authPlugin(fastify: FastifyInstance) {
         return;
       }
 
-      const prefix = token.slice(0, 8);
-
-      // #40: Service-account tokens are `bbam_svc_<random>` — a 9-char literal
-      // lead — so token.slice(0, 8) is the constant 'bbam_svc' for EVERY
-      // service-account key. The prefix index is degenerate for this one key
-      // kind (user keys slice to a ~48-bit base64 or ~18-bit `bbam_`+random
-      // prefix and stay selective). An org with several service accounts thus
-      // has many rows sharing this single prefix bucket, and the DoS cap below
-      // — designed for random-prefix forgery — would wrongly collapse the
-      // lookup to one arbitrary row, breaking auth for every other svc-acct
-      // key once the org has 4+ of them. Treat the known literal bucket as
-      // expected: raise the fetch limit and verify all candidates (bounded by
-      // SVC_BUCKET_MAX), while keeping the strict cap for random user-key
-      // prefixes where >3 collisions really do signal a forced-Argon2 attempt.
-      const SVC_KEY_PREFIX = 'bbam_svc';
-      const SVC_BUCKET_MAX = 64;
-      const isSvcBucket = prefix === SVC_KEY_PREFIX;
-
-      const candidates = await db
-        .select({
-          apiKey: apiKeys,
-          user: {
-            id: users.id,
-            org_id: users.org_id,
-            email: users.email,
-            display_name: users.display_name,
-            avatar_url: users.avatar_url,
-            timezone: users.timezone,
-            is_active: users.is_active,
-            is_superuser: users.is_superuser,
-            kind: users.kind,
-          },
-        })
-        .from(apiKeys)
-        .innerJoin(users, eq(apiKeys.user_id, users.id))
-        .where(eq(apiKeys.key_prefix, prefix))
-        .limit(isSvcBucket ? SVC_BUCKET_MAX : 10);
-
-      // P2-11: A random prefix has a huge key space, so natural collisions are
-      // vanishingly rare. DoS mitigation: >3 candidates for a *random* prefix
-      // is a strong signal of an attacker forcing multiple Argon2 verifications
-      // per request, so collapse to the first candidate. The service-account
-      // bucket legitimately shares the 'bbam_svc' literal, so it is exempt — we
-      // verify every fetched candidate (already bounded by SVC_BUCKET_MAX, ~a
-      // few seconds of Argon2 worst-case and itself bounded by the org's real
-      // svc-key count; the auth route is rate-limited). The selective-prefix
-      // lengthening for new svc keys is the longer-term fix tracked in #40.
-      const verifyCandidates =
-        !isSvcBucket && candidates.length > 3 ? candidates.slice(0, 1) : candidates;
-      if (!isSvcBucket && candidates.length > 3) {
-        request.log.warn(
-          { prefix, candidate_count: candidates.length },
-          'Suspicious number of API key candidates for prefix; limiting to first candidate',
+      // API key. The lookup, rotation and expiry rules live in
+      // @bigbluebam/shared (matchApiKey) via lib/api-key-lookup.ts, shared
+      // with the iCal token path and mirrored by every product api.
+      const candidate = await findApiKeyForToken(token, { log: request.log });
+      if (candidate) {
+        if (candidate.agent_disabled) {
+          // The key is genuine, but an org admin has switched its agent off.
+          // Refuse it here so the kill switch covers every REST call, not
+          // only MCP tool calls. A WebSocket upgrade is left unauthenticated.
+          if (request.ws) return;
+          return reply.status(403).send(agentDisabledBody(request.id));
+        }
+        // A 'read' key makes no changes; this service confines
+        // project-restricted keys itself (project guards + the onRoute
+        // preHandler above), so only the scope rule applies here.
+        const refusal = apiKeyRequestRefusal(
+          candidate.apiKey,
+          { method: request.method, routeConfig: routeConfigOf(request) },
+          { projectRestrictionSupported: true },
         );
-      } else if (isSvcBucket && candidates.length >= SVC_BUCKET_MAX) {
-        // At the ceiling a valid key could fall outside the fetched window;
-        // this is the signal that the degenerate bucket needs the prefix-
-        // lengthening follow-up rather than a higher limit.
-        request.log.warn(
-          { prefix, candidate_count: candidates.length },
-          'Service-account prefix bucket hit SVC_BUCKET_MAX; some keys may not authenticate until prefixes are lengthened (#40 follow-up)',
+        if (refusal) {
+          return reply.status(403).send({
+            error: { code: refusal.code, message: refusal.message, details: [], request_id: request.id },
+          });
+        }
+        // P2-8: pass the key's org_id — for non-SuperUser keys this pins the
+        // request's org context to the key's org regardless of what X-Org-Id
+        // says. apiKeyHolder drops SuperUser powers for a key someone else
+        // minted, so such a key is always pinned to its org.
+        request.user = await buildAuthUser(
+          apiKeyHolder(candidate.user, candidate.apiKey),
+          candidate.apiKey.scope,
+          request,
+          null,
+          candidate.apiKey.org_id,
+          candidate.apiKey.project_ids,
         );
-      }
-
-      for (const candidate of verifyCandidates) {
-        // P2-10: Always run argon2.verify BEFORE checking expiry so that
-        // expired-but-valid-hash keys and invalid-hash keys take the same
-        // amount of wall time. Short-circuiting on expiry first would leak
-        // (via timing) whether a given prefix corresponds to a real key.
-        // A malformed stored hash throws — treat that as a verification
-        // failure so one corrupt row can't 500 every request sharing
-        // its prefix.
-        let valid = false;
-        try {
-          valid = await argon2.verify(candidate.apiKey.key_hash, token);
-        } catch (err) {
-          request.log.warn({ err, api_key_id: candidate.apiKey.id }, 'argon2.verify threw on api key candidate; treating as invalid');
-        }
-        // Expiry check with rotation grace-period honoring.
-        // If the key has been rotated (rotated_at IS NOT NULL) and its
-        // rotation_grace_expires_at is still in the future, the predecessor
-        // key remains valid during the grace window so callers can roll over
-        // without downtime. Once the grace window closes, reject normally.
-        const now = new Date();
-        if (candidate.apiKey.expires_at && new Date(candidate.apiKey.expires_at) < now) {
-          // Key is past its normal expiry. Check grace window.
-          if (
-            candidate.apiKey.rotated_at &&
-            candidate.apiKey.rotation_grace_expires_at &&
-            new Date(candidate.apiKey.rotation_grace_expires_at) > now
-          ) {
-            // Inside grace window -- allow through.
-          } else {
-            continue;
-          }
-        }
-        if (valid && candidate.user.is_active) {
-          // P2-8: pass the key's org_id — for non-SuperUser keys this
-          // pins the request's org context to the key's org regardless
-          // of what X-Org-Id says or which orgs the user now belongs to.
-          // apiKeyHolder drops SuperUser powers for a key someone else
-          // minted, so such a key is always pinned to its org.
-          request.user = await buildAuthUser(
-            apiKeyHolder(candidate.user, candidate.apiKey),
-            candidate.apiKey.scope,
-            request,
-            null,
-            candidate.apiKey.org_id,
-          );
-          request.authMethod = 'api_key';
-          // Update last_used_at — fire-and-forget, log errors but don't block the response.
-          db.update(apiKeys)
-            .set({ last_used_at: new Date() })
-            .where(eq(apiKeys.id, candidate.apiKey.id))
-            .catch((err) => {
-              console.warn('Failed to update api_keys.last_used_at:', err);
-            });
-          return;
-        }
+        request.authMethod = 'api_key';
+        return;
       }
     }
     } catch (err) {
@@ -656,7 +601,15 @@ async function authPlugin(fastify: FastifyInstance) {
     // Impersonation swaps to the target user. The target is not a SuperUser
     // (we rejected SU→SU above), so they cannot be "viewing" via a switched
     // context — reset the flag regardless of what the SU's session had.
-    request.user = await buildAuthUser(target, null, request);
+    // An API key's scope and project restriction stay with the request.
+    request.user = await buildAuthUser(
+      target,
+      impersonatedApiKeyScope(request.impersonator),
+      request,
+      null,
+      null,
+      request.impersonator.api_key_project_ids ?? null,
+    );
     request.isImpersonating = true;
     request.viaSuperuserContext = false;
   });
@@ -669,6 +622,30 @@ async function authPlugin(fastify: FastifyInstance) {
     if (request.deviceSession) {
       reply.header(SESSION_EXPIRES_HEADER, request.deviceSession.expires_at.toISOString());
     }
+  });
+}
+
+function routeConfigOf(request: FastifyRequest): Record<string, unknown> | undefined {
+  return request.routeOptions?.config as unknown as Record<string, unknown> | undefined;
+}
+
+/**
+ * Final preHandler on every route (added by the onRoute hook): a
+ * project-restricted API key passes only where a project guard checked its
+ * project, or where the route opts in.
+ */
+export async function enforceProjectRestrictedKey(request: FastifyRequest, reply: FastifyReply) {
+  const projectIds = request.user?.api_key_project_ids;
+  if (!projectIds || projectIds.length === 0) return;
+  if (request.apiKeyProjectChecked) return;
+  if (routeConfigOf(request)?.[PROJECT_RESTRICTED_ROUTE_FLAG] === true) return;
+  return reply.status(403).send({
+    error: {
+      code: 'API_KEY_PROJECT_RESTRICTED',
+      message: 'This API key is limited to specific projects and cannot be used here.',
+      details: [],
+      request_id: request.id,
+    },
   });
 }
 
@@ -717,8 +694,13 @@ export async function requireWebSession(request: FastifyRequest, reply: FastifyR
 
 /** Requires the API key scope to allow the given operation type.
  *  Hierarchy: admin > read_write > read
- *  Session auth (no API key) always passes.
- *  SuperUsers always pass. */
+ *  Session auth (no API key) always passes. A SuperUser's API key is held
+ *  to its scope like any other key.
+ *
+ *  This limits API KEYS only. It is not a role check: requireScope('admin')
+ *  lets every signed-in member, viewer and guest through. Admin-only routes
+ *  also need requireOrgAdmin (middleware/require-org-admin.ts) or an inline
+ *  role check; test/role-gates/admin-scope-routes.test.ts enforces this. */
 export function requireScope(minScope: 'read' | 'read_write' | 'admin') {
   const scopeHierarchy = ['read', 'read_write', 'admin'];
   const minLevel = scopeHierarchy.indexOf(minScope);
@@ -731,8 +713,7 @@ export function requireScope(minScope: 'read' | 'read_write' | 'admin') {
     if (!request.user) {
       return sendUnauthenticated(request, reply);
     }
-    if (request.user.is_superuser) return;
-    if (request.user.api_key_scope === null) return; // Session auth, no scope restriction
+    if (request.user.api_key_scope == null) return; // Session auth, no scope restriction
 
     const userScopeLevel = scopeHierarchy.indexOf(request.user.api_key_scope);
     if (userScopeLevel < minLevel) {

@@ -56,7 +56,11 @@ export default async function attachmentMetaRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const result = await getAttachmentMetaById(request.user!.id, parsed.data);
+      const result = await getAttachmentMetaById(
+        request.user!.id,
+        parsed.data,
+        request.user!.active_org_id,
+      );
       if (result.ok) {
         return reply.send({ data: result.data });
       }
@@ -122,7 +126,7 @@ export default async function attachmentMetaRoutes(fastify: FastifyInstance) {
         request.user!.id,
         entity_type,
         entity_id,
-        { limit, scanStatus: scan_status },
+        { limit, scanStatus: scan_status, scopeOrgId: request.user!.active_org_id },
       );
 
       if (result.ok) {

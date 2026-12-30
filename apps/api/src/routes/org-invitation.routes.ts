@@ -1,8 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import * as orgService from '../services/org.service.js';
-import { isOrgPrivileged } from '../services/org-permissions.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
+import { requireOrgAdmin } from '../middleware/require-org-admin.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 
 /**
@@ -59,9 +59,25 @@ export default async function orgInvitationRoutes(fastify: FastifyInstance) {
 
   // ── Invitee side ────────────────────────────────────────────────────────
 
+  const emailNotVerified = (request: FastifyRequest, reply: FastifyReply, message: string) =>
+    reply.status(403).send({
+      error: {
+        code: 'EMAIL_NOT_VERIFIED',
+        message,
+        details: [],
+        request_id: request.id,
+      },
+    });
+
+  // An account whose email is not confirmed sees no invitations and gets
+  // `email_verification_required: true` so the page can offer a new link.
   fastify.get('/me/org-invitations', { preHandler: [requireAuth] }, async (request, reply) => {
+    const verified = await orgService.accountEmailVerified(request.user!.id);
+    if (!verified) {
+      return reply.send({ data: [], email_verification_required: true });
+    }
     const rows = await orgService.listMyOrgInvitations(request.user!.id);
-    return reply.send({ data: rows });
+    return reply.send({ data: rows, email_verification_required: false });
   });
 
   fastify.post<{ Params: { id: string } }>(
@@ -87,6 +103,9 @@ export default async function orgInvitationRoutes(fastify: FastifyInstance) {
         return reply.send({ data: result });
       } catch (err) {
         if (err instanceof orgService.OrgInvitationNotFoundError) return notFound(request, reply);
+        if (err instanceof orgService.InviteeEmailNotVerifiedError) {
+          return emailNotVerified(request, reply, err.message);
+        }
         throw err;
       }
     },
@@ -106,6 +125,9 @@ export default async function orgInvitationRoutes(fastify: FastifyInstance) {
         return reply.send({ data: { ...result, declined: true } });
       } catch (err) {
         if (err instanceof orgService.OrgInvitationNotFoundError) return notFound(request, reply);
+        if (err instanceof orgService.InviteeEmailNotVerifiedError) {
+          return emailNotVerified(request, reply, err.message);
+        }
         throw err;
       }
     },
@@ -113,24 +135,10 @@ export default async function orgInvitationRoutes(fastify: FastifyInstance) {
 
   // ── Org admin side ──────────────────────────────────────────────────────
 
-  const requireOrgAdmin = (request: FastifyRequest, reply: FastifyReply): boolean => {
-    if (request.user!.is_superuser || isOrgPrivileged(request.user!.role)) return false;
-    reply.status(403).send({
-      error: {
-        code: 'FORBIDDEN',
-        message: 'Only organization admins can manage invitations',
-        details: [],
-        request_id: request.id,
-      },
-    });
-    return true;
-  };
-
   fastify.get(
     '/org/invitations',
-    { preHandler: [requireAuth, requireScope('admin'), shadowOnly('bam.org_member.invite')] },
+    { preHandler: [requireAuth, requireOrgAdmin, requireScope('admin'), shadowOnly('bam.org_member.invite')] },
     async (request, reply) => {
-      if (requireOrgAdmin(request, reply)) return;
       const rows = await orgService.listPendingOrgInvitations(request.user!.org_id);
       return reply.send({ data: rows });
     },
@@ -138,9 +146,8 @@ export default async function orgInvitationRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string } }>(
     '/org/invitations/:id',
-    { preHandler: [requireAuth, requireScope('admin'), shadowOnly('bam.org_member.invite')] },
+    { preHandler: [requireAuth, requireOrgAdmin, requireScope('admin'), shadowOnly('bam.org_member.invite')] },
     async (request, reply) => {
-      if (requireOrgAdmin(request, reply)) return;
       const { id } = idParam.parse(request.params);
       const removed = await orgService.revokeOrgInvitation(request.user!.org_id, id);
       if (!removed) return notFound(request, reply);

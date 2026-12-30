@@ -8,7 +8,8 @@ import { createErrorHandler } from '@bigbluebam/logging';
 // tickets to an org (#518). The cookie refines the key's identity only when
 // its user IS the key's user; the org then follows the suite order
 // (X-Org-Id member-checked, else 403; sessions.active_org_id; the default
-// membership; the first; users.org_id). A cookie for anyone else is ignored
+// membership; the first; no membership means no org, since users.org_id is
+// the home org and not membership). A cookie for anyone else is ignored
 // and the key user's own org is used. Exercised through GET /tickets with
 // the real route and agent-key check; only the database (and argon2) is
 // mocked.
@@ -98,6 +99,14 @@ vi.mock('../src/db/index.js', () => ({
     update: () => ({ set: () => ({ where: () => Promise.resolve() }) }),
     execute: async (q: unknown) => {
       const text = textOf(q);
+      if (text.includes('has_agent_key')) {
+        // lib/helpdesk-agent-access.ts loadHelpdeskAgentFacts(user, org):
+        // the key user is a member (agent, holding the key) of each org in
+        // their memberships, and of no other.
+        const [userId, orgId] = [KEY_USER, paramsOf(q).find((p) => p !== KEY_USER) as string];
+        const isMember = (state.memberships[userId] ?? []).some((m) => m.org_id === orgId);
+        return [{ is_superuser: false, is_member: isMember, role: isMember ? 'member' : null, has_agent_key: true }];
+      }
       if (text.includes('FROM sessions')) {
         if (!state.cookieUserActive && text.includes('is_active = true')) return [];
         return [
@@ -238,10 +247,11 @@ describe('helpdesk agent routes: Bam session org order (#518)', () => {
     expect(scopedOrg()).toBe(HOME_ORG);
   });
 
-  it('uses users.org_id when the user has no memberships yet', async () => {
+  it('refuses a user with no memberships instead of using users.org_id', async () => {
     state.memberships[KEY_USER] = [];
     const res = await listTickets();
-    expect(res.statusCode).toBe(200);
-    expect(scopedOrg()).toBe(HOME_ORG);
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('ORG_CONTEXT_REQUIRED');
+    expect(state.ticketWhere).toHaveLength(0);
   });
 });

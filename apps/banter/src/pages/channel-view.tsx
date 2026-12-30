@@ -20,7 +20,7 @@ interface ChannelViewProps {
 // Live voice/video for a Banter channel is now handled by the suite-wide
 // Bureau docked-box. main.tsx's describeLocation() advertises the channel
 // id as `surface_id`, and the bureau-client joins the canonical room
-// `huddle-banter-{channel_id}` automatically. Two users viewing the same
+// `huddle-banter-{org_id}-{channel_id}` automatically. Two users viewing the same
 // channel land in the same LiveKit room with no Banter-side wiring.
 export function ChannelView({ slug, type, onNavigate }: ChannelViewProps) {
   const { data: channel, isLoading } = useChannel(slug);

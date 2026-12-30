@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useDocument, useToggleStar, useArchiveDocument, useDuplicateDocument, usePromoteToBeacon, useRestoreDocument } from '@/hooks/use-documents';
 import { markdownToHtml } from '@/lib/markdown';
+import { sanitizeDocumentHtml } from '@bigbluebam/ui/markdown';
 import { useCollaboration } from '@/hooks/use-collaboration';
 import { useCollaborativeEditor, BriefEditorContent } from '@/components/editor/brief-editor';
 import { useBureauLocationLabel } from '@bigbluebam/bureau-client';
@@ -135,29 +136,24 @@ export function DocumentDetailPage({ idOrSlug, onNavigate }: DocumentDetailPageP
       );
     }
     if (doc.html_snapshot) {
+      // Sanitized by brief-api on write and again here, so the sink never
+      // depends on how a stored row was produced.
       return (
         <article
           className="prose prose-zinc dark:prose-invert max-w-none text-sm leading-relaxed document-content ProseMirror"
-          dangerouslySetInnerHTML={{ __html: doc.html_snapshot }}
+          dangerouslySetInnerHTML={{ __html: sanitizeDocumentHtml(doc.html_snapshot) }}
         />
       );
     }
     const md = doc.plain_text ?? '';
     if (md) {
+      // markdownToHtml escapes all markup in plain_text and sanitizes its
+      // output; plain_text itself is never inserted as HTML.
       const html = markdownToHtml(md);
       return (
         <article
           className="prose prose-zinc dark:prose-invert max-w-none text-sm leading-relaxed document-content ProseMirror"
           dangerouslySetInnerHTML={{ __html: html }}
-        />
-      );
-    }
-    const text = doc.plain_text ?? '';
-    if (text) {
-      return (
-        <article
-          className="prose prose-zinc dark:prose-invert max-w-none text-sm leading-relaxed document-content ProseMirror"
-          dangerouslySetInnerHTML={{ __html: text.replace(/\n/g, '<br>') }}
         />
       );
     }
@@ -193,14 +189,16 @@ export function DocumentDetailPage({ idOrSlug, onNavigate }: DocumentDetailPageP
             >
               <Star className={`h-4 w-4 ${doc.pinned ? 'text-yellow-500 fill-yellow-500' : ''}`} />
             </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => onNavigate(`/documents/${idOrSlug}/edit`)}
-            >
-              <Edit2 className="h-4 w-4" />
-              Edit
-            </Button>
+            {doc.can_edit !== false && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onNavigate(`/documents/${idOrSlug}/edit`)}
+              >
+                <Edit2 className="h-4 w-4" />
+                Edit
+              </Button>
+            )}
           </div>
         </div>
 

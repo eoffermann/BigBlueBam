@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as segmentService from '../services/segment.service.js';
 
@@ -46,7 +47,7 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
     '/segments',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('blast.segment.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.segment.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const body = createSegmentSchema.parse(request.body);
@@ -75,7 +76,7 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
   // PATCH /segments/:id
   fastify.patch<{ Params: { id: string } }>(
     '/segments/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blast.segment.update'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.segment.update'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateSegmentSchema.parse(request.body);
       const segment = await segmentService.updateSegment(
@@ -90,7 +91,7 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
   // DELETE /segments/:id
   fastify.delete<{ Params: { id: string } }>(
     '/segments/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blast.segment.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.segment.delete'), requireScope('read_write')] },
     async (request, reply) => {
       await segmentService.deleteSegment(request.params.id, request.user!.org_id);
       return reply.send({ data: { deleted: true } });
@@ -126,7 +127,8 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
   // POST /segments/:id/evaluate -- Full recipient evaluation for campaign send
   fastify.post<{ Params: { id: string } }>(
     '/segments/:id/evaluate',
-    { preHandler: [requireAuth] },
+    // Evaluates without saving: 'read' API keys may call it.
+    { preHandler: [requireAuth], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const result = await segmentService.evaluateSegmentRecipients(
         request.params.id,

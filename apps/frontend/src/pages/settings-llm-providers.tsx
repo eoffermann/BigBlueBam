@@ -62,10 +62,13 @@ export function SettingsLlmProviders() {
   // permission). See docs/wave-d-audit/wave-e-C-useCan.md "What stays as-is".
   const isSuperUser = user?.is_superuser === true;
   // Wave E.D: gate Add/Edit/Delete provider buttons on the matrix
-  // (POST /llm-providers → bam.llm_provider.create); the per-row edit/delete
-  // ops resolve to the same role tier on the backend, so a single create
-  // gate matches the prior `isPrivileged = admin|owner|superuser` semantics.
-  const isPrivileged = useCan('bam.llm_provider.create');
+  // (POST /llm-providers → bam.llm_provider.create). The API also checks the
+  // org owner/admin (or SuperUser) role directly on every provider write,
+  // because providers hold API keys, so the buttons need both: a
+  // permission granted through a custom group alone would only get a 403.
+  const canCreateProvider = useCan('bam.llm_provider.create');
+  const isPrivileged =
+    canCreateProvider && (isSuperUser || user?.role === 'owner' || user?.role === 'admin');
 
   const { data: providersResponse, isLoading } = useLlmProviders();
   const { data: projectsResponse } = useProjects();
@@ -79,6 +82,9 @@ export function SettingsLlmProviders() {
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // Endpoint and type the provider had when the edit form opened. The API
+  // asks for the key again when either changes, so the form does too.
+  const [editingOriginal, setEditingOriginal] = useState<{ endpoint: string; type: string } | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
   // Form state
@@ -116,6 +122,7 @@ export function SettingsLlmProviders() {
     setFormEnabled(true);
     setFormError(null);
     setEditingId(null);
+    setEditingOriginal(null);
     setShowForm(false);
   }
 
@@ -140,8 +147,19 @@ export function SettingsLlmProviders() {
     setFormEnabled(provider.enabled);
     setFormError(null);
     setEditingId(provider.id);
+    setEditingOriginal({ endpoint: provider.api_endpoint ?? '', type: provider.provider_type });
     setShowForm(true);
   }
+
+  // Same rule as the API's effectiveEndpoint(): the stored endpoint, or the
+  // vendor default for the type, without trailing slashes.
+  const effectiveEndpoint = (type: string, endpoint: string) =>
+    (endpoint.trim() || (type === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com')).replace(/\/+$/, '');
+  const endpointChanged =
+    editingId !== null &&
+    editingOriginal !== null &&
+    effectiveEndpoint(formProviderType, formApiEndpoint) !==
+      effectiveEndpoint(editingOriginal.type, editingOriginal.endpoint);
 
   async function handleSubmit() {
     setFormError(null);
@@ -156,6 +174,11 @@ export function SettingsLlmProviders() {
     }
     if (formProviderType === 'openai_compatible' && !formApiEndpoint.trim()) {
       setFormError('API Endpoint is required for OpenAI-compatible providers');
+      return;
+    }
+
+    if (endpointChanged && !formApiKey.trim()) {
+      setFormError('Enter the API key again when you change the endpoint or provider type');
       return;
     }
 
@@ -508,9 +531,15 @@ export function SettingsLlmProviders() {
             )}
 
             <Input
-              label={editingId ? 'API Key (leave blank to keep current)' : 'API Key'}
+              label={
+                !editingId
+                  ? 'API Key'
+                  : endpointChanged
+                    ? 'API Key (required because the endpoint changed)'
+                    : 'API Key (leave blank to keep current)'
+              }
               type="password"
-              placeholder={editingId ? 'Leave blank to keep existing key' : 'sk-...'}
+              placeholder={editingId && !endpointChanged ? 'Leave blank to keep existing key' : 'sk-...'}
               value={formApiKey}
               onChange={(e) => setFormApiKey(e.target.value)}
             />

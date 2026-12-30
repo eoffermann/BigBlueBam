@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { isOrgMember } from '@bigbluebam/db-stubs';
 import { db } from '../db/index.js';
 import { boardCollaborators, boards, users } from '../db/schema/index.js';
 
@@ -42,13 +43,14 @@ export async function listCollaborators(boardId: string) {
 
 export async function addCollaborator(boardId: string, data: AddCollaboratorInput, orgId: string) {
   const [user] = await db
-    .select({ id: users.id, org_id: users.org_id })
+    .select({ id: users.id })
     .from(users)
     .where(eq(users.id, data.user_id))
     .limit(1);
 
   if (!user) throw new BoardError('NOT_FOUND', 'User not found', 404);
-  if (user.org_id !== orgId) {
+  // A member of the org by membership; users.org_id is only the home org.
+  if (!(await isOrgMember(db, user.id, orgId))) {
     throw new BoardError('BAD_REQUEST', 'User is not in the same organization', 400);
   }
 

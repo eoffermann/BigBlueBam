@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { checkOutboundUrl, safeFetch } from '@bigbluebam/shared/outbound-url';
 import { requireAuth } from '../plugins/auth.js';
 
 const querySchema = z.object({
@@ -21,31 +22,25 @@ export default async function linkPreviewRoutes(fastify: FastifyInstance) {
     '/v1/link-preview',
     { preHandler: [requireAuth] },
     async (request, reply) => {
-      const { url } = querySchema.parse(request.query);
+      const { url: rawUrl } = querySchema.parse(request.query);
 
-      // Reject internal URLs (no point in self-previewing)
-      try {
-        const parsed = new URL(url);
-        if (['localhost', '127.0.0.1', '0.0.0.0'].includes(parsed.hostname)) {
-          return reply.status(400).send({
-            error: {
-              code: 'BAD_REQUEST',
-              message: 'Cannot preview internal URLs',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
-      } catch {
+      // Only public internet destinations are previewed (shared outbound
+      // URL rule). safeFetch below applies the same rule to the DNS answers
+      // and to every redirect hop.
+      const check = checkOutboundUrl(rawUrl);
+      if (!check.ok) {
         return reply.status(400).send({
           error: {
             code: 'BAD_REQUEST',
-            message: 'Invalid URL',
-            details: [],
+            message: 'This URL cannot be previewed',
+            details: [{ field: 'url', issue: check.reason }],
             request_id: request.id,
           },
         });
       }
+      // Cache key is the normalized, validated URL. Only successful
+      // previews are cached; failures are never shared across requests.
+      const url = check.url.href;
 
       // Check cache
       const cached = cache.get(url);
@@ -54,27 +49,26 @@ export default async function linkPreviewRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-
-        const response = await fetch(url, {
-          method: 'GET',
-          headers: {
-            'User-Agent': 'BigBlueBam-LinkPreview/1.0 (compatible; +https://bigbluebam.com)',
-            'Accept': 'text/html',
+        const response = await safeFetch(
+          url,
+          {
+            method: 'GET',
+            headers: {
+              'User-Agent': 'BigBlueBam-LinkPreview/1.0 (compatible; +https://bigbluebam.com)',
+              'Accept': 'text/html',
+            },
           },
-          signal: controller.signal,
-          redirect: 'follow',
-        });
-
-        clearTimeout(timeout);
+          { maxRedirects: 3, timeoutMs: 5000 },
+        );
 
         if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
           return reply.send({ data: null });
         }
 
         const contentType = response.headers.get('content-type') || '';
         if (!contentType.includes('text/html')) {
+          await response.body?.cancel().catch(() => {});
           return reply.send({ data: null });
         }
 
@@ -155,14 +149,8 @@ function extractOgTags(html: string, pageUrl: string): OgPreview | null {
   preview.image =
     extractMeta(html, 'og:image') || extractMeta(html, 'twitter:image');
 
-  // Resolve relative image URLs
-  if (preview.image && !preview.image.startsWith('http')) {
-    try {
-      preview.image = new URL(preview.image, pageUrl).href;
-    } catch {
-      preview.image = undefined;
-    }
-  }
+  // Resolve relative image URLs; keep only http(s) results.
+  preview.image = httpUrlOrUndefined(preview.image, pageUrl);
 
   // Extract og:site_name
   preview.site_name = extractMeta(html, 'og:site_name');
@@ -172,21 +160,24 @@ function extractOgTags(html: string, pageUrl: string): OgPreview | null {
     /<link[^>]+rel=["'](?:shortcut )?icon["'][^>]+href=["']([^"']+)["']/i,
   );
   if (faviconMatch) {
-    try {
-      preview.favicon = new URL(faviconMatch[1]!, pageUrl).href;
-    } catch {
-      // ignore
-    }
+    preview.favicon = httpUrlOrUndefined(faviconMatch[1], pageUrl);
   }
   if (!preview.favicon) {
-    try {
-      preview.favicon = new URL('/favicon.ico', pageUrl).href;
-    } catch {
-      // ignore
-    }
+    preview.favicon = httpUrlOrUndefined('/favicon.ico', pageUrl);
   }
 
   return preview;
+}
+
+/** Resolve `raw` against the page URL and keep it only if it is http(s). */
+function httpUrlOrUndefined(raw: string | undefined, pageUrl: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw, pageUrl);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function extractMeta(html: string, property: string): string | undefined {

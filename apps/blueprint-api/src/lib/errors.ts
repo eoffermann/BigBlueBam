@@ -20,6 +20,19 @@ export class ForbiddenError extends Error {
   }
 }
 
+/**
+ * A permission check could not be completed (the api's resolver did not
+ * answer). The action is refused rather than allowed; routes answer 503.
+ */
+export class PermissionCheckUnavailableError extends Error {
+  public readonly code = 'PERMISSION_CHECK_UNAVAILABLE' as const;
+  public readonly statusCode = 503;
+  constructor(message = 'The permission check could not be completed. Try again shortly.') {
+    super(message);
+    this.name = 'PermissionCheckUnavailableError';
+  }
+}
+
 export class ValidationError extends Error {
   public readonly code = 'VALIDATION_ERROR' as const;
   public readonly details: Array<{ field: string; issue: string }>;

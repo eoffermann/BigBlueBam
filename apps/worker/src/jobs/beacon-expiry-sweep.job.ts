@@ -134,7 +134,7 @@ async function runSweep(
     FROM beacon_expiry_policies bep
     WHERE be.status = 'PendingReview'
       AND (
-        (bep.scope = 'Project' AND bep.project_id = be.project_id)
+        (bep.scope = 'Project' AND bep.project_id = be.project_id AND bep.organization_id = be.organization_id)
         OR (bep.scope = 'Organization' AND bep.organization_id = be.organization_id AND bep.project_id IS NULL)
         OR (bep.scope = 'System' AND bep.organization_id IS NULL AND bep.project_id IS NULL)
       )

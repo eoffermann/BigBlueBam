@@ -124,7 +124,7 @@ A presence strip on the article view shows who else is on a knowledge page, with
 | `beacon_list` | List Beacons with optional filters and pagination. | `status`, `project_id`, `tags`, `cursor`, `limit`, `sort` |
 | `beacon_policy_get` | Get the effective Beacon governance policy for the current scope. | `project_id` |
 | `beacon_policy_resolve` | Preview the resolved effective policy (merging org + project levels). | `project_id` |
-| `beacon_policy_set` | Set or update the Beacon governance policy at a given scope level. | `project_id`, `verification_interval_days`, `grace_period_days`, `auto_archive`, `tag_affinity_threshold` |
+| `beacon_policy_set` | Set or update the Beacon expiry policy at one scope level (System: SuperUser; Organization: org admin/owner; Project: org admin/owner or project admin). | `scope`, `project_id`, `min_expiry_days`, `max_expiry_days`, `default_expiry_days`, `grace_period_days` |
 | `beacon_publish` | Transition a Beacon from Draft to Active. | `id` |
 | `beacon_query_delete` | Delete a saved query (owner only). | `id` |
 | `beacon_query_get` | Retrieve a saved query by ID. | `id` |

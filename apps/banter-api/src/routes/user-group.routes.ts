@@ -7,6 +7,7 @@ import {
   banterUserGroupMemberships,
   users,
 } from '../db/schema/index.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { broadcastToOrg } from '../services/realtime.js';
 
@@ -36,10 +37,12 @@ const addMembersSchema = z.object({
 });
 
 export default async function userGroupRoutes(fastify: FastifyInstance) {
-  // Wave D Phase 3: factory wraps the org admin/owner role gate with the
-  // dual-read resolver for each route's specific permission_id.
+  // Org admin/owner role gate plus the resolver check for each route's
+  // specific permission_id. The role gate decides on its own, whatever
+  // BBB_PERMISSIONS_ENFORCE is set to.
   const adminPreHandler = (permission: string) => [
     requireAuth,
+    requireOrgRole('admin'),
     fastify.requireCan(permission),
     requireScope('admin'),
   ];

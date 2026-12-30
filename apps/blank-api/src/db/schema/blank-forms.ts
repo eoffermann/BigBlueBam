@@ -8,6 +8,7 @@ import {
   jsonb,
   timestamp,
   index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { organizations, users, projects } from './bbb-refs.js';
 
@@ -55,5 +56,8 @@ export const blankForms = pgTable(
   },
   (table) => [
     index('idx_blank_forms_org').on(table.organization_id),
+    // /forms/<slug> resolves by slug alone, so slugs are unique across orgs
+    // (migration 0416).
+    uniqueIndex('blank_forms_slug_key').on(table.slug),
   ],
 );

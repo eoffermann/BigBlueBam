@@ -20,7 +20,8 @@ import { phases } from '../db/schema/phases.js';
 import { labels } from '../db/schema/labels.js';
 import { comments } from '../db/schema/comments.js';
 import { requireServiceAuth } from '../middleware/require-service-auth.js';
-import { requireAuth } from '../plugins/auth.js';
+import { requireAuth, requireScope } from '../plugins/auth.js';
+import { requireHelpdeskAgent } from '../middleware/require-helpdesk-agent.js';
 import { HELPDESK_SYSTEM_USER_ID } from '../lib/constants.js';
 import { logActivity } from '../services/activity.service.js';
 import { env } from '../env.js';
@@ -447,9 +448,12 @@ export default async function internalHelpdeskRoutes(fastify: FastifyInstance) {
   // helpdesk-api's agent surface directly: that surface requires either a
   // per-agent X-Agent-Key or, for these proxies, the shared internal token
   // plus the acting user and org that Bam has already authenticated.
-  // Bam is the authority on org membership (requireAuth resolves
-  // request.user.org_id to an org the caller belongs to); helpdesk-api
-  // still scopes every ticket to that org.
+  // requireAuth resolves request.user.org_id to an org the caller belongs
+  // to; requireHelpdeskAgent then admits only helpdesk agents of that org
+  // (owners, admins, members holding a live helpdesk agent key, SuperUsers;
+  // never viewers or guests; rule in packages/shared/src/helpdesk-agent.ts).
+  // Replies also need a read_write API key scope. helpdesk-api applies the
+  // same agent rule again and scopes every ticket to the acting org.
   const ticketParamsSchema = z.object({ id: z.string().uuid() });
   const agentReplySchema = z.object({
     body: z.string().min(1).max(50_000),
@@ -458,7 +462,7 @@ export default async function internalHelpdeskRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/queue',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireHelpdeskAgent] },
     async (request, reply) => {
       const qs = request.url.split('?')[1];
       return proxyAgentRequest(request, reply, 'GET', '/helpdesk/agents/agents/queue', {
@@ -469,7 +473,7 @@ export default async function internalHelpdeskRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/tickets/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireHelpdeskAgent] },
     async (request, reply) => {
       const parsed = ticketParamsSchema.safeParse(request.params);
       if (!parsed.success) return sendNotFound(request, reply);
@@ -479,7 +483,7 @@ export default async function internalHelpdeskRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/tickets/:id/messages',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireHelpdeskAgent] },
     async (request, reply) => {
       const parsed = ticketParamsSchema.safeParse(request.params);
       if (!parsed.success) return sendNotFound(request, reply);

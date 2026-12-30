@@ -27,6 +27,9 @@ vi.mock('../src/env.js', () => ({
 }));
 
 const ORG_ID = '00000000-0000-0000-0000-000000000001';
+// An org admin: no per-viewer row rule applies, so these tests see the plain
+// org-scoped SQL. Row rules are covered in query-access.test.ts.
+const ADMIN = { userId: '00000000-0000-0000-0000-0000000000c1', role: 'admin', isSuperuser: false };
 
 describe('Query Builder', () => {
   describe('buildQuery', () => {
@@ -39,6 +42,7 @@ describe('Query Builder', () => {
           measures: [{ field: 'id', agg: 'count', alias: 'task_count' }],
         },
         ORG_ID,
+        ADMIN,
       );
 
       expect(pq.text).toContain('SELECT');
@@ -57,6 +61,7 @@ describe('Query Builder', () => {
           dimensions: [{ field: 'priority' }],
         },
         ORG_ID,
+        ADMIN,
       );
 
       expect(pq.text).toContain('priority');
@@ -70,14 +75,15 @@ describe('Query Builder', () => {
         'tasks',
         {
           measures: [{ field: 'id', agg: 'count' }],
-          filters: [{ field: 'state', op: 'eq', value: 'done' }],
+          filters: [{ field: 'state_id', op: 'eq', value: 'done' }],
         },
         ORG_ID,
+        ADMIN,
       );
 
       // Filter values are now parameterized — verify the clause uses a placeholder
       // and that the value is carried in params.
-      expect(pq.text).toMatch(/state = \$\d+/);
+      expect(pq.text).toMatch(/state_id = \$\d+/);
       expect(pq.params).toContain('done');
     });
 
@@ -91,6 +97,7 @@ describe('Query Builder', () => {
           time_dimension: { field: 'created_at', granularity: 'week' },
         },
         ORG_ID,
+        ADMIN,
       );
 
       expect(pq.text).toContain("date_trunc('week', created_at)");
@@ -107,6 +114,7 @@ describe('Query Builder', () => {
             measures: [{ field: 'id', agg: 'count' }],
           },
           ORG_ID,
+          ADMIN,
         ),
       ).toThrow('Unknown data source');
     });
@@ -121,6 +129,7 @@ describe('Query Builder', () => {
             measures: [{ field: 'id; DROP TABLE tasks', agg: 'count' }],
           },
           ORG_ID,
+          ADMIN,
         ),
       ).toThrow('Invalid identifier');
     });
@@ -136,6 +145,7 @@ describe('Query Builder', () => {
           sort: [{ field: 'task_count', dir: 'desc' }],
         },
         ORG_ID,
+        ADMIN,
       );
 
       expect(pq.text).toContain('ORDER BY task_count DESC');
@@ -151,6 +161,7 @@ describe('Query Builder', () => {
           limit: 25,
         },
         ORG_ID,
+        ADMIN,
       );
 
       expect(pq.text).toContain('LIMIT 25');
@@ -166,6 +177,7 @@ describe('Query Builder', () => {
           limit: 50000,
         },
         ORG_ID,
+        ADMIN,
       );
 
       expect(pq.text).toContain('LIMIT 10000');
@@ -181,6 +193,7 @@ describe('Query Builder', () => {
         'deals',
         { measures: [{ field: 'id', agg: 'count' }] },
         ORG_ID,
+        ADMIN,
       );
 
       expect(pq.text).toMatch(/WHERE organization_id = \$\d+/);
@@ -194,6 +207,7 @@ describe('Query Builder', () => {
         'floor_analytics',
         { measures: [{ field: 'summon_count', agg: 'sum', alias: 'summons' }] },
         ORG_ID,
+        ADMIN,
       );
 
       // Must scope on org_id, NOT organization_id (which does not exist on
@@ -213,6 +227,7 @@ describe('Query Builder', () => {
           date_range: { preset: 'last_7_days' },
         },
         ORG_ID,
+        ADMIN,
       );
 
       // bureau's temporal dimension is `day`; the range must be applied to it
@@ -231,6 +246,7 @@ describe('Query Builder', () => {
           date_range: { preset: 'last_1_days' },
         },
         ORG_ID,
+        ADMIN,
       );
 
       // last_1_days previously resolved to null and dropped the filter entirely.
@@ -253,10 +269,11 @@ describe('Query Builder', () => {
           dimensions: [{ field: 'payload', path: ['device', 'device_model'], alias: 'device_model' }],
         },
         ORG_ID,
+        ADMIN,
       );
       // Path is bound as a text[] parameter, never interpolated into SQL.
       expect(pq.text).toMatch(/\(payload #>> \$\d+::text\[\]\) AS device_model/);
-      expect(pq.text).toContain('GROUP BY device_model');
+      expect(pq.text).toContain('GROUP BY 1');
       expect(pq.params).toContain('{"device","device_model"}');
       // org isolation still on org_id
       expect(pq.text).toMatch(/WHERE org_id = \$\d+/);
@@ -269,6 +286,7 @@ describe('Query Builder', () => {
         'entries',
         { measures: [{ field: 'payload', path: ['metrics', 'fps'], agg: 'avg', alias: 'avg_fps' }] },
         ORG_ID,
+        ADMIN,
       );
       expect(pq.text).toMatch(/AVG\(\(payload #>> \$\d+::text\[\]\)::numeric\) AS avg_fps/);
       expect(pq.params).toContain('{"metrics","fps"}');
@@ -286,6 +304,7 @@ describe('Query Builder', () => {
           dimensions: [{ field: 'payload', path: ['device', 'device_model'], alias: 'device_model' }],
         },
         ORG_ID,
+        ADMIN,
       );
       expect(pq.text).toMatch(
         /percentile_cont\(0\.95\) WITHIN GROUP \(ORDER BY \(payload #>> \$\d+::text\[\]\)::numeric\) AS p95_ms/,
@@ -302,6 +321,7 @@ describe('Query Builder', () => {
           filters: [{ field: 'payload', path: ['metrics', 'frame_time_ms'], op: 'gt', value: 33 }],
         },
         ORG_ID,
+        ADMIN,
       );
       expect(pq.text).toMatch(/\(payload #>> \$\d+::text\[\]\)::numeric > \$\d+/);
       expect(pq.params).toContain('33');
@@ -316,6 +336,7 @@ describe('Query Builder', () => {
           'tasks',
           { measures: [{ field: 'title', path: ['a', 'b'], agg: 'count' }] },
           ORG_ID,
+          ADMIN,
         ),
       ).toThrow('JSONB path not allowed');
     });
@@ -332,11 +353,12 @@ describe('Query Builder', () => {
           ],
         },
         ORG_ID,
+        ADMIN,
       );
       // Older payloads with no device_model become an explicit "Unknown device"
       // group rather than a blank bar.
       expect(pq.text).toMatch(/COALESCE\(NULLIF\(\(payload #>> \$\d+::text\[\]\)::text, ''\), \$\d+\) AS device_model/);
-      expect(pq.text).toContain('GROUP BY device_model');
+      expect(pq.text).toContain('GROUP BY 1');
       expect(pq.params).toContain('Unknown device');
     });
 
@@ -351,6 +373,7 @@ describe('Query Builder', () => {
           dimensions: [{ field: 'payload', path: [evil], alias: 'd' }],
         },
         ORG_ID,
+        ADMIN,
       );
       // The SQL never contains the injected text; it lives only in a parameter.
       expect(pq.text).not.toContain('DROP TABLE');

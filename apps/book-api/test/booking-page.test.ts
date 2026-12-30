@@ -213,7 +213,7 @@ describe('deleteBookingPage', () => {
     mockSelect.mockReturnValue(chainable([page]));
     mockDelete.mockReturnValue(chainable([{ id: PAGE_ID }]));
 
-    const result = await deleteBookingPage(PAGE_ID, ORG_ID);
+    const result = await deleteBookingPage(PAGE_ID, ORG_ID, { id: USER_ID, canManageAny: false });
     expect(result.id).toBe(PAGE_ID);
   });
 });

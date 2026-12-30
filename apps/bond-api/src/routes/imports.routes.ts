@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as importService from '../services/import.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -39,7 +40,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
     '/imports/mappings',
     {
       config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bond.import_mapping.create'), requireScope('admin')],
+      preHandler: [requireAuth, fastify.requireCan('bond.import_mapping.create'), requireScope('admin'), requireOrgRole('admin')],
     },
     async (request, reply) => {
       const body = createMappingSchema.parse(request.body);

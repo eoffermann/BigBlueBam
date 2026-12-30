@@ -20,12 +20,30 @@
  * stripped. Query params intentionally do NOT split rooms (most suite
  * URLs are path-routed; a `?tab=` toggle shouldn't strand two people
  * in different rooms on the same document). Org separation is applied
- * server-side: the minted LiveKit room is `huddle-url-{orgId}-{id}`,
- * so the same path in two orgs can never share a room.
+ * server-side: the minted LiveKit room is `huddle-url-{orgId}-{id}`
+ * (see buildSurfaceHuddleRoomName), so the same path in two orgs can
+ * never share a room.
  */
 
 /** Pseudo surface_app for URL-derived rooms. */
 export const URL_SURFACE_APP = 'url';
+
+/**
+ * The LiveKit room name for a surface huddle: `huddle-{app}-{orgId}-{id}`.
+ *
+ * The one place that builds these names (bureau-api's token mint, book-api's
+ * event room label). The org id is part of every name, for entity surfaces
+ * as well as URL surfaces, so a surface id seen in another org can never
+ * lead into this org's call. Clients never derive the name themselves: they
+ * connect with the token bureau-api mints, which carries the room.
+ */
+export function buildSurfaceHuddleRoomName(
+  orgId: string,
+  surfaceApp: string,
+  surfaceId: string,
+): string {
+  return `huddle-${surfaceApp}-${orgId}-${surfaceId}`;
+}
 
 /** 32-bit FNV-1a — tiny, dependency-free, stable across JS engines. */
 function fnv1a32(input: string, seed: number): number {

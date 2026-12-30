@@ -216,6 +216,115 @@ export async function resolveAccess(
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// Surface huddles: strict read check
+// ─────────────────────────────────────────────────────────────────────
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * §11 visibility entity types a surface id may name, per surface app. The
+ * surface is readable when any of them is readable.
+ */
+const SURFACE_ENTITY_TYPES: Record<string, readonly string[]> = {
+  bam: ['bam.task', 'bam.project', 'bam.sprint'],
+  banter: ['banter.channel'],
+  book: ['book.event'],
+  beacon: ['beacon.entry'],
+  helpdesk: ['helpdesk.ticket'],
+  blueprint: ['blueprint.diagram'],
+  bond: ['bond.deal', 'bond.contact', 'bond.company'],
+};
+
+/**
+ * POST apps/api /internal/visibility/can-access for one entity, evaluated in
+ * the caller's active org. Returns null on any transport problem.
+ */
+async function tryVisibilityPreflight(
+  orgId: string,
+  userId: string,
+  entityType: string,
+  entityId: string,
+): Promise<boolean | null> {
+  if (!env.INTERNAL_SERVICE_SECRET) return null;
+  try {
+    const url = `${env.BBB_API_INTERNAL_URL.replace(/\/$/, '')}/internal/visibility/can-access`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Service-Secret': env.INTERNAL_SERVICE_SECRET,
+        'X-Organization-ID': orgId,
+      },
+      body: JSON.stringify({
+        asker_user_id: userId,
+        entity_type: entityType,
+        entity_id: entityId,
+        org_id: orgId,
+      }),
+    });
+    if (!response.ok) return null;
+    const raw = (await response.json()) as { allowed?: unknown; entity_org_id?: unknown };
+    if (raw.allowed !== true) return false;
+    // Belt and braces: never accept an entity from another org.
+    if (typeof raw.entity_org_id === 'string' && raw.entity_org_id !== orgId) return false;
+    return true;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * May `userId`, acting in `orgId`, read the entity a surface huddle is about?
+ *
+ * Used by POST /v1/surface-huddle/token before minting. Unlike resolveAccess
+ * (the summon filter, which degrades to allow when a peer is down), this is
+ * an authorization gate and FAILS CLOSED: an unknown app, a malformed id, a
+ * missing internal secret or an unreachable peer all answer false.
+ *
+ * URL-derived surfaces ('url') name no entity; they are scoped by the org
+ * in the room name and by the caller's presence on that path, so they need
+ * no entity check and are not handled here.
+ */
+export async function canReadSurfaceEntity(args: {
+  orgId: string;
+  userId: string;
+  surfaceApp: string;
+  surfaceId: string;
+}): Promise<boolean> {
+  const { orgId, userId, surfaceApp, surfaceId } = args;
+
+  if (surfaceApp === 'brief') {
+    const live = await tryLivePreflight(env.BRIEF_INTERNAL_URL, '/v1/internal/can-read', {
+      orgId,
+      userId,
+      app: 'brief',
+      targetUrl: `/brief/documents/${encodeURIComponent(surfaceId)}`,
+    });
+    return !!live && live.allowed && live.reason !== 'no_resource';
+  }
+
+  if (surfaceApp === 'board') {
+    if (!UUID_RE.test(surfaceId)) return false;
+    const live = await tryLivePreflight(env.BOARD_INTERNAL_URL, '/v1/internal/can-read', {
+      orgId,
+      userId,
+      app: 'board',
+      targetUrl: `/board/${surfaceId}`,
+    });
+    return !!live && live.allowed && live.reason !== 'no_resource';
+  }
+
+  const entityTypes = SURFACE_ENTITY_TYPES[surfaceApp];
+  if (!entityTypes || !UUID_RE.test(surfaceId)) return false;
+  for (const entityType of entityTypes) {
+    const allowed = await tryVisibilityPreflight(orgId, userId, entityType, surfaceId);
+    if (allowed === null) return false;
+    if (allowed) return true;
+  }
+  return false;
+}
+
 /**
  * Resolve access for a batch of (userId, app, targetUrl) tuples in
  * parallel. Bureau uses this to fan out the access check across every

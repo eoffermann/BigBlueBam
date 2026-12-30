@@ -13,12 +13,20 @@
  * update or insert a row in account_group_memberships pointing at the
  * appropriate built-in group (BUILTIN_GROUP_IDS).
  */
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
 import { db as defaultDb } from '../db/index.js';
-import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
+import {
+  accountGroupMemberships,
+  accountPermissions,
+  permissionGroups,
+} from '../db/schema/permissions.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { sessions } from '../db/schema/sessions.js';
+import { apiKeys } from '../db/schema/api-keys.js';
+import { projectMemberships } from '../db/schema/project-memberships.js';
+import { projects } from '../db/schema/projects.js';
+import { users } from '../db/schema/users.js';
 import { invalidatePermissionsAfterWrite } from './permissions.service.js';
 
 // Fixed UUIDs of the five built-in permission groups (seeded by migration
@@ -200,12 +208,74 @@ export async function clearUserOrgRole(
 }
 
 /**
- * Remove a user from one org: the organization_memberships row, the
- * org-scope group row that carries their role there, and the sessions
- * that were acting in that org. When the user has no membership left
- * anywhere, all of their sessions end, since none of them has an org to
- * act in. Run inside the caller's transaction so the three deletes land
- * together; call invalidatePermissionsForUser after it commits.
+ * Delete the permission rows that grant access inside one org: per-account
+ * overrides and snapshots (account_permissions) at the org's scope and at
+ * the scope of each of its projects, and project-scope group rows for its
+ * projects. With `userId` only that user's rows go; with null, every
+ * user's rows in the org go (org deletion).
+ *
+ * The resolver lets an account_permissions row win over the group default
+ * even while the group row is live, and detaching a group snapshots every
+ * default into account_permissions. Leaving these rows behind would hand a
+ * re-added member their old grants regardless of the role chosen then.
+ *
+ * The org-scope group row itself is handled by clearUserOrgRole (one user)
+ * or by the org delete route (all users).
+ */
+export async function clearOrgScopedGrants(
+  orgId: string,
+  userId: string | null,
+  tx: DbLike,
+): Promise<void> {
+  const orgProjectIds = () =>
+    tx.select({ id: projects.id }).from(projects).where(eq(projects.org_id, orgId));
+
+  const grantScope = or(
+    and(eq(accountPermissions.scope_type, 'org'), eq(accountPermissions.scope_id, orgId)),
+    and(
+      eq(accountPermissions.scope_type, 'project'),
+      inArray(accountPermissions.scope_id, orgProjectIds()),
+    ),
+  );
+  await tx
+    .delete(accountPermissions)
+    .where(userId ? and(eq(accountPermissions.user_id, userId), grantScope) : grantScope);
+
+  const projectGroupScope = and(
+    eq(accountGroupMemberships.scope_type, 'project'),
+    inArray(accountGroupMemberships.scope_id, orgProjectIds()),
+  );
+  await tx
+    .delete(accountGroupMemberships)
+    .where(
+      userId
+        ? and(eq(accountGroupMemberships.user_id, userId), projectGroupScope)
+        : projectGroupScope,
+    );
+}
+
+/**
+ * Remove a user from one org, with everything that granted them access
+ * there:
+ *   - the organization_memberships row;
+ *   - the org-scope group row that carries their role, their per-account
+ *     overrides and snapshots at the org and its projects, and their
+ *     project-scope group rows (clearOrgScopedGrants), so re-adding them
+ *     later starts from the role chosen then, not the old one;
+ *   - their project memberships in the org's projects;
+ *   - their Banter channel memberships in the org's channels;
+ *   - their API keys pinned to the org;
+ *   - the sessions that were acting in the org. When the user has no
+ *     membership left anywhere, all of their sessions end, since none of
+ *     them has an org to act in.
+ * When users.org_id (the home org) pointed at this org and the user still
+ * belongs to another org, it moves to that org, which also becomes the
+ * default membership if the removed one was the default.
+ *
+ * Every org-membership removal path (org admin removal, SuperUser
+ * removal, guest removal) goes through here. Run inside the caller's
+ * transaction so the deletes land together; call
+ * invalidatePermissionsForUser after it commits.
  *
  * Returns the deleted membership row, or null when there was none (in
  * which case nothing else is touched).
@@ -226,20 +296,73 @@ export async function revokeOrgMembership(
     .returning();
   if (!deleted) return null;
 
+  await clearOrgScopedGrants(orgId, userId, tx);
   await clearUserOrgRole(userId, orgId, tx);
 
+  await tx
+    .delete(projectMemberships)
+    .where(
+      and(
+        eq(projectMemberships.user_id, userId),
+        inArray(
+          projectMemberships.project_id,
+          tx.select({ id: projects.id }).from(projects).where(eq(projects.org_id, orgId)),
+        ),
+      ),
+    );
+
+  // Banter channels keep a denormalized member_count; keep it in step.
+  await tx.execute(sql`
+    WITH removed AS (
+      DELETE FROM banter_channel_memberships m
+      USING banter_channels c
+      WHERE m.channel_id = c.id AND c.org_id = ${orgId} AND m.user_id = ${userId}
+      RETURNING m.channel_id
+    )
+    UPDATE banter_channels
+    SET member_count = GREATEST(member_count - 1, 0)
+    WHERE id IN (SELECT channel_id FROM removed)
+  `);
+
+  await tx.delete(apiKeys).where(and(eq(apiKeys.user_id, userId), eq(apiKeys.org_id, orgId)));
+
   const remaining = await tx
-    .select({ org_id: organizationMemberships.org_id })
+    .select({
+      org_id: organizationMemberships.org_id,
+      is_default: organizationMemberships.is_default,
+      joined_at: organizationMemberships.joined_at,
+    })
     .from(organizationMemberships)
-    .where(eq(organizationMemberships.user_id, userId))
-    .limit(1);
+    .where(eq(organizationMemberships.user_id, userId));
   if (remaining.length === 0) {
     await tx.delete(sessions).where(eq(sessions.user_id, userId));
-  } else {
-    await tx
-      .delete(sessions)
-      .where(and(eq(sessions.user_id, userId), eq(sessions.active_org_id, orgId)));
+    return deleted;
   }
+
+  await tx
+    .delete(sessions)
+    .where(and(eq(sessions.user_id, userId), eq(sessions.active_org_id, orgId)));
+
+  const next =
+    remaining.find((m) => m.is_default) ??
+    [...remaining].sort(
+      (a, b) => new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime(),
+    )[0]!;
+  if (!remaining.some((m) => m.is_default)) {
+    await tx
+      .update(organizationMemberships)
+      .set({ is_default: true, version: sql`${organizationMemberships.version} + 1` })
+      .where(
+        and(
+          eq(organizationMemberships.user_id, userId),
+          eq(organizationMemberships.org_id, next.org_id),
+        ),
+      );
+  }
+  await tx
+    .update(users)
+    .set({ org_id: next.org_id, updated_at: new Date() })
+    .where(and(eq(users.id, userId), eq(users.org_id, orgId)));
   return deleted;
 }
 

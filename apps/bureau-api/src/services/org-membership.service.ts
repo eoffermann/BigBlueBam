@@ -1,19 +1,21 @@
 /**
  * Org membership for Bureau's user-to-user frames.
  *
- * Rings, force-invites and Brings all publish to the recipient's
- * `user:{id}` Redis channel, and those channels are global, not
- * org-namespaced. So every sender-chosen recipient id must first be
- * checked against the sender's org: an active user whose home org
- * (users.org_id) is that org, or who holds an organization_memberships
- * row for it (multi-org users).
+ * Rings, force-invites, Brings and "where is" lookups publish to or read
+ * the recipient's `user:{id}` Redis channel, and those channels are global,
+ * not org-namespaced. So every sender-chosen recipient id must first be
+ * checked against the sender's org: an active user who holds an
+ * organization_memberships row for it. users.org_id is only the user's home
+ * org and is not membership (a member removed from their home org still
+ * carries it), so it is never consulted.
  *
  * This module is the single implementation of that rule for bureau-api.
  */
 
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 import { db } from '../db/index.js';
-import { organizationMemberships, users } from '../db/schema/index.js';
+import { users } from '../db/schema/index.js';
 
 // Same shape z.string().uuid() accepts. users.id is a uuid column, so any
 // other string would make Postgres reject the whole query.
@@ -39,10 +41,7 @@ export async function filterActiveOrgMembers(
       and(
         inArray(users.id, unique),
         eq(users.is_active, true),
-        or(
-          eq(users.org_id, orgId),
-          sql`exists (select 1 from ${organizationMemberships} where ${organizationMemberships.user_id} = ${users.id} and ${organizationMemberships.org_id} = ${orgId})`,
-        ),
+        orgMemberCondition(users.id, orgId),
       ),
     );
 

@@ -5,7 +5,7 @@ import { useAuthStore } from '@/stores/auth.store';
 
 // Slug → channel.id registry published on window so main.tsx's
 // describeLocation() can resolve the canonical surface id for
-// `huddle-banter-{channel_id}` without re-fetching. Updated whenever
+// `huddle-banter-{org_id}-{channel_id}` without re-fetching. Updated whenever
 // useChannels() resolves. Lives on window because describeLocation is
 // invoked outside React (from history wrappers).
 declare global {

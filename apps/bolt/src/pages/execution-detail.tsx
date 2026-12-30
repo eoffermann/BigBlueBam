@@ -119,7 +119,14 @@ export function ExecutionDetailPage({ id, onNavigate }: ExecutionDetailPageProps
         <div className="px-5 py-3 border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
           <h2 className="text-sm font-semibold text-zinc-700 dark:text-zinc-300">Trigger Event</h2>
         </div>
-        <div className="p-5">
+        <div className="p-5 space-y-3">
+          {execution.content_hidden && (
+            <p className="text-xs text-zinc-500 bg-zinc-50 dark:bg-zinc-800 rounded-lg p-3 border border-zinc-200 dark:border-zinc-700">
+              The event content, the values conditions read from it, and step details are shown only to
+              the automation&apos;s owner and the person it runs as. The event can include their private
+              messages.
+            </p>
+          )}
           <pre className="text-xs bg-zinc-50 dark:bg-zinc-800 rounded-lg p-4 overflow-x-auto text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
             {JSON.stringify(execution.trigger_event, null, 2)}
           </pre>

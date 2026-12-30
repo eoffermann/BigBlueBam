@@ -32,6 +32,8 @@ import { useCreateDiagram, useGenerateFromBam } from '@/hooks/use-diagrams';
 import { Dialog } from '@/components/common/dialog';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from '@/components/common/dropdown-menu';
 import { cn, formatRelativeTime } from '@/lib/utils';
+import { canArchiveDiagram } from '@/lib/org-role';
+import { useAuthStore } from '@/stores/auth.store';
 import type { DiagramFilterKey } from '@/components/layout/blueprint-sidebar';
 
 interface DiagramListPageProps {
@@ -83,6 +85,7 @@ export function DiagramListPage({
   const starMutation = useStarDiagram();
   const unstarMutation = useUnstarDiagram();
   const archiveMutation = useArchiveDiagram();
+  const user = useAuthStore((s) => s.user);
 
   const [search, setSearch] = useState('');
   const [fromBamDialogOpen, setFromBamDialogOpen] = useState(false);
@@ -172,10 +175,14 @@ export function DiagramListPage({
                 diagram={d}
                 onOpen={() => onNavigate(`/d/${d.id}`)}
                 onToggleStar={() => (d.starred ? unstarMutation.mutate(d.id) : starMutation.mutate(d.id))}
-                onArchive={() => {
-                  if (!window.confirm(`Archive "${d.name}"?`)) return;
-                  archiveMutation.mutate(d.id);
-                }}
+                onArchive={
+                  canArchiveDiagram(user, d)
+                    ? () => {
+                        if (!window.confirm(`Archive "${d.name}"?`)) return;
+                        archiveMutation.mutate(d.id);
+                      }
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -210,7 +217,8 @@ function DiagramCard({
   diagram: Diagram;
   onOpen: () => void;
   onToggleStar: () => void;
-  onArchive: () => void;
+  /** Absent when the caller may not archive this diagram (creator or org admin only). */
+  onArchive?: () => void;
 }) {
   const VisIcon = visibilityIcon[diagram.visibility] ?? Lock;
   const TypeIcon = typeIcon(diagram.diagram_type);
@@ -259,10 +267,14 @@ function DiagramCard({
               <Star className="h-4 w-4" />
               {diagram.starred ? 'Unstar' : 'Star'}
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={onArchive} destructive>
-              <Archive className="h-4 w-4" /> Archive
-            </DropdownMenuItem>
+            {onArchive && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={onArchive} destructive>
+                  <Archive className="h-4 w-4" /> Archive
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenu>
         </div>
       </div>

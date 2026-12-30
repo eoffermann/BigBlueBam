@@ -373,18 +373,37 @@ function AddCollaborator({ diagramId }: { diagramId: string }) {
   );
 }
 
-function CollaboratorsPanel({ diagramId }: { diagramId: string }) {
+export function CollaboratorsPanel({
+  diagramId,
+  canManage,
+}: {
+  diagramId: string;
+  /**
+   * Whether the caller may change who has access (the diagram's
+   * my_access.can_manage). Without it the list is read-only, apart from
+   * leaving the diagram yourself.
+   */
+  canManage: boolean;
+}) {
   const { data, isLoading } = useCollaborators(diagramId);
   const people = usePeopleMap();
   const addCollaborator = useAddCollaborator(diagramId);
   const removeCollaborator = useRemoveCollaborator(diagramId);
+  const me = currentUserId();
 
   const collaborators = data?.data ?? [];
 
   return (
     <div className="flex flex-col h-full">
       <div className="border-b border-zinc-200 dark:border-zinc-800 p-3">
-        <AddCollaborator diagramId={diagramId} />
+        {canManage ? (
+          <AddCollaborator diagramId={diagramId} />
+        ) : (
+          <p className="text-xs text-zinc-500">
+            Only the diagram owner, an org admin or an admin of its project can change who has
+            access.
+          </p>
+        )}
       </div>
       <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2">
         {isLoading ? (
@@ -413,7 +432,7 @@ function CollaboratorsPanel({ diagramId }: { diagramId: string }) {
               </span>
               <select
                 value={c.role}
-                disabled={addCollaborator.isPending}
+                disabled={!canManage || addCollaborator.isPending}
                 onChange={(e) =>
                   addCollaborator.mutate({
                     user_id: c.user_id,
@@ -429,15 +448,17 @@ function CollaboratorsPanel({ diagramId }: { diagramId: string }) {
                   </option>
                 ))}
               </select>
-              <button
-                type="button"
-                disabled={removeCollaborator.isPending}
-                onClick={() => removeCollaborator.mutate(c.user_id)}
-                title="Remove collaborator"
-                className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              {(canManage || c.user_id === me) && (
+                <button
+                  type="button"
+                  disabled={removeCollaborator.isPending}
+                  onClick={() => removeCollaborator.mutate(c.user_id)}
+                  title={c.user_id === me && !canManage ? 'Leave diagram' : 'Remove collaborator'}
+                  className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           ))
         )}
@@ -578,6 +599,8 @@ interface EditorPanelsProps {
   onClose: () => void;
   selectedNodeId: string | null;
   nodesById: Map<string, BlueprintNode>;
+  /** From the diagram's my_access; the server checks each change anyway. */
+  canManage: boolean;
 }
 
 export function EditorPanels({
@@ -587,6 +610,7 @@ export function EditorPanels({
   onClose,
   selectedNodeId,
   nodesById,
+  canManage,
 }: EditorPanelsProps) {
   return (
     <aside className="w-[320px] shrink-0 border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col">
@@ -632,7 +656,9 @@ export function EditorPanels({
             nodesById={nodesById}
           />
         )}
-        {activeTab === 'collaborators' && <CollaboratorsPanel diagramId={diagramId} />}
+        {activeTab === 'collaborators' && (
+          <CollaboratorsPanel diagramId={diagramId} canManage={canManage} />
+        )}
         {activeTab === 'versions' && <VersionsPanel diagramId={diagramId} />}
       </div>
     </aside>

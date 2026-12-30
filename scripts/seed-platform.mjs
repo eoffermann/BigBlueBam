@@ -376,14 +376,17 @@ async function mintApiKey(orgId, userId, name, scope, opts = {}) {
   const rnd = crypto.randomBytes(32).toString('base64url');
   const fullToken = `bbam_${rnd}`;
   const keyPrefix = fullToken.slice(0, 8);
+  // key_lookup (migration 0412): SHA-256 of the full token, how every
+  // service finds the key (apiKeyLookupHash in @bigbluebam/shared).
+  const keyLookup = crypto.createHash('sha256').update(fullToken).digest('hex');
   const keyHash = await argon2.hash(fullToken);
 
   const [key] = await sql`
     INSERT INTO api_keys (
-      user_id, org_id, name, key_hash, key_prefix, scope,
+      user_id, org_id, name, key_hash, key_prefix, key_lookup, scope,
       expires_at, rotated_at, rotation_grace_expires_at, predecessor_id
     ) VALUES (
-      ${userId}, ${orgId}, ${name}, ${keyHash}, ${keyPrefix}, ${scope},
+      ${userId}, ${orgId}, ${name}, ${keyHash}, ${keyPrefix}, ${keyLookup}, ${scope},
       ${opts.expiresAt ?? null}, ${opts.rotatedAt ?? null},
       ${opts.rotationGraceExpiresAt ?? null}, ${opts.predecessorId ?? null}
     )

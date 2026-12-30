@@ -4,6 +4,8 @@ import { api } from '@/lib/api';
 export interface PublicConfig {
   public_signup_disabled: boolean;
   bootstrap_required: boolean;
+  /** True when the server has a BOOTSTRAP_TOKEN, so the setup link can work. */
+  bootstrap_setup_enabled?: boolean;
 }
 
 interface PublicConfigState {

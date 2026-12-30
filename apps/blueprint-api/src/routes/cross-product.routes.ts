@@ -20,10 +20,18 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as diagramSvc from '../services/diagram.service.js';
 import * as crossSvc from '../services/cross-product.service.js';
 import { broadcastToDiagram } from '../lib/broadcast.js';
-import { ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
+import {
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+  PermissionCheckUnavailableError,
+} from '../lib/errors.js';
 import { env } from '../env.js';
 
 function mapErr(err: unknown, requestId: string) {
+  if (err instanceof PermissionCheckUnavailableError) {
+    return { status: 503, body: { error: { code: err.code, message: err.message, details: [], request_id: requestId } } };
+  }
   if (err instanceof NotFoundError) {
     return { status: 404, body: { error: { code: err.code, message: err.message, details: [], request_id: requestId } } };
   }
@@ -53,8 +61,11 @@ const generateSchema = z.object({
   auto_layout: z.boolean().optional(),
 });
 
+// org_id is the org of the task's project; only nodes in that org's
+// diagrams are updated.
 const syncFromTaskSchema = z.object({
   task_id: z.string().uuid(),
+  org_id: z.string().uuid(),
   title: z.string().max(500).optional(),
   description: z.string().nullable().optional(),
 });
@@ -69,7 +80,7 @@ export default async function crossProductRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const plan = await diagramSvc.planPromoteGraph(orgId, request.params.id, body);
         publishBoltEvent(
           'diagram.promoted_to_tasks',
@@ -105,6 +116,7 @@ export default async function crossProductRoutes(fastify: FastifyInstance) {
         const result = await crossSvc.generateDiagramFromBam({
           org_id: orgId,
           user_id: userId,
+          is_superuser: request.user!.is_superuser,
           project_id: body.project_id,
           name: body.name,
           description: body.description,
@@ -169,6 +181,7 @@ export default async function crossProductRoutes(fastify: FastifyInstance) {
       const body = syncFromTaskSchema.parse(request.body);
       const result = await crossSvc.applyTaskSyncToNodes(
         body.task_id,
+        body.org_id,
         { title: body.title, description: body.description },
         {
           // Live broadcast each affected diagram so any open Blueprint

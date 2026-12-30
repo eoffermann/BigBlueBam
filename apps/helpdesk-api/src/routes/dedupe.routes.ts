@@ -1,10 +1,6 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { db } from '../db/index.js';
-import { users } from '../db/schema/bbb-refs.js';
-import { verifyAgentApiKey, requireAgentAuth } from '../lib/agent-auth.js';
-import { resolveBamSessionIdentity, resolveKeyUserOrgId } from '../lib/bam-session.js';
+import { requireAgentAuth, verifiedAgentKeyOrgId } from '../lib/agent-auth.js';
 import * as similarTicketsService from '../services/similar-tickets.service.js';
 
 /**
@@ -30,42 +26,6 @@ const querySchema = z.object({
   min_confidence: z.coerce.number().min(0).max(1).optional(),
 });
 
-/**
- * Derive the org from the agent's Bam user: one they are a member of
- * (default membership, then first), or users.org_id when they have no
- * memberships yet.
- */
-async function resolveAgentOrgId(userId: string): Promise<string | null> {
-  try {
-    const [row] = await db
-      .select({ org_id: users.org_id })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    if (!row) return null;
-    return resolveKeyUserOrgId(userId, (row.org_id as string | null) ?? null);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The org for this request. The agent key's bbb_user_id is re-verified here
- * (agent-auth.requireAgentAuth only rejects invalid keys; it doesn't
- * populate the user id). A Bam session cookie refines it (X-Org-Id, then the
- * session's active org, then the default membership; lib/bam-session.ts)
- * only when its user is the key's user; otherwise the key user's own org is
- * used. A non-member X-Org-Id throws OrgMembershipError (403 FORBIDDEN).
- */
-async function resolveRequestOrgId(request: FastifyRequest): Promise<string | null> {
-  const token = request.headers['x-agent-key'] as string | undefined;
-  const keyUserId = await verifyAgentApiKey(request, token);
-  if (!keyUserId) return null;
-  const identity = await resolveBamSessionIdentity(request, keyUserId);
-  if (identity?.orgId) return identity.orgId;
-  return resolveAgentOrgId(keyUserId);
-}
-
 export default async function dedupeRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
     '/helpdesk/agents/tickets/:id/similar',
@@ -74,7 +34,11 @@ export default async function dedupeRoutes(fastify: FastifyInstance) {
       preHandler: [requireAgentAuth],
     },
     async (request, reply) => {
-      const scopeOrgId = await resolveRequestOrgId(request);
+      // The org requireAgentAuth resolved (a Bam session cookie of the key's
+      // user refines it: X-Org-Id, the session's active org, the default
+      // membership; lib/helpdesk-agent-access.ts resolveAgentKeyOrgId) and
+      // checked the key's user is a helpdesk agent of.
+      const scopeOrgId = verifiedAgentKeyOrgId(request);
       if (!scopeOrgId) {
         return reply.status(403).send({
           error: {

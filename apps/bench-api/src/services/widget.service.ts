@@ -4,7 +4,7 @@ import { benchWidgets, benchDashboards } from '../db/schema/index.js';
 import { notFound, badRequest } from '../lib/utils.js';
 import { getDataSource } from '../lib/data-source-registry.js';
 import * as queryService from './query.service.js';
-import type { QueryConfig } from './query.service.js';
+import type { QueryConfig, QueryViewer } from './query.service.js';
 import type { CacheService } from './cache.service.js';
 
 // ---------------------------------------------------------------------------
@@ -118,16 +118,18 @@ export async function listWidgets(orgId: string, dashboardId?: string) {
 // Get widget
 // ---------------------------------------------------------------------------
 
-export async function getWidget(id: string, orgId?: string) {
+/**
+ * Load a widget inside the caller's org. There is deliberately no org-less
+ * lookup: a widget belongs to an org through its dashboard, and a widget in
+ * another org is reported as not found.
+ */
+export async function getWidget(id: string, orgId: string) {
+  if (!orgId) throw notFound('Widget not found');
   const query = db
     .select({ widget: benchWidgets })
     .from(benchWidgets)
     .innerJoin(benchDashboards, eq(benchWidgets.dashboard_id, benchDashboards.id))
-    .where(
-      orgId
-        ? and(eq(benchWidgets.id, id), eq(benchDashboards.organization_id, orgId))
-        : eq(benchWidgets.id, id),
-    )
+    .where(and(eq(benchWidgets.id, id), eq(benchDashboards.organization_id, orgId)))
     .limit(1);
 
   const [row] = await query;
@@ -139,9 +141,9 @@ export async function getWidget(id: string, orgId?: string) {
 // Update widget
 // ---------------------------------------------------------------------------
 
-export async function updateWidget(id: string, input: UpdateWidgetInput, orgId?: string) {
+export async function updateWidget(id: string, input: UpdateWidgetInput, orgId: string) {
   // Verify widget belongs to caller's org before updating
-  if (orgId) await getWidget(id, orgId);
+  await getWidget(id, orgId);
   if (input.data_source && input.entity) {
     const source = getDataSource(input.data_source, input.entity);
     if (!source) throw badRequest(`Unknown data source: ${input.data_source}.${input.entity}`);
@@ -167,7 +169,7 @@ export async function updateWidget(id: string, input: UpdateWidgetInput, orgId?:
 
   // Invalidate cached query result when widget config changes
   if (cacheService) {
-    await cacheService.invalidate(id);
+    await cacheService.invalidateWidget(orgId, id);
   }
 
   return updated;
@@ -177,15 +179,18 @@ export async function updateWidget(id: string, input: UpdateWidgetInput, orgId?:
 // Delete widget
 // ---------------------------------------------------------------------------
 
-export async function deleteWidget(id: string, orgId?: string) {
+export async function deleteWidget(id: string, orgId: string) {
   // Verify widget belongs to caller's org before deleting
-  if (orgId) await getWidget(id, orgId);
+  await getWidget(id, orgId);
   const [deleted] = await db
     .delete(benchWidgets)
     .where(eq(benchWidgets.id, id))
     .returning({ id: benchWidgets.id });
 
   if (!deleted) throw notFound('Widget not found');
+  if (cacheService) {
+    await cacheService.invalidateWidget(orgId, id);
+  }
   return deleted;
 }
 
@@ -196,24 +201,29 @@ export async function deleteWidget(id: string, orgId?: string) {
 export async function executeWidgetQuery(
   id: string,
   orgId: string,
+  viewer: QueryViewer,
   dateRangeOverride?: queryService.DateRange,
 ) {
-  const widget = await getWidget(id);
+  // Org check first: nothing below (cache included) runs for a widget outside
+  // the caller's org.
+  const widget = await getWidget(id, orgId);
 
   const baseConfig = widget.query_config as QueryConfig;
   // A per-request date range (from the dashboard date-range picker) overrides
   // whatever range the widget was saved with. When one is supplied we must NOT
-  // use the widget-level cache (which is keyed by widget id only and would
-  // otherwise serve a result computed for a different range); the underlying
-  // query.service still applies its own date-range-aware ad-hoc cache.
+  // use the widget-level cache (which holds the result for the saved range);
+  // the underlying query.service still applies its own date-range-aware
+  // ad-hoc cache.
   const hasOverride = !!(dateRangeOverride && (dateRangeOverride.preset || dateRangeOverride.start || dateRangeOverride.end));
   const config: QueryConfig = hasOverride
     ? { ...baseConfig, date_range: dateRangeOverride }
     : baseConfig;
 
-  // Check cache first (only when running the widget's own saved configuration)
+  // Check cache first (only when running the widget's own saved configuration).
+  // The scope keeps per-viewer results apart when the source has a row rule.
+  const scope = queryService.cacheScopeFor(widget.data_source, widget.entity, viewer);
   if (cacheService && !hasOverride) {
-    const cached = await cacheService.get(id);
+    const cached = await cacheService.get(orgId, id, scope);
     if (cached) {
       return { ...(cached as Record<string, unknown>), cached: true };
     }
@@ -224,12 +234,13 @@ export async function executeWidgetQuery(
     widget.entity,
     config,
     orgId,
+    viewer,
   );
 
   // Store in cache using the widget's configured TTL (only the un-overridden run)
   if (cacheService && !hasOverride) {
     const ttl = widget.cache_ttl_seconds ?? undefined;
-    await cacheService.set(id, result, ttl);
+    await cacheService.set(orgId, id, scope, result, ttl);
   }
 
   return result;
@@ -239,22 +250,25 @@ export async function executeWidgetQuery(
 // Force-refresh widget query (invalidate cache, then re-execute)
 // ---------------------------------------------------------------------------
 
-export async function refreshWidgetQuery(id: string, orgId: string) {
+export async function refreshWidgetQuery(id: string, orgId: string, viewer: QueryViewer) {
+  // Org check before touching the cache.
+  const widget = await getWidget(id, orgId);
+  const scope = queryService.cacheScopeFor(widget.data_source, widget.entity, viewer);
   if (cacheService) {
-    await cacheService.invalidate(id);
+    await cacheService.invalidateWidget(orgId, id);
   }
   // Re-execute without cache
-  const widget = await getWidget(id);
   const result = await queryService.executeQuery(
     widget.data_source,
     widget.entity,
     widget.query_config as QueryConfig,
     orgId,
+    viewer,
   );
   // Re-populate cache
   if (cacheService) {
     const ttl = widget.cache_ttl_seconds ?? undefined;
-    await cacheService.set(id, result, ttl);
+    await cacheService.set(orgId, id, scope, result, ttl);
   }
   return result;
 }

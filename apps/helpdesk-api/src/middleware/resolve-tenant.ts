@@ -96,10 +96,19 @@ async function resolveTenantPlugin(fastify: FastifyInstance) {
       | undefined;
 
     if (projectSlug) {
+      // Only the org's open projects are portal projects (the same list
+      // GET /helpdesk/public/orgs/:slug shows); an archived project's slug
+      // does not resolve.
       const found = await db
         .select({ id: projects.id, name: projects.name, slug: projects.slug })
         .from(projects)
-        .where(and(eq(projects.slug, projectSlug), eq(projects.org_id, org.id)))
+        .where(
+          and(
+            eq(projects.slug, projectSlug),
+            eq(projects.org_id, org.id),
+            eq(projects.is_archived, false),
+          ),
+        )
         .limit(1);
       projectRow = found[0];
 

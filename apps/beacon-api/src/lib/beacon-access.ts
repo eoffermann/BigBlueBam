@@ -16,6 +16,8 @@
 //     every 'Project' beacon, so they are stricter than the rule below.
 //   - apps/api/src/services/visibility.service.ts: preflightBeaconEntry
 //     (the can_access preflight).
+//   - apps/bench-api/src/services/query.service.ts: scopeClauses, the 'beacon'
+//     row rule that limits Bench queries on beacon_entries (SQL WHERE clause).
 // None of them turns a slug into a row.
 //
 // Read:

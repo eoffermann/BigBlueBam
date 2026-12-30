@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { checkPlaceholderSecrets } from '@bigbluebam/shared';
 
 /**
  * BBB_PERMISSIONS_ENFORCE schema, shared by loadEnv() and
@@ -110,6 +111,18 @@ export function loadEnv(): Env {
   if (!result.success) {
     console.error('Invalid environment variables:', result.error.flatten().fieldErrors);
     throw new Error('Invalid environment variables');
+  }
+  // Example secrets from .env.example or development defaults are public;
+  // a production process refuses to start with one (warning elsewhere).
+  const placeholderError = checkPlaceholderSecrets({
+    service: 'mcp-server',
+    values: { ...process.env, ...result.data },
+    nodeEnv: process.env.NODE_ENV,
+    refuse: ['INTERNAL_SERVICE_SECRET', 'INTERNAL_HELPDESK_SECRET'],
+  });
+  if (placeholderError) {
+    console.error(placeholderError);
+    throw new Error(placeholderError);
   }
   return result.data;
 }

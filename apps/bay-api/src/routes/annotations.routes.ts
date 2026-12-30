@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as annotationService from '../services/annotation.service.js';
 import { NotFoundError, ConflictError } from '../services/errors.js';
@@ -52,7 +53,7 @@ export default async function annotationRoutes(fastify: FastifyInstance) {
   // POST /versions/:id/annotations — add an anchored annotation
   fastify.post<{ Params: { id: string } }>(
     '/versions/:id/annotations',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.version_annotation.create')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.version_annotation.create')] },
     async (request, reply) => {
       const body = createAnnotationSchema.parse(request.body);
       try {
@@ -77,7 +78,7 @@ export default async function annotationRoutes(fastify: FastifyInstance) {
   // POST /annotations/:id/resolve — mark an annotation resolved/unresolved
   fastify.post<{ Params: { id: string } }>(
     '/annotations/:id/resolve',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bay.annotation_resolve.create')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write'), fastify.requireCan('bay.annotation_resolve.create')] },
     async (request, reply) => {
       const body = resolveAnnotationSchema.parse(request.body ?? {});
       try {

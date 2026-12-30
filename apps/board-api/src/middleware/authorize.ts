@@ -1,19 +1,10 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import {
-  boards,
-  boardCollaborators,
-  projectMembers,
-} from '../db/schema/index.js';
+import { boards } from '../db/schema/index.js';
+import { computeBoardAccess } from '../lib/board-access.js';
 
-const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function roleLevel(role: string): number {
-  const idx = ROLE_HIERARCHY.indexOf(role as (typeof ROLE_HIERARCHY)[number]);
-  return idx >= 0 ? idx : -1;
-}
 
 
 declare module 'fastify' {
@@ -102,107 +93,14 @@ export function requireBoardAccess() {
       });
     }
 
-    // SuperUsers bypass visibility checks
-    if (request.user.is_superuser) {
+    // The shared rule (lib/board-access.ts), also used by the scene WebSocket.
+    const access = await computeBoardAccess(board, request.user);
+    if (access.canView) {
       (request as any).board = board;
       return;
     }
 
-    // Owner always has access
-    if (board.created_by === request.user.id) {
-      (request as any).board = board;
-      return;
-    }
-
-    // Org admins/owners always have access
-    if (roleLevel(request.user.role) >= roleLevel('admin')) {
-      (request as any).board = board;
-      return;
-    }
-
-    // Visibility checks
-    if (board.visibility === 'organization') {
-      // All org members can access
-      (request as any).board = board;
-      return;
-    }
-
-    if (board.visibility === 'project') {
-      // Check project membership
-      if (board.project_id) {
-        const [membership] = await db
-          .select()
-          .from(projectMembers)
-          .where(
-            and(
-              eq(projectMembers.project_id, board.project_id),
-              eq(projectMembers.user_id, request.user.id),
-            ),
-          )
-          .limit(1);
-
-        if (membership) {
-          (request as any).board = board;
-          return;
-        }
-      }
-
-      // Also check if user is a collaborator
-      const [collab] = await db
-        .select()
-        .from(boardCollaborators)
-        .where(
-          and(
-            eq(boardCollaborators.board_id, id),
-            eq(boardCollaborators.user_id, request.user.id),
-          ),
-        )
-        .limit(1);
-
-      if (collab) {
-        (request as any).board = board;
-        return;
-      }
-
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Board not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-
-    if (board.visibility === 'private') {
-      // Only owner + collaborators
-      const [collab] = await db
-        .select()
-        .from(boardCollaborators)
-        .where(
-          and(
-            eq(boardCollaborators.board_id, id),
-            eq(boardCollaborators.user_id, request.user.id),
-          ),
-        )
-        .limit(1);
-
-      if (collab) {
-        (request as any).board = board;
-        return;
-      }
-
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Board not found',
-          details: [],
-          request_id: request.id,
-        },
-      });
-    }
-
-    // Unknown visibility — deny
+    // Not visible to this caller: 404 so the board's existence stays private.
     return reply.status(404).send({
       error: {
         code: 'NOT_FOUND',
@@ -285,14 +183,11 @@ export function requireBoardEditAccess() {
       });
     }
 
-    if (request.user.is_superuser) return;
+    // The shared rule (lib/board-access.ts), also used by the scene WebSocket.
+    const access = await computeBoardAccess(board, request.user);
 
-    const isOwnerOrAdmin =
-      board.created_by === request.user.id ||
-      roleLevel(request.user.role) >= roleLevel('admin');
-
-    // Locked boards reject edits unless user is owner/admin
-    if (board.locked && !isOwnerOrAdmin) {
+    // Locked boards reject edits unless user is the creator or an admin/owner
+    if (board.locked && !access.canEditLocked) {
       return reply.status(403).send({
         error: {
           code: 'FORBIDDEN',
@@ -303,22 +198,7 @@ export function requireBoardEditAccess() {
       });
     }
 
-    // Admin / Owner org role can edit any board in org
-    if (isOwnerOrAdmin) return;
-
-    // Check collaborator with edit permission
-    const [collab] = await db
-      .select()
-      .from(boardCollaborators)
-      .where(
-        and(
-          eq(boardCollaborators.board_id, id),
-          eq(boardCollaborators.user_id, request.user.id),
-        ),
-      )
-      .limit(1);
-
-    if (collab && collab.permission === 'edit') return;
+    if (access.canEdit) return;
 
     return reply.status(403).send({
       error: {

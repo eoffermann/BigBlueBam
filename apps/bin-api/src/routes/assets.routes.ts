@@ -2,17 +2,30 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import { z } from 'zod';
 import { userContentHeaders } from '@bigbluebam/shared';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { env } from '../env.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as assetService from '../services/asset.service.js';
-import { NotFoundError, ConflictError, StorageError } from '../services/asset.service.js';
+import {
+  NotFoundError,
+  ConflictError,
+  StorageError,
+  ValidationError,
+  ForbiddenError,
+} from '../services/asset.service.js';
 import { resolveScanPolicy, setScanOverride } from '../services/scan.service.js';
 
 // A caller is allowed to persistently override / transiently inspect an
 // otherwise-unservable file when they are a SuperUser or an org owner/admin.
 function callerCanOverride(user: { is_superuser: boolean; role: string } | null): boolean {
-  if (!user) return false;
-  return user.is_superuser === true || user.role === 'owner' || user.role === 'admin';
+  return isOrgAdminOrOwner(user);
+}
+
+// Hard delete removes an asset's bytes for good. Its creator may do it; for
+// anyone else's asset it takes an org owner/admin or a SuperUser. Viewers and
+// guests never can (requireOrgRole('member') on the routes).
+function assetDeleter(user: { id: string; is_superuser: boolean; role: string }): assetService.AssetDeleter {
+  return { id: user.id, canDeleteAny: isOrgAdminOrOwner(user) };
 }
 
 /**
@@ -30,6 +43,12 @@ async function buildServeOpts(
   if (!acknowledgeRisk) return { acknowledgeRisk: false, canOverride };
   const policy = await resolveScanPolicy(request.user!.org_id);
   return { acknowledgeRisk: true, canOverride, allowUnscanned: policy.allow_unscanned_access };
+}
+
+/** The authenticated caller every asset lookup is resolved for (org + visibility). */
+function viewer(request: FastifyRequest): assetService.AssetViewer {
+  const user = request.user!;
+  return { id: user.id, org_id: user.org_id, role: user.role };
 }
 
 // ---------------------------------------------------------------------------
@@ -61,9 +80,19 @@ const presignVersionSchema = z.object({
 // ---------------------------------------------------------------------------
 
 function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
+  if (err instanceof ValidationError) {
+    return reply.status(400).send({
+      error: { code: 'VALIDATION_ERROR', message: err.message, details: [], request_id: request.id },
+    });
+  }
   if (err instanceof NotFoundError) {
     return reply.status(404).send({
       error: { code: 'NOT_FOUND', message: err.message, details: [], request_id: request.id },
+    });
+  }
+  if (err instanceof ForbiddenError) {
+    return reply.status(403).send({
+      error: { code: 'FORBIDDEN', message: err.message, details: [], request_id: request.id },
     });
   }
   if (err instanceof ConflictError) {
@@ -87,7 +116,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /assets — list assets (optionally by folder/project)
   fastify.get('/assets', { preHandler: [requireAuth] }, async (request, reply) => {
     const q = request.query as Record<string, string>;
-    const assets = await assetService.listAssets(request.user!.org_id, {
+    const assets = await assetService.listAssets(viewer(request), {
       folder_id: q.folder_id === 'root' ? null : q.folder_id,
       project_id: q.project_id,
       include_archived: q.include_archived === 'true',
@@ -98,7 +127,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
 
   // GET /tags — distinct tags across the org's non-archived assets
   fastify.get('/tags', { preHandler: [requireAuth] }, async (request, reply) => {
-    const tags = await assetService.listTags(request.user!.org_id);
+    const tags = await assetService.listTags(viewer(request));
     return reply.send({ data: tags });
   });
 
@@ -109,7 +138,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const body = createAssetSchema.parse(request.body);
       try {
-        const asset = await assetService.createAsset(body, request.user!.org_id, request.user!.id);
+        const asset = await assetService.createAsset(body, viewer(request));
         return reply.status(201).send({ data: asset });
       } catch (err) {
         return sendError(reply, request, err);
@@ -123,7 +152,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
-        const asset = await assetService.getAsset(request.params.id, request.user!.org_id);
+        const asset = await assetService.getAsset(request.params.id, viewer(request));
         return reply.send({ data: asset });
       } catch (err) {
         return sendError(reply, request, err);
@@ -138,7 +167,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const body = updateAssetSchema.parse(request.body ?? {});
       try {
-        const asset = await assetService.updateAsset(request.params.id, request.user!.org_id, body);
+        const asset = await assetService.updateAsset(request.params.id, viewer(request), body);
         return reply.send({ data: asset });
       } catch (err) {
         return sendError(reply, request, err);
@@ -152,7 +181,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.asset.archive')] },
     async (request, reply) => {
       try {
-        const asset = await assetService.archiveAsset(request.params.id, request.user!.org_id);
+        const asset = await assetService.archiveAsset(request.params.id, viewer(request));
         return reply.send({ data: asset });
       } catch (err) {
         return sendError(reply, request, err);
@@ -172,7 +201,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
         const opts = await buildServeOpts(request);
         const result = await assetService.presignAssetDownload(
           request.params.id,
-          request.user!.org_id,
+          viewer(request),
           opts,
         );
         return reply.send({ data: result });
@@ -185,10 +214,21 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // DELETE /assets/:id — hard-delete an asset (row + bytes, decoupled).
   fastify.delete<{ Params: { id: string } }>(
     '/assets/:id',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.asset.delete')] },
+    {
+      preHandler: [
+        requireAuth,
+        requireScope('read_write'),
+        requireOrgRole('member'),
+        fastify.requireCan('bin.asset.delete'),
+      ],
+    },
     async (request, reply) => {
       try {
-        const result = await assetService.deleteAsset(request.params.id, request.user!.org_id);
+        const result = await assetService.deleteAsset(
+          request.params.id,
+          viewer(request),
+          assetDeleter(request.user!),
+        );
         return reply.send({ data: result });
       } catch (err) {
         return sendError(reply, request, err);
@@ -200,10 +240,21 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   const bulkDeleteSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(200) });
   fastify.post(
     '/assets/bulk-delete',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.asset.delete')] },
+    {
+      preHandler: [
+        requireAuth,
+        requireScope('read_write'),
+        requireOrgRole('member'),
+        fastify.requireCan('bin.asset.delete'),
+      ],
+    },
     async (request, reply) => {
       const body = bulkDeleteSchema.parse(request.body);
-      const results = await assetService.deleteAssets(body.ids, request.user!.org_id);
+      const results = await assetService.deleteAssets(
+        body.ids,
+        viewer(request),
+        assetDeleter(request.user!),
+      );
       return reply.send({ data: results });
     },
   );
@@ -230,6 +281,8 @@ export default async function assetRoutes(fastify: FastifyInstance) {
       }
       const body = scanOverrideSchema.parse(request.body ?? {});
       try {
+        // Only an asset the caller can see may be overridden.
+        await assetService.getAsset(request.params.id, viewer(request));
         const result = await setScanOverride(
           request.params.id,
           request.user!.org_id,
@@ -272,8 +325,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
       try {
         const result = await assetService.uploadVersionBytes(
           request.params.id,
-          request.user!.org_id,
-          request.user!.id,
+          viewer(request),
           buffer,
           { filename: file.filename, content_type: file.mimetype },
         );
@@ -308,7 +360,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
         if (m && assetService.hasRangeSupport()) {
           const info = await assetService.statServable(
             request.params.id,
-            request.user!.org_id,
+            viewer(request),
             variant,
             serveOpts,
           );
@@ -323,7 +375,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
           }
           const { stream, contentType, size, filename } = await assetService.streamAssetRange(
             request.params.id,
-            request.user!.org_id,
+            viewer(request),
             start,
             end,
             variant,
@@ -339,7 +391,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
 
         const { stream, contentType, size, filename } = await assetService.streamAssetDownload(
           request.params.id,
-          request.user!.org_id,
+          viewer(request),
           variant,
           serveOpts,
         );
@@ -361,7 +413,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
-        const versions = await assetService.listVersions(request.params.id, request.user!.org_id);
+        const versions = await assetService.listVersions(request.params.id, viewer(request));
         return reply.send({ data: versions });
       } catch (err) {
         return sendError(reply, request, err);
@@ -378,8 +430,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
       try {
         const result = await assetService.presignVersionUpload(
           request.params.id,
-          request.user!.org_id,
-          request.user!.id,
+          viewer(request),
           body,
         );
         return reply.status(201).send({ data: result });
@@ -395,7 +446,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       try {
-        const version = await assetService.getVersion(request.params.id, request.user!.org_id);
+        const version = await assetService.getVersion(request.params.id, viewer(request));
         return reply.send({ data: version });
       } catch (err) {
         return sendError(reply, request, err);
@@ -409,7 +460,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.version_complete.create')] },
     async (request, reply) => {
       try {
-        const result = await assetService.completeVersion(request.params.id, request.user!.org_id);
+        const result = await assetService.completeVersion(request.params.id, viewer(request));
         return reply.send({ data: result });
       } catch (err) {
         return sendError(reply, request, err);

@@ -280,6 +280,7 @@ function extractSecretsFromEnvConfig(envConfig = {}) {
     MINIO_ROOT_PASSWORD: envConfig.MINIO_ROOT_PASSWORD ?? '',
     LIVEKIT_API_KEY: envConfig.LIVEKIT_API_KEY ?? '',
     LIVEKIT_API_SECRET: envConfig.LIVEKIT_API_SECRET ?? '',
+    BOOTSTRAP_TOKEN: envConfig.BOOTSTRAP_TOKEN ?? '',
   };
 }
 

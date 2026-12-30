@@ -201,9 +201,9 @@ async function userOrgIds(userId: string): Promise<string[]> {
     .select({ org_id: organizationMemberships.org_id })
     .from(organizationMemberships)
     .where(eq(organizationMemberships.user_id, userId));
-  if (rows.length > 0) return rows.map((r) => r.org_id);
-  const [u] = await db.select({ org_id: users.org_id }).from(users).where(eq(users.id, userId)).limit(1);
-  return u?.org_id ? [u.org_id] : [];
+  // Only orgs the user belongs to; users.org_id (the home org) is not
+  // membership, so a user with no membership broadcasts to no org.
+  return rows.map((r) => r.org_id);
 }
 
 export function presenceChangedEvent(view: PresenceView, now = new Date()) {

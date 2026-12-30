@@ -5,9 +5,17 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as svc from '../services/node.service.js';
 import * as diagramSvc from '../services/diagram.service.js';
 import { broadcastToDiagram } from '../lib/broadcast.js';
-import { NotFoundError, ForbiddenError, ValidationError } from '../lib/errors.js';
+import {
+  NotFoundError,
+  ForbiddenError,
+  ValidationError,
+  PermissionCheckUnavailableError,
+} from '../lib/errors.js';
 
 function mapErr(err: unknown, requestId: string) {
+  if (err instanceof PermissionCheckUnavailableError) {
+    return { status: 503, body: { error: { code: err.code, message: err.message, details: [], request_id: requestId } } };
+  }
   if (err instanceof NotFoundError) {
     return { status: 404, body: { error: { code: err.code, message: err.message, details: [], request_id: requestId } } };
   }
@@ -79,8 +87,8 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
-        const row = await svc.createNode(request.params.id, body);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
+        const row = await svc.createNode(request.params.id, body, request.user!);
         publishBoltEvent(
           'node.created',
           'blueprint',
@@ -111,8 +119,8 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
-        const row = await svc.updateNode(request.params.id, request.params.nodeId, body);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
+        const row = await svc.updateNode(request.params.id, request.params.nodeId, body, request.user!);
         await broadcastToDiagram(fastify.redis, request.params.id, {
           type: 'blueprint.node.updated',
           diagram_id: request.params.id,
@@ -137,7 +145,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const row = await svc.moveNode(
           request.params.id,
           request.params.nodeId,
@@ -174,7 +182,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const row = await svc.duplicateNode(
           request.params.id,
           request.params.nodeId,
@@ -215,7 +223,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const result = await svc.deleteNode(request.params.id, request.params.nodeId);
         await broadcastToDiagram(fastify.redis, request.params.id, {
           type: 'blueprint.node.deleted',
@@ -241,11 +249,13 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
-        const row = await svc.updateNode(request.params.id, request.params.nodeId, {
-          ref_entity_type: body.ref_entity_type,
-          ref_entity_id: body.ref_entity_id,
-        });
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
+        const row = await svc.updateNode(
+          request.params.id,
+          request.params.nodeId,
+          { ref_entity_type: body.ref_entity_type, ref_entity_id: body.ref_entity_id },
+          request.user!,
+        );
         return reply.send({ data: row });
       } catch (err) {
         const mapped = mapErr(err, request.id);
@@ -268,7 +278,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
       try {
-        await diagramSvc.assertCanEdit(orgId, userId, request.params.id);
+        await diagramSvc.assertCanEdit(orgId, userId, request.params.id, request.user!);
         const nodes = await svc.listNodes(request.params.id);
         const node = nodes.find((n) => n.id === request.params.nodeId);
         if (!node) {

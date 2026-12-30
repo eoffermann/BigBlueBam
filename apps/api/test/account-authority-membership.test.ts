@@ -181,9 +181,11 @@ describe('removing a member removes their org role row', () => {
     const svc = await import('../src/services/org.service.js');
     await svc.removeMember(ORG_A, TARGET, { callerRole: 'owner', callerIsSuperuser: false });
     expect(writes('delete', 'organization_memberships')).toHaveLength(1);
+    // The org-scope role row, plus the project-scope rows for the org's projects.
     const roleDeletes = writes('delete', 'account_group_memberships');
-    expect(roleDeletes).toHaveLength(1);
-    expect(roleDeletes[0]!.params).toEqual(expect.arrayContaining([TARGET, 'org', ORG_A]));
+    expect(roleDeletes).toHaveLength(2);
+    expect(roleDeletes.some((d) => [TARGET, 'org', ORG_A].every((p) => d.params.includes(p)))).toBe(true);
+    expect(roleDeletes.some((d) => [TARGET, 'project'].every((p) => d.params.includes(p)))).toBe(true);
   });
 
   it('removeMembership (SuperUser path) deletes the org-scope role row too', async () => {
@@ -191,7 +193,8 @@ describe('removing a member removes their org role row', () => {
     await su.removeMembership(TARGET, ORG_A);
     expect(writes('delete', 'organization_memberships')).toHaveLength(1);
     const roleDeletes = writes('delete', 'account_group_memberships');
-    expect(roleDeletes).toHaveLength(1);
-    expect(roleDeletes[0]!.params).toEqual(expect.arrayContaining([TARGET, 'org', ORG_A]));
+    expect(roleDeletes).toHaveLength(2);
+    expect(roleDeletes.some((d) => [TARGET, 'org', ORG_A].every((p) => d.params.includes(p)))).toBe(true);
+    expect(roleDeletes.some((d) => [TARGET, 'project'].every((p) => d.params.includes(p)))).toBe(true);
   });
 });

@@ -13,7 +13,7 @@
 // ever breaking the source operation.
 // ---------------------------------------------------------------------------
 
-import { eq, asc } from 'drizzle-orm';
+import { eq, and, asc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   bondDeals,
@@ -144,10 +144,16 @@ export async function loadDealEnrichment(
 
     let company: typeof bondCompanies.$inferSelect | null = null;
     if (deal.company_id) {
+      // A deal only ever shows a company from its own org.
       const [c] = await db
         .select()
         .from(bondCompanies)
-        .where(eq(bondCompanies.id, deal.company_id))
+        .where(
+          and(
+            eq(bondCompanies.id, deal.company_id),
+            eq(bondCompanies.organization_id, deal.organization_id),
+          ),
+        )
         .limit(1);
       company = c ?? null;
     }

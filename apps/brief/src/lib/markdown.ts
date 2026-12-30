@@ -1,4 +1,5 @@
 import TurndownService from 'turndown';
+import { MD_IMAGE, MD_LINK, safeMarkdownUrl, sanitizeDocumentHtml } from '@bigbluebam/ui/markdown';
 
 // ----- HTML to Markdown (for saving to backend) -----
 
@@ -78,32 +79,54 @@ export function htmlToMarkdown(html: string): string {
 
 // ----- Markdown to HTML (for loading into Tiptap) -----
 
+/**
+ * Convert stored Brief markdown (plain_text) to HTML for the editor and the
+ * read-only view.
+ *
+ * The source is treated as text: the whole source is HTML-escaped before
+ * any markdown rule runs, fenced code included (the one exception is the
+ * <u>...</u> pair htmlToMarkdown emits for underline, restored as a bare
+ * tag outside code), link and image URLs are kept only when they are
+ * http(s), mailto, tel or relative, and the result goes through the
+ * DOMPurify document sanitizer. So raw markup in plain_text is shown as
+ * text, never run.
+ *
+ * Fenced code blocks are swapped out for placeholder tokens while the
+ * inline rules run. A token is wrapped in NUL characters, which are
+ * removed from the source first, so no input can produce one.
+ */
 export function markdownToHtml(markdown: string): string {
   if (!markdown) return '';
 
-  let html = markdown;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: NUL is reserved for the code-block placeholder tokens below
+  const escaped = escapeHtml(markdown.replace(/\u0000/g, ''));
 
-  // Escape HTML entities first (except for existing HTML tags like <u>)
-  // We'll handle this carefully to not break intentional HTML
-
-  // Code blocks (fenced) — process first to avoid interfering with inline patterns
-  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_match, lang, code) => {
+  // Code blocks (fenced), matched on the escaped text so the body is
+  // already escaped. Each one is set aside behind a placeholder token.
+  const codeBlocks: string[] = [];
+  const withTokens = escaped.replace(/```(\w*)\n([\s\S]*?)```/g, (_match, lang: string, code: string) => {
     const langAttr = lang ? ` class="language-${lang}"` : '';
-    return `<pre><code${langAttr}>${escapeHtml(code.trimEnd())}</code></pre>`;
+    codeBlocks.push(`<pre><code${langAttr}>${code.trimEnd()}</code></pre>`);
+    return `\u0000${codeBlocks.length - 1}\u0000`;
   });
 
-  // Split by code blocks to avoid processing inside them
-  const parts = html.split(/(<pre><code[\s\S]*?<\/code><\/pre>)/g);
+  // Odd indices are placeholder numbers; even indices are text.
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: see above
+  const parts = withTokens.split(/\u0000(\d+)\u0000/g);
 
-  html = parts
+  const html = parts
     .map((part, i) => {
-      // Skip code blocks (odd indices after split)
-      if (i % 2 === 1) return part;
-      return convertInlineMd(part);
+      if (i % 2 === 1) return codeBlocks[Number(part)] ?? '';
+      return convertInlineMd(restoreUnderline(part));
     })
     .join('');
 
-  return html;
+  return sanitizeDocumentHtml(html);
+}
+
+/** Undo the escape for the exact <u> and </u> tags htmlToMarkdown writes. */
+function restoreUnderline(escaped: string): string {
+  return escaped.replace(/&lt;u&gt;/g, '<u>').replace(/&lt;\/u&gt;/g, '</u>');
 }
 
 function convertInlineMd(text: string): string {
@@ -119,8 +142,8 @@ function convertInlineMd(text: string): string {
   html = html.replace(/^---$/gm, '<hr>');
   html = html.replace(/^\*\*\*$/gm, '<hr>');
 
-  // Blockquotes
-  html = html.replace(/^> (.+)$/gm, '<blockquote><p>$1</p></blockquote>');
+  // Blockquotes (the leading `>` was escaped to `&gt;`)
+  html = html.replace(/^&gt; (.+)$/gm, '<blockquote><p>$1</p></blockquote>');
 
   // Task lists
   html = html.replace(
@@ -144,11 +167,18 @@ function convertInlineMd(text: string): string {
   html = html.replace(/<\/ul>\n<ul data-type="taskList">/g, '\n');
   html = html.replace(/<\/ol>\n<ol>/g, '\n');
 
-  // Images
-  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1">');
+  // Images (URL kept only when http(s), mailto, tel or relative). The
+  // shared URL capture never reaches into markup an earlier rule wrote.
+  html = html.replace(MD_IMAGE, (_m, alt: string, rawUrl: string) => {
+    const url = safeMarkdownUrl(rawUrl);
+    return url ? `<img src="${url}" alt="${alt}">` : alt;
+  });
 
   // Links
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+  html = html.replace(MD_LINK, (_m, text: string, rawUrl: string) => {
+    const url = safeMarkdownUrl(rawUrl);
+    return url ? `<a href="${url}">${text}</a>` : text;
+  });
 
   // Highlight ==text==
   html = html.replace(/==([^=]+)==/g, '<mark>$1</mark>');
@@ -184,5 +214,6 @@ function escapeHtml(str: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

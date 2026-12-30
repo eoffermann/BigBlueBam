@@ -217,29 +217,31 @@ describe('execution step detail', () => {
     });
   });
 
-  it('hides step parameters and tool responses from an org member who neither owns nor wrote the automation', async () => {
+  it('does not return the execution to an org member who neither owns nor wrote the automation', async () => {
     const result = await svc.getExecution('exec-1', ORG_ID, {
       id: MEMBER,
       role: 'member',
       is_superuser: false,
     });
-    expect(result!.steps).toHaveLength(1);
-    const s = result!.steps[0]!;
-    expect(s.response).toBeNull();
-    expect(s.parameters_resolved).toBeNull();
-    expect(s.detail_hidden).toBe(true);
-    // The outline of the run stays visible.
-    expect(s.mcp_tool).toBe('bench_query_ad_hoc');
-    expect(s.status).toBe('success');
-    expect(JSON.stringify(result)).not.toContain('rows the member cannot read');
+    expect(result).toBeNull();
+  });
+
+  it.each([
+    ['a viewer', 'viewer'],
+    ['a guest', 'guest'],
+  ])('does not return the execution to its owner once they are %s', async (_label, role) => {
+    const result = await svc.getExecution('exec-1', ORG_ID, {
+      id: OWNER,
+      role,
+      is_superuser: false,
+    });
+    expect(result).toBeNull();
   });
 
   it.each([
     ['the automation owner', { id: OWNER, role: 'member', is_superuser: false }],
     ['the person its actions run as', { id: AUTHOR, role: 'member', is_superuser: false }],
-    ['an org admin', { id: MEMBER, role: 'admin', is_superuser: false }],
-    ['an org owner', { id: MEMBER, role: 'owner', is_superuser: false }],
-    ['a SuperUser', { id: MEMBER, role: 'member', is_superuser: true }],
+    ['an org admin who owns it', { id: OWNER, role: 'admin', is_superuser: false }],
   ])('shows full step detail to %s', async (_label, viewer) => {
     const result = await svc.getExecution('exec-1', ORG_ID, viewer);
     const s = result!.steps[0]!;
@@ -248,16 +250,32 @@ describe('execution step detail', () => {
     expect(s.detail_hidden).toBe(false);
   });
 
-  it('treats the creator as the author for automations saved before authors were recorded', () => {
+  it.each([
+    ['an org admin', { id: MEMBER, role: 'admin', is_superuser: false }],
+    ['an org owner', { id: MEMBER, role: 'owner', is_superuser: false }],
+    ['a SuperUser', { id: MEMBER, role: 'member', is_superuser: true }],
+  ])('shows the run to %s who is neither owner nor author, with step detail left out', async (_label, viewer) => {
+    const result = await svc.getExecution('exec-1', ORG_ID, viewer);
+    const s = result!.steps[0]!;
+    expect(s.mcp_tool).toBe('bench_query_ad_hoc');
+    expect(s.status).toBe('success');
+    expect(s.response).toBeNull();
+    expect(s.parameters_resolved).toBeNull();
+    expect(s.detail_hidden).toBe(true);
+    expect(result!.content_hidden).toBe(true);
+  });
+
+  it('treats the creator as the author for automations saved before authors were recorded', async () => {
+    const { canSeeAutomationRuns } = await import('../src/lib/automation-access.js');
     expect(
-      svc.canSeeStepDetail(
-        { id: OWNER, role: 'viewer', is_superuser: false },
+      canSeeAutomationRuns(
+        { id: OWNER, role: 'member', is_superuser: false },
         { created_by: OWNER, actions_updated_by: null },
       ),
     ).toBe(true);
     expect(
-      svc.canSeeStepDetail(
-        { id: MEMBER, role: 'viewer', is_superuser: false },
+      canSeeAutomationRuns(
+        { id: MEMBER, role: 'member', is_superuser: false },
         { created_by: OWNER, actions_updated_by: null },
       ),
     ).toBe(false);

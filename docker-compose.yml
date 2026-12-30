@@ -89,6 +89,8 @@ services:
         condition: service_completed_successfully
     environment:
       NODE_ENV: production
+      BBB_OUTBOUND_ALLOWED_LLM_HOSTS: ${BBB_OUTBOUND_ALLOWED_LLM_HOSTS:-}
+      BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS: ${BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS:-}
       DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/bigbluebam
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
       S3_ENDPOINT: http://minio:9000
@@ -129,6 +131,10 @@ services:
       # the helpdesk secret, every satellite resolver call returns 401, and
       # mode=on falls back to "unknown" → pass-through → enforcement no-op.
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      # One-time setup token for creating the first SuperUser at
+      # /b3/bootstrap#setup_token=<token>. Unset = website setup closed; use
+      # `node dist/cli.js create-admin` instead. Min 24 chars.
+      BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN:-}
       # BAM-RL-E2E: opt-in flag to multiply the global rate limit ceiling for
       # parallel e2e runs. Leave unset on real production deployments.
       BBB_E2E_PERMISSIVE_RATE_LIMIT: ${BBB_E2E_PERMISSIVE_RATE_LIMIT:-}
@@ -226,6 +232,7 @@ services:
         condition: service_completed_successfully
     environment:
       NODE_ENV: production
+      BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS: ${BBB_OUTBOUND_ALLOWED_WEBHOOK_HOSTS:-}
       DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/bigbluebam
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
       S3_ENDPOINT: http://minio:9000
@@ -420,6 +427,7 @@ services:
         condition: service_completed_successfully
     environment:
       NODE_ENV: production
+      BBB_OUTBOUND_ALLOWED_LLM_HOSTS: ${BBB_OUTBOUND_ALLOWED_LLM_HOSTS:-}
       PORT: 4002
       DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/bigbluebam
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
@@ -430,8 +438,9 @@ services:
       S3_BUCKET: ${S3_BUCKET:-bigbluebam-uploads}
       S3_REGION: ${S3_REGION:-us-east-1}
       LIVEKIT_HOST: http://livekit:7880
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required (see .env.example)}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required (see .env.example)}
+      LIVEKIT_ALLOW_DEV_KEYS: ${LIVEKIT_ALLOW_DEV_KEYS:-}
       LIVEKIT_WS_URL: ${LIVEKIT_WS_URL:-ws://localhost:7880}
       BBB_API_INTERNAL_URL: http://api:4000
       VOICE_AGENT_URL: http://voice-agent:4003
@@ -625,8 +634,8 @@ services:
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
       - SESSION_SECRET=${SESSION_SECRET}
       - BBB_API_INTERNAL_URL=http://api:4000
-      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
-      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required (see .env.example)}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required (see .env.example)}
       - LIVEKIT_URL=${LIVEKIT_WS_URL:-ws://localhost:7880}
       - NODE_ENV=production
       - PORT=4008
@@ -753,6 +762,10 @@ services:
       - SESSION_SECRET=${SESSION_SECRET}
       - BBB_API_INTERNAL_URL=http://api:4000
       - NODE_ENV=production
+      # Calendar feeds may be fetched from these exact URL prefixes on the internal
+      # network (the GILLIGAN seed hosts its Rescue Watch Rota feed here). Prefixes
+      # only, never whole hosts: any user can add a feed. Set to empty to disable.
+      - BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES=${BBB_OUTBOUND_ALLOWED_ICS_URL_PREFIXES-http://minio:9000/gilligan-feeds/}
       - PORT=4012
       - HOST=0.0.0.0
       - LOG_LEVEL=info
@@ -1138,8 +1151,9 @@ services:
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
       - SESSION_SECRET=${SESSION_SECRET}
       - LIVEKIT_HOST=http://livekit:7880
-      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
-      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required (see .env.example)}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required (see .env.example)}
+      - LIVEKIT_ALLOW_DEV_KEYS=${LIVEKIT_ALLOW_DEV_KEYS:-}
       # Browser-facing LiveKit URL returned in token mints (ws_url). A
       # relative path (default /livekit-ws) is resolved by the call widget
       # against the page origin — see the infra/nginx livekit-ws proxy.
@@ -1241,8 +1255,9 @@ services:
     image: node:22-alpine
     command: ["node", "/scripts/render-config.mjs", "--mode=container"]
     environment:
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required (see .env.example)}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required (see .env.example)}
+      LIVEKIT_ALLOW_DEV_KEYS: ${LIVEKIT_ALLOW_DEV_KEYS:-}
       LIVEKIT_NODE_IP: ${LIVEKIT_NODE_IP:-auto}
       LIVEKIT_EXTERNAL_IP: ${LIVEKIT_EXTERNAL_IP:-auto}
       LIVEKIT_UDP_PORT_RANGE: ${LIVEKIT_UDP_PORT_RANGE:-51000-51100}
@@ -1312,8 +1327,8 @@ services:
         condition: service_healthy
     environment:
       LIVEKIT_URL: ws://livekit:7880
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required (see .env.example)}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required (see .env.example)}
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

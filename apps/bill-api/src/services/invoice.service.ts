@@ -11,6 +11,8 @@ import {
   tasks,
   users,
   bondDeals,
+  projects,
+  projectMemberships,
 } from '../db/schema/index.js';
 import { notFound, badRequest } from '../lib/utils.js';
 import { resolveRate } from './rate.service.js';
@@ -450,11 +452,59 @@ export interface CreateFromTimeEntriesInput {
   date_to?: string;
 }
 
+/** Who is billing: org owners/admins (and SuperUsers) may bill any project in the org. */
+export interface BillingCaller {
+  role: string;
+  isSuperuser: boolean;
+}
+
+/**
+ * A project's time may be billed only from inside the org that owns the
+ * project, and only by a member of the project or an org owner/admin (or a
+ * SuperUser). Anything else is reported as not found, so the check does not
+ * reveal whether a project id exists elsewhere.
+ */
+export async function assertProjectBillable(
+  projectId: string,
+  orgId: string,
+  userId: string,
+  caller?: BillingCaller,
+): Promise<void> {
+  const [project] = await db
+    .select({ id: projects.id, org_id: projects.org_id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId)))
+    .limit(1);
+  if (!project || project.id !== projectId || project.org_id !== orgId) {
+    throw notFound('Project not found');
+  }
+
+  const role = caller?.role ?? '';
+  if (caller?.isSuperuser || role === 'owner' || role === 'admin') return;
+
+  const [membership] = await db
+    .select({ id: projectMemberships.id })
+    .from(projectMemberships)
+    .where(
+      and(
+        eq(projectMemberships.project_id, projectId),
+        eq(projectMemberships.user_id, userId),
+      ),
+    )
+    .limit(1);
+  if (!membership) throw notFound('Project not found');
+}
+
 export async function createInvoiceFromTimeEntries(
   input: CreateFromTimeEntriesInput,
   orgId: string,
   userId: string,
+  caller?: BillingCaller,
 ) {
+  // 0. The project must be one the caller may bill, before any of its time
+  //    entries, task titles or member names are read.
+  await assertProjectBillable(input.project_id, orgId, userId, caller);
+
   // 1. Fetch the candidate time entries joined with tasks to verify project
   //    ownership. When explicit IDs are supplied we look those up; otherwise
   //    we resolve all entries on the project's tasks within the date range.

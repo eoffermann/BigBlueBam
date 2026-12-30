@@ -110,6 +110,8 @@ export const apiKeys = pgTable(
     name: varchar('name', { length: 255 }).notNull(),
     key_hash: text('key_hash').notNull(),
     key_prefix: varchar('key_prefix', { length: 12 }).notNull(),
+    // Migration 0412: SHA-256 of the full token (apiKeyLookupHash).
+    key_lookup: varchar('key_lookup', { length: 64 }),
     scope: varchar('scope', { length: 50 }).default('read').notNull(),
     project_ids: uuid('project_ids').array(),
     expires_at: timestamp('expires_at', { withTimezone: true }),
@@ -259,7 +261,7 @@ export function builtinGroupIdForRole(role: string): string {
 // as its first arg.
 // ─────────────────────────────────────────────────────────────────────
 
-import { and, eq, sql as _sql } from 'drizzle-orm';
+import { and, eq, sql as _sql, type AnyColumn, type SQL } from 'drizzle-orm';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function resolveUserOrgRolesStub(dbInstance: any, userId: string): Promise<Map<string, string>> {
@@ -281,6 +283,43 @@ export async function resolveUserOrgRolesStub(dbInstance: any, userId: string): 
     if (r.scope_id && r.legacy_role) out.set(r.scope_id, r.legacy_role);
   }
   return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Org membership: the one rule for "does this user belong to this org".
+//
+// A user belongs to an org when they hold an organization_memberships row
+// for it. users.org_id is only the home (default) org: an account that
+// signed up on its own and was later invited to a team keeps its personal
+// org there, and a member removed from their home org may still carry it.
+// Never compare users.org_id to an org id to decide membership; use this
+// predicate (the Bam api has the same rule in
+// apps/api/src/services/org-membership.ts).
+// ─────────────────────────────────────────────────────────────────────
+
+/**
+ * SQL predicate: the user in `userIdColumn` holds a membership in `orgId`
+ * (a uuid string, or a column such as a channel's org_id).
+ */
+export function orgMemberCondition(
+  userIdColumn: AnyColumn | SQL,
+  orgId: string | AnyColumn | SQL,
+): SQL {
+  return _sql`exists (select 1 from organization_memberships om_member where om_member.user_id = ${userIdColumn} and om_member.org_id = ${orgId})`;
+}
+
+/** True when `userId` holds a membership in `orgId`. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function isOrgMember(dbInstance: any, userId: string, orgId: string): Promise<boolean> {
+  if (!userId || !orgId) return false;
+  const rows = await dbInstance
+    .select({ org_id: organizationMemberships.org_id })
+    .from(organizationMemberships)
+    .where(
+      and(eq(organizationMemberships.user_id, userId), eq(organizationMemberships.org_id, orgId)),
+    )
+    .limit(1);
+  return (rows as unknown[]).length > 0;
 }
 
 /**

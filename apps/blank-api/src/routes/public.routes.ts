@@ -21,11 +21,13 @@ import { env } from '../env.js';
 
 // Attachment descriptors are produced by the POST /forms/:slug/upload endpoint
 // below (which stores the bytes in MinIO) and echoed back here on submit so the
-// worker file-process job can validate and record the real object keys.
+// worker file-process job can validate and record the real object keys. The
+// upload route always returns content_type, and the worker cross-checks it
+// against the file extension and the stored object, so it is required.
 const attachmentSchema = z.object({
   field_key: z.string().max(60).optional(),
   filename: z.string().max(255),
-  content_type: z.string().max(255).optional(),
+  content_type: z.string().min(1).max(255),
   size: z.number().int().nonnegative().optional(),
   storage_key: z.string().max(1024),
 });

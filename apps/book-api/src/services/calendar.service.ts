@@ -1,7 +1,20 @@
 import { eq, and, or, desc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bookCalendars } from '../db/schema/index.js';
-import { notFound, badRequest } from '../lib/utils.js';
+import { notFound, badRequest, forbidden } from '../lib/utils.js';
+
+/** Who is changing a calendar: its owner may; anyone else needs canManageAny (an org admin or owner). */
+export interface CalendarEditor {
+  id: string;
+  canManageAny: boolean;
+}
+
+// A calendar with no owner (owner_user_id null) is managed by org admins and owners only.
+function assertMayManageCalendar(calendar: { owner_user_id: string | null }, editor: CalendarEditor) {
+  if (!editor.canManageAny && calendar.owner_user_id !== editor.id) {
+    throw forbidden('Only the calendar owner or an org admin or owner can change this calendar');
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -123,8 +136,14 @@ export async function createCalendar(
 // Update calendar
 // ---------------------------------------------------------------------------
 
-export async function updateCalendar(id: string, orgId: string, input: UpdateCalendarInput) {
-  await getCalendar(id, orgId);
+export async function updateCalendar(
+  id: string,
+  orgId: string,
+  input: UpdateCalendarInput,
+  editor: CalendarEditor,
+) {
+  const existing = await getCalendar(id, orgId);
+  assertMayManageCalendar(existing, editor);
 
   const [updated] = await db
     .update(bookCalendars)
@@ -143,8 +162,9 @@ export async function updateCalendar(id: string, orgId: string, input: UpdateCal
 // Delete calendar
 // ---------------------------------------------------------------------------
 
-export async function deleteCalendar(id: string, orgId: string) {
+export async function deleteCalendar(id: string, orgId: string, editor: CalendarEditor) {
   const existing = await getCalendar(id, orgId);
+  assertMayManageCalendar(existing, editor);
   if (existing.is_default) {
     throw badRequest('Cannot delete default calendar');
   }

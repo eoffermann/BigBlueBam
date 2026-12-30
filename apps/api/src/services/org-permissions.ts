@@ -1,3 +1,5 @@
+import { ROLE_HIERARCHY } from './role-rank.js';
+
 /** Default org permission settings. Applied when a setting is not explicitly configured.
  *
  * TODO (P2-1 unification): These permissions are ALSO partially duplicated in
@@ -69,4 +71,34 @@ export function checkOrgPermission(
 /** Check if a user's org role bypasses permission restrictions (admin/owner). */
 export function isOrgPrivileged(userRole: string): boolean {
   return userRole === 'admin' || userRole === 'owner';
+}
+
+/**
+ * The `members_can_*` org settings widen what the MEMBER role may do. They
+ * never apply to the read-only viewer role or to guests. Routes where a
+ * setting would hand out more than the caller's own role check this first:
+ * project creation (the creator becomes project admin), member invites and
+ * service accounts (a new principal with its own role). Personal API keys
+ * (api-key.routes.ts) read members_can_create_api_keys without it, because
+ * a personal key acts with the caller's own role and so grants nothing new.
+ */
+export function orgMemberSettingApplies(userRole: string): boolean {
+  return userRole === 'member';
+}
+
+/** Org roles that may create a project (and so become its admin). */
+export function orgRoleMayCreateProjects(userRole: string): boolean {
+  return isOrgPrivileged(userRole) || orgMemberSettingApplies(userRole);
+}
+
+/**
+ * True when `role` is at or below `ceiling` in the org role order
+ * (ROLE_HIERARCHY). Unknown roles are never within a ceiling, and nothing is
+ * within an unknown ceiling. Used to cap the role an inviter or a
+ * service-account creator hands out.
+ */
+export function orgRoleWithin(role: string, ceiling: string): boolean {
+  const r = ROLE_HIERARCHY.indexOf(role as (typeof ROLE_HIERARCHY)[number]);
+  const c = ROLE_HIERARCHY.indexOf(ceiling as (typeof ROLE_HIERARCHY)[number]);
+  return r >= 0 && c >= 0 && r <= c;
 }

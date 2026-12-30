@@ -9,8 +9,10 @@ import { createErrorHandler } from '@bigbluebam/logging';
 // key's user; the org then follows the suite order (X-Org-Id member-checked,
 // else 403; sessions.active_org_id; the default membership; the first;
 // users.org_id). A cookie for anyone else is ignored and the key user's own
-// org is used. The agent-key check and the similarity search are stubbed;
-// the org the search is asked to scope to is what is checked.
+// org is used. The org is resolved by the route's agent-key preHandler
+// (lib/agent-auth.ts requireAgentAuth); argon2, the database and the
+// similarity search are stubbed, and the org the search is asked to scope
+// to is what is checked.
 
 vi.mock('../src/env.js', () => ({
   env: {
@@ -46,10 +48,7 @@ const { state, findSimilar } = vi.hoisted(() => ({
   findSimilar: vi.fn(async () => ({ candidates: [] })),
 }));
 
-vi.mock('../src/lib/agent-auth.js', () => ({
-  requireAgentAuth: async () => {},
-  verifyAgentApiKey: async () => '66666666-6666-4666-8666-666666666666',
-}));
+vi.mock('argon2', () => ({ default: { verify: vi.fn(async () => true), hash: vi.fn() } }));
 vi.mock('../src/services/similar-tickets.service.js', () => ({
   findSimilarTickets: findSimilar,
   SimilarTicketsError: class extends Error {},
@@ -63,12 +62,24 @@ function paramsOf(q: unknown): unknown[] {
   return dialect.sqlToQuery(q as never).params;
 }
 
-// db.select: the key user's users.org_id.
+// db.select: the agent-key candidates and the key user's users.org_id (one
+// row answers both).
 function selectChain() {
   const c: Record<string, unknown> = {
     from: () => c,
+    innerJoin: () => c,
     where: () => c,
-    limit: async () => [{ org_id: state.usersOrg[KEY_USER] }],
+    limit: async () => [
+      {
+        id: 'key',
+        bbb_user_id: KEY_USER,
+        key_hash: 'hash',
+        expires_at: null,
+        revoked_at: null,
+        user_is_active: true,
+        org_id: state.usersOrg[KEY_USER],
+      },
+    ],
   };
   return c;
 }
@@ -76,8 +87,17 @@ function selectChain() {
 vi.mock('../src/db/index.js', () => ({
   db: {
     select: () => selectChain(),
+    update: () => ({ set: () => ({ where: () => Promise.resolve() }) }),
     execute: async (q: unknown) => {
       const text = textOf(q);
+      if (text.includes('has_agent_key')) {
+        // lib/helpdesk-agent-access.ts loadHelpdeskAgentFacts(user, org):
+        // the key user is a member (agent, holding the key) of each org in
+        // their memberships, and of no other.
+        const orgId = paramsOf(q).find((p) => p !== KEY_USER) as string;
+        const isMember = (state.memberships[KEY_USER] ?? []).some((m) => m.org_id === orgId);
+        return [{ is_superuser: false, is_member: isMember, role: isMember ? 'member' : null, has_agent_key: true }];
+      }
       if (text.includes('FROM sessions')) {
         if (!state.cookieUserActive && text.includes('is_active = true')) return [];
         return [

@@ -423,11 +423,17 @@ export async function processBinModelProcessJob(
       // Copy-forward into Bay so the viewer reads the probe without a byte
       // round-trip. Merge (||) so any client-written fields survive. Bay tables
       // are irrelevant for non-Bay uploads, so failures here are non-fatal.
+      // Only Bay reviews in the Bin asset's own org receive the metadata.
       try {
         await db.execute(sql`
           UPDATE bay_asset_versions
           SET media_meta = bay_asset_versions.media_meta || ${JSON.stringify(r.mediaMeta)}::jsonb
           WHERE bin_asset_id = ${asset.id}
+            AND asset_id IN (
+              SELECT ba.id FROM bay_assets ba
+              JOIN bin_assets b ON b.org_id = ba.org_id
+              WHERE b.id = ${asset.id}
+            )
         `);
       } catch (err) {
         logger.debug(

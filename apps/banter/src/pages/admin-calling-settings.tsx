@@ -8,8 +8,9 @@
  * called for on LiveKit credentials. This page is the dedicated, audit-aligned
  * surface that bureau-calling-smoke-tests will screenshot.
  *
- * Gate: `useCan('banter.admin_setting.update')` matches the API's PATCH gate.
- * Non-admins see a polite "access denied" panel.
+ * Gate: `useCan('banter.admin_setting.update')` plus the org owner/admin (or
+ * SuperUser) role, matching the API's GET/PATCH gates. Others see a polite
+ * "access denied" panel.
  *
  * Secrets: the API returns masked secrets (leading `*`). We never PATCH a
  * masked value back — only the fields the user explicitly clicked "Replace"
@@ -42,6 +43,8 @@ import { useCan } from '@bigbluebam/ui/use-can';
 import { api } from '@/lib/api';
 import { ApiError } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { isOrgAdminOrOwner } from '@/lib/org-role';
+import { useAuthStore } from '@/stores/auth.store';
 
 interface AdminCallingSettingsPageProps {
   onNavigate: (path: string) => void;
@@ -120,7 +123,11 @@ function isMaskedSecret(value: string | null | undefined): boolean {
 }
 
 export function AdminCallingSettingsPage({ onNavigate }: AdminCallingSettingsPageProps) {
-  const canEdit = useCan('banter.admin_setting.update');
+  // Same rule as the API: the permission and the org owner/admin (or
+  // SuperUser) role.
+  const user = useAuthStore((s) => s.user);
+  const hasPermission = useCan('banter.admin_setting.update');
+  const canEdit = hasPermission && isOrgAdminOrOwner(user);
 
   const [initial, setInitial] = useState<AdminSettings>(DEFAULT_SETTINGS);
   const [settings, setSettings] = useState<AdminSettings>(DEFAULT_SETTINGS);
@@ -281,8 +288,8 @@ export function AdminCallingSettingsPage({ onNavigate }: AdminCallingSettingsPag
               Org admin access required
             </h3>
             <p className="text-sm text-zinc-500">
-              Calling settings can only be changed by an organization admin or owner. Ask
-              your admin to grant the <code>banter.admin_setting.update</code> permission.
+              Calling settings can only be changed by an organization admin or owner. Ask an
+              owner to make you an admin of this organization.
             </p>
           </div>
         </div>

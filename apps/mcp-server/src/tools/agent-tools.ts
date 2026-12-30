@@ -82,7 +82,7 @@ export function registerAgentTools(server: McpServer, api: ApiClient): void {
   registerTool(server, {
     name: 'agent_audit',
     description:
-      "Fetch the activity_log stream for a specific agent (service-account user) in the caller's active org. Paginated by created_at cursor. Wave 1 covers activity_log only; bond/helpdesk/banter audit merges are Wave 2.",
+      "Fetch the activity_log stream for a specific agent or service-account user that is a member of the caller's active org, or that was removed but still has activity there the caller can see. Only rows in that org's projects are returned, and callers who are not org admins see only projects they belong to. Human users return 404. Paginated by created_at cursor. Wave 1 covers activity_log only; bond/helpdesk/banter audit merges are Wave 2.",
     input: {
       agent_user_id: z
         .string()

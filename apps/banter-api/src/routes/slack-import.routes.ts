@@ -18,15 +18,19 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isSlackBearerToken } from '@bigbluebam/shared';
 import multipart from '@fastify/multipart';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { banterSlackImports } from '../db/schema/index.js';
+// Slack import is org administration (owners and admins), so every route
+// also checks the org role directly with requireOrgRole('admin').
 import { requireAuth } from '../plugins/auth.js';
 import { logAudit } from '../services/audit.js';
 import { env } from '../env.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import {
   buildPreview,
   downloadToTempfile,
@@ -80,7 +84,17 @@ const optionsSchema = z.object({
   notify_on_completion: z.boolean().default(false),
   dry_run: z.boolean().default(false),
   daily_message_rate_cap: z.number().int().positive().max(1_000_000).default(5000),
-  slack_bearer_token: z.string().nullable().optional(),
+  // Used only to download archive files from Slack's file hosts, so it must
+  // look like a Slack token (shared rule with the worker). Empty means none.
+  slack_bearer_token: z
+    .string()
+    .trim()
+    .transform((v) => (v === '' ? null : v))
+    .refine((v) => v === null || isSlackBearerToken(v), {
+      message: 'slack_bearer_token must be a Slack token (xoxb-, xoxp-, ...)',
+    })
+    .nullable()
+    .optional(),
 });
 
 const startBodySchema = z.object({
@@ -144,7 +158,7 @@ export default async function slackImportRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/v1/admin/import/slack/upload',
     {
-      preHandler: [requireAuth, fastify.requireCan('banter.admin_import.create')],
+      preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('banter.admin_import.create')],
     },
     async (request, reply) => {
       const user = request.user!;
@@ -321,7 +335,7 @@ export default async function slackImportRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/v1/admin/import/slack/:id/preview',
     {
-      preHandler: [requireAuth, fastify.requireCan('banter.admin_import.status')],
+      preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('banter.admin_import.status')],
     },
     async (request, reply) => {
       const { id } = request.params as { id: string };
@@ -359,7 +373,7 @@ export default async function slackImportRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/v1/admin/import/slack/:id/start',
     {
-      preHandler: [requireAuth, fastify.requireCan('banter.admin_import.create')],
+      preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('banter.admin_import.create')],
     },
     async (request, reply) => {
       const { id } = request.params as { id: string };
@@ -547,7 +561,7 @@ export default async function slackImportRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/v1/admin/import/slack/:id/status',
     {
-      preHandler: [requireAuth, fastify.requireCan('banter.admin_import.status')],
+      preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('banter.admin_import.status')],
     },
     async (request, reply) => {
       const { id } = request.params as { id: string };
@@ -571,7 +585,7 @@ export default async function slackImportRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/v1/admin/import/slack/',
     {
-      preHandler: [requireAuth, fastify.requireCan('banter.admin_import.status')],
+      preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('banter.admin_import.status')],
     },
     async (request, reply) => {
       const user = request.user!;
@@ -615,7 +629,7 @@ export default async function slackImportRoutes(fastify: FastifyInstance) {
   fastify.delete(
     '/v1/admin/import/slack/:id',
     {
-      preHandler: [requireAuth, fastify.requireCan('banter.admin_import.abort')],
+      preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('banter.admin_import.abort')],
     },
     async (request, reply) => {
       const { id } = request.params as { id: string };

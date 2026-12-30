@@ -29,6 +29,8 @@ const CUSTOMER = {
   display_name: 'Customer B',
   email_verified: true,
   is_active: true,
+  // A customer of org B's portal (the org the tests file into).
+  org_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
 };
 
 vi.mock('../src/plugins/auth.js', () => ({
@@ -69,9 +71,12 @@ const ORGS = [
 ];
 const PROJECT_A = 'ad000000-0000-4000-8000-00000000000a';
 const PROJECT_B = 'bd000000-0000-4000-8000-00000000000b';
+// An archived project of org B: never a target for new tickets.
+const PROJECT_B_ARCHIVED = 'be000000-0000-4000-8000-00000000000e';
 const PROJECTS = [
-  { id: PROJECT_A, org_id: ORG_A },
-  { id: PROJECT_B, org_id: ORG_B },
+  { id: PROJECT_A, org_id: ORG_A, is_archived: false },
+  { id: PROJECT_B, org_id: ORG_B, is_archived: false },
+  { id: PROJECT_B_ARCHIVED, org_id: ORG_B, is_archived: true },
 ];
 
 let settingsB: Record<string, unknown>;
@@ -88,8 +93,12 @@ function resolver(call: DbCall): unknown {
   if (call.op === 'select' && call.table === 'projects') {
     const namesProject = PROJECTS.some((p) => text.includes(p.id));
     const namesOrg = ORGS.some((o) => text.includes(o.id));
+    const openOnly = text.includes('is_archived');
     return PROJECTS.filter(
-      (p) => (!namesProject || text.includes(p.id)) && (!namesOrg || text.includes(p.org_id)),
+      (p) =>
+        (!namesProject || text.includes(p.id)) &&
+        (!namesOrg || text.includes(p.org_id)) &&
+        (!openOnly || !p.is_archived),
     ).map((p) => ({ id: p.id, org_id: p.org_id }));
   }
   if (call.op === 'insert' && call.table === 'tickets') {
@@ -169,5 +178,17 @@ describe('ticket creation uses the default project of the settings org', () => {
     // The settings row is re-pointed at a project of its own org.
     const fix = state.calls.find((c) => c.op === 'update' && c.table === 'helpdesk_settings');
     expect(fix?.set).toMatchObject({ default_project_id: PROJECT_B });
+  });
+
+  it('skips an archived stored default project and files into the oldest open project', async () => {
+    settingsB = { ...settingsB, default_project_id: PROJECT_B_ARCHIVED };
+    const res = await createTicket();
+    expect(res.statusCode).toBe(201);
+    expect((ticketInsert()?.values as { project_id: string }).project_id).toBe(PROJECT_B);
+    expect(createTaskFromTicket).toHaveBeenCalledTimes(1);
+    expect(createTaskFromTicket.mock.calls[0]![0]).toMatchObject({ project_id: PROJECT_B });
+    // The admin's choice is kept, so unarchiving the project restores it.
+    const repoint = state.calls.find((c) => c.op === 'update' && c.table === 'helpdesk_settings');
+    expect(repoint).toBeUndefined();
   });
 });

@@ -28,10 +28,14 @@ vi.mock('../src/services/asset.service.js', () => {
   class NotFoundError extends Error {}
   class ConflictError extends Error {}
   class StorageError extends Error {}
+  class ForbiddenError extends Error {}
+  class ValidationError extends Error {}
   return {
     NotFoundError,
     ConflictError,
     StorageError,
+    ForbiddenError,
+    ValidationError,
     hasRangeSupport: () => range.enabled,
     statServable: vi.fn(async () => ({
       total: Buffer.byteLength(stored.body),

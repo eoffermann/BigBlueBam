@@ -21,7 +21,7 @@ BigBlueBam exposes most functionality on parallel surfaces, and this document ma
 
 - **REST** — Fastify routes per service (`apps/<svc>/src/routes/*.ts`), reached externally via nginx prefixes (`/b3/api/`, `/banter/api/`, `/beacon/api/`, …). Paths in the tables are **as registered in code**; prepend the service prefix (noted in each section header) for the external URL. Several services register routes under an in-app `/v1` prefix.
 - **MCP** — agent tools in `apps/mcp-server/src/tools/*.ts`. Most are thin wrappers over one REST endpoint; some are **composite** (fan out across several endpoints/services) or **client-side** (pure compute / LLM placeholder) and have no single backing endpoint.
-- **CLI**: `apps/api/src/cli.ts`, a small bootstrap / break-glass surface (12 commands). Mapped in its own section at the end.
+- **CLI**: `apps/api/src/cli.ts`, a small bootstrap / break-glass surface (15 commands). Mapped in its own section at the end.
 - **UI** — the per-app SPAs (`apps/<app>/src`, Bam at `apps/frontend/src`). The **UI call site** column cites one representative caller where one exists.
 
 A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are grouped by **app**, then the **cross-app platform** surface, then the **CLI**.
@@ -40,7 +40,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Surface | REST endpoints | …with an MCP tool | …without a tool | MCP-only tools (no endpoint) |
 |---|--:|--:|--:|--:|
 | Bam — Work management | 93 | 86 | 7 | 2 |
-| Bam — Org, auth, admin & integrations | 165 | 37 | 128 | 0 |
+| Bam — Org, auth, admin & integrations | 167 | 37 | 130 | 0 |
 | Banter | 115 | 75 | 40 | 0 |
 | Beacon | 40 | 38 | 2 | 0 |
 | Brief | 54 | 48 | 6 | 0 |
@@ -58,7 +58,7 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Blip | 40 | 38 | 2 | 0 |
 | Helpdesk | 38 | 15 | 23 | 0 |
 | Cross-app platform | 45 | 32 | 13 | 6 |
-| **Total** | **1026** | **756** | **270** | **16** |
+| **Total** | **1028** | **756** | **272** | **16** |
 
 _Counts are summed from the per-section tables (each row's REST endpoint counted once even when several MCP tools share it). After the `feat/mcp-endpoint-parity` build the "with an MCP tool" total roughly doubled (≈334 → ≈690). Of the ~247 endpoints still tool-less, the large majority are now annotated `— _(skip: …)_` with a reason — auth/OAuth/session, public-inbound (forms/booking/portal/tracking), multipart/binary upload, binary export (PDF/SVG/CSV/.ics), raw credential/API-key admin, SuperUser/permission/account admin (Bam org/admin held to a deliberately conservative scope this pass), Yjs/scene/WebSocket realtime sync, internal/service-to-service routes, and slug/name resolvers done internally — plus the deferred Helpdesk `X-Agent-Key` agent routes. Some endpoints are shared by multiple MCP tools and many are internal / webhook / public-inbound (not user-facing), so treat the totals as close approximations of the surface size, not an exact public-API inventory. The remaining intentional gaps cluster in **Bam org/admin** (SuperUser & permissions admin, integrations, credentials — UI/CLI-only) and a few per-app binary/upload/realtime tails._
 
@@ -401,20 +401,21 @@ Scoped, permission-graded, **multi-org** people surface (plan `docs/plans/user-m
 | `PATCH /auth/me` | `update_me` | Update own profile fields (incl. `avatar_url`: an `/avatars/…` default or `/files/…` upload path) | `apps/frontend/src/pages/settings.tsx` |
 | `POST /auth/me/avatar` | — _(skip: multipart binary upload)_ | Upload a profile picture; stores in MinIO and sets `users.avatar_url` | `apps/frontend/src/components/settings/avatar-picker.tsx` |
 | `GET /auth/orgs` | `list_my_orgs` | List caller's org memberships | `apps/frontend/src/components/layout/org-switcher.tsx` |
-| `POST /auth/bootstrap` | — _(skip: first-run auth bootstrap)_ | First-run SuperUser/org bootstrap | `apps/frontend/src/pages/*bootstrap*` |
+| `POST /auth/bootstrap` | — _(skip: first-run auth bootstrap)_ | First-run SuperUser/org bootstrap; requires the one-time `setup_token` (`BOOTSTRAP_TOKEN`), closed when none is configured | `apps/frontend/src/pages/*bootstrap*` |
 | `POST /auth/change-password` | `change_my_password` | Change own password | `apps/frontend/src/pages/settings.tsx` |
 | `POST /auth/login` | — _(skip: auth/session)_ | Password (+TOTP) login, sets cookie | `apps/frontend/src/pages/login.tsx` |
 | `POST /auth/logout` | `logout` | Invalidate cookie session | `apps/frontend/src/components/layout/app-layout.tsx` |
-| `POST /auth/me/email` | — _(skip: auth/email verification — self-service, confirm-at-new-address)_ | Initiate self email change (stages `pending_email`, emails link) | `apps/frontend/src/pages/settings.tsx` |
+| `POST /auth/me/email` | — _(skip: auth/email verification — self-service, confirm-at-new-address)_ | Initiate self email change (stages `pending_email`, emails link); submitting the current address while a change is pending cancels it | `apps/frontend/src/pages/settings.tsx` |
 | `POST /auth/password-reset/consume` | — _(skip: auth/credential)_ | Consume reset token, set password | `apps/frontend/src/pages/password-reset.tsx` |
 | `POST /auth/password-reset/request` | — _(skip: auth/credential)_ | Request self-serve reset email (opaque) | `apps/frontend/src/pages/login.tsx` |
-| `POST /auth/register` | — _(skip: public-inbound signup)_ | Public signup (kill-switchable) | `apps/frontend/src/pages/login.tsx` |
+| `POST /auth/register` | — _(skip: public-inbound signup)_ | Public signup (kill-switchable); the account starts with an unconfirmed email and gets a confirmation link | `apps/frontend/src/pages/login.tsx` |
+| `POST /auth/resend-verification` | — _(skip: auth/email verification)_ | Mail a new signup confirmation link to the caller's own address; reports `already_verified` or a pending change (`pending_email`) instead when there is nothing to send | `apps/frontend/src/pages/org-invitations.tsx` |
 | `POST /auth/switch-org` | `switch_active_org` | Switch active org, rotate session (a device token keeps its token; the org is set on the device session) | `apps/frontend/src/components/layout/org-switcher.tsx` |
 | `POST /auth/token` | — _(skip: auth/credentials — mints a device Bearer token)_ | Device (mobile) login: returns a `bbs_` Bearer token, device_id, user, orgs, active org; no cookie | — _(mobile apps, eoffermann/bigbluebam-mobile)_ |
 | `DELETE /auth/token` | — _(skip: auth/credentials)_ | Sign out the current device (deletes its session) | — _(mobile apps)_ |
 | `GET /me/devices` | — _(skip: auth/credentials — device session list)_ | Caller's device (mobile) sessions, marking the current one | — _(mobile apps)_ |
 | `DELETE /me/devices/:device_id` | — _(skip: auth/credentials — revokes a device session)_ | Revoke one of the caller's devices | — _(mobile apps)_ |
-| `POST /auth/verify-email/:token` | — _(skip: auth/email verification)_ | Finalize email-change verification | `apps/frontend/src/pages/*verify*` |
+| `POST /auth/verify-email/:token` | — _(skip: auth/email verification)_ | Redeem a signup confirmation link, or finalize an email change | `apps/frontend/src/pages/*verify*` |
 
 
 ## Bam — Notifications (me)
@@ -435,10 +436,10 @@ Scoped, permission-graded, **multi-org** people surface (plan `docs/plans/user-m
 
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
-| `GET /auth/oauth/providers` | — _(skip: OAuth/SSO)_ | List enabled OAuth providers | `apps/frontend/src/pages/login.tsx` |
-| `GET /auth/oauth/:provider/authorize` | — _(skip: OAuth/SSO)_ | Build provider authorize URL + state | `apps/frontend/src/pages/login.tsx` |
-| `POST /auth/oauth/:provider/callback` | — _(skip: OAuth/SSO callback)_ | Exchange code, sign in or create user | `apps/frontend/src/pages/login.tsx` |
-| `POST /auth/oauth/:provider/link` | — _(skip: OAuth/SSO link)_ | Link external account to current user | `apps/frontend/src/pages/settings.tsx` |
+| `GET /auth/oauth/providers` | — _(skip: OAuth/SSO)_ | List enabled OAuth providers | — |
+| `GET /auth/oauth/:provider/authorize` | — _(skip: OAuth/SSO)_ | Build provider authorize URL + state | — |
+| `POST /auth/oauth/:provider/callback` | — _(skip: OAuth/SSO callback)_ | Exchange code, sign in or create user; for a link state, link the provider's user id to the user bound in the state, only in that user's own web session | — |
+| `POST /auth/oauth/:provider/link` | — _(skip: OAuth/SSO link, web session only)_ | Start linking: returns an authorize URL whose state is bound to the signed-in user (the callback writes the link); refused for API keys, device sessions and impersonation | — |
 
 
 ## Bam — Guests
@@ -491,6 +492,7 @@ Covers `platform.routes.ts` (`/v1/platform/*`) and `superuser.routes.ts` (`/supe
 | `GET /users/:id/sessions` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | List user sessions | `apps/frontend/src/lib/api/superuser-users.ts` |
 | `DELETE /users/:id/sessions/:sessionId` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | Revoke one user session | `apps/frontend/src/lib/api/superuser-users.ts` |
 | `POST /users/:id/sessions/revoke-all` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | Revoke all user sessions | `apps/frontend/src/lib/api/superuser-users.ts` |
+| `POST /users/:id/verify-email` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | Mark the user's current email address confirmed by hand (installs without email delivery); same as `cli verify-email` | `apps/frontend/src/pages/superuser/people-detail.tsx` |
 | `GET /v1/platform/audit-log` | — _(skip: SuperUser/platform admin — UI/CLI-only)_ | Platform-admin audit trail | `apps/frontend/src/lib/api/superuser.ts` |
 | `GET /v1/platform/impersonation-sessions` | — _(skip: SuperUser impersonation (break-glass) — UI/CLI-only)_ | List active impersonations | `apps/frontend/src/lib/api/superuser.ts` |
 | `POST /v1/platform/impersonate` | — _(skip: SuperUser impersonation (break-glass) — UI/CLI-only)_ | Start impersonating a user | `apps/frontend/src/lib/api/superuser.ts` |
@@ -652,7 +654,7 @@ Covers `permissions-admin.routes.ts` and `permissions-divergences.routes.ts`.
 | `POST /auth/api-keys/:id/rotate` | — _(skip: raw credential/API-key secrets — CLI/UI-only)_ | Rotate an API key (7-day grace) | `apps/frontend/src/pages/settings.tsx` |
 | `DELETE /auth/api-keys/:id` | — _(skip: raw credential/API-key secrets — CLI/UI-only)_ | Revoke own API key | `apps/frontend/src/pages/settings.tsx` |
 | `GET /auth/service-accounts` | — _(skip: raw credential/API-key secrets — CLI/UI-only)_ | List caller-visible service accounts | `apps/frontend/src/pages/settings.tsx` |
-| `POST /auth/service-accounts` | — _(skip: raw credential/API-key secrets — CLI/UI-only)_ | Mint service account + key (shown once) | `apps/frontend/src/pages/settings.tsx` |
+| `POST /auth/service-accounts` | — _(skip: raw credential/API-key secrets — CLI/UI-only)_ | Mint service account + key (shown once); optional org `role` (viewer/member/admin, default member, never above the creator's role, admin needs an owner); viewers and guests cannot create one | `apps/frontend/src/pages/settings.tsx` |
 | `POST /auth/service-accounts/:id/rotate` | — _(skip: raw credential/API-key secrets — CLI/UI-only)_ | Rotate a service-account key | `apps/frontend/src/pages/settings.tsx` |
 | `DELETE /auth/service-accounts/:id` | — _(skip: raw credential/API-key secrets — CLI/UI-only)_ | Soft-disable a service account | `apps/frontend/src/pages/settings.tsx` |
 
@@ -981,8 +983,8 @@ All routes are registered under the `/v1` prefix, so external paths are `/brief/
 | `DELETE /links/:linkId` | `brief_link_remove` | Delete a link (document_id query) | — |
 | `GET /documents/:id/collaborators` | `brief_collaborators_list` | List collaborators | — |
 | `POST /documents/:id/collaborators` | `brief_collaborator_add` | Add a collaborator | — |
-| `PATCH /collaborators/:collabId` | `brief_collaborator_update` | Update collaborator permission | — |
-| `DELETE /collaborators/:collabId` | `brief_collaborator_remove` | Remove a collaborator | — |
+| `PATCH /collaborators/:collabId` | `brief_collaborator_update` | Update collaborator permission (edit rights on the document required) | — |
+| `DELETE /collaborators/:collabId` | `brief_collaborator_remove` | Remove a collaborator (edit rights on the document, or your own grant) | — |
 | `POST /documents/:id/embeds` | — _(skip: embed/upload metadata record)_ | Record embed/upload metadata | — |
 | `GET /documents/:id/embeds` | `brief_embeds_list` | List embeds for a document | — |
 | `DELETE /embeds/:embedId` | `brief_embed_delete` | Delete an embed | — |
@@ -997,7 +999,7 @@ All routes are registered under the `/v1` prefix, so external paths are `/brief/
 | `PATCH /folders/:id` | `brief_folder_update` | Update a folder | `apps/brief/src/hooks/use-folders.ts` |
 | `DELETE /folders/:id` | `brief_folder_delete` | Delete a folder | `apps/brief/src/hooks/use-folders.ts` |
 | `POST /internal/can-read` | — _(skip: internal service-to-service route)_ | Cross-app read preflight (Bureau summon) | — *(internal service-to-service)* |
-| `POST /internal/visibility/can-access` | — _(skip: internal service-to-service route)_ | General (entity_type, entity_id) preflight for service callers (Banter Feed fan-in worker) | — *(internal service-to-service)* |
+| `POST /internal/visibility/can-access` | — _(skip: internal service-to-service route)_ | General (entity_type, entity_id) preflight for service callers (Banter Feed fan-in worker, Bureau surface-huddle mint, bolt-api event delivery, which also asks entity_type `org` (may act in the org) and `org.admin`); optional `org_id` evaluates the asker in that org | — *(internal service-to-service)* |
 
 
 ## Bond (app)
@@ -1110,8 +1112,8 @@ All routes are registered under the `/v1` prefix, so external paths are `/brief/
 | `GET /events/:event_id/trace` | `bolt_event_trace` | Full evaluation trail for an event | — |
 | `GET /events/recent` | `bolt_recent_events` | Recent matched ingest events | — |
 | `POST /events/ingest` | — _(skip: internal/service-secret ingest)_ | Internal event ingestion (service-secret) | — |
-| `GET /executions` | `bolt_list_executions` | Org-wide execution list | `apps/bolt/src/hooks/use-executions.ts` |
-| `GET /executions/:id` | `bolt_execution_detail` | Execution detail with steps | `apps/bolt/src/hooks/use-executions.ts` |
+| `GET /executions` | `bolt_list_executions` | Org-wide execution list (admins see all; members see their own automations' runs; viewers/guests refused) | `apps/bolt/src/hooks/use-executions.ts` |
+| `GET /executions/:id` | `bolt_execution_detail` | Execution detail with steps (event content and step detail only for the automation's owner and run-as user; `content_hidden` for admins who are neither) | `apps/bolt/src/hooks/use-executions.ts` |
 | `POST /executions/:id/retry` | `bolt_retry_execution` | Retry a failed execution | `apps/bolt/src/hooks/use-executions.ts` |
 | `GET /templates` | `bolt_list_templates` | List pre-built automation templates | `apps/bolt/src/hooks/use-templates.ts` |
 | `POST /templates/:id/instantiate` | `bolt_instantiate_template` | Create automation from template | `apps/bolt/src/hooks/use-templates.ts` |
@@ -1683,7 +1685,7 @@ or `/helpdesk/agents`) segment in-code.
 | `POST /bureau/api/v1/summon` | `bureau_summon` | Summon co-occupants to a URL (confirm) | `apps/bureau/src/stores/bureau-store.ts` |
 | `GET /bureau/api/v1/summons/:id` | `bureau_get_summon` | Summon audit-row lookup | — |
 | `POST /bureau/api/v1/summons/:id/grant-access` | `bureau_summon_grant_access` | Grant-and-summon follow-up | `apps/bureau/src/stores/bureau-store.ts` |
-| `POST /bureau/api/v1/surface-huddle/token` | — _(skip: LiveKit token mint)_ | Mint surface-huddle LiveKit token | `apps/bureau/src/hooks/use-bureau-ws.ts` |
+| `POST /bureau/api/v1/surface-huddle/token` | — _(skip: LiveKit token mint)_ | Mint surface-huddle LiveKit token (org-bound room; caller must be able to read the surface's entity) | `apps/bureau/src/hooks/use-bureau-ws.ts` |
 | `GET /bureau/api/v1/settings` | `bureau_get_settings` | Get org Bureau settings | `apps/bureau/src/pages/admin/settings.tsx` |
 | `PATCH /bureau/api/v1/settings` | `bureau_update_settings` | Update Bureau settings (admin) | `apps/bureau/src/pages/admin/settings.tsx` |
 
@@ -1706,6 +1708,11 @@ the upstream registers, so external path = `/helpdesk/api/` + the part after `/h
 > tracked cross-service auth follow-up. Fixed this pass: the `by-number` resolver path now targets the
 > real agent route (`/helpdesk/agents/tickets/by-number/:number`) — it reaches the route (then gates on
 > the agent key) instead of 404-ing on a path that never existed.
+>
+> **Who an agent key lets in.** A valid `X-Agent-Key` identifies its Bam user; that user must also be a
+> helpdesk agent of the org the request acts in (owner/admin, or member holding a key; never viewer or
+> guest), the same rule the Bam `/internal/helpdesk/*` proxy applies (`packages/shared/src/helpdesk-agent.ts`).
+> Keys are not tied to one org: a key makes a member an agent in every org where they are a member.
 
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
@@ -1760,7 +1767,7 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | REST endpoint | MCP tool | Description | UI call site |
 |---|---|---|---|
 | `GET /v1/agents` | `agent_list` | List agent runners in caller's active org | — |
-| `GET /v1/agents/:agent_user_id/audit` | `agent_audit` | Paginated `activity_log` stream for one agent | — |
+| `GET /v1/agents/:agent_user_id/audit` | `agent_audit` | Paginated `activity_log` stream for one agent or service account in the caller's org (or removed from it but with activity there the caller can see); rows limited to that org's projects (and to the caller's projects for non-admins) | — |
 | `POST /v1/agents/heartbeat` | `agent_heartbeat` | Service-account only; upsert `agent_runners` row | — |
 | `POST /v1/agents/self-report` | `agent_self_report` | Service-account only; append `agent.self_report` log | — |
 
@@ -1841,9 +1848,9 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | `GET /v1/agent-policies/:agent_user_id` | `agent_policy_get` | Get one agent's kill-switch + allowlist policy | — |
 | `POST /v1/agent-policies/:agent_user_id` | `agent_policy_set` | Upsert an agent policy (enabled, allowed_tools, etc.) | `apps/frontend/src/pages/superuser/agents-list.tsx` |
 | `POST /v1/agent-policies/:agent_user_id/check` | — _(skip: internal policy-check (register-tool wrapper))_ | Internal tool-name allow/deny check (register-tool wrapper) | — |
-| `GET /v1/agent-webhook-deliveries` | `agent_webhook_deliveries_list` | List recent outbound webhook deliveries | — |
-| `POST /v1/agent-webhook-deliveries/:delivery_id/redeliver` | `agent_webhook_redeliver` | Re-enqueue a webhook delivery | — |
-| `POST /v1/agent-runners/:runner_user_id/webhook` | `agent_webhook_configure` | Configure a runner's outbound webhook + secret | — |
+| `GET /v1/agent-webhook-deliveries` | `agent_webhook_deliveries_list` | List recent outbound webhook deliveries (narrowed to runners the caller manages) | — |
+| `POST /v1/agent-webhook-deliveries/:delivery_id/redeliver` | `agent_webhook_redeliver` | Re-enqueue a webhook delivery (same URL only; 409 TARGET_CHANGED otherwise) | — |
+| `POST /v1/agent-runners/:runner_user_id/webhook` | `agent_webhook_configure` | Configure a runner's outbound webhook + secret (runner, its creator, or org admin) | — |
 | `POST /v1/agent-runners/:runner_user_id/webhook/rotate` | `agent_webhook_rotate_secret` | Rotate the webhook HMAC signing secret | — |
 
 
@@ -1872,9 +1879,9 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | REST endpoint | MCP tool | Description | UI call site |
 |---|---|---|---|
 | `POST /internal/helpdesk/comments` | — _(skip: internal service-to-service route)_ | Internal: post a Bam comment from a helpdesk ticket | — |
-| `GET /internal/helpdesk/queue` | — _(skip: SPA session proxy; agents use helpdesk MCP tools)_ | Session-auth proxy to helpdesk ticket queue | `apps/frontend/src/pages/helpdesk-agent-queue.tsx` |
-| `GET /internal/helpdesk/tickets/:id` | — _(skip: SPA session proxy; agents use helpdesk MCP tools)_ | Session-auth proxy to helpdesk agent ticket detail (with internal notes) | `apps/frontend/src/components/tasks/helpdesk-panel.tsx` |
-| `POST /internal/helpdesk/tickets/:id/messages` | — _(skip: SPA session proxy; agents use helpdesk MCP tools)_ | Session-auth proxy to post an agent reply or internal note | `apps/frontend/src/components/tasks/helpdesk-panel.tsx` |
+| `GET /internal/helpdesk/queue` | — _(skip: SPA session proxy; agents use helpdesk MCP tools)_ | Session-auth proxy to helpdesk ticket queue (helpdesk agents of the org only: owner/admin, member with agent key, SuperUser) | `apps/frontend/src/pages/helpdesk-agent-queue.tsx` |
+| `GET /internal/helpdesk/tickets/:id` | — _(skip: SPA session proxy; agents use helpdesk MCP tools)_ | Session-auth proxy to helpdesk agent ticket detail (with internal notes; helpdesk agents of the org only) | `apps/frontend/src/components/tasks/helpdesk-panel.tsx` |
+| `POST /internal/helpdesk/tickets/:id/messages` | — _(skip: SPA session proxy; agents use helpdesk MCP tools)_ | Session-auth proxy to post an agent reply or internal note (helpdesk agents of the org only; API keys need read_write) | `apps/frontend/src/components/tasks/helpdesk-panel.tsx` |
 | `POST /internal/helpdesk/tasks` | — _(skip: internal service-to-service route)_ | Internal: create a Bam task from a helpdesk ticket | — |
 | `POST /internal/helpdesk/tasks/:id/move-to-terminal-phase` | — _(skip: internal service-to-service route)_ | Internal: close ticket's task into terminal phase | — |
 | `POST /internal/helpdesk/tasks/:id/reopen` | — _(skip: internal service-to-service route)_ | Internal: reopen ticket's task to first non-terminal phase | — |
@@ -1890,7 +1897,7 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 
 - **Surface:** CLI · run inside the api container: `docker compose exec api node dist/cli.js <command>` (or via `railway ssh --service api` in prod).
 
-`cli.ts` is a deliberately small **bootstrap / break-glass** surface of 12 commands, almost all identity/credential operations. The table maps each command to where the same capability exists as REST / MCP / UI, to surface gaps.
+`cli.ts` is a deliberately small **bootstrap / break-glass** surface of 15 commands, almost all identity/credential operations. The table maps each command to where the same capability exists as REST / MCP / UI, to surface gaps.
 
 | CLI command | What it does | REST endpoint | MCP tool | UI | Notes / gap |
 |---|---|---|---|---|---|
@@ -1902,10 +1909,13 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | `revoke-api-key` | Revoke an API key by prefix | `DELETE /org/members/:userId/api-keys/:keyId` · `DELETE /auth/api-keys/:id` | — | People → Access · Settings | **No MCP tool** |
 | `create-service-account` | Mint locked `bbam_svc_` service account + key (`--all-projects` also joins every project in the org) | `POST /auth/service-accounts` | none | Settings | **No MCP tool** |
 | `add-service-account-to-projects` | Add a service account to projects in its org as a project member (all, or listed ids); idempotent | `POST /projects/:id/members` (one project at a time, project admin) | none | Project → Members | **No MCP tool**; CLI is the only bulk path |
-| `create-helpdesk-agent-key` | Mint a per-agent helpdesk API key (`hdag_`) | — | — | — | **CLI-only** (helpdesk routes only *verify* keys; no mint endpoint/tool/UI) |
+| `create-helpdesk-agent-key` | Mint a per-agent helpdesk API key (`hdag_`); makes a member a helpdesk agent in every org where they are a member (keys carry no org) | — | — | — | **CLI-only** (helpdesk routes only *verify* keys; no mint endpoint/tool/UI, so org owners/admins cannot issue one) |
 | `revoke-helpdesk-agent-key` | Revoke a helpdesk agent key by prefix | — | — | — | **CLI-only** |
 | `list-orgs` | List all orgs (id / slug / name) | `GET /v1/platform/orgs` | `platform_list_orgs` | SuperUser → Orgs | Fully covered on all surfaces |
-| `reset-password` | Reset a user's password by email | `POST /org/members/:userId/reset-password` | `bam_admin_reset_password` | People → Access | Fully covered on all surfaces |
+| `reset-password` | Reset a user's password by email (does not confirm the email address) | `POST /org/members/:userId/reset-password` | `bam_admin_reset_password` | People → Access | Fully covered on all surfaces |
+| `verify-email` | Mark a user's current email address confirmed (installs without email delivery) | `POST /superuser/users/:id/verify-email` | — | SuperUser → People → user → Mark as confirmed | No MCP tool, on purpose (SuperUser account admin) |
+| `backfill-guest-channels` | One-time catch-up: add each current guest to the Banter channels on their latest accepted invitation (additive, idempotent) | none | none | none | **CLI-only** by design: a one-off data repair for guests who accepted before acceptance seeded channel memberships; new acceptances and `PATCH /v1/guests/:id` already do this |
+| `audit-llm-providers` | List org/project LLM providers outside their creator's or project's org; `--disable` turns them off and clears the default flag | none | none | none | **CLI-only** one-time upgrade check (see docs/guides/operations.md) |
 
 ### What we could add (candidates to consider)
 

@@ -34,7 +34,7 @@ Before Bearing is usable:
 
 - You must be logged in to BigBlueBam. If you are not, Bearing shows a "Please log in to BigBlueBam first" screen with a link to `/b3/`.
 - You work inside your active organization. Bearing scopes everything to that org.
-- **At least one Period must exist and be selected.** The dashboard and the at-risk view are gated on a selected period. A fresh org has no periods, so the first thing to do is create one on the **Periods** page and select it in the sidebar.
+- **At least one Period must exist and be selected.** The dashboard and the at-risk view are gated on a selected period. A fresh org has no periods, so the first thing to do is have an org admin or owner create one on the **Periods** page, then select it in the sidebar.
 
 Press **?** anywhere outside a text field to open the in-app help viewer.
 
@@ -86,7 +86,7 @@ If nothing is behind you see "All goals are on track".
 
 ### Periods
 
-The Periods page at `/periods` is where you create and manage the time boxes that hold goals.
+The Periods page at `/periods` is where you create and manage the time boxes that hold goals. Periods are shared by the whole org, so creating, editing, activating, completing, and deleting one requires an org admin or owner; everyone else can view them.
 
 ![Periods](screenshots/light/05-periods.png)
 

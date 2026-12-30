@@ -7,7 +7,7 @@ import { sprints } from '../db/schema/sprints.js';
 import { projects } from '../db/schema/projects.js';
 import { comments } from '../db/schema/comments.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess } from '../middleware/authorize.js';
+import { requireProjectAdmin } from '../middleware/authorize.js';
 import {
   findOrCreatePhase,
   findOrCreateLabel,
@@ -123,6 +123,11 @@ const csvImportBodySchema = z.object({
     .optional(),
 });
 
+// Imports create phases, labels and sprints for values the project does not
+// have yet, on top of the imported tasks, so they are project admin actions
+// like the rest of project configuration (phase.routes.ts, sprint.routes.ts).
+// The CSV preview writes nothing but sits on the same gate so the import
+// dialog fails at the first step, not at the last.
 export default async function importRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/import/csv ─────────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
@@ -132,7 +137,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
         requireAuth,
         fastify.requireCan('bam.project_import_csv.create'),
         requireScope('read_write'),
-        requireProjectAccess(),
+        requireProjectAdmin(),
       ],
     },
     async (request, reply) => {
@@ -167,7 +172,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
         requireAuth,
         fastify.requireCan('bam.project_import_csv.create'),
         requireScope('read_write'),
-        requireProjectAccess(),
+        requireProjectAdmin(),
       ],
     },
     async (request, reply) => {
@@ -197,7 +202,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/import/trello ──────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/import/trello',
-    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_import_trello.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAdmin(), fastify.requireCan('bam.project_import_trello.create'), requireScope('read_write')] },
     async (request, reply) => {
       const bodySchema = z.object({
         lists: z.array(z.object({
@@ -321,7 +326,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/import/jira ────────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/import/jira',
-    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_import_jira.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAdmin(), fastify.requireCan('bam.project_import_jira.create'), requireScope('read_write')] },
     async (request, reply) => {
       const bodySchema = z.object({
         rows: z.array(z.record(z.string())).max(5000),
@@ -419,7 +424,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
   // ── POST /projects/:id/import/github ──────────────────────────────────
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/import/github',
-    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_import_github.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAdmin(), fastify.requireCan('bam.project_import_github.create'), requireScope('read_write')] },
     async (request, reply) => {
       const bodySchema = z.object({
         issues: z.array(z.object({

@@ -14,26 +14,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import {
-  resolve as resolvePermission,
-  type PermissionContext,
-  type PermissionScope,
-} from '@bigbluebam/permissions';
-import { db } from '../db/index.js';
-import { eq, and, or, isNull, inArray } from 'drizzle-orm';
-import {
-  accountGroupMemberships,
-  accountPermissions,
-  agentPolicies,
-  permissionGroupDefaults,
-  projects,
-  users,
-} from '../db/schema/index.js';
+import { resolve as resolvePermission } from '@bigbluebam/permissions';
 import { recordDivergence } from '../services/permissions-telemetry.service.js';
 import {
-  buildGroupDefaults,
-  groupIdsToLoad,
-  loadProjectAdminMemberships,
+  loadPermissionContextForUser,
+  scopeWithinOrg,
 } from '../services/permissions.service.js';
 import { env } from '../env.js';
 
@@ -105,24 +90,10 @@ const dualReadBodySchema = z.object({
   route_method: z.string().max(16).nullish(),
   route_path: z.string().max(512).nullish(),
   source: z.string().max(64).nullish(),
+  // Scope of the API key the satellite request authenticated with (null for
+  // a session). Optional so older callers keep working.
+  api_key_scope: z.enum(['read', 'read_write', 'admin']).nullish(),
 });
-
-/**
- * Keep a project in the scope only when it belongs to the scope's org. A
- * project-scope membership on a project in another org must not decide a
- * check for a call that runs in this org. With no org in the scope there is
- * nothing to compare against, so the scope is returned unchanged.
- */
-async function scopeWithinOrg(scope: PermissionScope): Promise<PermissionScope> {
-  if (!scope.project_id || !scope.org_id) return scope;
-  const [project] = await db
-    .select({ org_id: projects.org_id })
-    .from(projects)
-    .where(eq(projects.id, scope.project_id))
-    .limit(1);
-  if (project && project.org_id === scope.org_id) return scope;
-  return { ...scope, project_id: null };
-}
 
 /**
  * Route columns for the divergence row.
@@ -146,122 +117,6 @@ export function divergenceRouteColumns(body: {
     };
   }
   return { route_method: 'MCP', route_path: null };
-}
-
-/**
- * Builds a PermissionContext for a given user_id by querying the same
- * tables apps/api/src/services/permissions.service.ts does, but bypasses
- * its request-bound cache (this endpoint is called by service accounts
- * that don't have a Fastify request scope). The api's main resolution
- * path stays unaffected.
- */
-async function buildContextForUser(userId: string, scope: PermissionScope): Promise<PermissionContext | null> {
-  const [user] = await db
-    .select({
-      id: users.id,
-      is_superuser: users.is_superuser,
-      kind: users.kind,
-    })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  if (!user) return null;
-
-  // Built-in roles live on org-scope memberships, so the caller's org must
-  // be in the scope for any role-based grant to apply. With org_id null only
-  // global memberships (and project memberships) are loaded.
-  const orgId = scope.org_id ?? null;
-
-  const memberships = await db
-    .select({
-      group_id: accountGroupMemberships.group_id,
-      scope_type: accountGroupMemberships.scope_type,
-      scope_id: accountGroupMemberships.scope_id,
-      detached_at: accountGroupMemberships.detached_at,
-    })
-    .from(accountGroupMemberships)
-    .where(
-      and(
-        eq(accountGroupMemberships.user_id, userId),
-        or(
-          eq(accountGroupMemberships.scope_type, 'global'),
-          and(
-            eq(accountGroupMemberships.scope_type, 'org'),
-            orgId
-              ? eq(accountGroupMemberships.scope_id, orgId)
-              : isNull(accountGroupMemberships.scope_id),
-          ),
-          eq(accountGroupMemberships.scope_type, 'project'),
-        ),
-      ),
-    );
-
-  const overrides = await db
-    .select({
-      scope_type: accountPermissions.scope_type,
-      scope_id: accountPermissions.scope_id,
-      permission_id: accountPermissions.permission_id,
-      granted: accountPermissions.granted,
-      is_snapshot: accountPermissions.is_snapshot,
-    })
-    .from(accountPermissions)
-    .where(eq(accountPermissions.user_id, userId));
-
-  // Project admin roles count the same way as in the api's own loader.
-  memberships.push(...(await loadProjectAdminMemberships(userId, orgId, memberships, overrides)));
-
-  const groupIds = groupIdsToLoad(memberships);
-  const defaults = groupIds.length
-    ? await db
-        .select({
-          group_id: permissionGroupDefaults.group_id,
-          permission_id: permissionGroupDefaults.permission_id,
-          granted: permissionGroupDefaults.granted,
-        })
-        .from(permissionGroupDefaults)
-        .where(inArray(permissionGroupDefaults.group_id, groupIds))
-    : [];
-
-  let agentPolicy: PermissionContext['agent_policy'];
-  if (user.kind === 'agent' || user.kind === 'service') {
-    const [policy] = await db
-      .select({
-        enabled: agentPolicies.enabled,
-        allowed_tools: agentPolicies.allowed_tools,
-      })
-      .from(agentPolicies)
-      .where(eq(agentPolicies.agent_user_id, userId))
-      .limit(1);
-    agentPolicy = policy
-      ? { enabled: policy.enabled, allowed_tools: policy.allowed_tools }
-      : { enabled: false, allowed_tools: [] };
-  }
-
-  const groupDefaults = buildGroupDefaults(defaults);
-
-  return {
-    subject: {
-      id: user.id,
-      is_superuser: user.is_superuser,
-      kind: user.kind as 'human' | 'agent' | 'service',
-      api_key_scope: null,
-    },
-    memberships: memberships.map((m) => ({
-      group_id: m.group_id,
-      scope_type: m.scope_type as 'global' | 'org' | 'project',
-      scope_id: m.scope_id,
-      detached_at: m.detached_at?.toISOString() ?? null,
-    })),
-    account_overrides: overrides.map((o) => ({
-      scope_type: o.scope_type as 'global' | 'org' | 'project',
-      scope_id: o.scope_id,
-      permission_id: o.permission_id,
-      granted: o.granted,
-      is_snapshot: o.is_snapshot,
-    })),
-    group_defaults: groupDefaults,
-    agent_policy: agentPolicy,
-  };
 }
 
 export default async function internalPermissionsRoutes(fastify: FastifyInstance) {
@@ -299,7 +154,7 @@ export default async function internalPermissionsRoutes(fastify: FastifyInstance
       const { user_id, permission_id, agent_policy_decision, request_id, tool_name } = parsed.data;
       const scope = await scopeWithinOrg(parsed.data.scope);
       const routeColumns = divergenceRouteColumns(parsed.data);
-      const ctx = await buildContextForUser(user_id, scope);
+      const ctx = await loadPermissionContextForUser(user_id, scope, parsed.data.api_key_scope ?? null);
       if (!ctx) {
         return reply.status(404).send({
           error: { code: 'USER_NOT_FOUND', message: 'No such user_id' },

@@ -69,10 +69,9 @@ describe('processBanterScheduledPostJob — happy path', () => {
       .mockResolvedValueOnce([
         {
           channel_role: 'member',
-          user_role: 'member',
+          org_role: 'member',
           is_superuser: false,
-          user_org_id: 'org-1',
-          channel_org_id: 'org-1',
+          in_org: true,
         },
       ])
       // 3. INSERT into banter_messages → { id, created_at }
@@ -122,10 +121,9 @@ describe('processBanterScheduledPostJob — membership revoked', () => {
       .mockResolvedValueOnce([
         {
           channel_role: null,
-          user_role: 'member',
+          org_role: 'member',
           is_superuser: false,
-          user_org_id: 'org-1',
-          channel_org_id: 'org-1',
+          in_org: true,
         },
       ])
       // Failed-update statement

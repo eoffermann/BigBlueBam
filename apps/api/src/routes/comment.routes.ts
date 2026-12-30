@@ -114,7 +114,9 @@ export default async function commentRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/tasks/:id/comments',
-    { preHandler: [requireAuth, fastify.requireCan('bam.task_comment.create'), requireScope('read_write'), requireProjectAccessForEntity('task')] },
+    // Guests invited to a project may comment; org viewers and project
+    // viewers may not (ProjectAccessLevel 'comment').
+    { preHandler: [requireAuth, fastify.requireCan('bam.task_comment.create'), requireScope('read_write'), requireProjectAccessForEntity('task', 'id', 'comment')] },
     async (request, reply) => {
       const data = createCommentSchema.parse(request.body);
 
@@ -136,7 +138,7 @@ export default async function commentRoutes(fastify: FastifyInstance) {
         });
       }
 
-      if (!(await canAccessProject(request.user!, task.project_id))) {
+      if (!(await canAccessProject(request.user!, task.project_id, 'comment'))) {
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
@@ -224,7 +226,7 @@ export default async function commentRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { id: string } }>(
     '/comments/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.comment.update'), requireScope('read_write'), requireProjectAccessForEntity('comment')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.comment.update'), requireScope('read_write'), requireProjectAccessForEntity('comment', 'id', 'comment')] },
     async (request, reply) => {
       const data = updateCommentSchema.parse(request.body);
 
@@ -325,7 +327,7 @@ export default async function commentRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string } }>(
     '/comments/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.comment.delete'), requireScope('read_write'), requireProjectAccessForEntity('comment')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.comment.delete'), requireScope('read_write'), requireProjectAccessForEntity('comment', 'id', 'comment')] },
     async (request, reply) => {
       const [existing] = await db
         .select()

@@ -7,7 +7,12 @@ import { tasks } from '../db/schema/tasks.js';
 import { taskStates } from '../db/schema/task-states.js';
 import { sprintTasks } from '../db/schema/sprint-tasks.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireProjectAccess, requireProjectAccessForEntity } from '../middleware/authorize.js';
+import {
+  requireProjectAccess,
+  requireProjectAccessForEntity,
+  requireProjectAdmin,
+  requireProjectAdminForEntity,
+} from '../middleware/authorize.js';
 import { postToSlack } from '../services/slack-notify.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { loadActor, loadOrg, loadProjectContext } from '../services/bolt-event-enricher.service.js';
@@ -18,6 +23,10 @@ import {
   type TaskReferenceIssue,
 } from '../services/task-references.service.js';
 
+// Sprints are project configuration: every project member reads them and
+// their reports, and only project admins create, change, start, complete or
+// cancel them (docs/reference/permissions.md, section 3). Moving a task into
+// or out of a sprint is a task change and stays open to project members.
 export default async function sprintRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { id: string } }>(
     '/projects/:id/sprints',
@@ -35,7 +44,7 @@ export default async function sprintRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/projects/:id/sprints',
-    { preHandler: [requireAuth, requireProjectAccess(), fastify.requireCan('bam.project_sprint.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireProjectAdmin(), fastify.requireCan('bam.project_sprint.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = createSprintSchema.parse(request.body);
 
@@ -82,7 +91,7 @@ export default async function sprintRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { id: string } }>(
     '/sprints/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bam.sprint.update'), requireScope('read_write'), requireProjectAccessForEntity('sprint')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.sprint.update'), requireScope('read_write'), requireProjectAdminForEntity('sprint')] },
     async (request, reply) => {
       const data = updateSprintSchema.parse(request.body);
 
@@ -115,7 +124,7 @@ export default async function sprintRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/sprints/:id/start',
-    { preHandler: [requireAuth, fastify.requireCan('bam.sprint_start.create'), requireScope('read_write'), requireProjectAccessForEntity('sprint')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.sprint_start.create'), requireScope('read_write'), requireProjectAdminForEntity('sprint')] },
     async (request, reply) => {
       // BAM-024: Wrap status check + active-sprint check + update in a
       // transaction with SELECT ... FOR UPDATE to serialize concurrent starts.
@@ -246,7 +255,7 @@ export default async function sprintRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/sprints/:id/complete',
-    { preHandler: [requireAuth, fastify.requireCan('bam.sprint_complete.create'), requireScope('read_write'), requireProjectAccessForEntity('sprint')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.sprint_complete.create'), requireScope('read_write'), requireProjectAdminForEntity('sprint')] },
     async (request, reply) => {
       const data = completeSprintSchema.parse(request.body);
 
@@ -508,7 +517,7 @@ export default async function sprintRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/sprints/:id/cancel',
-    { preHandler: [requireAuth, fastify.requireCan('bam.sprint.cancel'), requireScope('read_write'), requireProjectAccessForEntity('sprint')] },
+    { preHandler: [requireAuth, fastify.requireCan('bam.sprint.cancel'), requireScope('read_write'), requireProjectAdminForEntity('sprint')] },
     async (request, reply) => {
       const [sprint] = await db
         .select()

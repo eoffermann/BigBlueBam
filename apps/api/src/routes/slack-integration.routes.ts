@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { slackIntegrations } from '../db/schema/slack-integrations.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { validateExternalUrl } from '../lib/url-validator.js';
+import { safeFetch, OutboundUrlError } from '@bigbluebam/shared/outbound-url';
 import { requireProjectOrOrgAdmin } from '../middleware/authorize.js';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -223,19 +224,27 @@ export default async function slackIntegrationRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        const res = await fetch(row.webhook_url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: `:wave: BigBlueBam test message from *${request.user!.display_name}* — your Slack integration is wired up.`,
-          }),
-        });
+        const res = await safeFetch(
+          row.webhook_url,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: `:wave: BigBlueBam test message from *${request.user!.display_name}* — your Slack integration is wired up.`,
+            }),
+          },
+          { maxRedirects: 0, timeoutMs: 10_000 },
+        );
+        await res.body?.cancel().catch(() => {});
         return reply.send({ data: { ok: res.ok, status: res.status } });
       } catch (err) {
         return reply.status(502).send({
           error: {
             code: 'SLACK_WEBHOOK_FAILED',
-            message: err instanceof Error ? err.message : 'Failed to post to Slack webhook',
+            message:
+              err instanceof OutboundUrlError
+                ? `Webhook URL is not allowed: ${err.reason}`
+                : 'Failed to post to Slack webhook',
             details: [],
             request_id: request.id,
           },

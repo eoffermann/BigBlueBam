@@ -14,7 +14,7 @@ Authoring happens in the Blank SPA, which requires a BigBlueBam login. Filling o
 
 ### Key concepts
 
-- **Form** - the top-level object you build and share. It has a name, a slug (used in its public URL), a description, fields, and behavior settings.
+- **Form** - the top-level object you build and share. It has a name, a slug (used in its public URL), a description, fields, and behavior settings. Slugs are unique on the whole server, because every organization shares the `/forms/` links; a slug already used by any form (in your org or another, published or draft) is rejected with "Slug already in use".
 - **Field** - a single input or element on the form. Fields are ordered, can be marked required, and each has a stable **field key** (letters, digits, and underscores; must start with a letter or underscore) used as the storage key for answers.
 - **Field type** - what kind of input a field is, for example Short Text, Email, Rating, NPS, or Dropdown. You pick the type from the builder palette when you add a field. A few layout-only types (Section Header, Paragraph, Hidden Field, and Page Break) carry no submitted answer.
 - **Form status** - the lifecycle state of a form: **draft** (still being built), **published** (live and accepting responses), or **closed** (no longer accepting responses). New forms start as draft.
@@ -35,7 +35,8 @@ Prerequisites:
 
 - A BigBlueBam session or a `bbam_` / `bbam_svc_` API key. Unauthenticated visitors to the authoring SPA see a "Please log in to BigBlueBam first" screen with a link to `/b3/`.
 - Membership in an organization. All forms and submissions are scoped to your org.
-- Publishing a form requires the `blank.form.publish` permission. Closing a form requires `blank.form.close`, and deleting a submission requires `blank.submission.delete`.
+- The member role or higher to create or change forms. Viewers and guests can read forms and responses but cannot create, edit, publish, close, duplicate, or delete forms or change their fields.
+- Publishing a form requires the `blank.form.publish` permission. Closing a form requires `blank.form.close`, and deleting a submission requires `blank.submission.delete`. Deleting a form or one of its submissions is limited to the form's creator or an org admin or owner.
 
 ## Feature reference
 
@@ -60,7 +61,7 @@ Each card has an overflow menu (the three-dot icon that appears on hover). It co
 - **Preview** - opens the full-page Form Preview.
 - **Responses** - opens the Responses table for the form.
 - **Duplicate** - clones the form and its fields into a new draft. The copy's name gets "(Copy)" appended and it starts as a draft.
-- **Delete** - permanently removes the form. This also removes its fields and submissions. This action is destructive and cannot be undone.
+- **Delete** - permanently removes the form. This also removes its fields and submissions. This action is destructive and cannot be undone. Only the form's creator or an org admin or owner can delete it.
 
 If you have no forms yet, the list shows an empty state: "No forms yet" with "Create your first form to start collecting responses."
 

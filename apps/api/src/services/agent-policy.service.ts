@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { agentPolicies } from '../db/schema/agent-policies.js';
 import { agentRunners } from '../db/schema/agent-runners.js';
 import { users } from '../db/schema/users.js';
+import { isOrgMember } from './org-membership.js';
 
 /**
  * Agent-policy service (AGENTIC_TODO §15, Wave 5).
@@ -185,7 +186,11 @@ export async function setPolicy(
   if (!target || (target.kind !== 'agent' && target.kind !== 'service')) {
     return { error: 'NOT_AN_AGENT' };
   }
-  if (target.org_id !== actor.org_id) {
+  // The policy row is one per agent and carries the agent's owner org
+  // (users.org_id, the org that created it), so only that org's admins may
+  // change it. The agent must also still be a member there: once removed
+  // from its owner org, no one there sets its policy any more.
+  if (target.org_id !== actor.org_id || !(await isOrgMember(agent_user_id, actor.org_id))) {
     return { error: 'CROSS_ORG' };
   }
 

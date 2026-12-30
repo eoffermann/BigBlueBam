@@ -40,7 +40,7 @@ Prerequisites:
 Roles and visibility:
 
 - Members and viewers see only the deals and contacts they own. Admins and owners see everything in the org. This "own only" filtering applies to deal and contact lists, deal detail, stage history, duplicates, and related lookups.
-- Most create and edit actions require read/write access. Administering pipelines, stages, scoring rules, custom fields, and import mappings requires admin access. Bulk contact import requires admin access.
+- Creating, editing, deleting, restoring, and merging deals, contacts, companies, and activities needs the member role or higher and read/write access; viewers and guests are read-only. Administering pipelines, stages, scoring rules, custom fields, and import mappings requires admin access. Bulk contact import requires admin access.
 
 The sidebar nav has five items: **Pipeline Board**, **Contacts**, **Companies**, **Analytics**, and **Bond Settings**. A pipeline scope selector sits at the top of the sidebar (showing the active pipeline name, or "Default Pipeline"); it sets the active pipeline used across the board and Analytics. Press the `?` key anywhere in Bond to open the in-app Help viewer.
 

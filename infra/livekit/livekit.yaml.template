@@ -25,7 +25,8 @@
 #
 # Placeholders substituted by the renderer (written here with dashes so
 # this comment itself doesn't get substituted):
-#   --LIVEKIT_API_KEY-- / --LIVEKIT_API_SECRET--   from env (or devkey/secret)
+#   --LIVEKIT_API_KEY-- / --LIVEKIT_API_SECRET--   from env (required; devkey/secret
+#       only with LIVEKIT_ALLOW_DEV_KEYS=1 on a local stack)
 #   --LIVEKIT_UDP_RANGE_START-- / --LIVEKIT_UDP_RANGE_END--
 #       from LIVEKIT_UDP_PORT_RANGE (default 51000-51100 — chosen to
 #       dodge Windows' reserved 50000-50259 block; the SAME env var

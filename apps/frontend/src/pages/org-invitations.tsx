@@ -22,6 +22,14 @@ export function OrgInvitationsPage({ onNavigate }: OrgInvitationsPageProps) {
     queryFn: () => orgInvitationsApi.listMine(),
   });
   const invitations = data?.data ?? [];
+  const needsConfirmation = data?.email_verification_required === true;
+
+  const resend = useMutation({
+    mutationFn: () => orgInvitationsApi.resendConfirmation(),
+    onSuccess: async (res) => {
+      if (res.data.already_verified) await refresh();
+    },
+  });
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['me', 'org-invitations'] });
@@ -65,6 +73,35 @@ export function OrgInvitationsPage({ onNavigate }: OrgInvitationsPageProps) {
           </div>
         </div>
 
+        {needsConfirmation && (
+          <div className="mb-4 rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/30 p-3 text-sm text-amber-900 dark:text-amber-200">
+            <p>
+              Confirm your email address to see invitations sent to it. Open the confirmation link
+              we emailed you when you signed up.
+            </p>
+            <button
+              type="button"
+              disabled={resend.isPending}
+              onClick={() => resend.mutate()}
+              className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-300 dark:border-amber-800 px-3 py-1.5 text-sm font-medium hover:bg-amber-100 dark:hover:bg-amber-900/40 disabled:opacity-50"
+            >
+              {resend.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+              Send a new confirmation link
+            </button>
+            {resend.isSuccess && !resend.data.data.already_verified && (
+              <p className="mt-2">
+                {resend.data.data.pending_email
+                  ? `You asked to change your address to ${resend.data.data.pending_email}. Open the link we sent there, or change your address back in your profile to cancel the change.`
+                  : resend.data.data.email_sent
+                    ? 'A new confirmation link is on its way.'
+                    : 'This site cannot send email right now. Ask the person who runs this site to mark your address as confirmed (People, then your name, then "Mark as confirmed").'}
+              </p>
+            )}
+            {resend.isError && (
+              <p className="mt-2">Could not send a new link. Please wait a few minutes and try again.</p>
+            )}
+          </div>
+        )}
         {actionErrorMessage && (
           <div className="mb-4 rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/30 p-3 text-sm text-amber-900 dark:text-amber-200">
             {actionErrorMessage}
@@ -86,7 +123,11 @@ export function OrgInvitationsPage({ onNavigate }: OrgInvitationsPageProps) {
               Could not load your invitations.
             </p>
           ) : invitations.length === 0 ? (
-            <p className="p-6 text-sm text-zinc-500">You have no pending invitations.</p>
+            <p className="p-6 text-sm text-zinc-500">
+              {needsConfirmation
+                ? 'Invitations appear here once your email address is confirmed.'
+                : 'You have no pending invitations.'}
+            </p>
           ) : (
             invitations.map((inv) => (
               <InvitationRow

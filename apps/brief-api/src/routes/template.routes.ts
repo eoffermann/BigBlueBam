@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import * as templateService from '../services/template.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const createTemplateSchema = z.object({
   name: z.string().min(1).max(255),
@@ -38,7 +39,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
     '/templates',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('brief.template.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('brief.template.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const data = createTemplateSchema.parse(request.body);
@@ -54,7 +55,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // PATCH /templates/:id — Update a template
   fastify.patch<{ Params: { id: string } }>(
     '/templates/:id',
-    { preHandler: [requireAuth, fastify.requireCan('brief.template.update'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('brief.template.update'), requireScope('read_write')] },
     async (request, reply) => {
       const data = updateTemplateSchema.parse(request.body);
       const template = await templateService.updateTemplate(
@@ -69,7 +70,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // DELETE /templates/:id — Delete a template
   fastify.delete<{ Params: { id: string } }>(
     '/templates/:id',
-    { preHandler: [requireAuth, fastify.requireCan('brief.template.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('brief.template.delete'), requireScope('read_write')] },
     async (request, reply) => {
       const deleted = await templateService.deleteTemplate(
         request.params.id,

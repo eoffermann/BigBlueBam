@@ -17,6 +17,7 @@ import {
   buildEnvConfig,
 } from './shared/secrets.mjs';
 import { createSuperUser } from './shared/admin-setup.mjs';
+import { planSetupLink } from './shared/setup-link.mjs';
 import { printSummary } from './shared/summary.mjs';
 import { maybeAdvancedPortMapping } from './shared/port-mapping.mjs';
 import { promptTlsConfig } from './shared/tls.mjs';
@@ -139,6 +140,9 @@ async function main() {
   }
 
   // --- Phase 3: Configuration ---
+  // A configuration from an earlier run means services may already exist
+  // with secrets from that run (see shared/setup-link.mjs).
+  const hadPriorConfig = Boolean(state.envConfig);
   let envConfig;
   if (isPhaseComplete(state, 'configuration') && state.envConfig && !process.argv.includes('--reconfigure')) {
     if (await confirm('Configuration from a previous run was found. Keep it?', true)) {
@@ -326,6 +330,7 @@ async function main() {
       domain,
       portMapping,
       tlsConfig,
+      bundledLiveKit: !isRailway,
     });
 
     // Save to state for resume
@@ -494,13 +499,39 @@ async function main() {
       console.log('');
       console.log(`${check} ${bold('Admin account creation deferred.')}`);
       console.log('');
-      console.log('  The first visitor to your site will be auto-routed to:');
-      console.log(`    ${cyan('/b3/bootstrap')}`);
-      console.log('  where they can create the SuperUser account.');
-      console.log('');
-      console.log(dim('  Send that URL (or your root domain, which will redirect there) to whoever'));
-      console.log(dim('  should own the SuperUser account. Once the account exists, the bootstrap'));
-      console.log(dim('  page disappears and all routes resolve normally.'));
+      const linkPlan = planSetupLink({
+        platformName: platform.name,
+        token: envConfig?.BOOTSTRAP_TOKEN,
+        baseUrl: envConfig?.BASE_URL,
+        hadPriorConfig,
+      });
+      if (linkPlan.kind === 'link') {
+        console.log('  Create the SuperUser account with this setup link:');
+        console.log(`    ${cyan(linkPlan.url)}`);
+        console.log('');
+        console.log(yellow('  Treat this link like a password: anyone holding it can create the'));
+        console.log(yellow('  SuperUser account until one exists. It works once: after the account'));
+        console.log(yellow('  is created the token is spent. It is also saved as BOOTSTRAP_TOKEN in'));
+        console.log(yellow('  the api service environment.'));
+        console.log('');
+        console.log(dim('  Send it only to whoever should own the SuperUser account. Visitors without'));
+        console.log(dim('  the token cannot complete setup. Once the account exists, the setup page'));
+        console.log(dim('  disappears and all routes resolve normally.'));
+      } else if (linkPlan.kind === 'read-live') {
+        console.log('  Create the SuperUser account with the setup link. This run could not');
+        console.log('  confirm which setup token the running api has, so take it from the api');
+        console.log("  service's variables (BOOTSTRAP_TOKEN in the Railway dashboard) and open:");
+        console.log(`    ${cyan(linkPlan.template)}`);
+        console.log('');
+        console.log(yellow('  Treat that link like a password: anyone holding it can create the'));
+        console.log(yellow('  SuperUser account until one exists.'));
+      } else {
+        console.log(yellow('  No setup token is configured, so website setup stays closed.'));
+        console.log('  Create the SuperUser from the command line instead:');
+        console.log(`    ${cyan('node dist/cli.js create-admin --email <email> --password <password> --name "Admin" --org "My Organization"')}`);
+        console.log(dim('  (run it inside the api service), or set BOOTSTRAP_TOKEN on the api'));
+        console.log(dim('  service and open /b3/bootstrap#setup_token=<token>.'));
+      }
       console.log('');
     } else if (result.success) {
       state.adminEmail = result.email;

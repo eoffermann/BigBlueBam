@@ -38,7 +38,8 @@ export default async function visibilityRoutes(fastify: FastifyInstance) {
     '/v1/visibility/can_access',
     {
       preHandler: [requireAuth, requireScope('read'), shadowOnly('bam.visibility_can_access.create')],
-      config: { rateLimit: { max: 100, timeWindow: '1 minute' } },
+      // A read-only check: 'read' API keys may call it.
+      config: { rateLimit: { max: 100, timeWindow: '1 minute' }, readScopeAllowed: true },
     },
     async (request, reply) => {
       const parsed = requestSchema.safeParse(request.body);
@@ -57,14 +58,21 @@ export default async function visibilityRoutes(fastify: FastifyInstance) {
       }
 
       const { asker_user_id, entity_type, entity_id } = parsed.data;
-      const result = await preflightAccess(asker_user_id, entity_type, entity_id);
+      const caller = request.user!;
+      // The answer is limited to the org the caller is acting in (the
+      // session's active org, or the org an API key is pinned to), whether
+      // the caller asks for itself or on behalf of another user. An entity
+      // in any other org is not_found, so this route never confirms that an
+      // id exists in an org the request is not acting in.
+      const result = await preflightAccess(asker_user_id, entity_type, entity_id, {
+        scopeOrgId: caller.active_org_id,
+      });
 
       // Audit agent-on-behalf-of-human denials. We only log when the caller
       // is acting for someone else (asker != caller) AND the answer is no,
       // to keep the activity_log narrow and meaningful. This matches the
       // "trust but verify" shape - successful reads are already audited
       // implicitly via the downstream queries the caller will make.
-      const caller = request.user!;
       if (!result.allowed && asker_user_id !== caller.id) {
         await recordDeniedAudit({
           callerId: caller.id,

@@ -9,6 +9,7 @@ import {
 } from '../db/schema/index.js';
 import { requireAuth } from '../plugins/auth.js';
 import { escapeLike } from '../lib/escape-like.js';
+import { canUsePublicChannelsWithoutMembership } from '../lib/guest-access.js';
 
 const searchMessagesSchema = z.object({
   q: z.string().min(1).max(500),
@@ -170,11 +171,14 @@ export default async function searchRoutes(fastify: FastifyInstance) {
 
       const searchPattern = `%${escapeLike(params.q)}%`;
 
-      // SuperUsers see all channels; otherwise hide private channels the user isn't a member of.
+      // SuperUsers see all channels; otherwise hide private channels the user
+      // isn't a member of. Guests also only see the public channels they were
+      // added to, unless the org allows guest access (lib/guest-access.ts).
+      const seesAllPublic = await canUsePublicChannelsWithoutMembership(user);
       const visibilityCondition = user.is_superuser
         ? sql`TRUE`
         : sql`(
-            ${banterChannels.type} = 'public'
+            (${banterChannels.type} = 'public' AND ${seesAllPublic ? sql`TRUE` : sql`FALSE`})
             OR EXISTS (
               SELECT 1 FROM ${banterChannelMemberships}
               WHERE ${banterChannelMemberships.channel_id} = ${banterChannels.id}

@@ -232,7 +232,7 @@
     {
       "anchor": "where-to-find-it",
       "title": "Where to find it",
-      "text": "Brief lives at /brief/. You must be logged in to BigBlueBam first; Brief has no login of its own and uses the shared platform session. If you are not signed in, Brief shows a gate page with a link to the BigBlueBam login at /b3/. The left sidebar has five navigation items: Home (/), Documents (/documents), Templates (/templates), Search (/search), and Starred (/starred). Below the nav is a Folders section with a button to add a folder, and a project-scope selector at the top of the sidebar that shows the active project name or \"All Projects\". What you can do depends on your role and on each document's visibility. Editing a document requires edit access: you are the document's creator, or a SuperUser, or an org Admin or Owner (admins and owners can edit any document in the org). Creating documents, folders, and links, and promoting to Beacon, each require the matching permission and the readwrite scope on your session or API key. Press the ? key (when your cursor is not in a text field) to open the in-app help from any Brief screen."
+      "text": "Brief lives at /brief/. You must be logged in to BigBlueBam first; Brief has no login of its own and uses the shared platform session. If you are not signed in, Brief shows a gate page with a link to the BigBlueBam login at /b3/. The left sidebar has five navigation items: Home (/), Documents (/documents), Templates (/templates), Search (/search), and Starred (/starred). Below the nav is a Folders section with a button to add a folder, and a project-scope selector at the top of the sidebar that shows the active project name or \"All Projects\". What you can do depends on your role and on each document's visibility. Editing a document requires edit access: you are the document's creator, or a SuperUser, or an org Admin or Owner (admins and owners can edit any document in the org), or you were added to the document as an edit collaborator. Visibility only lets people read a document. Everyone else who can open it reads it: the document page shows no Edit button, and opening the editor directly shows a read-only page with the notice \"You can view this document but not edit it.\" Creating documents, folders, and links, and promoting to Beacon, each require the matching permission and the readwrite scope on your session or API key. Press the ? key (when your cursor is not in a text field) to open the in-app help from any Brief screen."
     },
     {
       "anchor": "feature-reference",
@@ -267,7 +267,7 @@
     {
       "anchor": "set-visibility",
       "title": "Set visibility",
-      "text": "Visibility controls who can open a document. You set it in the editor's right sidebar under Settings. To set visibility: 1. In the editor, find the Visibility menu in the right sidebar. 2. Choose Organization (all org members), Project (creator, collaborators, or project members), or Private (creator and collaborators only). 3. Save or publish the document. Do not choose Public. The menu lists it, but Public is not a valid value and selecting it makes the save fail with a validation error. The three valid choices are Organization, Project, and Private. New documents default to Organization in the editor."
+      "text": "Visibility controls who can open and read a document. It does not let anyone edit: editing stays with the creator, org Admins and Owners, and edit collaborators. You set it in the editor's right sidebar under Settings. To set visibility: 1. In the editor, find the Visibility menu in the right sidebar. 2. Choose Organization (all org members), Project (creator, collaborators, or project members), or Private (creator and collaborators only). 3. Save or publish the document. Do not choose Public. The menu lists it, but Public is not a valid value and selecting it makes the save fail with a validation error. The three valid choices are Organization, Project, and Private. New documents default to Organization in the editor."
     },
     {
       "anchor": "set-an-icon",
@@ -460,7 +460,7 @@
     "Documents": "overview",
     "Draft": "key-concepts",
     "Duplicate": "read-a-document",
-    "Edit": "read-a-document",
+    "Edit": "where-to-find-it",
     "Editor": "key-concepts",
     "Export": "read-a-document",
     "Folder": "key-concepts",
@@ -531,7 +531,7 @@
     "Word Count": "read-a-document",
     "center": "write-and-format",
     "comment": "working-with-ai-agents",
-    "edit": "working-with-ai-agents",
+    "edit": "where-to-find-it",
     "left": "write-and-format",
     "right": "write-and-format",
     "view": "working-with-ai-agents"

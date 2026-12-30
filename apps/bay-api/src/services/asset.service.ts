@@ -1,8 +1,9 @@
 import { and, eq, desc, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bayAssets } from '../db/schema/index.js';
+import { assertBinAssetAccessible } from '../lib/bin-asset-ref.js';
 import * as versionService from './version.service.js';
-import { NotFoundError, ConflictError } from './errors.js';
+import { NotFoundError, ConflictError, ForbiddenError } from './errors.js';
 
 export { NotFoundError, ConflictError } from './errors.js';
 
@@ -66,7 +67,21 @@ export async function getAsset(id: string, orgId: string) {
   return rows[0]!;
 }
 
-export async function createAsset(input: CreateAssetInput, orgId: string, userId: string) {
+export async function createAsset(
+  input: CreateAssetInput,
+  orgId: string,
+  userId: string,
+  role = 'member',
+) {
+  // A linked Bin file must be one the caller can see in this org.
+  if (input.bin_asset_id) {
+    await assertBinAssetAccessible(input.bin_asset_id, { id: userId, org_id: orgId, role });
+  }
+  return insertAsset(input, orgId, userId);
+}
+
+/** Insert the bay_assets row. Callers have already checked any Bin link. */
+async function insertAsset(input: CreateAssetInput, orgId: string, userId: string) {
   if (!MEDIA_KINDS.has(input.media_kind)) {
     throw new ConflictError(`Unsupported media_kind: ${input.media_kind}`);
   }
@@ -106,7 +121,16 @@ export async function resolveReviewByBinAsset(
   orgId: string,
   userId: string,
   input: ResolveReviewInput,
+  role = 'member',
 ) {
+  // Only a Bin file in this org that the caller can see gets (or reveals) a
+  // review surface.
+  await assertBinAssetAccessible(
+    input.bin_asset_id,
+    { id: userId, org_id: orgId, role },
+    input.bin_version_id ?? null,
+  );
+
   const existing = await db
     .select()
     .from(bayAssets)
@@ -115,7 +139,7 @@ export async function resolveReviewByBinAsset(
   if (existing.length > 0) return existing[0]!;
 
   const mediaKind = input.media_kind ?? mediaKindFromContentType(input.content_type ?? '');
-  const created = await createAsset(
+  const created = await insertAsset(
     {
       name: input.name || 'Untitled',
       media_kind: mediaKind,
@@ -126,16 +150,34 @@ export async function resolveReviewByBinAsset(
   );
 
   // Mint version 1 referencing the Bin bytes (advances current_version_id).
-  await versionService.createVersion(created.id, orgId, userId, {
-    bin_asset_id: input.bin_asset_id,
-    bin_version_id: input.bin_version_id ?? null,
-  });
+  await versionService.createVersion(
+    created.id,
+    orgId,
+    userId,
+    {
+      bin_asset_id: input.bin_asset_id,
+      bin_version_id: input.bin_version_id ?? null,
+    },
+    role,
+  );
 
   // Re-read so the returned row carries the advanced current_version_id.
   return getAsset(created.id, orgId);
 }
 
-export async function archiveAsset(id: string, orgId: string) {
+/**
+ * Archive (soft-delete) an asset. Its creator may; anyone else needs
+ * `archiver.canArchiveAny` (an org admin or owner, or a SuperUser).
+ */
+export async function archiveAsset(
+  id: string,
+  orgId: string,
+  archiver: { id: string; canArchiveAny: boolean },
+) {
+  const existing = await getAsset(id, orgId);
+  if (!archiver.canArchiveAny && existing.created_by !== archiver.id) {
+    throw new ForbiddenError('Only the asset creator or an org admin or owner can archive this asset');
+  }
   const rows = await db
     .update(bayAssets)
     .set({ archived_at: new Date() })

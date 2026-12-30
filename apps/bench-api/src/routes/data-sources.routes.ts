@@ -79,7 +79,8 @@ export default async function dataSourceRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/query/preview',
     {
-      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+      // A read-only query: 'read' API keys may call it.
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' }, readScopeAllowed: true },
       preHandler: [requireAuth],
     },
     async (request, reply) => {
@@ -89,6 +90,7 @@ export default async function dataSourceRoutes(fastify: FastifyInstance) {
         body.entity,
         body.query_config,
         request.user!.org_id,
+        queryService.viewerFromUser(request.user!),
       );
       return reply.send({ data: result });
     },

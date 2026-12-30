@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { hasOrgRole, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as recurringService from '../services/recurring-invoice.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -100,12 +101,16 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgRole('member'),
         fastify.requireCan('bill.recurring_invoice.create'),
         requireScope('read_write'),
       ],
     },
     async (request, reply) => {
       const body = createSchema.parse(request.body);
+      if (body.auto_finalize === true) {
+        recurringService.assertMayAutoFinalize(hasOrgRole(request.user, 'admin'));
+      }
       const schedule = await recurringService.createRecurring(
         body,
         request.user!.org_id,
@@ -131,6 +136,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgRole('member'),
         fastify.requireCan('bill.recurring_invoice.update'),
         requireScope('read_write'),
       ],
@@ -141,6 +147,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
         request.params.id,
         request.user!.org_id,
         body,
+        { canFinalize: hasOrgRole(request.user, 'admin') },
       );
       return reply.send({ data: schedule });
     },
@@ -152,6 +159,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgRole('member'),
         fastify.requireCan('bill.recurring_invoice.pause'),
         requireScope('read_write'),
       ],
@@ -171,6 +179,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgRole('member'),
         fastify.requireCan('bill.recurring_invoice.resume'),
         requireScope('read_write'),
       ],
@@ -179,6 +188,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
       const schedule = await recurringService.resumeRecurring(
         request.params.id,
         request.user!.org_id,
+        { canFinalize: hasOrgRole(request.user, 'admin') },
       );
       return reply.send({ data: schedule });
     },
@@ -190,6 +200,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgRole('admin'),
         fastify.requireCan('bill.recurring_invoice.cancel'),
         requireScope('read_write'),
       ],
@@ -209,6 +220,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
     {
       preHandler: [
         requireAuth,
+        requireOrgRole('member'),
         fastify.requireCan('bill.recurring_invoice_generate_now.create'),
         requireScope('read_write'),
       ],
@@ -223,6 +235,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
         request.user!.org_id,
         request.user!.id,
         fastify.redis,
+        { canFinalize: hasOrgRole(request.user, 'admin') },
       );
       await emitGeneratedEvent(
         request.user!.org_id,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { checkPlaceholderSecrets } from '@bigbluebam/shared';
 
 const envSchema = z.object({
   DATABASE_URL: z.string().url(),
@@ -50,6 +51,18 @@ export function loadEnv(): Env {
   if (!result.success) {
     console.error('Invalid environment variables:', result.error.flatten().fieldErrors);
     throw new Error('Invalid environment variables');
+  }
+  // Example secrets from .env.example or development defaults are public;
+  // a production process refuses to start with one (warning elsewhere).
+  const placeholderError = checkPlaceholderSecrets({
+    service: 'worker',
+    values: result.data,
+    nodeEnv: process.env.NODE_ENV,
+    refuse: ['INTERNAL_SERVICE_SECRET'],
+  });
+  if (placeholderError) {
+    console.error(placeholderError);
+    throw new Error(placeholderError);
   }
   return result.data;
 }

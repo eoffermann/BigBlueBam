@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { checkPlaceholderSecrets, liveKitSecretPolicy } from '@bigbluebam/shared';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -34,9 +35,11 @@ const envSchema = z.object({
   COOKIE_DOMAIN: z.string().optional(),
   COOKIE_SECURE: z.coerce.boolean().default(false),
 
-  // LiveKit (Bureau mints room access tokens for in-office presence + calls)
-  LIVEKIT_API_KEY: z.string().default('devkey'),
-  LIVEKIT_API_SECRET: z.string().default('devsecret'),
+  // LiveKit (Bureau mints room access tokens for in-office presence + calls).
+  // No default pair: an unset key leaves calling unconfigured (or uses the
+  // SuperUser calling settings) instead of signing with a public value.
+  LIVEKIT_API_KEY: z.string().default(''),
+  LIVEKIT_API_SECRET: z.string().default(''),
   LIVEKIT_URL: z.string().default('ws://localhost:7880'),
 
   // Build metadata
@@ -56,6 +59,22 @@ function loadEnv(): Env {
   if (!result.success) {
     const formatted = result.error.format();
     console.error('Invalid environment variables:', JSON.stringify(formatted, null, 2));
+    process.exit(1);
+  }
+  // Example secrets from .env.example or development defaults are public;
+  // a production process refuses to start with one (warning elsewhere).
+  // The LiveKit development pair is refused too, unless the operator sets
+  // LIVEKIT_ALLOW_DEV_KEYS=1 for a local, non-public stack.
+  const livekit = liveKitSecretPolicy(process.env.LIVEKIT_ALLOW_DEV_KEYS);
+  const placeholderError = checkPlaceholderSecrets({
+    service: 'bureau-api',
+    values: result.data,
+    nodeEnv: process.env.NODE_ENV,
+    refuse: ['SESSION_SECRET', 'INTERNAL_SERVICE_SECRET', ...livekit.refuse],
+    warn: livekit.warn,
+  });
+  if (placeholderError) {
+    console.error(placeholderError);
     process.exit(1);
   }
   return result.data;

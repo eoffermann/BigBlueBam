@@ -23,6 +23,7 @@ import {
   tasksStub,
   taskParentLinksStub,
   projects,
+  projectMemberships,
 } from '../db/schema/index.js';
 import { ForbiddenError, NotFoundError } from '../lib/errors.js';
 import { slugify } from '../lib/slug.js';
@@ -31,6 +32,8 @@ import { applyLayout } from './layout.service.js';
 export interface GenerateFromBamInput {
   org_id: string;
   user_id: string;
+  /** SuperUsers may read any project in the org, as in Bam. */
+  is_superuser?: boolean;
   project_id: string;
   /** Optional name override; defaults to "<Project name> — tasks". */
   name?: string;
@@ -67,6 +70,24 @@ export async function generateDiagramFromBam(
     .limit(1);
   if (!project) {
     throw new ForbiddenError('Project not found in this org, or you do not have access.');
+  }
+  // Every generated node links to one of the project's tasks, so the caller
+  // must be able to work in the project (Bam's rule: a project member, or a
+  // SuperUser).
+  if (!input.is_superuser) {
+    const [membership] = await db
+      .select({ user_id: projectMemberships.user_id })
+      .from(projectMemberships)
+      .where(
+        and(
+          eq(projectMemberships.project_id, input.project_id),
+          eq(projectMemberships.user_id, input.user_id),
+        ),
+      )
+      .limit(1);
+    if (!membership) {
+      throw new ForbiddenError('Project not found in this org, or you do not have access.');
+    }
   }
 
   // 2. Pull every task in the project. Filter completed tasks unless the
@@ -238,9 +259,10 @@ export async function generateDiagramFromBam(
  * Re-resolution helper used by the two-way sync pass: find every
  * blueprint_node that points at a given bam.task. Returns an empty array
  * when nothing is linked. Used by the api's task-update path to push
- * label/description changes into linked diagrams.
+ * label/description changes into linked diagrams. Only nodes in diagrams
+ * of the task's own org are returned.
  */
-export async function findNodesLinkedToTask(taskId: string): Promise<
+export async function findNodesLinkedToTask(taskId: string, orgId: string): Promise<
   Array<{
     id: string;
     diagram_id: string;
@@ -263,6 +285,7 @@ export async function findNodesLinkedToTask(taskId: string): Promise<
       and(
         eq(blueprintNodes.ref_entity_type, 'bam.task'),
         eq(blueprintNodes.ref_entity_id, taskId),
+        eq(blueprintDiagrams.org_id, orgId),
       ),
     );
   return rows;
@@ -291,10 +314,11 @@ export interface ApplyTaskSyncOpts {
  */
 export async function applyTaskSyncToNodes(
   taskId: string,
+  orgId: string,
   patch: { title?: string | null; description?: string | null },
   opts: ApplyTaskSyncOpts = {},
 ): Promise<{ updated: number; affected_diagrams: string[] }> {
-  const nodes = await findNodesLinkedToTask(taskId);
+  const nodes = await findNodesLinkedToTask(taskId, orgId);
   let updated = 0;
   const affectedDiagrams = new Set<string>();
   for (const n of nodes) {

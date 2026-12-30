@@ -4,7 +4,7 @@
  * The Banter-internal call lifecycle (banter_calls rows, livekit_room_name
  * column, invite-agent route) has been retired in favor of the suite-wide
  * Bureau docked-box. A voice agent now lives inside a bureau-managed room
- * named `huddle-banter-{channel_id}` (or any other `huddle-{app}-{id}`)
+ * named `huddle-banter-{org_id}-{channel_id}` (or any other `huddle-{app}-{org_id}-{id}`)
  * and does not need to know about a banter_calls.id.
  *
  * The remaining surface on this file is still used by:
@@ -32,7 +32,7 @@ export interface SpawnAgentOptions {
   mode: string;
   /**
    * Canonical room name to join. For bureau-managed flows pass the
-   * `huddle-{app}-{surface_id}` name; the voice-agent service joins
+   * `huddle-{app}-{org_id}-{surface_id}` name; the voice-agent service joins
    * that LiveKit room and does not look up any banter_calls row.
    */
   room_name?: string;

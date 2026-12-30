@@ -89,7 +89,16 @@ export function BoardCanvasPage({ boardId, onNavigate }: BoardCanvasPageProps) {
   const [apiReady, setApiReady] = useState(false);
 
   // Real-time sync via WebSocket (layered on top of localStorage persistence)
-  const { sendChanges, sendPointer, status, peerCount } = useBoardSync(boardId, getAPI);
+  const { sendChanges, sendPointer, status, peerCount, canEdit, locked } = useBoardSync(
+    boardId,
+    getAPI,
+  );
+  // The server's answer to "may this user draw here?" (room_state can_edit).
+  // Read-only users see the board but nothing they do is saved, so the
+  // canvas opens in view mode instead of accepting strokes that vanish.
+  const readOnly = canEdit === false;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   // Load initial data: prefer localStorage, fall back to server, then empty
   const [initialData] = useState(() => {
@@ -121,6 +130,22 @@ export function BoardCanvasPage({ boardId, onNavigate }: BoardCanvasPageProps) {
       .catch(() => {/* ignore */});
   }, [boardId, initialData, apiReady]);
 
+  // Once the board is known to be read-only for this user, show the saved
+  // board rather than whatever this browser kept locally (local strokes
+  // were never saved). The local copy is left in storage untouched.
+  useEffect(() => {
+    if (!readOnly || !apiReady) return;
+    fetch(`/board/api/v1/boards/${boardId}/scene`, { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        const elements = res?.data?.elements;
+        if (Array.isArray(elements) && excalidrawAPIRef.current) {
+          excalidrawAPIRef.current.updateScene({ elements });
+        }
+      })
+      .catch(() => {/* ignore */});
+  }, [boardId, readOnly, apiReady]);
+
   // Track the last set of elements so the beforeunload beacon can flush
   // them synchronously when the user closes the tab. Without this the
   // 3s HTTP debounce can be in-flight when the page unloads, the fetch
@@ -133,6 +158,8 @@ export function BoardCanvasPage({ boardId, onNavigate }: BoardCanvasPageProps) {
 
   const handleChange = useCallback(
     (elements: readonly any[], appState: Record<string, any>, files: any) => {
+      // Read-only: nothing to save or send (the server would refuse it).
+      if (readOnlyRef.current) return;
       latestElementsRef.current = elements;
       debouncedSave(boardId, elements, appState, files);
       debouncedServerSave(boardId, elements);
@@ -150,6 +177,7 @@ export function BoardCanvasPage({ boardId, onNavigate }: BoardCanvasPageProps) {
   // pick up the slack in that case.
   useEffect(() => {
     const handler = () => {
+      if (readOnlyRef.current) return;
       const els = latestElementsRef.current;
       if (!els || els.length === 0) return;
       try {
@@ -185,9 +213,21 @@ export function BoardCanvasPage({ boardId, onNavigate }: BoardCanvasPageProps) {
             onChange={handleChange}
             onPointerUpdate={sendPointer}
             theme={isDark ? 'dark' : 'light'}
+            viewModeEnabled={readOnly}
             validateEmbeddable
           />
         </div>
+
+        {readOnly && (
+          <div
+            role="status"
+            className="absolute top-16 left-1/2 -translate-x-1/2 z-20 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-sm text-amber-900 shadow-sm dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+          >
+            {locked
+              ? 'This board is locked. Only its owner or an admin can edit it.'
+              : 'View only. Only the board creator, an org admin, or someone added as an editor can draw here.'}
+          </div>
+        )}
 
         {/* Floating toolbar on top of canvas */}
         <BoardToolbar

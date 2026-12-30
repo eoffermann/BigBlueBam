@@ -292,7 +292,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const doc = (request as any).document;
       const { yjs_state, ...rest } = doc;
-      return reply.send({ data: rest });
+      return reply.send({ data: { ...rest, can_edit: request.documentAccess?.canEdit === true } });
     },
   );
 
@@ -302,9 +302,12 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireDocumentAccess(), shadowOnly('brief.document.get')] },
     async (request, reply) => {
       const doc = (request as any).document;
-      // Exclude yjs_state from default response for size; clients fetch it separately
+      // Exclude yjs_state from default response for size; clients fetch it separately.
+      // can_edit is the caller's edit right under the shared rule
+      // (lib/document-access.ts) so the editor can open read-only instead of
+      // accepting typing the server will not save.
       const { yjs_state, ...rest } = doc;
-      return reply.send({ data: rest });
+      return reply.send({ data: { ...rest, can_edit: request.documentAccess?.canEdit === true } });
     },
   );
 

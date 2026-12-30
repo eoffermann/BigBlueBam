@@ -1,15 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
-import { eq, and, isNotNull, isNull, desc } from 'drizzle-orm';
+import { eq, and, inArray, isNotNull, isNull, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { tasks } from '../db/schema/tasks.js';
 import { projects } from '../db/schema/projects.js';
-import { apiKeys } from '../db/schema/api-keys.js';
-import { users } from '../db/schema/users.js';
 import { projectCalendarTokens } from '../db/schema/project-calendar-tokens.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireProjectAccess } from '../middleware/authorize.js';
+import { findApiKeyForToken } from '../lib/api-key-lookup.js';
 import argon2 from 'argon2';
 
 function escapeIcal(text: string): string {
@@ -166,53 +165,33 @@ export default async function icalRoutes(fastify: FastifyInstance) {
   // ── GET /me/calendar.ics?token=API_KEY ────────────────────────────────
   fastify.get<{ Querystring: { token?: string } }>(
     '/me/calendar.ics',
+    // The handler limits the feed to a restricted key's projects itself.
+    { config: { projectRestrictedKeyAllowed: true } },
     async (request, reply) => {
       // Authenticate via token query parameter or standard auth
       let userId: string | null = null;
+      // The feed lists the user's tasks in the org the credential acts in,
+      // limited to an API key's projects when it has a project restriction.
+      let orgId: string | null = null;
+      let projectIds: string[] | null = null;
 
       if (request.user) {
         userId = request.user.id;
+        orgId = request.user.org_id;
+        projectIds = request.user.api_key_project_ids ?? null;
       } else if (request.query.token) {
-        const token = request.query.token;
-        const prefix = token.slice(0, 8);
-
-        // #40 sibling: service-account tokens are `bbam_svc_<random>`, so
-        // token.slice(0,8) is the literal 'bbam_svc' for every svc key — a
-        // degenerate bucket. This path has no DoS cap (it verifies every
-        // fetched candidate), so the only risk is the fetch window truncating
-        // the bucket and excluding a valid svc key past the 10th row; raise the
-        // limit for that known bucket to match the auth-plugin fix. (Mirrors
-        // SVC_BUCKET_MAX in plugins/auth.ts; svc tokens as iCal feed tokens are
-        // rare, but the root cause is shared.)
-        const SVC_KEY_PREFIX = 'bbam_svc';
-        const candidates = await db
-          .select({
-            apiKey: apiKeys,
-            user: { id: users.id },
-          })
-          .from(apiKeys)
-          .innerJoin(users, eq(apiKeys.user_id, users.id))
-          .where(eq(apiKeys.key_prefix, prefix))
-          .limit(prefix === SVC_KEY_PREFIX ? 64 : 10);
-
-        for (const candidate of candidates) {
-          if (candidate.apiKey.expires_at && new Date(candidate.apiKey.expires_at) < new Date()) {
-            continue;
-          }
-          try {
-            const valid = await argon2.verify(candidate.apiKey.key_hash, token);
-            if (valid) {
-              userId = candidate.user.id;
-              // Update last_used_at
-              await db
-                .update(apiKeys)
-                .set({ last_used_at: new Date() })
-                .where(eq(apiKeys.id, candidate.apiKey.id));
-              break;
-            }
-          } catch {
-            continue;
-          }
+        // Same lookup, rotation and expiry rules as Bearer API keys.
+        const candidate = await findApiKeyForToken(request.query.token, { log: request.log });
+        // An agent an org admin has disabled does not authenticate here
+        // either (the lookup already refuses expired keys and inactive
+        // accounts).
+        if (candidate && !candidate.agent_disabled) {
+          userId = candidate.user.id;
+          orgId = candidate.apiKey.org_id;
+          projectIds =
+            candidate.apiKey.project_ids && candidate.apiKey.project_ids.length > 0
+              ? candidate.apiKey.project_ids
+              : null;
         }
       }
 
@@ -237,10 +216,13 @@ export default async function icalRoutes(fastify: FastifyInstance) {
           priority: tasks.priority,
         })
         .from(tasks)
+        .innerJoin(projects, eq(projects.id, tasks.project_id))
         .where(
           and(
             eq(tasks.assignee_id, userId),
             isNotNull(tasks.due_date),
+            orgId ? eq(projects.org_id, orgId) : undefined,
+            projectIds ? inArray(tasks.project_id, projectIds) : undefined,
           ),
         );
 

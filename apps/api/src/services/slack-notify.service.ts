@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { slackIntegrations } from '../db/schema/slack-integrations.js';
 import { taskUrl } from '../lib/urls.js';
 import { validateExternalUrl } from '../lib/url-validator.js';
+import { safeFetch } from '@bigbluebam/shared/outbound-url';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Slack outbound notifications
@@ -77,11 +78,18 @@ export async function postToSlack(
     const body: Record<string, unknown> = { text: message.text };
     if (message.blocks) body.blocks = message.blocks;
 
-    const res = await fetch(integration.webhook_url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    // safeFetch re-applies the rule at connect time (DNS answers) and does
+    // not follow redirects.
+    const res = await safeFetch(
+      integration.webhook_url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      { maxRedirects: 0, timeoutMs: 10_000 },
+    );
+    await res.body?.cancel().catch(() => {});
 
     if (!res.ok) {
       console.error('[slack-notify] Slack webhook returned non-OK status', {

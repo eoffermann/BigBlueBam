@@ -25,7 +25,15 @@ pnpm install
 
 # Copy environment configuration
 cp .env.example .env
-# Edit .env with your local secrets
+# Every secret in .env.example ships empty, and docker compose will not
+# start postgres (or anything else) until they are filled. Run
+# `openssl rand -hex 32` once per secret and paste the value in:
+#   POSTGRES_PASSWORD, REDIS_PASSWORD, MINIO_ROOT_PASSWORD, SESSION_SECRET,
+#   INTERNAL_HELPDESK_SECRET, INTERNAL_SERVICE_SECRET, BLIP_INGEST_PEPPER,
+#   LIVEKIT_API_KEY, LIVEKIT_API_SECRET
+# A local stack that nobody else can reach may instead use LiveKit's
+# development pair: LIVEKIT_API_KEY=devkey, LIVEKIT_API_SECRET=secret and
+# LIVEKIT_ALLOW_DEV_KEYS=1.
 
 # Start data services (PostgreSQL, Redis, MinIO) + the migrate one-shot
 docker compose up -d postgres redis minio migrate

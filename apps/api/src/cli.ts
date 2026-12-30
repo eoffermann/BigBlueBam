@@ -11,7 +11,9 @@ import { apiKeys } from './db/schema/api-keys.js';
 import { agentPolicies } from './db/schema/agent-policies.js';
 import { accountGroupMemberships } from './db/schema/permissions.js';
 import { sessions } from './db/schema/sessions.js';
+import { projects } from './db/schema/projects.js';
 import { pgTable, uuid, varchar, text, timestamp } from 'drizzle-orm/pg-core';
+import { apiKeyStorageFields } from '@bigbluebam/shared';
 
 // User-facing passwords (admin-issued resets, the CLI reset-password
 // command) all flow through the shared password generator service so a
@@ -19,12 +21,18 @@ import { pgTable, uuid, varchar, text, timestamp } from 'drizzle-orm/pg-core';
 // (api keys, locked-account marker hashes) still use randomBytes directly
 // because they are not user-typed.
 import { generatePassword } from './services/password-generator.service.js';
+import { currentAddressConfirmedSet } from './lib/email-confirmation.js';
 import { isRunCredentialKeyName } from './lib/run-credential-name.js';
 import { seedDefaultPriorities } from './services/priorities.service.js';
 import {
   addServiceAccountToProjects,
   type AddServiceAccountToProjectsResult,
 } from './services/service-account-projects.js';
+import { backfillAcceptedGuestChannelMemberships } from './services/guest-channel-access.service.js';
+import {
+  findMisplacedLlmProviders,
+  disableLlmProviders,
+} from './services/llm-provider-audit.service.js';
 
 // Wave E.F: fixed UUIDs of the five built-in permission groups (seeded by
 // migration 0146). Used by cli.ts to upsert account_group_memberships
@@ -93,6 +101,12 @@ Commands:
   revoke-helpdesk-agent-key  Revoke a helpdesk agent API key by its key_prefix (soft by default)
   list-orgs          List all organizations (id, slug, name) — helper for other commands
   reset-password     Reset a user's password by email (generates one if --password omitted)
+  backfill-guest-channels  Add existing guests to the Banter channels on their accepted
+                             invitation (one-time catch-up; safe to re-run, never removes)
+  audit-llm-providers  List LLM providers outside their creator's or project's org
+                     (--disable turns them off and clears their default flag)
+  verify-email       Mark a user's current email address as confirmed (installs without email
+                     delivery; a password reset does not confirm it)
 
 Common user roles:       owner, admin, member, viewer, guest
 Common API key scopes:   read, read_write, admin
@@ -136,7 +150,9 @@ Examples:
   # projects):
   cli add-service-account-to-projects --email svc+triage-agent-acme@system.local --all-projects
 
-  # Mint a per-agent helpdesk API key for a Bam employee (printed ONCE)
+  # Mint a per-agent helpdesk API key for a Bam employee (printed ONCE).
+  # The key makes a member a helpdesk agent in EVERY org where they are a
+  # member (not viewer or guest): keys are not tied to one org.
   cli create-helpdesk-agent-key --email agent@co.com --name "agent-mbp" \\
       --expires-days 365
 
@@ -154,12 +170,19 @@ Examples:
 
   # Reset a user's password to one you supply (min 12 chars)
   cli reset-password --email user@example.com --password 'My$tr0ngPw!'
+
+  # Review LLM providers that sit outside their org, then turn them off
+  cli audit-llm-providers
+  cli audit-llm-providers --disable
+  # Confirm a user's email address by hand (no email delivery configured).
+  # Only after checking the person really uses that address.
+  cli verify-email --email user@example.com
 `);
 }
 
 function parseArgs(args: string[]): Record<string, string> {
   const result: Record<string, string> = {};
-  const booleanFlags = new Set(['superuser', 'hard', 'force', 'all-projects']);
+  const booleanFlags = new Set(['superuser', 'hard', 'force', 'all-projects', 'disable']);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg.startsWith('--')) {
@@ -427,12 +450,25 @@ async function createApiKey(flags: Record<string, string>) {
       process.exit(1);
     }
 
-    // Token format: bbam_<base64url 32 bytes>. The auth plugin slices the
-    // first 8 characters as the lookup prefix (apps/api/src/plugins/auth.ts)
-    // so we store exactly 8 characters in key_prefix to match.
+    // A project restriction must name a project in the key's org.
+    if (projectId) {
+      const [project] = await db
+        .select({ org_id: projects.org_id })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .limit(1);
+      if (!project || project.org_id !== org.id) {
+        console.error(`Error: project ${projectId} is not in org "${org.slug}"`);
+        process.exit(1);
+      }
+    }
+
+    // Token format: bbam_<base64url 32 bytes>. Stored with its 8-char
+    // key_prefix (display hint) and key_lookup (SHA-256 of the token),
+    // which is how every service finds the key.
     const randomToken = randomBytes(32).toString('base64url');
     const fullToken = `bbam_${randomToken}`;
-    const prefix = fullToken.slice(0, 8);
+    const { key_prefix: prefix, key_lookup: keyLookup } = await apiKeyStorageFields(fullToken);
     const keyHash = await argon2.hash(fullToken);
 
     const expiresAt = expiresDaysStr
@@ -447,6 +483,7 @@ async function createApiKey(flags: Record<string, string>) {
         name: name!,
         key_hash: keyHash,
         key_prefix: prefix,
+        key_lookup: keyLookup,
         scope,
         project_ids: projectId ? [projectId] : null,
         expires_at: expiresAt,
@@ -575,13 +612,12 @@ async function createServiceAccount(flags: Record<string, string>) {
       });
     }
 
-    // Mint the API key with the bbam_svc_ prefix.
-    // auth.ts slices the first 8 chars as key_prefix, so the stored prefix
-    // will be exactly 'bbam_svc' which is distinct from the generic 'bbam_xxx'
-    // human API keys. The rest of the token is base64url entropy.
+    // Mint the API key with the bbam_svc_ prefix. key_prefix is the
+    // literal 'bbam_svc' for every service key (a display hint only);
+    // key_lookup (SHA-256 of the token) is what finds this key.
     const randomToken = randomBytes(32).toString('base64url');
     const fullToken = `bbam_svc_${randomToken}`;
-    const prefix = fullToken.slice(0, 8);
+    const { key_prefix: prefix, key_lookup: keyLookup } = await apiKeyStorageFields(fullToken);
     const keyHash = await argon2.hash(fullToken);
 
     const [key] = await db
@@ -592,6 +628,7 @@ async function createServiceAccount(flags: Record<string, string>) {
         name: `${name} (service account)`,
         key_hash: keyHash,
         key_prefix: prefix,
+        key_lookup: keyLookup,
         scope,
         project_ids: null,
         expires_at: null,
@@ -721,6 +758,11 @@ async function createHelpdeskAgentKey(flags: Record<string, string>) {
     console.log(`  Token:     ${fullToken}`);
     console.log('');
     console.log(`  Use in requests as:  X-Agent-Key: ${fullToken}`);
+    console.log('');
+    console.log(
+      `  Scope: ${user.email} is now a helpdesk agent in every org where they are an owner, admin or member`,
+    );
+    console.log('  (viewers and guests are never agents). Keys are not tied to one org.');
   } finally {
     await client.end();
   }
@@ -925,6 +967,101 @@ async function resetPasswordCli(flags: Record<string, string>) {
   }
 }
 
+/**
+ * One-time catch-up: guests who accepted an invitation before acceptance
+ * started adding their Banter channel memberships get those channels now.
+ * Additive and idempotent (see guest-channel-access.service.ts).
+ */
+async function backfillGuestChannelsCli() {
+  const started = Date.now();
+  const { db, client } = getDb();
+  try {
+    console.log('Backfilling Banter channel memberships for accepted guest invitations...');
+    const { guests } = await backfillAcceptedGuestChannelMemberships(db, (line) =>
+      console.log(line),
+    );
+    console.log(
+      `Done: ${guests} guest(s) checked in ${((Date.now() - started) / 1000).toFixed(1)}s.`,
+    );
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * List org- and project-scope LLM providers that sit outside their
+ * creator's org, or whose project belongs to another org. With --disable,
+ * turn those providers off and clear their default flag (rows are kept).
+ */
+async function auditLlmProvidersCli(flags: Record<string, string>) {
+  const disable = flags.disable === 'true';
+  const { db, client } = getDb();
+  try {
+    console.log('Checking LLM provider rows against their orgs...');
+    const misplaced = await findMisplacedLlmProviders(db);
+    if (misplaced.length === 0) {
+      console.log('No LLM provider rows outside their org were found.');
+      return;
+    }
+    console.log(`Found ${misplaced.length} LLM provider row(s) outside their org:`);
+    for (const p of misplaced) {
+      console.log(
+        `  ${p.id}  scope=${p.scope}  org=${p.organization_id ?? '-'}` +
+          `${p.project_id ? `  project=${p.project_id} (project org ${p.project_org_id ?? '-'})` : ''}` +
+          `  default=${p.is_default}  enabled=${p.enabled}` +
+          `  created_by=${p.creator_email ?? p.created_by}  reasons=${p.reasons.join(',')}`,
+      );
+    }
+    if (!disable) {
+      console.log('');
+      console.log('Nothing changed. Re-run with --disable to turn these providers off.');
+      return;
+    }
+    const disabled = await disableLlmProviders(
+      db,
+      misplaced.map((p) => p.id),
+    );
+    console.log(`Disabled ${disabled.length} provider(s) and cleared their default flag.`);
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * Mark a user's current email address as confirmed, for installs that cannot
+ * deliver the confirmation email (no SMTP). Only do this once you know the
+ * person really uses that address: a confirmed address lets the account see
+ * and accept org invitations sent to it. Same update as redeeming the
+ * confirmation link (lib/email-confirmation.ts).
+ */
+async function verifyEmailCli(flags: Record<string, string>) {
+  requireFlags(flags, ['email']);
+  const email = flags.email!.toLowerCase().trim();
+
+  const { db, client } = getDb();
+  try {
+    const [user] = await db
+      .update(users)
+      .set(currentAddressConfirmedSet())
+      .where(sql`lower(${users.email}) = ${email}`)
+      .returning({ id: users.id, email: users.email, pending_email: users.pending_email });
+
+    if (!user) {
+      console.error(`Error: no user found with email ${email}`);
+      process.exit(1);
+    }
+
+    console.log('Email address confirmed:');
+    console.log(`  User ID:  ${user.id}`);
+    console.log(`  Email:    ${user.email}`);
+    if (user.pending_email) {
+      console.log(`  Note:     a change to ${user.pending_email} is still pending; it is unchanged.`);
+    }
+  } finally {
+    await client.end();
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const command = args[0];
@@ -973,6 +1110,15 @@ async function main() {
         break;
       case 'reset-password':
         await resetPasswordCli(flags);
+        break;
+      case 'backfill-guest-channels':
+        await backfillGuestChannelsCli();
+        break;
+      case 'audit-llm-providers':
+        await auditLlmProvidersCli(flags);
+        break;
+      case 'verify-email':
+        await verifyEmailCli(flags);
         break;
       default:
         console.error(`Unknown command: ${command}`);

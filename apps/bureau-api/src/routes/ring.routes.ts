@@ -11,7 +11,8 @@
  *
  *   Ring is a notification that draws the recipient's attention to a surface
  *   they already (or could) be on. The LiveKit room for the surface ALWAYS
- *   exists; it is the canonical room `huddle-{surface_app}-{surface_id}`,
+ *   exists; it is the canonical room `huddle-{surface_app}-{org_id}-{surface_id}`
+ *   (buildSurfaceHuddleRoomName in @bigbluebam/shared),
  *   and the recipient's bureau-client SDK joins it the moment they navigate
  *   to the surface URL. There is no separate "let's start a call" step on
  *   accept — the SDK's ActiveCallManager (packages/bureau-client/src/active-room.ts)
@@ -33,13 +34,14 @@
  *      incoming-call overlay.
  *   4. On accept, the recipient's bureau-client navigates to the surface
  *      URL; the SDK's ActiveCallManager observes the location change and
- *      joins LiveKit room `huddle-{surface_app}-{surface_id}` — which the
- *      sender's SDK is already in by the same rule.
+ *      joins LiveKit room `huddle-{surface_app}-{org_id}-{surface_id}` — which
+ *      the sender's SDK is already in by the same rule.
  *
- * Sender authorization: we do NOT cross-app-access-check the surface here
- * for the same reason as POST /v1/surface-huddle/token — the sender knows
- * the surface URL because their own bureau-client mount told us, which
- * means the surface's own app already authorized them onto it.
+ * Sender authorization: a ring only notifies an active member of the
+ * sender's org; it grants no call access. Joining the call always goes
+ * through POST /v1/surface-huddle/token, which checks that the caller can
+ * read the surface's entity (a reported location is not proof of access),
+ * so neither sender nor recipient reaches a call for a page they cannot open.
  */
 
 import type { FastifyInstance } from 'fastify';

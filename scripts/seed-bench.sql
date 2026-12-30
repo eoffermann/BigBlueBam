@@ -29,10 +29,11 @@ BEGIN
   VALUES (v_org, 'Engineering Overview', 'Cross-product engineering metrics for leadership', 'organization', true, 300, '[]', v_u1, v_u1)
   RETURNING id INTO d1;
 
-  -- Widget: Total Open Tasks (KPI card)
+  -- Widget: Total Tasks (KPI card). bam.tasks exposes state only as state_id
+  -- (a task_states id), so there is no declared field for "not done".
   INSERT INTO bench_widgets (dashboard_id, name, widget_type, data_source, entity, query_config, viz_config)
-  VALUES (d1, 'Open Tasks', 'kpi_card', 'bam', 'tasks',
-    '{"measures":[{"field":"id","agg":"count","alias":"open_tasks"}],"filters":[{"field":"state","op":"neq","value":"done"}]}',
+  VALUES (d1, 'Total Tasks', 'kpi_card', 'bam', 'tasks',
+    '{"measures":[{"field":"id","agg":"count","alias":"total_tasks"}]}',
     '{"format":"number","suffix":"tasks"}'
   ) RETURNING id INTO w1;
 
@@ -43,17 +44,18 @@ BEGIN
     '{"colors":["#ef4444","#f97316","#f59e0b","#3b82f6","#94a3b8"],"show_legend":true}'
   ) RETURNING id INTO w2;
 
-  -- Widget: Story Points Completed (Counter)
+  -- Widget: Story Points Added (Counter). Charted from bam.tasks: the
+  -- daily_task_throughput view has no org column and returns no rows.
   INSERT INTO bench_widgets (dashboard_id, name, widget_type, data_source, entity, query_config, viz_config)
-  VALUES (d1, 'Points Completed (30d)', 'counter', 'bench', 'daily_task_throughput',
-    '{"measures":[{"field":"points_completed","agg":"sum","alias":"total_points"}],"filters":[{"field":"day","op":"gte","value":"2026-03-08"}]}',
+  VALUES (d1, 'Story Points Added (30d)', 'counter', 'bam', 'tasks',
+    '{"measures":[{"field":"story_points","agg":"sum","alias":"total_points"}],"date_range":{"preset":"last_30_days"}}',
     '{"format":"number"}'
   ) RETURNING id INTO w3;
 
   -- Widget: Task State Distribution (Pie chart)
   INSERT INTO bench_widgets (dashboard_id, name, widget_type, data_source, entity, query_config, viz_config)
   VALUES (d1, 'Task State Distribution', 'pie_chart', 'bam', 'tasks',
-    '{"measures":[{"field":"id","agg":"count","alias":"count"}],"dimensions":[{"field":"state"}]}',
+    '{"measures":[{"field":"id","agg":"count","alias":"count"}],"dimensions":[{"field":"state_id","alias":"state"}]}',
     '{"colors":["#3b82f6","#f59e0b","#8b5cf6","#10b981","#94a3b8"]}'
   ) RETURNING id INTO w4;
 

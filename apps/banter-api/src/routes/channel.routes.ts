@@ -12,6 +12,13 @@ import {
 } from '../db/schema/index.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { requireChannelMember, requireChannelAdmin, requireChannelOwner } from '../middleware/channel-auth.js';
+import {
+  callerMaySeeChannel,
+  canUsePublicChannelsWithoutMembership,
+  guestMayStartConversationWith,
+  isGuestCaller,
+  listActiveNonGuestOrgMemberIds,
+} from '../lib/guest-access.js';
 import { broadcastToOrg, broadcastToChannel, broadcastToUser } from '../services/realtime.js';
 import { getEffectiveBanterPermissions } from '../services/org-permissions-bridge.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -21,6 +28,7 @@ import { clearChannelSubscriptions } from '../services/feed-subscriptions.servic
 // Presence comes from the shared effective-status rule (explicit sticky
 // status, else activity), the same values presence.changed carries.
 import { getPresenceView, getPresenceViews } from '../services/presence.service.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 
 const createChannelSchema = z.object({
   name: z
@@ -115,7 +123,7 @@ async function resolveUserIdByIdentifier(
       .from(users)
       .where(
         and(
-          eq(users.org_id, orgId),
+          orgMemberCondition(users.id, orgId),
           eq(users.is_active, true),
           sql`lower(${users.email}) = ${email}`,
         ),
@@ -132,7 +140,7 @@ async function resolveUserIdByIdentifier(
     .from(users)
     .where(
       and(
-        eq(users.org_id, orgId),
+        orgMemberCondition(users.id, orgId),
         eq(users.is_active, true),
         sql`regexp_replace(regexp_replace(lower(${users.display_name}), '\\s+', '-', 'g'), '[^a-z0-9-]', '', 'g') = ${handle}`,
       ),
@@ -170,7 +178,8 @@ export default async function channelRoutes(fastify: FastifyInstance) {
           .where(and(eq(banterChannels.org_id, user.org_id), eq(banterChannels.type, 'public')))
           .limit(1);
 
-        if (!existing) {
+        // A guest never bootstraps #general (they would become its owner).
+        if (!existing && !isGuestCaller(user)) {
           await db.transaction(async (tx) => {
             // Atomic insert: if another request already created #general, this is a no-op.
             const inserted = await tx
@@ -203,15 +212,13 @@ export default async function channelRoutes(fastify: FastifyInstance) {
               role: 'owner',
             }).onConflictDoNothing();
 
-            // Add all other active org members
-            const orgMembers = await tx.execute(
-              sql`SELECT id FROM users WHERE org_id = ${user.org_id} AND is_active = true AND id != ${user.id}`
-            );
-            const memberRows = Array.isArray(orgMembers) ? orgMembers : (orgMembers as any).rows ?? [];
-            for (const m of memberRows) {
+            // Add all other active org members. Guests are left out: they
+            // only join the channels they are invited to.
+            const memberIds = await listActiveNonGuestOrgMemberIds(user.org_id, user.id, tx);
+            for (const memberId of memberIds) {
               await tx.insert(banterChannelMemberships).values({
                 channel_id: general.id,
-                user_id: (m as any).id,
+                user_id: memberId,
                 role: 'member',
               }).onConflictDoNothing();
             }
@@ -359,6 +366,19 @@ export default async function channelRoutes(fastify: FastifyInstance) {
       const user = request.user!;
       const body = createChannelSchema.parse(request.body);
 
+      // Guests only use the channels they are invited to; they never create
+      // channels, whatever the org's creation policy (lib/guest-access.ts).
+      if (isGuestCaller(user)) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Guests cannot create channels',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
       // Enforce org-level banter channel-creation permission.
       //
       // allow_channel_creation has three meaningful values (the legacy
@@ -460,18 +480,16 @@ export default async function channelRoutes(fastify: FastifyInstance) {
         role: 'owner',
       });
 
-      // If first channel, add all org members
+      // If first channel, add all org members (guests left out: they only
+      // join the channels they are invited to).
       if (isFirstChannel) {
-        const orgUsers = await db
-          .select({ id: users.id })
-          .from(users)
-          .where(and(eq(users.org_id, user.org_id), eq(users.is_active, true), ne(users.id, user.id)));
+        const memberIds = await listActiveNonGuestOrgMemberIds(user.org_id, user.id);
 
-        if (orgUsers.length > 0) {
+        if (memberIds.length > 0) {
           await db.insert(banterChannelMemberships).values(
-            orgUsers.map((u) => ({
+            memberIds.map((memberId) => ({
               channel_id: channel.id,
-              user_id: u.id,
+              user_id: memberId,
               role: 'member' as const,
             })),
           );
@@ -479,7 +497,7 @@ export default async function channelRoutes(fastify: FastifyInstance) {
           // Update member count
           await db
             .update(banterChannels)
-            .set({ member_count: orgUsers.length + 1 })
+            .set({ member_count: memberIds.length + 1 })
             .where(eq(banterChannels.id, channel.id));
         }
       }
@@ -553,6 +571,18 @@ export default async function channelRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const user = request.user!;
       const body = bulkCreateChannelSchema.parse(request.body);
+
+      // Guests never create channels (same rule as single-create).
+      if (isGuestCaller(user)) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Guests cannot create channels',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
 
       // Org-level permission enforcement for non-admin members. Mirrors the
       // single-create gate: if members can't create channels at all, reject
@@ -681,19 +711,17 @@ export default async function channelRoutes(fastify: FastifyInstance) {
           }).onConflictDoNothing();
 
           // First channel in a previously-empty org: add all active org
-          // members and set the authoritative member_count. Same fanout as
-          // single-create, minus the forced #general rename.
+          // members (guests left out) and set the authoritative
+          // member_count. Same fanout as single-create, minus the forced
+          // #general rename.
           if (isFirstInEmptyOrg) {
-            const orgUsers = await db
-              .select({ id: users.id })
-              .from(users)
-              .where(and(eq(users.org_id, user.org_id), eq(users.is_active, true), ne(users.id, user.id)));
+            const memberIds = await listActiveNonGuestOrgMemberIds(user.org_id, user.id);
 
-            if (orgUsers.length > 0) {
+            if (memberIds.length > 0) {
               await db.insert(banterChannelMemberships).values(
-                orgUsers.map((u) => ({
+                memberIds.map((memberId) => ({
                   channel_id: channel.id,
-                  user_id: u.id,
+                  user_id: memberId,
                   role: 'member' as const,
                 })),
               ).onConflictDoNothing();
@@ -784,6 +812,10 @@ export default async function channelRoutes(fastify: FastifyInstance) {
       const search = typeof rawSearch === 'string' ? rawSearch.trim().slice(0, 100) : '';
       const pattern = `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
+      // Guests only see the public channels they were added to, unless the
+      // org allows guest access (lib/guest-access.ts).
+      const seesAllPublic = await canUsePublicChannelsWithoutMembership(user);
+
       const channels = await db
         .select()
         .from(banterChannels)
@@ -792,6 +824,13 @@ export default async function channelRoutes(fastify: FastifyInstance) {
             eq(banterChannels.org_id, user.org_id),
             eq(banterChannels.type, 'public'),
             eq(banterChannels.is_archived, false),
+            seesAllPublic
+              ? undefined
+              : sql`EXISTS (
+                  SELECT 1 FROM ${banterChannelMemberships}
+                   WHERE ${banterChannelMemberships.channel_id} = ${banterChannels.id}
+                     AND ${banterChannelMemberships.user_id} = ${user.id}
+                )`,
             search
               ? or(
                   ilike(banterChannels.name, pattern),
@@ -848,22 +887,10 @@ export default async function channelRoutes(fastify: FastifyInstance) {
         return reply.send({ data: null });
       }
 
-      // Private channel isolation: hide membership-less hits (treat as null).
-      if (channel.type === 'private') {
-        const [membership] = await db
-          .select({ id: banterChannelMemberships.id })
-          .from(banterChannelMemberships)
-          .where(
-            and(
-              eq(banterChannelMemberships.channel_id, channel.id),
-              eq(banterChannelMemberships.user_id, user.id),
-            ),
-          )
-          .limit(1);
-
-        if (!membership) {
-          return reply.send({ data: null });
-        }
+      // Channel isolation: hide membership-less hits (treat as null) unless
+      // the channel is public and the caller may use public channels.
+      if (!(await callerMaySeeChannel(user, channel))) {
+        return reply.send({ data: null });
       }
 
       // Shape the payload to match the MCP resolver contract.
@@ -910,30 +937,18 @@ export default async function channelRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // Private channel isolation: verify the requesting user is a member.
+      // Channel isolation: private channels, DMs and group DMs need
+      // membership, and so do public channels for guests (lib/guest-access.ts).
       // Return 404 (not 403) to avoid leaking that the channel exists.
-      if (channel.type === 'private') {
-        const [membership] = await db
-          .select({ id: banterChannelMemberships.id })
-          .from(banterChannelMemberships)
-          .where(
-            and(
-              eq(banterChannelMemberships.channel_id, channel.id),
-              eq(banterChannelMemberships.user_id, user.id),
-            ),
-          )
-          .limit(1);
-
-        if (!membership) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Channel not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
+      if (!(await callerMaySeeChannel(user, channel))) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Channel not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       // Resolve the DM "other participant" so the detail view can show
@@ -1121,6 +1136,19 @@ export default async function channelRoutes(fastify: FastifyInstance) {
           error: {
             code: 'FORBIDDEN',
             message: 'Can only join public channels',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      // Guests are added to channels by an admin (or their invitation); they
+      // cannot add themselves unless the org allows guest access.
+      if (!(await canUsePublicChannelsWithoutMembership(user))) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Guests can only use the channels they were invited to',
             details: [],
             request_id: request.id,
           },
@@ -1348,6 +1376,20 @@ export default async function channelRoutes(fastify: FastifyInstance) {
         targetUserIds = [resolved];
       }
 
+      // A guest who administers a conversation (a group DM they started) may
+      // only bring in people they already share a channel with, the same rule
+      // as starting a DM (lib/guest-access.ts).
+      if (!(await guestMayStartConversationWith(user, targetUserIds))) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Guests can only add people they share a channel with',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
       // Insert memberships (ignore conflicts) and recompute member_count atomically.
       const addedCount = await db.transaction(async (tx) => {
         let count = 0;
@@ -1423,7 +1465,7 @@ export default async function channelRoutes(fastify: FastifyInstance) {
       const orgUsers = await db
         .select({ id: users.id })
         .from(users)
-        .where(and(inArray(users.id, body.user_ids), eq(users.org_id, user.org_id)));
+        .where(and(inArray(users.id, body.user_ids), orgMemberCondition(users.id, user.org_id)));
 
       const channelIds = orgChannels.map((c) => c.id);
       const userIds = orgUsers.map((u) => u.id);

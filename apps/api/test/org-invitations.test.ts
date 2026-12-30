@@ -41,6 +41,7 @@ function pendingInvitation(extra: Record<string, unknown> = {}) {
     id: INVITATION,
     org_id: ORG,
     user_id: INVITEE,
+    invited_email: 'person@example.test',
     role: 'admin',
     project_ids: [PROJECT],
     invited_by: INVITER,
@@ -59,15 +60,27 @@ function seedInvitation(row: Record<string, unknown>) {
   );
 }
 
+/** The invitee and the other account have confirmed their email addresses. */
+function confirmedAccounts(call: { params: unknown[] }) {
+  if (call.params.includes(INVITEE)) {
+    return [{ id: INVITEE, email: 'person@example.test', email_verified: true }];
+  }
+  if (call.params.includes(SOMEONE_ELSE)) {
+    return [{ id: SOMEONE_ELSE, email: 'other@example.test', email_verified: true }];
+  }
+  return [];
+}
+
 /**
  * The org exists (not soft-deleted), the inviter is still a member with
  * `inviterRole`, and the invitee is not a member yet.
  */
 function seedOrgAndInviter(inviterRole = 'owner', orgDeleted = false) {
   setRows('organizations', orgDeleted ? [] : [{ id: ORG }]);
-  setRows('users', (call) =>
-    call.params.includes(INVITER) ? [{ id: INVITER, is_superuser: false }] : [],
-  );
+  setRows('users', (call) => {
+    if (call.params.includes(INVITER)) return [{ id: INVITER, is_superuser: false }];
+    return confirmedAccounts(call);
+  });
   setRows('organization_memberships', (call) =>
     call.params.includes(INVITER) ? [{ id: 'm-inviter' }] : [],
   );
@@ -78,6 +91,7 @@ function seedOrgAndInviter(inviterRole = 'owner', orgDeleted = false) {
 
 beforeEach(() => {
   resetMockDb();
+  setRows('users', confirmedAccounts);
 });
 
 describe('inviteMember', () => {
@@ -100,6 +114,7 @@ describe('inviteMember', () => {
     expect(inv[0]!.values).toMatchObject({
       org_id: ORG,
       user_id: INVITEE,
+      invited_email: 'person@example.test',
       role: 'admin',
       project_ids: [PROJECT],
       invited_by: INVITER,
@@ -138,6 +153,65 @@ describe('inviteMember', () => {
       inviterIsSuperuser: true,
     });
     expect(writes('insert', 'org_member_invitations')).toHaveLength(2);
+  });
+
+  it('refuses projects a member inviter is not a project admin of', async () => {
+    setRows('users', [existingAccount]);
+    setRows('organization_memberships', []);
+    setRows('projects', [{ id: PROJECT, org_id: ORG }]);
+    setRows('project_memberships', (call) =>
+      call.params.includes(INVITER) ? [{ project_id: PROJECT, role: 'member' }] : [],
+    );
+    const svc = await import('../src/services/org.service.js');
+    await expect(
+      svc.inviteMember(ORG, 'person@example.test', 'member', undefined, [PROJECT], {
+        invitedBy: INVITER,
+        inviterRole: 'member',
+        inviterIsSuperuser: false,
+      }),
+    ).rejects.toBeInstanceOf(svc.ProjectGrantNotAllowedError);
+    expect(writes('insert', 'org_member_invitations')).toHaveLength(0);
+  });
+
+  it('lets a member inviter add the invitee to projects they administer', async () => {
+    setRows('users', [existingAccount]);
+    setRows('organization_memberships', []);
+    setRows('projects', [{ id: PROJECT, org_id: ORG }]);
+    setRows('project_memberships', (call) =>
+      call.params.includes(INVITER) ? [{ project_id: PROJECT, role: 'admin' }] : [],
+    );
+    const svc = await import('../src/services/org.service.js');
+    const res = await svc.inviteMember(ORG, 'person@example.test', 'member', undefined, [PROJECT], {
+      invitedBy: INVITER,
+      inviterRole: 'member',
+      inviterIsSuperuser: false,
+    });
+    expect(res.kind).toBe('pending');
+    expect(writes('insert', 'org_member_invitations')).toHaveLength(1);
+  });
+
+  it('lets an org admin inviter list any project of the org', async () => {
+    setRows('users', [existingAccount]);
+    setRows('organization_memberships', []);
+    setRows('projects', [{ id: PROJECT, org_id: ORG }]);
+    setRows('project_memberships', []);
+    const svc = await import('../src/services/org.service.js');
+    const res = await svc.inviteMember(ORG, 'person@example.test', 'member', undefined, [PROJECT], {
+      invitedBy: INVITER,
+      inviterRole: 'admin',
+      inviterIsSuperuser: false,
+    });
+    expect(res.kind).toBe('pending');
+  });
+
+  it('never allows owner as an invited role', () => {
+    return import('../src/services/org.service.js').then((svc) => {
+      expect(svc.inviteRoleAllowed('owner', 'owner', false)).toBe(false);
+      expect(svc.inviteRoleAllowed('owner', 'owner', true)).toBe(false);
+      expect(svc.inviteRoleAllowed('admin', 'member', false)).toBe(false);
+      expect(svc.inviteRoleAllowed('member', 'member', false)).toBe(true);
+      expect(svc.inviteRoleAllowed('admin', 'admin', false)).toBe(true);
+    });
   });
 
   it('still reports ALREADY_MEMBER when the account is already in the org', async () => {
@@ -223,6 +297,21 @@ describe('acceptOrgInvitation', () => {
     );
   });
 
+  it('joins only projects a member inviter still administers', async () => {
+    seedInvitation(pendingInvitation({ role: 'member' }));
+    seedOrgAndInviter('member');
+    setRows('projects', [{ id: PROJECT, org_id: ORG }]);
+    setRows('project_memberships', (call) =>
+      call.params.includes(INVITER) ? [{ project_id: PROJECT, role: 'member' }] : [],
+    );
+    const svc = await import('../src/services/org.service.js');
+    const res = await svc.acceptOrgInvitation({ invitationId: INVITATION, userId: INVITEE });
+    expect(res.projects_added).toEqual([]);
+    expect(writes('insert', 'project_memberships')).toHaveLength(0);
+    // The org membership itself is still created.
+    expect(writes('insert', 'organization_memberships')).toHaveLength(1);
+  });
+
   it('refuses an invitation addressed to a different account', async () => {
     seedInvitation(pendingInvitation());
     const svc = await import('../src/services/org.service.js');
@@ -270,6 +359,53 @@ describe('declineOrgInvitation', () => {
       svc.declineOrgInvitation({ invitationId: INVITATION, userId: SOMEONE_ELSE }),
     ).rejects.toBeInstanceOf(svc.OrgInvitationNotFoundError);
     expect(writes('update', 'org_member_invitations')).toHaveLength(0);
+  });
+});
+
+describe('an account whose email is not confirmed', () => {
+  function seedUnconfirmedInvitee() {
+    seedInvitation(pendingInvitation());
+    seedOrgAndInviter('owner');
+    const inviterAware = (call: { params: unknown[] }) => {
+      if (call.params.includes(INVITER)) return [{ id: INVITER, is_superuser: false }];
+      if (call.params.includes(INVITEE)) {
+        return [{ id: INVITEE, email: 'person@example.test', email_verified: false }];
+      }
+      return [];
+    };
+    setRows('users', inviterAware);
+    setRows('projects', [{ id: PROJECT, org_id: ORG }]);
+  }
+
+  it('cannot accept an invitation and gains no membership', async () => {
+    seedUnconfirmedInvitee();
+    const svc = await import('../src/services/org.service.js');
+    await expect(
+      svc.acceptOrgInvitation({ invitationId: INVITATION, userId: INVITEE }),
+    ).rejects.toBeInstanceOf(svc.InviteeEmailNotVerifiedError);
+    expect(writes('insert', 'organization_memberships')).toHaveLength(0);
+    expect(writes('insert', 'account_group_memberships')).toHaveLength(0);
+    expect(writes('insert', 'project_memberships')).toHaveLength(0);
+    expect(writes('update', 'org_member_invitations')).toHaveLength(0);
+  });
+
+  it('cannot decline an invitation addressed to that mailbox', async () => {
+    seedUnconfirmedInvitee();
+    const svc = await import('../src/services/org.service.js');
+    await expect(
+      svc.declineOrgInvitation({ invitationId: INVITATION, userId: INVITEE }),
+    ).rejects.toBeInstanceOf(svc.InviteeEmailNotVerifiedError);
+    expect(writes('update', 'org_member_invitations')).toHaveLength(0);
+  });
+
+  it('sees no invitations, while a confirmed account sees its own', async () => {
+    seedUnconfirmedInvitee();
+    setRows('org_member_invitations', [{ id: INVITATION, org_id: ORG, org_name: 'Org' }]);
+    const svc = await import('../src/services/org.service.js');
+    expect(await svc.listMyOrgInvitations(INVITEE)).toEqual([]);
+
+    setRows('users', confirmedAccounts);
+    expect(await svc.listMyOrgInvitations(INVITEE)).toHaveLength(1);
   });
 });
 

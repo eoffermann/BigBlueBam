@@ -51,6 +51,7 @@ import {
   users,
 } from '../db/schema/index.js';
 import { syncDueConnections } from '../services/external-sync.service.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 
 // ─────────────────────────────────────────────────────────────────────
 // Internal-secret guard.
@@ -257,7 +258,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
           display_name: users.display_name,
         })
         .from(users)
-        .where(and(eq(users.id, organizer_id), eq(users.org_id, org_id)))
+        .where(and(eq(users.id, organizer_id), orgMemberCondition(users.id, org_id)))
         .limit(1);
 
       if (!organizer) {

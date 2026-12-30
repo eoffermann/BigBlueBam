@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -7,7 +7,44 @@ import {
   listDeliveries,
   redeliver,
   rotateWebhookSecret,
+  type WebhookActor,
 } from '../services/agent-webhook.service.js';
+
+/**
+ * Who may manage a runner's webhook is decided by canManageRunnerWebhook in
+ * the service (the runner itself, its service account's creator while a
+ * member or above, org admins/owners, SuperUsers). This route-level check
+ * refuses viewers and guests outright, before any lookup, independent of
+ * BBB_PERMISSIONS_ENFORCE. Service accounts carry the member role.
+ */
+const MEMBER_OR_ABOVE: ReadonlySet<string> = new Set(['member', 'admin', 'owner']);
+
+async function requireWebhookControlRole(request: FastifyRequest, reply: FastifyReply) {
+  const u = request.user;
+  if (!u) {
+    return reply.status(401).send({
+      error: { code: 'UNAUTHORIZED', message: 'Authentication required', details: [], request_id: request.id },
+    });
+  }
+  if (!u.is_superuser && !MEMBER_OR_ABOVE.has(u.role)) {
+    return reply.status(403).send({
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Viewers and guests cannot manage agent runner webhooks.',
+        details: [],
+        request_id: request.id,
+      },
+    });
+  }
+}
+
+function actorOf(request: FastifyRequest): WebhookActor {
+  const u = request.user!;
+  return { id: u.id, org_id: u.active_org_id, role: u.role, is_superuser: u.is_superuser };
+}
+
+const FORBIDDEN_MESSAGE =
+  "Only the runner, its service account's creator, or an org admin can manage this runner's webhook.";
 
 /**
  * Agent webhook REST routes (AGENTIC_TODO §20, Wave 5).
@@ -46,7 +83,7 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
   // ────────────────────────────────────────────────────────────────────
   fastify.post<{ Params: { runner_user_id: string } }>(
     '/v1/agent-runners/:runner_user_id/webhook',
-    { preHandler: [requireAuth, requireScope('read_write'), shadowOnly('bam.agent_runner_webhook.create')] },
+    { preHandler: [requireAuth, requireWebhookControlRole, requireScope('read_write'), shadowOnly('bam.agent_runner_webhook.create')] },
     async (request, reply) => {
       const parsed = configureBodySchema.safeParse(request.body);
       if (!parsed.success) {
@@ -66,7 +103,7 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
       const redis = (fastify as unknown as { redis?: import('ioredis').Redis }).redis ?? null;
       const result = await configureWebhook(
         request.params.runner_user_id,
-        { org_id: request.user!.active_org_id },
+        actorOf(request),
         parsed.data,
         redis,
       );
@@ -75,12 +112,16 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
         const status =
           result.code === 'RUNNER_NOT_FOUND' ? 404
           : result.code === 'CROSS_ORG' ? 403
+          : result.code === 'FORBIDDEN' ? 403
           : result.code === 'UNSAFE_URL' ? 400
           : 400;
         return reply.status(status).send({
           error: {
             code: result.code,
-            message: result.reason ?? 'Webhook configure failed',
+            message:
+              result.code === 'FORBIDDEN'
+                ? FORBIDDEN_MESSAGE
+                : result.reason ?? 'Webhook configure failed',
             details: [],
             request_id: request.id,
           },
@@ -106,12 +147,12 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
   // ────────────────────────────────────────────────────────────────────
   fastify.post<{ Params: { runner_user_id: string } }>(
     '/v1/agent-runners/:runner_user_id/webhook/rotate',
-    { preHandler: [requireAuth, requireScope('read_write'), shadowOnly('bam.agent_runner_webhook.rotate')] },
+    { preHandler: [requireAuth, requireWebhookControlRole, requireScope('read_write'), shadowOnly('bam.agent_runner_webhook.rotate')] },
     async (request, reply) => {
       const redis = (fastify as unknown as { redis?: import('ioredis').Redis }).redis ?? null;
       const result = await rotateWebhookSecret(
         request.params.runner_user_id,
-        { org_id: request.user!.active_org_id },
+        actorOf(request),
         redis,
       );
 
@@ -119,11 +160,13 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
         const status =
           result.code === 'RUNNER_NOT_FOUND' ? 404
           : result.code === 'CROSS_ORG' ? 403
+          : result.code === 'FORBIDDEN' ? 403
           : 400;
         return reply.status(status).send({
           error: {
             code: result.code,
-            message: 'Webhook secret rotation failed',
+            message:
+              result.code === 'FORBIDDEN' ? FORBIDDEN_MESSAGE : 'Webhook secret rotation failed',
             details: [],
             request_id: request.id,
           },
@@ -146,7 +189,7 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
   // ────────────────────────────────────────────────────────────────────
   fastify.get(
     '/v1/agent-webhook-deliveries',
-    { preHandler: [requireAuth, requireScope('read'), shadowOnly('bam.agent_webhook_delivery.list')] },
+    { preHandler: [requireAuth, requireWebhookControlRole, requireScope('read'), shadowOnly('bam.agent_webhook_delivery.list')] },
     async (request, reply) => {
       const parsed = listQuerySchema.safeParse(request.query);
       if (!parsed.success) {
@@ -163,10 +206,8 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const rows = await listDeliveries(
-        { org_id: request.user!.active_org_id },
-        parsed.data,
-      );
+      // Narrowed by the service to the runners the caller may manage.
+      const rows = await listDeliveries(actorOf(request), parsed.data);
       return reply.send({ data: rows });
     },
   );
@@ -176,7 +217,7 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
   // ────────────────────────────────────────────────────────────────────
   fastify.post<{ Params: { delivery_id: string } }>(
     '/v1/agent-webhook-deliveries/:delivery_id/redeliver',
-    { preHandler: [requireAuth, requireScope('read_write'), shadowOnly('bam.agent_webhook_delivery.redeliver')] },
+    { preHandler: [requireAuth, requireWebhookControlRole, requireScope('read_write'), shadowOnly('bam.agent_webhook_delivery.redeliver')] },
     async (request, reply) => {
       // Enqueue via BullMQ. We construct a short-lived queue here rather
       // than caching a module-level instance because agent webhook volume
@@ -199,20 +240,28 @@ export default async function agentWebhooksRoutes(fastify: FastifyInstance) {
         return job.id ?? deliveryId;
       };
 
-      const result = await redeliver(
-        request.params.delivery_id,
-        { org_id: request.user!.active_org_id },
-        enqueue,
-      );
-
-      await queue.close();
+      let result: Awaited<ReturnType<typeof redeliver>>;
+      try {
+        result = await redeliver(request.params.delivery_id, actorOf(request), enqueue);
+      } finally {
+        await queue.close();
+      }
 
       if (!result.ok) {
-        const status = result.code === 'DELIVERY_NOT_FOUND' ? 404 : 400;
+        const status =
+          result.code === 'DELIVERY_NOT_FOUND' ? 404
+          : result.code === 'FORBIDDEN' ? 403
+          : result.code === 'TARGET_CHANGED' ? 409
+          : 400;
         return reply.status(status).send({
           error: {
             code: result.code,
-            message: 'Redelivery failed',
+            message:
+              result.code === 'FORBIDDEN'
+                ? FORBIDDEN_MESSAGE
+                : result.code === 'TARGET_CHANGED'
+                  ? 'This delivery was made for a different webhook URL (or before URLs were recorded) and cannot be sent to the current one.'
+                  : 'Redelivery failed',
             details: [],
             request_id: request.id,
           },
