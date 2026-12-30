@@ -93,9 +93,28 @@ function selectWhereParams(): unknown[][] {
   return params;
 }
 
-/** True when some select looked the calendar up by both its id and the org. */
+/** Every WHERE clause the service sent to db.select(), as SQL text and parameters. */
+function selectWhereQueries(): Array<{ sql: string; params: unknown[] }> {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  for (const result of mockSelect.mock.results) {
+    const where = (result.value as any)?.where;
+    if (!where?.mock) continue;
+    for (const call of where.mock.calls) {
+      queries.push(dialect.sqlToQuery(call[0]));
+    }
+  }
+  return queries;
+}
+
+/**
+ * True when some select looked the calendar up by its id AND the org, both
+ * conditions required in one query.
+ */
 function lookedUpCalendarInOrg(calendarId: string, orgId: string): boolean {
-  return selectWhereParams().some((p) => p.includes(calendarId) && p.includes(orgId));
+  return selectWhereQueries().some(({ sql, params }) => {
+    const m = /^\("book_calendars"\."id" = \$(\d+) and "book_calendars"\."organization_id" = \$(\d+)\)$/.exec(sql);
+    return !!m && params[Number(m[1]) - 1] === calendarId && params[Number(m[2]) - 1] === orgId;
+  });
 }
 
 async function loadService() {
