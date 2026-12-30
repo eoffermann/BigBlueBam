@@ -10,6 +10,7 @@ import {
 } from '../db/schema/index.js';
 import { escapeLike, notFound, badRequest } from '../lib/utils.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
+import { activityVisibleTo } from './activity.service.js';
 import {
   loadActor,
   loadOrg,
@@ -34,7 +35,7 @@ export interface ContactFilters {
   limit?: number;
   offset?: number;
   sort?: string;
-  /** When set, only return contacts owned by this user (for member/viewer "own only" visibility). */
+  /** When set, only return contacts owned by this user ("own only" visibility, lib/own-only.ts). */
   visibility_owner_id?: string;
 }
 
@@ -160,7 +161,9 @@ export async function listContacts(filters: ContactFilters) {
 // Get contact by ID
 // ---------------------------------------------------------------------------
 
-export async function getContact(id: string, orgId: string) {
+export async function getContact(id: string, orgId: string, visibilityOwnerId?: string) {
+  // With visibilityOwnerId ("own only" visibility), a contact owned by
+  // someone else is not found.
   const [contact] = await db
     .select()
     .from(bondContacts)
@@ -169,6 +172,7 @@ export async function getContact(id: string, orgId: string) {
         eq(bondContacts.id, id),
         eq(bondContacts.organization_id, orgId),
         isNull(bondContacts.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondContacts.owner_id, visibilityOwnerId)] : []),
       ),
     )
     .limit(1);
@@ -188,7 +192,8 @@ export async function getContact(id: string, orgId: string) {
     .innerJoin(bondCompanies, eq(bondContactCompanies.company_id, bondCompanies.id))
     .where(eq(bondContactCompanies.contact_id, id));
 
-  // Fetch associated deals
+  // Fetch associated deals. Under "own only" visibility, only the caller's
+  // own deals, as on the deal list.
   const deals = await db
     .select({
       deal_id: bondDealContacts.deal_id,
@@ -199,17 +204,53 @@ export async function getContact(id: string, orgId: string) {
     })
     .from(bondDealContacts)
     .innerJoin(bondDeals, eq(bondDealContacts.deal_id, bondDeals.id))
-    .where(eq(bondDealContacts.contact_id, id));
+    .where(
+      and(
+        eq(bondDealContacts.contact_id, id),
+        isNull(bondDeals.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondDeals.owner_id, visibilityOwnerId)] : []),
+      ),
+    );
 
-  // Fetch recent activities
+  // Fetch recent activities (an activity on someone else's deal belongs to
+  // that deal, so it is left out under "own only").
   const activities = await db
     .select()
     .from(bondActivities)
-    .where(eq(bondActivities.contact_id, id))
+    .where(and(eq(bondActivities.contact_id, id), activityVisibleTo(visibilityOwnerId)))
     .orderBy(desc(bondActivities.performed_at))
     .limit(20);
 
   return { ...contact, companies, deals, recent_activities: activities };
+}
+
+/**
+ * With ownerId set (the "own only" rule, lib/own-only.ts), throw 404 unless
+ * the contact is in the org and owned by ownerId, the same answer a read
+ * of the contact gives. Writes call it before they change the contact.
+ * ownerId undefined (an org owner or admin) passes. includeDeleted admits
+ * a soft-deleted contact (for restore).
+ */
+export async function assertContactOwnedBy(
+  id: string,
+  orgId: string,
+  ownerId: string | undefined,
+  opts: { includeDeleted?: boolean } = {},
+): Promise<void> {
+  if (!ownerId) return;
+  const [row] = await db
+    .select({ id: bondContacts.id })
+    .from(bondContacts)
+    .where(
+      and(
+        eq(bondContacts.id, id),
+        eq(bondContacts.organization_id, orgId),
+        eq(bondContacts.owner_id, ownerId),
+        ...(opts.includeDeleted ? [] : [isNull(bondContacts.deleted_at)]),
+      ),
+    )
+    .limit(1);
+  if (!row) throw notFound('Contact not found');
 }
 
 // ---------------------------------------------------------------------------
@@ -379,6 +420,7 @@ export async function mergeContacts(
   targetId: string,
   sourceId: string,
   orgId: string,
+  visibilityOwnerId?: string,
 ) {
   if (targetId === sourceId) throw badRequest('Cannot merge a contact with itself');
 
@@ -482,8 +524,8 @@ export async function mergeContacts(
     .set({ deleted_at: new Date(), updated_at: new Date() })
     .where(eq(bondContacts.id, sourceId));
 
-  // Return updated target
-  return getContact(targetId, orgId);
+  // Return updated target, as the caller may see it.
+  return getContact(targetId, orgId, visibilityOwnerId);
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +536,7 @@ export async function searchContacts(
   orgId: string,
   query: string,
   limit: number = 20,
+  visibilityOwnerId?: string,
 ) {
   const pattern = `%${escapeLike(query)}%`;
 
@@ -504,6 +547,7 @@ export async function searchContacts(
       and(
         eq(bondContacts.organization_id, orgId),
         isNull(bondContacts.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondContacts.owner_id, visibilityOwnerId)] : []),
         or(
           ilike(bondContacts.first_name, pattern),
           ilike(bondContacts.last_name, pattern),

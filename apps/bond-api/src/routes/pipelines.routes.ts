@@ -46,7 +46,7 @@ export default async function pipelineRoutes(fastify: FastifyInstance) {
   // GET /pipelines — List pipelines
   fastify.get(
     '/pipelines',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.pipeline.list')] },
     async (request, reply) => {
       const pipelines = await pipelineService.listPipelines(request.user!.org_id);
       return reply.send({ data: pipelines });
@@ -74,7 +74,7 @@ export default async function pipelineRoutes(fastify: FastifyInstance) {
   // GET /pipelines/:id — Get pipeline detail
   fastify.get<{ Params: { id: string } }>(
     '/pipelines/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.pipeline.get')] },
     async (request, reply) => {
       const pipeline = await pipelineService.getPipeline(
         request.params.id,
@@ -112,7 +112,7 @@ export default async function pipelineRoutes(fastify: FastifyInstance) {
   // GET /pipelines/:id/stages — List stages
   fastify.get<{ Params: { id: string } }>(
     '/pipelines/:id/stages',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.pipeline_stage.get')] },
     async (request, reply) => {
       const stages = await pipelineService.listStages(
         request.params.id,

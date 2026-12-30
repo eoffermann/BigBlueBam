@@ -26,7 +26,10 @@
 //
 // Catalog attributes (app, resource, verb, is_read, ...) come from
 // docs/permissions-action-manifest.json, which check:permission-catalog
-// keeps identical to the codegen output.
+// keeps identical to the codegen output. A historic effect sees is_read as
+// it stood when that migration ran: an id a later migration flipped with
+// `UPDATE permissions SET is_read = ...` carries its earlier value
+// (catalogAsOf).
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -68,6 +71,54 @@ export function loadToolPermissions(root) {
   if (!block) return map;
   for (const m of block[1].matchAll(/\[\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\]/g)) map.set(m[1], m[2]);
   return map;
+}
+
+const IS_READ_UPDATE =
+  /^UPDATE\s+permissions\s+SET\s+is_read\s*=\s*(true|false)\s+WHERE\s+id\s+(?:IN\s*\(([^)]*)\)|=\s*'([^']+)')\s*;?$/i;
+
+/**
+ * Every `UPDATE permissions SET is_read = <bool> WHERE id ...` statement,
+ * as filename-ordered [{ file, value, ids }]. A later migration that flips
+ * is_read changes what the manifest says today, not what an earlier
+ * migration saw when it ran.
+ */
+function collectIsReadUpdates(dir, files) {
+  const updates = [];
+  for (const file of files) {
+    const text = readFileSync(join(dir, file), 'utf8');
+    if (!/SET\s+is_read/i.test(text)) continue;
+    for (const stmt of splitSql(text)) {
+      const m = stmt.replace(/\s+/g, ' ').trim().match(IS_READ_UPDATE);
+      if (!m) continue;
+      const ids = m[3] ? [m[3]] : [...m[2].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+      updates.push({ file, value: m[1].toLowerCase() === 'true', ids: new Set(ids) });
+    }
+  }
+  return updates;
+}
+
+/**
+ * The catalog as a historic migration saw it: today's manifest, except an
+ * id whose is_read a later migration set carries the value it had before
+ * that first later update. 0156 and 0157 decide defaults from is_read, so
+ * replaying them with a flag flipped since would grant (or withhold) what
+ * the database never did.
+ */
+function catalogAsOf(catalog, file, isReadUpdates) {
+  let view = null;
+  const seen = new Set();
+  for (const u of isReadUpdates) {
+    if (u.file <= file) continue;
+    for (const id of u.ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const p = catalog.get(id);
+      if (!p) continue;
+      if (!view) view = new Map(catalog);
+      view.set(id, { ...p, is_read: !u.value });
+    }
+  }
+  return view ?? catalog;
 }
 
 /** Fallback attributes for an id that is no longer in the manifest. */
@@ -466,6 +517,7 @@ export function replayMigrations(root, options = {}) {
     const onDisk = new Set(files);
     for (const f of only) if (!onDisk.has(f)) problems.push({ file: f, kind: 'frozen_input_missing', detail: f });
   }
+  const isReadUpdates = collectIsReadUpdates(dir, files);
   for (const file of files) {
     if (exclude.has(file)) continue;
     if (only && !only.has(file)) continue;
@@ -477,7 +529,7 @@ export function replayMigrations(root, options = {}) {
       if (!historic) applyGenericStatement(state, stmt, file, problems);
     }
     if (historic) {
-      HISTORIC_EFFECTS[file](state, catalog);
+      HISTORIC_EFFECTS[file](state, catalogAsOf(catalog, file, isReadUpdates));
       for (const role of ROLES) {
         for (const id of state.defaults[role].keys()) {
           if (!state.firstDefaultFrom[role].has(id)) state.firstDefaultFrom[role].set(id, file);

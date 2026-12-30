@@ -293,7 +293,8 @@ describe('bench query row visibility', () => {
       const pq = buildQuery('beacon', 'articles', COUNT, ORG_ID, viewer);
       expect(pq.text).toContain("visibility IN ('Public', 'Organization')");
       expect(pq.text).toContain("visibility = 'Private' AND (owned_by = $2 OR created_by = $2)");
-      expect(pq.text).toContain("visibility = 'Project' AND ((owned_by = $2 OR created_by = $2) OR project_id IS NULL OR project_id IN (");
+      expect(pq.text).toContain("visibility = 'Project' AND ((owned_by = $2 OR created_by = $2) OR project_id IN (");
+      expect(pq.text).not.toContain('project_id IS NULL');
     }
     const su = buildQuery('beacon', 'articles', COUNT, ORG_ID, SUPERUSER);
     expect(su.text).not.toContain('visibility');

@@ -9,11 +9,13 @@
  *   filtered (§10 step 3) and the §4.4 grant dialog knows whether the
  *   summoner can share.
  *
- * The visibility decision is the shared Board access rule in
+ * The decision is the one GET /boards/:id makes: an org viewer or higher
+ * in every enforcement mode, whose role holds board.board.get (the read
+ * permission the REST route and the scene
+ * WebSocket enforce), then the shared Board access rule in
  * lib/board-access.ts (private = creator + collaborators, project = project
  * members or collaborators, organization = whole org; org admins/owners and
- * superusers always pass), the same one requireBoardAccess and the scene
- * WebSocket use.
+ * superusers always pass).
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -21,7 +23,9 @@ import { timingSafeEqual } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { isOrgMember } from '@bigbluebam/db-stubs';
+import { checkPermission } from '@bigbluebam/permissions';
 import { db } from '../db/index.js';
+import { resolverConfig } from '../plugins/permissions.js';
 import {
   accountGroupMemberships,
   boards,
@@ -160,6 +164,23 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         )
         .limit(1);
       if (roleRow?.legacy_role) role = roleRow.legacy_role;
+
+      // The gate GET /boards/:id enforces, or the summon would land on a
+      // 403: an org viewer or higher in every enforcement mode
+      // (requireOrgRole('viewer')), and the read permission
+      // (requireCan('board.board.get')). The built-in Guest group holds no
+      // Board id.
+      const permission = await checkPermission(resolverConfig(), {
+        user_id: user.id,
+        org_id: body.org_id,
+        permission_id: 'board.board.get',
+        route_path: '/internal/can-read',
+        source: 'board-api',
+        min_role: 'viewer',
+        role,
+      });
+      if (permission === 'deny') return deny('permission_denied');
+      if (permission === 'unavailable') return deny('permission_check_unavailable');
 
       // Same rule as the REST guards and the scene WebSocket
       // (lib/board-access.ts). The cross_org check above already pinned the

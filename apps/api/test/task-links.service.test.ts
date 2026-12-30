@@ -35,6 +35,13 @@ vi.mock('../src/db/index.js', () => ({
   connection: { end: vi.fn() },
 }));
 
+// A fetched title is stamped only when the can_access preflight allows the
+// user saving the link to read the target.
+const { preflight } = vi.hoisted(() => ({
+  preflight: vi.fn(async (..._args: unknown[]) => ({ allowed: true, reason: 'ok' })),
+}));
+vi.mock('../src/services/visibility.service.js', () => ({ preflightAccess: preflight }));
+
 import {
   MAX_TASK_LINKS,
   normalizeTaskLinks,
@@ -92,6 +99,8 @@ function fetchedLink(overrides: Partial<TaskLink> = {}): TaskLink {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  preflight.mockReset();
+  preflight.mockResolvedValue({ allowed: true, reason: 'ok' });
 });
 
 // ---------------------------------------------------------------------------
@@ -359,10 +368,33 @@ describe('resolveInternalLinkTitles', () => {
       title: null,
       title_source: 'none',
     });
-    const { links, mirrors } = await resolveInternalLinkTitles([link], ORG_ID);
+    const { links, mirrors } = await resolveInternalLinkTitles([link], ORG_ID, USER_ID);
     expect(links[0]!.title).toBe('Q3 Launch Spec');
     expect(links[0]!.title_source).toBe('fetched');
     expect(mirrors).toEqual([{ dst_type: 'brief.document', dst_id: DOC_ID }]);
+    expect(preflight).toHaveBeenCalledWith(USER_ID, 'brief.document', DOC_ID, { scopeOrgId: ORG_ID });
+  });
+
+  it('leaves a link untitled when the user saving it may not read the target', async () => {
+    // A private document (or any target the can_access preflight refuses
+    // the user) must not have its title stamped onto a task other people read.
+    for (const url of [`/brief/documents/${DOC_ID}`, `/board/${BOARD_ID}`]) {
+      mockSelectLimit([{ title: 'Private plan', name: 'Private plan' }]);
+      preflight.mockResolvedValueOnce({ allowed: false, reason: 'brief_private_no_collaborator' });
+      const link = fetchedLink({ url, title: null, title_source: 'none' });
+      const { links, mirrors } = await resolveInternalLinkTitles([link], ORG_ID, USER_ID);
+      expect(links[0]!.title).toBeNull();
+      expect(links[0]!.title_source).toBe('none');
+      expect(mirrors).toHaveLength(1);
+    }
+  });
+
+  it('fills no title without a user to check it for', async () => {
+    mockSelectLimit([{ title: 'Q3 Launch Spec' }]);
+    const link = fetchedLink({ url: `/brief/documents/${DOC_ID}`, title: null, title_source: 'none' });
+    const { links } = await resolveInternalLinkTitles([link], ORG_ID);
+    expect(links[0]!.title).toBeNull();
+    expect(preflight).not.toHaveBeenCalled();
   });
 
   it('leaves untitled external links for the worker to backfill', async () => {

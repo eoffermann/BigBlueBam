@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { isOrgAdminOrOwner } from '@bigbluebam/permissions';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import {
   requireBoardAccess,
@@ -53,7 +53,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // GET /boards — List boards
   fastify.get(
     '/boards',
-    { preHandler: [requireAuth, shadowOnly('board.board.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board.list')] },
     async (request, reply) => {
       const query = listBoardsQuerySchema.parse(request.query);
       const result = await boardService.listBoards({
@@ -76,7 +76,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
     '/boards',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('board.board.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('board.board.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const data = createBoardSchema.parse(request.body);
@@ -109,7 +109,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // GET /boards/recent — Recently updated boards
   fastify.get(
     '/boards/recent',
-    { preHandler: [requireAuth, shadowOnly('board.board_recent.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_recent.list')] },
     async (request, reply) => {
       const result = await boardService.getRecent(request.user!.id, request.user!.org_id);
       return reply.send(result);
@@ -119,7 +119,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // GET /boards/starred — User's starred boards
   fastify.get(
     '/boards/starred',
-    { preHandler: [requireAuth, shadowOnly('board.board_starred.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_starred.list')] },
     async (request, reply) => {
       const result = await boardService.getStarred(request.user!.id, request.user!.org_id);
       return reply.send(result);
@@ -129,7 +129,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // GET /boards/stats — Org-level board statistics
   fastify.get(
     '/boards/stats',
-    { preHandler: [requireAuth, shadowOnly('board.board_stat.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_stat.list')] },
     async (request, reply) => {
       const stats = await boardService.getStats(
         request.user!.org_id,
@@ -144,7 +144,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
     '/boards/search',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('board.board_search.list')],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_search.list')],
     },
     async (request, reply) => {
       const { q } = searchQuerySchema.parse(request.query);
@@ -156,7 +156,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // GET /boards/:id — Get board by ID (excludes yjs_state)
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board.get'), requireBoardAccess()] },
     async (request, reply) => {
       const board = await boardService.getBoard(
         (request as any).board.id,
@@ -173,7 +173,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // remediation dialog.
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/integrity',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_integrity.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_integrity.get'), requireBoardAccess()] },
     async (request, reply) => {
       const issues = await boardService.checkBoardIntegrity(
         (request as any).board.id,
@@ -210,7 +210,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/stats — Board statistics
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/stats',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_stat.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_stat.get'), requireBoardAccess()] },
     async (request, reply) => {
       const stats = await boardService.getBoardStats(
         (request as any).board.id,
@@ -321,7 +321,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
     '/boards/:id/duplicate',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board.duplicate'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('board.board.duplicate'), requireBoardAccess(), requireScope('read_write')],
     },
     async (request, reply) => {
       const board = await boardService.duplicateBoard(
@@ -336,7 +336,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // POST /boards/:id/star — Toggle star on board
   fastify.post<{ Params: { id: string } }>(
     '/boards/:id/star',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_star.create')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('board.board_star.create'), requireBoardAccess()] },
     async (request, reply) => {
       const result = await boardService.toggleStar(
         (request as any).board.id,

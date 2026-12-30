@@ -612,7 +612,8 @@ export async function createTask(
       console.warn('[task.service] task links truncated to cap:', { projectId });
     }
     if (createOrgId) {
-      const resolved = await resolveInternalLinkTitles(normalized.links, createOrgId);
+      // Titles only for targets the reporter may read (can_access).
+      const resolved = await resolveInternalLinkTitles(normalized.links, createOrgId, reporterId);
       links = resolved.links;
       linkMirrors = resolved.mirrors;
     } else {
@@ -825,7 +826,8 @@ export async function updateTask(taskId: string, data: UpdateTaskInput, actorId?
     }
     updateOrgId = existingRow ? await getProjectOrgId(existingRow.project_id) : null;
     if (updateOrgId) {
-      const resolved = await resolveInternalLinkTitles(normalized.links, updateOrgId);
+      // Titles only for targets the actor may read (can_access).
+      const resolved = await resolveInternalLinkTitles(normalized.links, updateOrgId, actorId ?? null);
       normalizedLinks = resolved.links;
       linkMirrors = resolved.mirrors;
     } else {

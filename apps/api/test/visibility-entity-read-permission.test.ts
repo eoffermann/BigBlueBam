@@ -27,7 +27,7 @@ vi.mock('../src/services/permissions.service.js', () => ({
 }));
 
 import { preflightAccess } from '../src/services/visibility.service.js';
-import { ENTITY_READ_PERMISSION } from '../src/services/entity-read-permission.js';
+import { ENTITY_READ_GATE } from '../src/services/visibility-read-permission.js';
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const USER_ASKER = 'aaaaaaaa-0000-0000-0000-000000000001';
@@ -58,7 +58,7 @@ function mockAsker(role: string) {
 // is granted to every role but Guest. `overrides` are per-account grants.
 function ctxFor(role: string, overrides: Array<{ permission_id: string; granted: boolean }> = []): PermissionContext {
   const group = `builtin-${role}`;
-  const reads = Object.values(ENTITY_READ_PERMISSION);
+  const reads = Object.values(ENTITY_READ_GATE).map((g) => g.permission);
   return {
     subject: { id: USER_ASKER, is_superuser: false, kind: 'human', api_key_scope: null },
     memberships: [{ group_id: group, scope_type: 'org', scope_id: ORG_A, detached_at: null }],
@@ -104,8 +104,8 @@ describe('can_access applies the read permission the entity route enforces', () 
       pushSelect([e.row]);
       loadCtx.mockResolvedValue(ctxFor('guest'));
       const result = await preflightAccess(USER_ASKER, e.type, ENTITY_ID, { scopeOrgId: ORG_A });
-      expect(result).toEqual({ allowed: false, reason: 'permission_denied', entity_org_id: ORG_A });
-      expect(ENTITY_READ_PERMISSION[e.type]).toBe(e.permission);
+      expect(result).toEqual({ allowed: false, reason: 'role_lacks_read_permission', entity_org_id: ORG_A });
+      expect(ENTITY_READ_GATE[e.type]).toEqual({ permission: e.permission, viewerFloor: false });
       expect(loadCtx).toHaveBeenCalledWith(USER_ASKER, { org_id: ORG_A, project_id: null });
     });
 
@@ -131,7 +131,7 @@ describe('can_access applies the read permission the entity route enforces', () 
     pushSelect([{ id: ENTITY_ID, organization_id: ORG_A }]);
     loadCtx.mockResolvedValue(ctxFor('viewer', [{ permission_id: 'bearing.goal.get', granted: false }]));
     const result = await preflightAccess(USER_ASKER, 'bearing.goal', ENTITY_ID, { scopeOrgId: ORG_A });
-    expect(result).toEqual({ allowed: false, reason: 'permission_denied', entity_org_id: ORG_A });
+    expect(result).toEqual({ allowed: false, reason: 'role_lacks_read_permission', entity_org_id: ORG_A });
   });
 
   it('the entity rule still decides first: a cross-org entity is not_found without a permission check', async () => {

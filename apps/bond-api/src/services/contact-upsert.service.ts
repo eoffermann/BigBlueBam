@@ -18,7 +18,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bondContacts } from '../db/schema/index.js';
-import { badRequest } from '../lib/utils.js';
+import { badRequest, conflict } from '../lib/utils.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { loadActor, loadOrg, contactUrl } from '../lib/bolt-enrichment.js';
 
@@ -62,7 +62,15 @@ export async function upsertContactByEmail(
   input: ContactUpsertInput,
   orgId: string,
   actingUserId: string,
+  visibilityOwnerId?: string,
 ): Promise<ContactUpsertResult> {
+  // visibilityOwnerId (the "own only" rule, lib/own-only.ts): the caller
+  // may update only a contact it owns. A match owned by someone else is a
+  // 409, and its row is never returned.
+  const ownedByOther = (ownerId: string | null) =>
+    visibilityOwnerId !== undefined && ownerId !== visibilityOwnerId;
+  const otherOwnerConflict = () =>
+    conflict('A contact with this email already exists and belongs to another owner');
   if (!input.email || input.email.trim() === '') {
     throw badRequest('email is required for bond_upsert_contact');
   }
@@ -85,6 +93,7 @@ export async function upsertContactByEmail(
     .limit(1);
 
   if (existing) {
+    if (ownedByOther(existing.owner_id)) throw otherOwnerConflict();
     // Soft-delete resurrection: if the matching row is soft-deleted,
     // revive it and apply the incoming fields. Webhooks don't know about
     // soft delete, so re-receiving the same contact should re-create it.
@@ -171,6 +180,8 @@ export async function upsertContactByEmail(
   const { created: createdFlag, ...contactRow } = row;
   const result = contactRow as typeof bondContacts.$inferSelect;
   const created = createdFlag === true;
+  // A parallel writer's row won the race (the conflict branch).
+  if (!created && ownedByOther(result.owner_id)) throw otherOwnerConflict();
 
   void publishContactUpserted(result, actingUserId, orgId, created);
 

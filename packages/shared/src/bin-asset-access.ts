@@ -16,7 +16,7 @@
 // the read permission (bin.asset.get, bin.asset.list, ...) from the org's
 // role defaults and account overrides. bin-api enforces it with requireCan
 // before this rule runs, and the visibility preflight checks the same id
-// after it (apps/api/src/services/entity-read-permission.ts). The built-in
+// after it (apps/api/src/services/visibility-read-permission.ts). The built-in
 // Guest role holds none of those ids, so a guest reads no Bin asset.
 
 export type BinAssetVisibility = 'organization' | 'project' | 'private';

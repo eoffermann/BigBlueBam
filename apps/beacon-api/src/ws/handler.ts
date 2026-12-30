@@ -8,6 +8,8 @@ import * as decoding from 'lib0/decoding';
 import Redis from 'ioredis';
 import { and, eq } from 'drizzle-orm';
 import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
+import { socketPermitted } from '@bigbluebam/permissions';
+import { resolverConfig } from '../plugins/permissions.js';
 import { db } from '../db/index.js';
 import { beaconEntries } from '../db/schema/index.js';
 import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
@@ -293,6 +295,26 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     // The client may have gone while auth ran; its close event has fired.
     if (socket.readyState !== socket.OPEN) return;
     const { userId, orgId, displayName } = identity;
+
+    // Same gate as GET /beacons/:id: an org viewer or higher in every
+    // enforcement mode (requireOrgRole('viewer')), and the beacon read
+    // permission (requireCan('beacon.beacon.get')). Refused: 4003.
+    const permitted = await socketPermitted(
+      socket,
+      resolverConfig(),
+      {
+        user_id: userId,
+        org_id: orgId,
+        permission_id: 'beacon.beacon.get',
+        route_path: '/ws',
+        source: 'beacon-api',
+        min_role: 'viewer',
+        role: identity.role,
+        is_superuser: identity.isSuperuser,
+      },
+      () => sendAuthMessage(socket, AUTH_DENIED),
+    );
+    if (!permitted || socket.readyState !== socket.OPEN) return;
 
     // A device-token socket re-validates its session, membership and role
     // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).

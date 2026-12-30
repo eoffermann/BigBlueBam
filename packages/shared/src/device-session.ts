@@ -170,10 +170,13 @@ export class DeviceAuthFailureLimiter {
 /**
  * WebSocket close codes shared by every socket (contract with the mobile
  * clients). 4001 carries a reason: one of the DeviceAuthErrorCode values, or
- * 'Unauthorized' when no credential was sent. 4003 (NOT_A_MEMBER) is final:
- * the org is unavailable and the mobile client falls back to the default
- * org. 4012 (RECONNECT) asks the client to reconnect now, e.g. with reason
- * ROLE_CHANGED.
+ * 'Unauthorized' when no credential was sent. 4003 is final ("not allowed
+ * here") and its reason says why: NOT_A_MEMBER means the org is unavailable
+ * and the mobile client falls back to the default org; PERMISSION_DENIED
+ * means the user is in the org but its role lacks the permission this
+ * socket needs (the read permission of the app), so the client shows a
+ * permission message and stays in the org. 4012 (RECONNECT) asks the
+ * client to reconnect now, e.g. with reason ROLE_CHANGED.
  */
 export const WS_CLOSE = {
   UNAUTHORIZED: 4001,
@@ -182,6 +185,8 @@ export const WS_CLOSE = {
   RATE_LIMITED: 4029,
 } as const;
 export const WS_REASON_NOT_A_MEMBER = 'NOT_A_MEMBER';
+/** 4003 reason when the role lacks the socket's permission in an org the user belongs to. */
+export const WS_REASON_PERMISSION_DENIED = 'PERMISSION_DENIED';
 export const WS_REASON_UNAUTHORIZED = 'Unauthorized';
 /**
  * 4012 (RECONNECT) reason when the user's role in the socket's org changed

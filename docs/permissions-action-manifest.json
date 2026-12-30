@@ -3,7 +3,7 @@
     "total": 1407,
     "mcp_tools_scanned": 802,
     "rest_routes_scanned": 894,
-    "read_permissions": 545,
+    "read_permissions": 558,
     "destructive_permissions": 135
   },
   "permissions": [
@@ -252,7 +252,7 @@
       "resource": "agent_policy_check",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -1134,7 +1134,7 @@
       "resource": "expertise_for_topic",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -5733,7 +5733,7 @@
       "resource": "visibility_can_access",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -7362,7 +7362,7 @@
       "resource": "feed_weight_preview",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -10102,7 +10102,7 @@
       "resource": "search_context",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -10204,7 +10204,7 @@
       "resource": "search",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -11961,7 +11961,7 @@
       "resource": "query_preview",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -12270,7 +12270,7 @@
       "resource": "widget_query",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -15422,7 +15422,7 @@
       "resource": "segment_evaluate",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -15726,7 +15726,7 @@
       "resource": "template_preview",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -16500,7 +16500,7 @@
       "resource": "watch",
       "verb": "test",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -17919,7 +17919,7 @@
       "resource": "ai_explain",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [
@@ -20850,7 +20850,7 @@
       "resource": "availability_meeting_time_mixed",
       "verb": "create",
       "is_destructive": false,
-      "is_read": false,
+      "is_read": true,
       "requires_confirmation": false,
       "requires_superuser": false,
       "sources": [

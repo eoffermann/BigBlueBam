@@ -203,6 +203,25 @@ describe('upsertContactByEmail — update path', () => {
     // from different case-variations collate in log aggregators.
     expect(result.idempotency_key).toBe('email:ada@example.com');
   });
+
+  it("under own-only visibility a match owned by someone else is a conflict, not an update", async () => {
+    const existing = makeContact({ owner_id: '00000000-0000-0000-0000-000000000009' });
+    mockSelect.mockReturnValueOnce(chainable([existing]));
+
+    await expect(
+      upsertContactByEmail({ email: 'ada@example.com', title: 'CTO' }, ORG_ID, USER_ID, USER_ID),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('under own-only visibility the caller still updates its own match', async () => {
+    const existing = makeContact();
+    mockSelect.mockReturnValueOnce(chainable([existing]));
+    mockUpdate.mockReturnValueOnce(chainable([{ ...existing, title: 'CTO' }]));
+
+    const result = await upsertContactByEmail({ email: 'ada@example.com', title: 'CTO' }, ORG_ID, USER_ID, USER_ID);
+    expect(result.data.title).toBe('CTO');
+  });
 });
 
 describe('upsertContactByEmail — soft-delete resurrection', () => {

@@ -24,12 +24,23 @@ function getCaller(request: FastifyRequest): {
   };
 }
 
+/**
+ * Enforcement mode and resolver address for this service. The route gates
+ * (fastify.requireCan) and the WebSocket connect check (socketPermitted in
+ * ws handlers) both read them from here.
+ */
+export function resolverConfig() {
+  return {
+    mode: env.BBB_PERMISSIONS_ENFORCE,
+    apiInternalUrl: env.BBB_API_INTERNAL_URL,
+    internalSecret: env.INTERNAL_SERVICE_SECRET ?? '',
+  };
+}
+
 const bondPermissionsPlugin = fp(
   async (fastify: FastifyInstance) => {
     await fastify.register(httpPermissionsPlugin, {
-      mode: env.BBB_PERMISSIONS_ENFORCE,
-      apiInternalUrl: env.BBB_API_INTERNAL_URL,
-      internalSecret: env.INTERNAL_SERVICE_SECRET ?? '',
+      ...resolverConfig(),
       getCaller,
     });
     fastify.log.info({ mode: env.BBB_PERMISSIONS_ENFORCE }, 'bond-api permissions plugin registered');

@@ -6,6 +6,7 @@
  * GET /graph/recent     — Recently modified/verified Beacons
  */
 
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
@@ -52,7 +53,7 @@ export default async function graphRoutes(fastify: FastifyInstance) {
   // GET /graph/neighbors
   fastify.get(
     '/graph/neighbors',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.graph_neighbor.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.graph_neighbor.list')] },
     async (request, reply) => {
       const query = neighborsQuerySchema.parse(request.query);
 
@@ -73,7 +74,7 @@ export default async function graphRoutes(fastify: FastifyInstance) {
   // GET /graph/hubs
   fastify.get(
     '/graph/hubs',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.graph_hub.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.graph_hub.list')] },
     async (request, reply) => {
       const query = hubsQuerySchema.parse(request.query);
 
@@ -92,7 +93,7 @@ export default async function graphRoutes(fastify: FastifyInstance) {
   // GET /graph/recent
   fastify.get(
     '/graph/recent',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.graph_recent.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.graph_recent.list')] },
     async (request, reply) => {
       const query = recentQuerySchema.parse(request.query);
 

@@ -11,9 +11,9 @@
 //   - services/beacon.service.ts: listBeacons (SQL WHERE clause).
 //   - services/search.service.ts: hybridSearch and suggestBeacons (in-memory
 //     filters after the query).
-//   - services/graph.service.ts: the two visFilter SQL fragments. They only
-//     admit 'Organization' (not 'Public') and need a project membership for
-//     every 'Project' beacon, so they are stricter than the rule below.
+//   - services/graph.service.ts: the visFilter SQL fragments. They only
+//     admit 'Organization' (not 'Public'), so they are stricter than the
+//     rule below for Public beacons.
 //   - apps/api/src/services/visibility.service.ts: preflightBeaconEntry
 //     (the can_access preflight).
 //   - apps/bench-api/src/services/query.service.ts: scopeClauses, the 'beacon'
@@ -23,9 +23,17 @@
 // Read:
 //   - SuperUser: always.
 //   - Otherwise the beacon must be in the caller's org, and:
-//       Public / Organization: any org member.
+//       Public / Organization: any org member. Public means visible to the
+//         whole org (docs/apps/beacon/help.md), the same as Organization; it
+//         never means visible outside the org or without a session.
 //       Private: owner or creator only.
-//       Project: owner, creator, or a member of the beacon's project.
+//       Project: owner, creator, or a member of the beacon's project. A
+//         Project beacon with no project has no members, so only its owner
+//         and creator read it (as listBeacons, the graph filters and the
+//         can_access preflight already decide).
+//   Whether a role reads Beacon at all is the route's requireCan read id
+//   (beacon.beacon.get, beacon.beacon.list, ...), which the built-in Guest
+//   group does not hold. These rules only pick which beacons a reader sees.
 // Edit:
 //   - SuperUser: always.
 //   - Otherwise the beacon must be in the caller's org, a project-scoped
@@ -104,7 +112,7 @@ export function evaluateBeaconAccess(
       canRead = isOwnerOrCreator;
       break;
     case 'Project':
-      canRead = isOwnerOrCreator || !beacon.project_id || isProjectMember;
+      canRead = isOwnerOrCreator || (Boolean(beacon.project_id) && isProjectMember);
       break;
     default:
       canRead = false;

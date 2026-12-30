@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -13,7 +14,7 @@ export default async function versionRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/versions - List versions
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/versions',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_version.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_version.get'), requireBoardAccess()] },
     async (request, reply) => {
       const versions = await versionService.listVersions((request as any).board.id);
       return reply.send({ data: versions });

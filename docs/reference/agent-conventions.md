@@ -34,11 +34,35 @@ delegates to `POST /v1/visibility/can_access` on the Bam API. Response:
               "private_document_no_collaborator" | "bond_restricted_role_not_owner" |
               "beacon_private_not_owner" | "beacon_project_not_member" |
               "blueprint_private_no_collaborator" | "bin_private_not_owner" |
-              "permission_denied" | "unsupported_entity_type",
+              "role_lacks_read_permission" | "unsupported_entity_type",
     "entity_org_id": "<uuid, when resolvable>"
   }
 }
 ```
+
+`role_lacks_read_permission`: the entity's own visibility rule would allow
+it, but the asker fails the gate the entity's app enforces on its read
+routes (for example a guest, which holds no Brief, Beacon, Board or Bond
+permission, asking about an organization-visible document). The map of
+entity type to read gate is
+`apps/api/src/services/visibility-read-permission.ts`; it is the one place
+that records which read permission each type's route enforces and whether
+that route also holds the org-viewer floor. The check follows the route:
+
+- `brief.document`, `beacon.entry`, `board.board`, `bond.deal`,
+  `bond.contact`, `bond.company`: the asker must be an org viewer or higher
+  in every enforcement mode, and its role must hold the read permission
+  when `BBB_PERMISSIONS_ENFORCE=on`.
+- `bin.asset`, `bin.folder`, `bearing.goal`, `bearing.kr`, `bolt.rule`,
+  `blip.tracked_app`, `blip.saved_view`: the role (or an account override)
+  must hold the read permission (`bin.asset.get`, `bin.folder.get`,
+  `bearing.goal.get`, `bearing.key_result.get`, `bolt.automation.get`,
+  `blip.app.read`, `blip.view.read`) when `BBB_PERMISSIONS_ENFORCE=on`, the
+  same mode in which those satellites block. The built-in Guest role holds
+  none of these.
+
+The permission is resolved in the entity's org through the same resolver
+the satellites use.
 
 The answer is limited to the org the calling session or API key is acting
 in. "Same org" in the table below means that org: an entity in any other
@@ -46,18 +70,6 @@ org returns `not_found`, even when the asker is also a member of that
 other org. The asker must hold a membership (an `organization_memberships`
 row) in the entity's org; the asker's home org (`users.org_id`) plays no
 part.
-
-For `bin.asset`, `bin.folder`, `bearing.goal`, `bearing.kr`, `bolt.rule`,
-`blip.tracked_app` and `blip.saved_view`, an entity the per-type rule allows
-is also checked against the read permission its REST route enforces
-(`bin.asset.get`, `bin.folder.get`, `bearing.goal.get`,
-`bearing.key_result.get`, `bolt.automation.get`, `blip.app.read`,
-`blip.view.read`), in the entity's org, through the same permission resolver
-the satellites use. When the asker's role (or an account override) does not
-hold it, the answer is `permission_denied`: the built-in Guest role, for
-example, holds none of these. The mapping lives in
-`apps/api/src/services/entity-read-permission.ts`; it applies only while
-`BBB_PERMISSIONS_ENFORCE=on`, the same mode in which the satellites block.
 
 Every non-`ok` reason means "do not surface". The reason code is for
 telemetry (and, when applicable, for deciding whether to escalate to a

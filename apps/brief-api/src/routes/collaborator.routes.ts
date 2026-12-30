@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
@@ -84,7 +85,7 @@ export default async function collaboratorRoutes(fastify: FastifyInstance) {
   // GET /documents/:id/collaborators — List collaborators
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id/collaborators',
-    { preHandler: [requireAuth, requireDocumentAccess(), shadowOnly('brief.document_collaborator.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_collaborator.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const collaborators = await collaboratorService.listCollaborators(doc.id);
