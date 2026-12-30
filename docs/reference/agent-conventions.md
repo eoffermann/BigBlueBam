@@ -34,7 +34,8 @@ delegates to `POST /v1/visibility/can_access` on the Bam API. Response:
               "private_document_no_collaborator" | "bond_restricted_role_not_owner" |
               "beacon_private_not_owner" | "beacon_project_not_member" |
               "blueprint_private_no_collaborator" | "bin_private_not_owner" |
-              "role_lacks_read_permission" | "unsupported_entity_type",
+              "book_event_not_visible" | "role_lacks_read_permission" |
+              "unsupported_entity_type",
     "entity_org_id": "<uuid, when resolvable>"
   }
 }
@@ -50,9 +51,12 @@ that records which read permission each type's route enforces and whether
 that route also holds the org-viewer floor. The check follows the route:
 
 - `brief.document`, `beacon.entry`, `board.board`, `bond.deal`,
-  `bond.contact`, `bond.company`: the asker must be an org viewer or higher
-  in every enforcement mode, and its role must hold the read permission
-  when `BBB_PERMISSIONS_ENFORCE=on`.
+  `bond.contact`, `bond.company`, `book.event`, `bill.invoice`,
+  `blank.form`, `bay.asset`: the asker must be an org viewer or higher in
+  every enforcement mode, and its role must hold the read permission
+  (`book.event.get`, `bill.invoice.get`, `blank.form.get`,
+  `bay.asset.get`, ...) when `BBB_PERMISSIONS_ENFORCE=on`. A guest is
+  refused even a public Blank form.
 - `bin.asset`, `bin.folder`, `bearing.goal`, `bearing.kr`, `bolt.rule`,
   `blip.tracked_app`, `blip.saved_view`: the role (or an account override)
   must hold the read permission (`bin.asset.get`, `bin.folder.get`,
@@ -99,13 +103,13 @@ returns `allowed: false, reason: 'unsupported_entity_type'` (with a
 | `bearing.goal`       | `bearing_goals`         | same org (Bearing has no per-goal visibility enum), and the role holds `bearing.goal.get` |
 | `bearing.kr`         | `bearing_key_results`   | inherits parent goal access, and the role holds `bearing.key_result.get`           |
 | `board.board`        | `boards`                | mirrors board `visibilityFilter` (organization / private+collaborator / project member) |
-| `book.event`         | `book_events`           | same org (event `visibility` is a free/busy status, not a privacy gate)            |
-| `bill.invoice`       | `bill_invoices`         | same org                                                                           |
-| `blank.form`         | `blank_forms`           | visibility public / org / project (project member when `project_id` is set)        |
+| `book.event`         | `book_events`           | the Book calendar rule (`@bigbluebam/shared` `book-calendar-visibility.ts`, the one book-api uses): the event's calendar is the asker's own or a shared type (team, project, bureau), or the asker created or attends the event; `book_event_not_visible` otherwise (org admins are not elevated). The role holds `book.event.get` and is viewer or higher |
+| `bill.invoice`       | `bill_invoices`         | same org, and the role holds `bill.invoice.get` and is viewer or higher            |
+| `blank.form`         | `blank_forms`           | visibility public / org / project (project member when `project_id` is set), and the role holds `blank.form.get` and is viewer or higher |
 | `bolt.rule`          | `bolt_automations`      | same org (automations are org-level infrastructure), and the role holds `bolt.automation.get` |
 | `bin.asset`          | `bin_assets`            | Bin §9.4 (private = creator; project = member or org admin/owner; organization = org), and the role holds `bin.asset.get` |
 | `bin.folder`         | `bin_folders`           | same org; project member or org admin/owner when `project_id` is set; and the role holds `bin.folder.get` |
-| `bay.asset`          | `bay_assets`            | same org; project member or org admin/owner when `project_id` is set              |
+| `bay.asset`          | `bay_assets`            | same org; project member or org admin/owner when `project_id` is set; and the role holds `bay.asset.get` and is viewer or higher |
 | `blip.tracked_app`   | `blip_tracked_apps`     | same org, and the role holds `blip.app.read`                                       |
 | `blip.saved_view`    | `blip_saved_views`      | inherits parent tracked app's org, and the role holds `blip.view.read`             |
 

@@ -54,6 +54,13 @@ const svc = vi.hoisted(() => {
       deleteActivity: vi.fn(async () => undefined),
     },
     analytics: { staleDeals: vi.fn(async () => ({ stale_deals: [], count: 0 })) },
+    scoring: {
+      listScoringRules: vi.fn(async () => []),
+      createScoringRule: vi.fn(async () => ({})),
+      updateScoringRule: vi.fn(async () => ({})),
+      deleteScoringRule: vi.fn(async () => undefined),
+      scoreContact: vi.fn(async () => ({ contact_id: 'c', lead_score: 10 })),
+    },
   };
 });
 
@@ -71,6 +78,7 @@ vi.mock('../src/services/contact-upsert.service.js', () => svc.upsert);
 vi.mock('../src/services/company.service.js', () => svc.company);
 vi.mock('../src/services/activity.service.js', () => svc.activity);
 vi.mock('../src/services/analytics.service.js', () => svc.analytics);
+vi.mock('../src/services/scoring.service.js', () => svc.scoring);
 vi.mock('../src/lib/broadcast.js', () => ({ broadcastToPipeline: vi.fn(async () => undefined) }));
 
 import dealRoutes from '../src/routes/deals.routes.js';
@@ -78,6 +86,7 @@ import contactRoutes from '../src/routes/contacts.routes.js';
 import companyRoutes from '../src/routes/companies.routes.js';
 import activityRoutes from '../src/routes/activities.routes.js';
 import analyticsRoutes from '../src/routes/analytics.routes.js';
+import scoringRoutes from '../src/routes/scoring.routes.js';
 
 let currentRole = 'member';
 
@@ -105,6 +114,7 @@ const STEPS: Step[] = [
   { method: 'DELETE', url: `/contacts/${ID}`, write: svc.contact.deleteContact, check: svc.contact.assertContactOwnedBy },
   { method: 'POST', url: `/contacts/${ID}/restore`, write: svc.contact.restoreContact, check: svc.contact.assertContactOwnedBy },
   { method: 'POST', url: `/contacts/${ID}/merge`, payload: { source_id: OTHER_ID }, write: svc.contact.mergeContacts, check: svc.contact.assertContactOwnedBy },
+  { method: 'POST', url: '/scoring/recalculate', payload: { contact_id: ID }, write: svc.scoring.scoreContact, check: svc.contact.assertContactOwnedBy },
 ];
 
 describe("Bond writes apply the own-only rule", () => {
@@ -128,7 +138,7 @@ describe("Bond writes apply the own-only rule", () => {
     app.setErrorHandler((err: any, _req, reply) => {
       reply.status(err.statusCode ?? 500).send({ error: { code: err.code ?? 'INTERNAL', message: err.message } });
     });
-    for (const r of [dealRoutes, contactRoutes, companyRoutes, activityRoutes, analyticsRoutes]) await app.register(r);
+    for (const r of [dealRoutes, contactRoutes, companyRoutes, activityRoutes, analyticsRoutes, scoringRoutes]) await app.register(r);
     await app.ready();
   });
   afterAll(async () => {

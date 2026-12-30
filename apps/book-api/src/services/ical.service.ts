@@ -13,7 +13,7 @@ import { hasOrgRole } from '@bigbluebam/permissions';
 
 export async function generateIcalToken(calendarId: string, userId: string, orgId: string) {
   // BOOK-005: the calendar must be in the caller's org and visible to the
-  // caller (their own, or a team or project calendar). A feed for another
+  // caller (their own, or a team, project or bureau calendar). A feed for another
   // user's personal calendar is refused as not found.
   const [calendar] = await db
     .select({

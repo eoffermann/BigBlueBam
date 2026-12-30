@@ -20,7 +20,7 @@
 //
 // Writes: a restricted role changes only the deals and contacts it owns
 // (update, delete, restore, merge, stage moves, win or loss, duplicate,
-// deal contacts, activities), and only org owners and admins move a
+// deal contacts, activities, lead-score recalculation), and only org owners and admins move a
 // record to another owner. A record the caller may not see is "not
 // found", the same answer the read gives.
 

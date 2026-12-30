@@ -38,6 +38,14 @@ export const ENTITY_READ_GATE: Readonly<Record<string, EntityReadGate>> = Object
   'bond.deal': { permission: 'bond.deal.get', viewerFloor: true },
   'bond.contact': { permission: 'bond.contact.get', viewerFloor: true },
   'bond.company': { permission: 'bond.company.get', viewerFloor: true },
+  // apps/book-api/src/routes/events.routes.ts GET /events/:id
+  'book.event': { permission: 'book.event.get', viewerFloor: true },
+  // apps/bill-api/src/routes/invoices.routes.ts GET /invoices/:id
+  'bill.invoice': { permission: 'bill.invoice.get', viewerFloor: true },
+  // apps/blank-api/src/routes/forms.routes.ts GET /forms/:id
+  'blank.form': { permission: 'blank.form.get', viewerFloor: true },
+  // apps/bay-api/src/routes/assets.routes.ts GET /assets/:id
+  'bay.asset': { permission: 'bay.asset.get', viewerFloor: true },
   // Read routes with requireCan alone.
   // apps/bin-api/src/routes/assets.routes.ts GET /assets/:id
   'bin.asset': { permission: 'bin.asset.get', viewerFloor: false },

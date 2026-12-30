@@ -181,6 +181,17 @@ describe('iCal feed tokens follow calendar visibility', () => {
     expect(h.inserted.length).toBe(2);
   });
 
+  it("mints a token for the org-wide bureau calendar another user owns, as for a team calendar", async () => {
+    h.selectQueue.push([{ id: CAL, calendar_type: 'bureau', owner_user_id: OTHER }]);
+    await generateIcalToken(CAL, VIEWER, ORG);
+    h.selectQueue.push([{ id: CAL, calendar_type: 'team', owner_user_id: OTHER }]);
+    await generateIcalToken(CAL, VIEWER, ORG);
+    expect(h.inserted).toEqual([
+      expect.objectContaining({ calendar_id: CAL, user_id: VIEWER }),
+      expect.objectContaining({ calendar_id: CAL, user_id: VIEWER }),
+    ]);
+  });
+
   it("serves nothing for a token whose user cannot see the calendar", async () => {
     h.selectQueue.push(
       [{ id: 't', calendar_id: CAL, user_id: VIEWER, token: 'x' }],

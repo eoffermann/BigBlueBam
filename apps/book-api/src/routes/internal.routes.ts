@@ -25,7 +25,9 @@
  *     provisioned on first use (organization_id + calendar_type='bureau').
  *     This is intentionally distinct from a user's personal calendar so
  *     the team can subscribe to "all bureau bookings" via iCal without
- *     pulling in everyone's 1:1s.
+ *     pulling in everyone's 1:1s. 'bureau' is one of the shared calendar
+ *     types (@bigbluebam/shared book-calendar-visibility.ts), so every
+ *     org member sees its bookings, as on a team calendar.
  *   - The organizer is added as a Book attendee with is_organizer=true.
  *     We do not (yet) pull the rest of the room's invitees — Book
  *     ownership of the attendee list is a v2 concern. For now the bureau

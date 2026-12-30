@@ -43,5 +43,7 @@ export * from './banter-presence.js';
 export * from './placeholder-secrets.js';
 // Bin asset visibility rule shared by bin-api and the platform preflight.
 export * from './bin-asset-access.js';
+// Book calendar and event visibility rule shared by book-api and the platform preflight.
+export * from './book-calendar-visibility.js';
 // Blank form upload keys: built by the upload route, checked on submit and in the worker.
 export * from './blank-upload-keys.js';

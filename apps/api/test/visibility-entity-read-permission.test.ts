@@ -153,8 +153,11 @@ describe('can_access applies the read permission the entity route enforces', () 
 
   it('entity types with no mapped read id are unchanged', async () => {
     mockAsker('guest');
-    pushSelect([{ id: ENTITY_ID, organization_id: ORG_A }]);
-    const result = await preflightAccess(USER_ASKER, 'book.event', ENTITY_ID, { scopeOrgId: ORG_A });
+    // An inbound helpdesk ticket with no project: helpdesk.ticket has no
+    // entry in ENTITY_READ_GATE, so its own rule is the whole answer.
+    expect(ENTITY_READ_GATE['helpdesk.ticket']).toBeUndefined();
+    pushSelect([{ id: ENTITY_ID, project_id: null }]);
+    const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID, { scopeOrgId: ORG_A });
     expect(result.allowed).toBe(true);
     expect(loadCtx).not.toHaveBeenCalled();
   });

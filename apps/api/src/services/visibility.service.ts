@@ -10,7 +10,7 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { resolveUserOrgRoles } from './role-resolver.js';
 import { ENTITY_READ_GATE, askerPassesReadGate } from './visibility-read-permission.js';
 import { serviceAccountCreatorAllows } from './service-account-standing.js';
-import { evaluateBinAssetAccess } from '@bigbluebam/shared';
+import { evaluateBinAssetAccess, isBookEventVisibleTo } from '@bigbluebam/shared';
 import {
   helpdeskTicketsStub,
   bondDealsStub,
@@ -30,6 +30,8 @@ import {
   boardsStub,
   boardCollaboratorsStub,
   bookEventsStub,
+  bookCalendarsStub,
+  bookEventAttendeesStub,
   billInvoicesStub,
   blankFormsStub,
   boltAutomationsStub,
@@ -137,6 +139,11 @@ export type PreflightReason =
   | 'board_private_no_collaborator'
   | 'blueprint_private_no_collaborator'
   | 'bin_private_not_owner'
+  /**
+   * A Book event on a calendar the asker may not see (another user's
+   * personal calendar) that the asker neither created nor attends.
+   */
+  | 'book_event_not_visible'
   /**
    * The asker fails the read gate the entity's REST route enforces
    * (visibility-read-permission.ts): below the org-viewer floor, or a role
@@ -1137,9 +1144,15 @@ async function preflightBoardBoard(
 // book.event
 // ---------------------------------------------------------------------------
 //
-// book_events.visibility is a free/busy status, not a privacy enum. The list
-// route scopes on org, so any org member can read any event in their org
-// (creator and attendees are subsets). Org match is the entire gate.
+// book_events.visibility is a free/busy status, not a privacy enum. Who may
+// see an event is the rule book-api applies to every event read (listEvents,
+// getEvent, the timeline): isBookEventVisibleTo in @bigbluebam/shared
+// (book-calendar-visibility.ts), the one definition both use. The event's
+// calendar is the asker's own or a shared type (team, project, bureau), or
+// the asker created the event or attends it. Org admins are not elevated:
+// GET /events/:id answers 404 for another user's personal event to them
+// too. preflightAccess then applies the route's viewer floor and
+// book.event.get (visibility-read-permission.ts).
 
 async function preflightBookEvent(
   asker: AskerContext,
@@ -1149,6 +1162,8 @@ async function preflightBookEvent(
     .select({
       id: bookEventsStub.id,
       organization_id: bookEventsStub.organization_id,
+      calendar_id: bookEventsStub.calendar_id,
+      created_by: bookEventsStub.created_by,
     })
     .from(bookEventsStub)
     .where(eq(bookEventsStub.id, eventId))
@@ -1159,6 +1174,39 @@ async function preflightBookEvent(
   if (!inOrg(asker, event.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
+
+  const loadCalendar = async () => {
+    const calendarRows = await db
+      .select({
+        calendar_type: bookCalendarsStub.calendar_type,
+        owner_user_id: bookCalendarsStub.owner_user_id,
+      })
+      .from(bookCalendarsStub)
+      .where(eq(bookCalendarsStub.id, event.calendar_id))
+      .limit(1);
+    return calendarRows[0] ?? null;
+  };
+  const calendar = event.created_by === asker.id ? null : await loadCalendar();
+  const visible = await isBookEventVisibleTo(
+    { created_by: event.created_by, calendar },
+    asker.id,
+    async () => {
+      const attendeeRows = await db
+        .select({ id: bookEventAttendeesStub.id })
+        .from(bookEventAttendeesStub)
+        .where(
+          and(
+            eq(bookEventAttendeesStub.event_id, event.id),
+            eq(bookEventAttendeesStub.user_id, asker.id),
+          ),
+        )
+        .limit(1);
+      return attendeeRows.length > 0;
+    },
+  );
+  if (!visible) {
+    return { allowed: false, reason: 'book_event_not_visible', entity_org_id: event.organization_id };
+  }
   return { allowed: true, reason: 'ok', entity_org_id: event.organization_id };
 }
 
@@ -1166,8 +1214,9 @@ async function preflightBookEvent(
 // bill.invoice
 // ---------------------------------------------------------------------------
 //
-// No per-invoice visibility enum: any org member can read any invoice in their
-// org. Org match is the entire rule.
+// No per-invoice visibility enum: org match is the entity rule. preflightAccess
+// then applies the route's viewer floor and bill.invoice.get
+// (visibility-read-permission.ts), so a guest is refused as over REST.
 
 async function preflightBillInvoice(
   asker: AskerContext,
@@ -1202,6 +1251,9 @@ async function preflightBillInvoice(
 //  - visibility='public': readable by anyone (within the org for our purposes).
 //  - visibility='org':    any org member.
 //  - visibility='project': project member when project_id is set, else org.
+// preflightAccess then applies the route's viewer floor and blank.form.get
+// (visibility-read-permission.ts), so a guest is refused even a public form,
+// as GET /forms/:id refuses it.
 
 async function preflightBlankForm(
   asker: AskerContext,
@@ -1378,7 +1430,8 @@ async function preflightBinFolder(
 // Bay review assets have no per-asset visibility enum (BAY-3: review layer over
 // Bin). Enforce org match + the same project gate as a Bin folder; org
 // admin/owner override on project-scoped assets. Annotations/decisions/versions
-// inherit this rule through their parent asset.
+// inherit this rule through their parent asset. preflightAccess then applies
+// the route's viewer floor and bay.asset.get (visibility-read-permission.ts).
 
 async function preflightBayAsset(
   asker: AskerContext,

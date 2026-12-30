@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth.store';
+import { canCreateDiagram } from '@/lib/org-role';
 import { SidebarPlatformFooter } from '@bigbluebam/ui/sidebar-footer';
 
 export type DiagramFilterKey = 'all' | 'starred' | 'archived' | string;
@@ -87,6 +88,7 @@ export function BlueprintSidebar({
   onNewDiagram,
 }: BlueprintSidebarProps) {
   const user = useAuthStore((s) => s.user);
+  const canCreate = canCreateDiagram(user);
   const sortedTypes = useMemo(() => {
     // Always show the canonical core types, but if the org has data
     // for a custom type the API surfaces we'll render that too.
@@ -110,16 +112,19 @@ export function BlueprintSidebar({
         <span className="text-sm font-semibold text-white">Blueprint</span>
       </div>
 
-      {/* New diagram CTA */}
-      <div className="px-3 pb-3">
-        <button
-          onClick={onNewDiagram}
-          className="w-full flex items-center justify-center gap-2 rounded-lg bg-primary-600 hover:bg-primary-700 text-white text-sm font-medium px-3 py-2 transition-colors shadow-sm"
-        >
-          <Sparkles className="h-4 w-4" />
-          New diagram
-        </button>
-      </div>
+      {/* New diagram CTA, only for callers the API lets create a diagram
+          (the same rule pages/list.tsx applies to its create controls). */}
+      {canCreate && (
+        <div className="px-3 pb-3">
+          <button
+            onClick={onNewDiagram}
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-primary-600 hover:bg-primary-700 text-white text-sm font-medium px-3 py-2 transition-colors shadow-sm"
+          >
+            <Sparkles className="h-4 w-4" />
+            New diagram
+          </button>
+        </div>
+      )}
 
       {/* Filter pills */}
       <nav className="flex-1 px-2 pb-3 space-y-0.5 overflow-y-auto custom-scrollbar">
