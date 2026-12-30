@@ -144,6 +144,16 @@ describe('checkOutboundUrl', () => {
     // Without the option any port on a public host is still allowed.
     expect(checkOutboundUrl('https://example.com:8443/').ok).toBe(true);
   });
+
+  it('allowedPorts does not apply to a host the operator exempted for the purpose', () => {
+    process.env.BBB_OUTBOUND_ALLOWED_LLM_HOSTS = 'ollama';
+    const p = { allowedPorts: WEB_PORTS_ONLY, operatorExemption: 'llm' as const };
+    expect(checkOutboundUrl('http://ollama:11434/api/tags', p).ok).toBe(true);
+    // A public host on an odd port is still refused under the same policy.
+    expect(checkOutboundUrl('https://llm.example:8443/', p).ok).toBe(false);
+    // And the exemption does not leak to requests without the purpose.
+    expect(checkOutboundUrl('http://ollama:11434/', { allowedPorts: WEB_PORTS_ONLY }).ok).toBe(false);
+  });
 });
 
 describe('operator exemptions are scoped by purpose', () => {

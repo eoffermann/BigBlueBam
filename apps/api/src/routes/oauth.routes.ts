@@ -13,6 +13,7 @@ import { sessions } from '../db/schema/sessions.js';
 import { setUserOrgRole } from '../services/role-resolver.js';
 import { seedDefaultPriorities } from '../services/priorities.service.js';
 import { requireAuth } from '../plugins/auth.js';
+import { safeFetch } from '@bigbluebam/shared/outbound-url';
 import { newEmailVerificationToken } from '../services/auth.service.js';
 import { sendSignupConfirmationEmail } from '../lib/email-queue.js';
 
@@ -60,6 +61,18 @@ async function loadProvider(name: string): Promise<ProviderRow | null> {
   return (row as ProviderRow | undefined) ?? null;
 }
 
+/**
+ * OAuth token and user-info requests carry the client secret and the user's
+ * access token, so they go only to public https hosts on port 443, and a
+ * redirect is never followed (a 3xx fails the exchange).
+ */
+const OAUTH_FETCH_POLICY = {
+  requireHttps: true,
+  allowedPorts: [443],
+  maxRedirects: 0,
+  timeoutMs: 10_000,
+} as const;
+
 async function exchangeCodeForToken(
   provider: ProviderRow,
   code: string,
@@ -72,14 +85,18 @@ async function exchangeCodeForToken(
     grant_type: 'authorization_code',
     redirect_uri: redirectUri,
   });
-  const res = await fetch(provider.token_url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'application/json',
+  const res = await safeFetch(
+    provider.token_url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: body.toString(),
     },
-    body: body.toString(),
-  });
+    OAUTH_FETCH_POLICY,
+  );
   if (!res.ok) {
     throw new Error(`token exchange failed: ${res.status}`);
   }
@@ -90,12 +107,16 @@ async function fetchProviderUser(
   provider: ProviderRow,
   accessToken: string,
 ): Promise<{ id: string; email: string; name?: string; login?: string; email_verified: boolean }> {
-  const res = await fetch(provider.user_info_url, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
+  const res = await safeFetch(
+    provider.user_info_url,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+      },
     },
-  });
+    OAUTH_FETCH_POLICY,
+  );
   if (!res.ok) {
     throw new Error(`user_info fetch failed: ${res.status}`);
   }

@@ -312,7 +312,8 @@ export interface OutboundUrlPolicy {
    * Restrict destinations to these ports (applied to every redirect hop
    * too). A URL with no explicit port counts as 80 for http: and 443 for
    * https:. Requests any member or guest can trigger pass
-   * WEB_PORTS_ONLY so they can only reach ordinary web servers.
+   * WEB_PORTS_ONLY so they can only reach ordinary web servers. A URL the
+   * operator exempted for this request's purpose may use any port.
    */
   allowedPorts?: readonly number[];
   /**
@@ -352,13 +353,15 @@ export function checkOutboundUrl(raw: string | URL, policy: OutboundUrlPolicy = 
   }
   const host = normalizeHost(url.hostname);
   if (!host) return { ok: false, reason: 'URL has no host' };
-  if (policy.allowedPorts && !policy.allowedPorts.includes(effectivePort(url))) {
-    return { ok: false, reason: `Port ${effectivePort(url)} is not an allowed destination port` };
-  }
   if (policy.allowHost && !policy.allowHost(host)) {
     return { ok: false, reason: `Host "${host}" is not an allowed destination` };
   }
+  // An operator exemption names an exact host (or URL prefix), so it may use
+  // any port, for example a self-hosted http://ollama:11434.
   if (isOperatorExemptUrl(url, policy.operatorExemption)) return { ok: true, url };
+  if (policy.allowedPorts && !policy.allowedPorts.includes(effectivePort(url))) {
+    return { ok: false, reason: `Port ${effectivePort(url)} is not an allowed destination port` };
+  }
 
   if (isIP(host) !== 0) {
     if (isBlockedAddress(host)) {

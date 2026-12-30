@@ -264,3 +264,66 @@ describe('POST /auth/oauth/:provider/callback for a link state', () => {
     expect(linkInserts()).toHaveLength(0);
   });
 });
+
+describe('OAuth upstream requests use the outbound guard', () => {
+  function providerWith(token_url: string, user_info_url = 'https://api.github.example/user') {
+    setRows('oauth_providers', [
+      {
+        id: 'prov-gh',
+        provider_name: 'github',
+        client_id: 'cid',
+        client_secret: 'not-a-real-secret',
+        authorization_url: 'https://github.example/login/oauth/authorize',
+        token_url,
+        user_info_url,
+        scopes: 'read:user user:email',
+        enabled: true,
+      },
+    ]);
+  }
+
+  async function runCallback(): Promise<number> {
+    const app = await buildApp();
+    const st = (await app.inject({ method: 'POST', url: '/auth/oauth/github/link', payload: {} })).json().data
+      .state as string;
+    const res = await app.inject({
+      method: 'POST',
+      url: '/auth/oauth/github/callback',
+      payload: { code: 'c', state: st },
+    });
+    await app.close();
+    return res.statusCode;
+  }
+
+  it.each([
+    'http://github.example/login/oauth/access_token',
+    'https://github.example:8443/login/oauth/access_token',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://minio/token',
+  ])('never sends the client secret to %s', async (tokenUrl) => {
+    const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    providerWith(tokenUrl);
+    expect(await runCallback()).toBe(502);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(linkInserts()).toHaveLength(0);
+  });
+
+  it('does not follow a redirect from the token endpoint', async () => {
+    const fetchSpy = vi.fn(
+      async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/steal' } }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    expect(await runCallback()).toBe(502);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((fetchSpy.mock.calls[0] as unknown as [string, RequestInit])[1].redirect).toBe('manual');
+  });
+
+  it('refuses a user-info URL on an internal host after a good token exchange', async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ access_token: 'at' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    providerWith('https://github.example/login/oauth/access_token', 'https://api.railway.internal/user');
+    expect(await runCallback()).toBe(502);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+});
