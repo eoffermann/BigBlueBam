@@ -200,12 +200,12 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
 
       // Resolve the Book event id. A caller-supplied id (an import or a
       // recovery script re-anchoring a booking) is accepted only when Book
-      // confirms it is an event on this org's bureau calendar and no other
-      // active booking in the org is anchored to it. Cancelling the booking
-      // cancels the anchored Book event, so an unchecked id would let a
-      // member cancel any event they can name. If Book cannot be reached
-      // the id cannot be checked, and the booking is refused rather than
-      // written with an unverified anchor.
+      // confirms it is a live (not cancelled) event on this org's bureau
+      // calendar and no other active booking in the org is anchored to it.
+      // Cancelling the booking cancels the anchored Book event, so an
+      // unchecked id would let a member cancel any event they can name. If
+      // Book cannot be reached the id cannot be checked, and the booking is
+      // refused rather than written with an unverified anchor.
       //
       // Without a supplied id, call book-api to mint a real Book event so
       // the row is not anchored to a dangling UUID. On Book failure we
@@ -242,7 +242,13 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
             },
           });
         }
-        if (!bookEvent || bookEvent.organization_id !== user.org_id) {
+        // A cancelled Book event is no live calendar entry, so a booking
+        // anchored to it would have none either.
+        if (
+          !bookEvent ||
+          bookEvent.organization_id !== user.org_id ||
+          bookEvent.status === 'cancelled'
+        ) {
           return invalidAnchor();
         }
         const [anchored] = await db
