@@ -3,8 +3,9 @@ import Fastify from 'fastify';
 
 // Execution history holds a copy of each triggering event, so it is shown
 // only to people allowed to see an automation's runs: its owner, the person
-// its actions run as, org admins and owners, and SuperUsers. Viewers and
-// guests are refused at the route, whatever the permissions resolver says.
+// its actions run as, org admins and owners, and SuperUsers. Guests are
+// refused at the route, whatever the permissions resolver says; so are
+// viewers, except on the org-wide list, which the service narrows.
 
 vi.mock('../src/db/index.js', () => ({
   db: {
@@ -98,16 +99,28 @@ describe('bolt execution history access', () => {
     });
   });
 
-  for (const role of ['viewer', 'guest']) {
-    it(`GET /v1/executions as ${role} is refused`, async () => {
-      const app = await buildApp(role);
-      const res = await app.inject({ method: 'GET', url: '/v1/executions' });
-      expect(res.body).not.toContain(DM_TEXT);
-      expect([403, 404]).toContain(res.statusCode);
-      expect(listOrgExecutions).not.toHaveBeenCalled();
-      await app.close();
-    });
+  it('GET /v1/executions as guest is refused', async () => {
+    const app = await buildApp('guest');
+    const res = await app.inject({ method: 'GET', url: '/v1/executions' });
+    expect(res.body).not.toContain(DM_TEXT);
+    expect(res.statusCode).toBe(403);
+    expect(listOrgExecutions).not.toHaveBeenCalled();
+    await app.close();
+  });
 
+  // The org-wide list follows the bolt.execution.list grant (Viewer allowed);
+  // the service narrows it to no runs for a viewer (execution-list-viewer.test.ts).
+  it('GET /v1/executions as viewer is listed as the viewer', async () => {
+    const app = await buildApp('viewer');
+    const res = await app.inject({ method: 'GET', url: '/v1/executions' });
+    expect(res.statusCode).toBe(200);
+    expect(listOrgExecutions).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { id: USER_ID, role: 'viewer', is_superuser: false } }),
+    );
+    await app.close();
+  });
+
+  for (const role of ['viewer', 'guest']) {
     it(`GET /v1/executions/:id as ${role} is refused`, async () => {
       const app = await buildApp(role);
       const res = await app.inject({

@@ -446,7 +446,7 @@ export function registerBoltTools(server: McpServer, api: ApiClient, boltApiUrl:
 
   registerTool(server, {
     name: 'bolt_list_executions',
-    description: 'List execution history across automations (not scoped to a single automation; use bolt_executions for that). Members get the runs of automations they own or that run as them; org admins get every automation in the org; viewers and guests are refused. Runs the caller neither owns nor runs as come back with content_hidden: true (event payload, condition values and step detail left out).',
+    description: 'List execution history across automations (not scoped to a single automation; use bolt_executions for that). Members get the runs of automations they own or that run as them; org admins get every automation in the org; viewers get an empty list (they own no automations); guests are refused. Runs the caller neither owns nor runs as come back with content_hidden: true (event payload, condition values and step detail left out).',
     input: {
       status: z.enum(['running', 'success', 'partial', 'failed', 'skipped']).optional().describe('Filter by execution status'),
       cursor: z.string().optional().describe('Pagination cursor'),

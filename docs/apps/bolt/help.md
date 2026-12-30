@@ -183,7 +183,7 @@ To view one automation's runs:
 
 ### Execution Log
 
-The Execution Log (`/executions`) shows the runs of the automations you own or that run as you. Org admins and owners see every automation's runs in the organization. Viewers and guests do not have an Execution Log; if one opens `/executions` directly, the page reads "Viewers and guests cannot see automation run history."
+The Execution Log (`/executions`) shows the runs of the automations you own or that run as you. Org admins and owners see every automation's runs in the organization. The sidebar does not show the Execution Log to viewers and guests. A viewer who opens `/executions` directly sees an empty log, because viewers do not own automations. A guest who opens it sees "Guests cannot see automation run history."
 
 To monitor runs:
 
