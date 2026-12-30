@@ -32,7 +32,7 @@ import { useCreateDiagram, useGenerateFromBam } from '@/hooks/use-diagrams';
 import { Dialog } from '@/components/common/dialog';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from '@/components/common/dropdown-menu';
 import { cn, formatRelativeTime } from '@/lib/utils';
-import { canArchiveDiagram } from '@/lib/org-role';
+import { canArchiveDiagram, canCreateDiagram } from '@/lib/org-role';
 import { useAuthStore } from '@/stores/auth.store';
 import type { DiagramFilterKey } from '@/components/layout/blueprint-sidebar';
 
@@ -86,6 +86,7 @@ export function DiagramListPage({
   const unstarMutation = useUnstarDiagram();
   const archiveMutation = useArchiveDiagram();
   const user = useAuthStore((s) => s.user);
+  const canCreate = canCreateDiagram(user);
 
   const [search, setSearch] = useState('');
   const [fromBamDialogOpen, setFromBamDialogOpen] = useState(false);
@@ -119,33 +120,35 @@ export function DiagramListPage({
               Design flowcharts, graphs, and reference diagrams. Promote any node into a Bam task with one click.
             </p>
           </div>
-          <div className="inline-flex items-center rounded-lg overflow-hidden shadow-sm">
-            <button
-              onClick={() => onNewDialogOpenChange(true)}
-              className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white hover:bg-primary-700 transition-colors text-sm font-medium"
-            >
-              <Plus className="h-4 w-4" />
-              New diagram
-            </button>
-            <DropdownMenu
-              trigger={
-                <button
-                  className="px-2 py-2 bg-primary-700 text-white hover:bg-primary-800 border-l border-primary-500/50"
-                  aria-label="More creation options"
-                  title="Other ways to start a diagram"
-                >
-                  <ChevronDown className="h-4 w-4" />
-                </button>
-              }
-            >
-              <DropdownMenuItem onSelect={() => onNewDialogOpenChange(true)}>
-                <Plus className="h-4 w-4" /> Blank diagram or template
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setFromBamDialogOpen(true)}>
-                <Workflow className="h-4 w-4" /> From Bam project tasks…
-              </DropdownMenuItem>
-            </DropdownMenu>
-          </div>
+          {canCreate && (
+            <div className="inline-flex items-center rounded-lg overflow-hidden shadow-sm">
+              <button
+                onClick={() => onNewDialogOpenChange(true)}
+                className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white hover:bg-primary-700 transition-colors text-sm font-medium"
+              >
+                <Plus className="h-4 w-4" />
+                New diagram
+              </button>
+              <DropdownMenu
+                trigger={
+                  <button
+                    className="px-2 py-2 bg-primary-700 text-white hover:bg-primary-800 border-l border-primary-500/50"
+                    aria-label="More creation options"
+                    title="Other ways to start a diagram"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                }
+              >
+                <DropdownMenuItem onSelect={() => onNewDialogOpenChange(true)}>
+                  <Plus className="h-4 w-4" /> Blank diagram or template
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setFromBamDialogOpen(true)}>
+                  <Workflow className="h-4 w-4" /> From Bam project tasks…
+                </DropdownMenuItem>
+              </DropdownMenu>
+            </div>
+          )}
         </div>
 
         {/* Search */}
@@ -166,7 +169,11 @@ export function DiagramListPage({
             ))}
           </div>
         ) : filteredDiagrams.length === 0 ? (
-          <EmptyState filter={filter} hasSearch={!!search} onCreate={() => onNewDialogOpenChange(true)} />
+          <EmptyState
+            filter={filter}
+            hasSearch={!!search}
+            onCreate={canCreate ? () => onNewDialogOpenChange(true) : undefined}
+          />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredDiagrams.map((d) => (
@@ -304,7 +311,8 @@ function EmptyState({
 }: {
   filter: DiagramFilterKey;
   hasSearch: boolean;
-  onCreate: () => void;
+  /** Omitted when the caller may not create diagrams (org Viewer). */
+  onCreate?: () => void;
 }) {
   const Icon =
     filter === 'starred' ? Star : filter === 'archived' ? Archive : filter === 'all' ? Sparkles : typeIcon(filter);
@@ -330,7 +338,7 @@ function EmptyState({
       </div>
       <h3 className="text-base font-medium text-zinc-700 dark:text-zinc-300">{title}</h3>
       <p className="text-sm text-zinc-500 mt-1">{subtitle}</p>
-      {!hasSearch && (
+      {!hasSearch && onCreate && (
         <button
           onClick={onCreate}
           className="mt-5 inline-flex items-center gap-2 px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm font-medium"

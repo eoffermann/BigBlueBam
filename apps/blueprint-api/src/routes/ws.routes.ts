@@ -36,6 +36,8 @@
 import type { FastifyInstance } from 'fastify';
 import Redis from 'ioredis';
 import { z } from 'zod';
+import { hasOrgRole } from '@bigbluebam/permissions';
+import { WS_CLOSE, WS_REASON_NOT_A_MEMBER } from '@bigbluebam/shared';
 import { env } from '../env.js';
 import { requireAuth } from '../plugins/auth.js';
 import * as svc from '../services/diagram.service.js';
@@ -76,6 +78,14 @@ export default async function wsRoutes(fastify: FastifyInstance) {
     { websocket: true, preHandler: [requireAuth] },
     (socket, request) => {
       const user = request.user!;
+
+      // Same org-role gate as every Blueprint read route: Viewer or higher.
+      // Refused on connect with the socket contract code, before any
+      // subscriber is opened.
+      if (!hasOrgRole(user, 'viewer')) {
+        socket.close(WS_CLOSE.NOT_A_MEMBER, WS_REASON_NOT_A_MEMBER);
+        return;
+      }
 
       // Per-socket Redis subscriber: sub-mode connections can't multiplex
       // normal commands, so the shared fastify.redis can't be reused here.

@@ -17,6 +17,13 @@ export function isOrgAdminOrOwner(user: RoleSubject | null | undefined): boolean
   return (ROLE_RANK[user.role ?? ''] ?? -1) >= ROLE_RANK.admin!;
 }
 
+/** The API's create rule: the member role or higher, or a SuperUser. */
+export function canCreateDiagram(user: RoleSubject | null | undefined): boolean {
+  if (!user) return false;
+  if (user.is_superuser === true) return true;
+  return (ROLE_RANK[user.role ?? ''] ?? -1) >= ROLE_RANK.member!;
+}
+
 export function canArchiveDiagram(
   user: RoleSubject | null | undefined,
   diagram: { created_by: string | null } | null | undefined,

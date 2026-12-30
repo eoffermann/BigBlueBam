@@ -20,6 +20,7 @@ import {
   organizationMemberships,
 } from '../db/schema/index.js';
 import { inArray } from 'drizzle-orm';
+import { hasOrgRole } from '@bigbluebam/permissions';
 import { ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import { slugify } from '../lib/slug.js';
 
@@ -629,6 +630,11 @@ export async function planPromoteGraph(
 //   - On any non-private diagram an 'owner' collaborator, an org
 //     admin/owner/SuperUser and an admin of the diagram's project are owner.
 //   - Otherwise the higher of the audience level and the collaborator role.
+//   - The caller's org role caps all of the above: an org Viewer reads and
+//     comments at most ('commenter'), and a Guest reads at most ('viewer'),
+//     whatever their collaborator row, project role or authorship says.
+//     Editing and managing take the Member role or higher, as with every
+//     other app's writes.
 
 export type DiagramAccessLevel = 'none' | 'viewer' | 'commenter' | 'editor' | 'owner';
 
@@ -676,6 +682,21 @@ async function projectRole(projectId: string, userId: string): Promise<string | 
 
 /** The user's access level on a diagram already loaded for the caller's org. */
 export async function accessLevelFor(
+  diagram: DiagramRow,
+  userId: string,
+  actor?: AccessActor,
+): Promise<DiagramAccessLevel> {
+  const level = await uncappedAccessLevel(diagram, userId, actor);
+  if (!actor || hasOrgRole(actor, 'member')) return level;
+  // An org Viewer reads and comments, as the built-in Viewer role does in
+  // every app; anything below Viewer reads at most (the routes refuse a
+  // Guest before this runs).
+  const cap: DiagramAccessLevel = hasOrgRole(actor, 'viewer') ? 'commenter' : 'viewer';
+  return LEVEL_RANK[level] > LEVEL_RANK[cap] ? cap : level;
+}
+
+/** The level from authorship, collaborator row and audience, before the org-role cap. */
+async function uncappedAccessLevel(
   diagram: DiagramRow,
   userId: string,
   actor?: AccessActor,

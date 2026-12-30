@@ -4,6 +4,7 @@ import * as pdfService from '../services/pdf.service.js';
 
 export default async function publicRoutes(fastify: FastifyInstance) {
   // GET /invoice/:token — public invoice view (no auth, token-based)
+  // read-gate: public client-facing invoice view; the path token is the credential
   fastify.get<{ Params: { token: string } }>(
     '/invoice/:token',
     async (request, reply) => {
@@ -13,6 +14,7 @@ export default async function publicRoutes(fastify: FastifyInstance) {
   );
 
   // GET /invoice/:token/pdf — public PDF download (generated on-the-fly)
+  // read-gate: public client-facing invoice PDF; the path token is the credential
   fastify.get<{ Params: { token: string } }>(
     '/invoice/:token/pdf',
     async (request, reply) => {

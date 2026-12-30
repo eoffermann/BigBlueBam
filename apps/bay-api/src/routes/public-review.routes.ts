@@ -46,6 +46,7 @@ export default async function publicReviewRoutes(fastify: FastifyInstance) {
   const rateLimit = { max: 120, timeWindow: 60_000 };
 
   // GET /public/review/:token — the read-only review bundle (no media bytes)
+  // read-gate: public guest review link; the 48-hex path token is the credential
   fastify.get<{ Params: { token: string } }>(
     '/public/review/:token',
     { config: { rateLimit } },
@@ -62,6 +63,7 @@ export default async function publicReviewRoutes(fastify: FastifyInstance) {
   // GET /public/review/:token/media?variant=proxy|poster: stream the bytes.
   // Served with the shared userContentHeaders rule (inline only for images,
   // PDF, audio and video; nosniff and a sandboxing CSP always).
+  // read-gate: public guest review link media; the path token is the credential
   fastify.get<{ Params: { token: string }; Querystring: { variant?: string } }>(
     '/public/review/:token/media',
     { config: { rateLimit } },
