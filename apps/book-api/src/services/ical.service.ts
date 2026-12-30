@@ -4,6 +4,8 @@ import { db } from '../db/index.js';
 import { bookIcalTokens, bookEvents, bookCalendars } from '../db/schema/index.js';
 import { notFound } from '../lib/utils.js';
 import { isCalendarVisibleTo } from '../lib/calendar-visibility.js';
+import { memberStanding } from '../lib/member-standing.js';
+import { hasOrgRole } from '@bigbluebam/permissions';
 
 // ---------------------------------------------------------------------------
 // Generate iCal feed token
@@ -63,6 +65,13 @@ export async function getIcalFeed(token: string): Promise<string> {
   // The feed serves what its minting user may see: a token for a calendar
   // that user cannot see (another user's personal calendar) serves nothing.
   if (!isCalendarVisibleTo(calendar, tokenRow.user_id)) throw notFound('Invalid iCal feed token');
+
+  // The minting user must still be a viewer or higher in the calendar's org,
+  // the standing minting a token requires. A token minted by an org guest,
+  // or by a user who has since left the org or been deactivated, serves
+  // nothing.
+  const standing = await memberStanding(tokenRow.user_id, calendar.organization_id);
+  if (!hasOrgRole(standing, 'viewer')) throw notFound('Invalid iCal feed token');
 
   // Get events from the last 90 days to 365 days ahead
   const rangeStart = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);

@@ -24,8 +24,8 @@ import { db } from '../db/index.js';
  *   banter/uploads/<org>/<file>          members of <org>          (Banter files)
  *   helpdesk/<org>/<file>                members of <org>          (portal uploads)
  *   attachments/<org>/...                members of <org>          (Slack-imported files)
- *   bill/receipts/<expense>.<ext>        members of the expense's org
- *   bill/invoices/<invoice>.pdf          members of the invoice's org
+ *   bill/receipts/<expense>.<ext>        viewers or higher in the expense's org
+ *   bill/invoices/<invoice>.pdf          viewers or higher in the invoice's org
  *   uploads/<file>, banter/uploads/<file>, helpdesk/<file>
  *                                        keys written before keys carried an
  *                                        org. The owner is looked up from the
@@ -46,9 +46,11 @@ export interface FileReader {
   id: string;
   /** The org this request acts in (the API key's org for key auth). */
   org_id: string;
+  /** The caller's role in org_id. */
+  role?: string | null;
   is_superuser?: boolean;
-  /** Every org the user belongs to (from the auth plugin). */
-  org_memberships?: ReadonlyArray<{ org_id: string }>;
+  /** Every org the user belongs to, with the role held there (from the auth plugin). */
+  org_memberships?: ReadonlyArray<{ org_id: string; role?: string | null }>;
   /** Non-null when the request authenticated with an API key. */
   api_key_scope?: string | null;
 }
@@ -65,6 +67,33 @@ function isUuid(v: string | undefined): v is string {
  */
 export function splitFileKey(key: string): string[] | null {
   return splitObjectKey(key);
+}
+
+/**
+ * The caller's role in the org, or null when the caller does not belong to
+ * it. Membership follows isMemberOfOrg: the request's own org carries
+ * user.role, other memberships carry their own role, and an API key is
+ * pinned to its org.
+ */
+export function roleInOrg(user: FileReader, orgId: string): string | null {
+  const target = orgId.toLowerCase();
+  if (user.org_id?.toLowerCase() === target) return user.role ?? null;
+  if (user.api_key_scope) return null;
+  const m = (user.org_memberships ?? []).find((x) => x.org_id?.toLowerCase() === target);
+  return m ? (m.role ?? null) : null;
+}
+
+const READER_ROLES = new Set(['viewer', 'member', 'admin', 'owner']);
+
+/**
+ * True when the caller is a viewer or higher in the org: the standing the
+ * Bill read routes require, so a Bill PDF or receipt is served here only to
+ * the roles that may read the record it belongs to. Org guests are refused.
+ */
+export function isViewerOfOrg(user: FileReader, orgId: string): boolean {
+  if (user.is_superuser === true) return true;
+  const role = roleInOrg(user, orgId);
+  return role !== null && READER_ROLES.has(role);
 }
 
 /** True when the caller belongs to the org (see the header comment). */
@@ -227,11 +256,11 @@ export async function canReadFileKey(user: FileReader | null | undefined, key: s
       const id = m[1].toLowerCase();
       if (rest[0] === 'receipts') {
         const orgId = await orgOfRow('bill_expenses', id);
-        return orgId !== null && isMemberOfOrg(user, orgId);
+        return orgId !== null && isViewerOfOrg(user, orgId);
       }
       if (rest[0] === 'invoices') {
         const orgId = await orgOfRow('bill_invoices', id);
-        return orgId !== null && isMemberOfOrg(user, orgId);
+        return orgId !== null && isViewerOfOrg(user, orgId);
       }
       return false;
     }

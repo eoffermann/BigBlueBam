@@ -12,8 +12,12 @@ export interface CalendarEditor {
 
 // A calendar with no owner (owner_user_id null) is managed by org admins and owners only.
 // External connections use the same rule for the calendar they sync into.
+export function mayManageCalendar(calendar: { owner_user_id: string | null }, editor: CalendarEditor): boolean {
+  return editor.canManageAny || calendar.owner_user_id === editor.id;
+}
+
 export function assertMayManageCalendar(calendar: { owner_user_id: string | null }, editor: CalendarEditor) {
-  if (!editor.canManageAny && calendar.owner_user_id !== editor.id) {
+  if (!mayManageCalendar(calendar, editor)) {
     throw forbidden('Only the calendar owner or an org admin or owner can change this calendar');
   }
 }

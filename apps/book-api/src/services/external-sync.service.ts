@@ -15,7 +15,9 @@ import {
   type NormalizedEvent,
 } from './calendar-providers/index.js';
 import { normalizeFeedUrl } from './calendar-providers/ics-provider.js';
-import { assertMayManageCalendar, type CalendarEditor } from './calendar.service.js';
+import { assertMayManageCalendar, mayManageCalendar, type CalendarEditor } from './calendar.service.js';
+import { memberStanding, type MemberStanding } from '../lib/member-standing.js';
+import { isOrgAdminOrOwner } from '@bigbluebam/permissions';
 import { checkOutboundUrl } from '@bigbluebam/shared/outbound-url';
 
 type ConnectionRow = typeof bookExternalConnections.$inferSelect;
@@ -254,17 +256,33 @@ export interface SyncResult {
 
 /**
  * Resolve (or lazily provision) the Book calendar a connection mirrors into.
- * Order: the connection's explicit calendar_id (if it still exists in-org) →
- * the user's default personal calendar → a freshly created import calendar.
+ * Order: the connection's explicit calendar_id (if it still exists in-org
+ * and the connection's owner may still manage it) → the user's default
+ * personal calendar → a freshly created import calendar.
+ *
+ * The manage rule is the one applied when the connection is created
+ * (assertMayManageCalendar): the calendar's owner, or an org admin or owner.
+ * It is checked again on every sync, against the user's current standing, so
+ * a connection that targets a calendar its owner may not manage (one created
+ * before the creation check, or whose owner has since lost the admin role)
+ * syncs into the user's own calendar instead and is re-pinned there. Events
+ * it mirrored earlier move with it, because every mirror is rewritten with
+ * the resolved calendar_id.
  */
-async function resolveTargetCalendarId(connection: ConnectionRow, orgId: string): Promise<string> {
+async function resolveTargetCalendarId(
+  connection: ConnectionRow,
+  orgId: string,
+  standing: MemberStanding,
+): Promise<string> {
   if (connection.calendar_id) {
     const [cal] = await db
-      .select({ id: bookCalendars.id })
+      .select({ id: bookCalendars.id, owner_user_id: bookCalendars.owner_user_id })
       .from(bookCalendars)
       .where(and(eq(bookCalendars.id, connection.calendar_id), eq(bookCalendars.organization_id, orgId)))
       .limit(1);
-    if (cal) return cal.id;
+    if (cal && mayManageCalendar(cal, { id: connection.user_id, canManageAny: isOrgAdminOrOwner(standing) })) {
+      return cal.id;
+    }
   }
 
   const [existing] = await db
@@ -349,6 +367,16 @@ export async function syncConnection(connectionId: string): Promise<SyncResult> 
   }
 
   const orgId = await resolveOrgId(connection.user_id);
+
+  // A sync writes events as the connection's owner, so it runs only while
+  // that user is still an active member of the org.
+  const standing = await memberStanding(connection.user_id, orgId);
+  if (!standing) {
+    const msg = 'The connection owner is no longer a member of this organization';
+    await markSyncOutcome(connectionId, 'error', 0, msg);
+    return { connection_id: connectionId, status: 'error', imported: 0, created: 0, updated: 0, removed: 0, error: msg };
+  }
+
   const windowStart = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
   const windowEnd = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
 
@@ -375,7 +403,7 @@ export async function syncConnection(connectionId: string): Promise<SyncResult> 
     return { connection_id: connectionId, status: 'error', imported: 0, created: 0, updated: 0, removed: 0, error: msg };
   }
 
-  const calendarId = await resolveTargetCalendarId(connection, orgId);
+  const calendarId = await resolveTargetCalendarId(connection, orgId, standing);
 
   // Existing mirror map: external_event_id -> { extRowId, bookEventId }.
   const existingRows = await db
