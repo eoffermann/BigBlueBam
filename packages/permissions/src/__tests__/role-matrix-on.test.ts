@@ -89,6 +89,12 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bearing.period_activate.create': 'AADDD',
     'bearing.period_complete.create': 'AADDD',
     'bearing.period.list': 'AAAAD',
+    // The MCP tool ids for the same period writes (bearing_period_* tools).
+    'bearing.create.period': 'AADDD',
+    'bearing.update.period': 'AADDD',
+    'bearing.delete.period': 'AADDD',
+    'bearing.activate.period': 'AADDD',
+    'bearing.complete.period': 'AADDD',
   },
   bench: {
     'bench.dashboard.create': 'AAADD',
@@ -99,6 +105,12 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bench.report.delete': 'AADDD',
     'bench.report_send_now.create': 'AADDD',
     'bench.report.list': 'AAAAD',
+    // The MCP tool ids for the same report writes (bench_*_scheduled_report,
+    // bench_generate_report).
+    'bench.scheduled_report.create': 'AADDD',
+    'bench.scheduled_report.update': 'AADDD',
+    'bench.scheduled_report.delete': 'AADDD',
+    'bench.report.generate': 'AADDD',
   },
   bill: {
     'bill.invoice.create': 'AAADD',
@@ -149,6 +161,14 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bolt.automation_execution.get': 'AAADD',
     'bolt.event_trace.get': 'AAADD',
     'bolt.event_recent.list': 'AAADD',
+    // The MCP tool ids for the same run history (bolt_list_executions,
+    // bolt_recent_events, bolt_execution_detail, bolt_executions,
+    // bolt_event_trace).
+    'bolt.executions.list': 'AAADD',
+    'bolt.events.recent': 'AAADD',
+    'bolt.detail.execution': 'AAADD',
+    'bolt.self.executions': 'AAADD',
+    'bolt.trace.event': 'AAADD',
   },
   bond: {
     'bond.deal.create': 'AAADD',
@@ -233,35 +253,162 @@ for (const [appName, cases] of Object.entries(MATRIX)) {
   });
 }
 
+// The grants migration after the back-fill delta. Its statements are applied
+// to in-memory copies of the tables they touch by applyGrantStatements.
+const LATE_GRANTS = '0421_permissions_grants_match_admin_and_run_history_rules.sql';
+
+interface SimRow {
+  user: string;
+  group: string;
+  permission_id: string;
+  granted: boolean;
+  is_snapshot: boolean;
+  detached: boolean;
+}
+
+interface SimDb {
+  pgd: Map<string, boolean>;
+  baseline: Map<string, boolean>;
+  account: SimRow[];
+}
+
+const UUID_RE = '[0-9a-fA-F-]{36}';
+const DEFAULTS_UPDATE = new RegExp(
+  `^UPDATE (permission_group_defaults|permission_group_defaults_baseline) SET granted = (true|false) WHERE group_id = '(${UUID_RE})' AND permission_id IN \\(([^)]*)\\)$`,
+  'i',
+);
+
+function sqlLiterals(text: string): string[] {
+  return [...text.matchAll(/'([^']*)'/g)].map((m) => m[1]!);
+}
+
+/** Group default changes a grants migration makes: `<group id>:<permission id>` to the new value. */
+function groupDefaultChanges(sqlText: string, split: (t: string) => string[]): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  for (const raw of split(sqlText)) {
+    const m = raw.replace(/\s+/g, ' ').trim().match(DEFAULTS_UPDATE);
+    if (!m || m[1]!.toLowerCase() !== 'permission_group_defaults') continue;
+    for (const id of sqlLiterals(m[4]!)) out.set(`${m[3]}:${id}`, m[2]!.toLowerCase() === 'true');
+  }
+  return out;
+}
+
+/**
+ * Applies a grants migration's statements to `db`, as Postgres would. Only
+ * the shapes 0421 uses are recognized; any other statement throws, so a
+ * change of shape fails here instead of being skipped.
+ *
+ *   UPDATE permission_group_defaults[_baseline] SET granted = <bool>
+ *    WHERE group_id = '<uuid>' AND permission_id IN (...)
+ *   UPDATE account_permissions ap SET granted = pgd.granted ...: rows whose
+ *    (group, permission) pair the WHERE clause admits take the group's
+ *    current default. The pairs come from `(agm.group_id = '<uuid>' AND
+ *    ap.permission_id IN (...))` terms, or, without those, from every group
+ *    in `agm.group_id IN (...)` crossed with every id in
+ *    `ap.permission_id IN (...)`.
+ */
+function applyGrantStatements(sqlText: string, db: SimDb, split: (t: string) => string[]): void {
+  for (const raw of split(sqlText)) {
+    const stmt = raw.replace(/\s+/g, ' ').trim();
+    const def = stmt.match(DEFAULTS_UPDATE);
+    if (def) {
+      const table = def[1]!.toLowerCase() === 'permission_group_defaults' ? db.pgd : db.baseline;
+      for (const id of sqlLiterals(def[4]!)) {
+        const key = `${def[3]}:${id}`;
+        if (table.has(key)) table.set(key, def[2]!.toLowerCase() === 'true');
+      }
+      continue;
+    }
+    if (/^UPDATE account_permissions ap SET granted = pgd\.granted /i.test(stmt)) {
+      const pairs = new Set<string>();
+      const paired = [
+        ...stmt.matchAll(
+          new RegExp(`\\(\\s*agm\\.group_id = '(${UUID_RE})' AND ap\\.permission_id IN \\(([^)]*)\\)\\s*\\)`, 'gi'),
+        ),
+      ];
+      if (paired.length > 0) {
+        for (const m of paired) for (const id of sqlLiterals(m[2]!)) pairs.add(`${m[1]}:${id}`);
+      } else {
+        const groups = stmt.match(/agm\.group_id IN \(([^)]*)\)/i);
+        const ids = stmt.match(/ap\.permission_id IN \(([^)]*)\)/i);
+        if (!groups || !ids) throw new Error(`unrecognized account_permissions update: ${stmt.slice(0, 160)}`);
+        for (const g of sqlLiterals(groups[1]!)) for (const id of sqlLiterals(ids[1]!)) pairs.add(`${g}:${id}`);
+      }
+      const snapshotOnly = /\bap\.is_snapshot = true\b/i.test(stmt);
+      const detachedOnly = /\bagm\.detached_at IS NOT NULL\b/i.test(stmt);
+      for (const row of db.account) {
+        if (snapshotOnly && !row.is_snapshot) continue;
+        if (detachedOnly && !row.detached) continue;
+        const key = `${row.group}:${row.permission_id}`;
+        if (!pairs.has(key) || !db.pgd.has(key)) continue;
+        row.granted = db.pgd.get(key)!;
+      }
+      continue;
+    }
+    throw new Error(`unrecognized statement: ${stmt.slice(0, 160)}`);
+  }
+}
+
+interface ModelModule {
+  GROUP_IDS: Record<Role, string>;
+  replayMigrations: (root: string, opts?: { exclude?: string[] }) => { state: ModelState };
+  detachedSnapshotIds: (text: string) => { insert: Set<string>; update: Set<string> };
+  splitSql: (text: string) => string[];
+}
+
+async function loadModel(): Promise<ModelModule> {
+  const modelUrl = pathToFileURL(resolvePath(repoRoot, 'scripts', 'lib', 'permission-grants-model.mjs')).href;
+  return (await import(/* @vite-ignore */ modelUrl)) as ModelModule;
+}
+
+async function readMigration(file: string): Promise<string> {
+  const { readFileSync } = await import('node:fs');
+  return readFileSync(resolvePath(repoRoot, 'infra', 'postgres', 'migrations', file), 'utf8');
+}
+
 describe('enforcement on: detached memberships', () => {
   // A user with any per-account override is detached from their group and
   // resolves only from account_permissions rows. Their snapshot is what the
   // group held when they detached (modelled as the defaults before the
-  // back-fill delta), plus what the delta writes for detached users.
+  // back-fill delta), plus what the delta writes for detached users, plus
+  // what the later grants migration (0421) writes to their snapshot rows.
   const DELTA = '0411_permissions_seed_actions_delta_023.sql';
   let snapshots: Record<Role, Map<string, boolean>>;
 
   beforeAll(async () => {
-    const modelUrl = pathToFileURL(resolvePath(repoRoot, 'scripts', 'lib', 'permission-grants-model.mjs')).href;
-    const model = (await import(/* @vite-ignore */ modelUrl)) as {
-      replayMigrations: (root: string, opts?: { exclude?: string[] }) => { state: ModelState };
-      detachedSnapshotIds: (text: string) => { insert: Set<string>; update: Set<string> };
-    };
-    const before = model.replayMigrations(repoRoot, { exclude: [DELTA] }).state;
-    const after = model.replayMigrations(repoRoot).state;
-    const { readFileSync } = await import('node:fs');
-    const sql = readFileSync(resolvePath(repoRoot, 'infra', 'postgres', 'migrations', DELTA), 'utf8');
-    const { insert, update } = model.detachedSnapshotIds(sql);
+    const model = await loadModel();
+    const before = model.replayMigrations(repoRoot, { exclude: [DELTA, LATE_GRANTS] }).state;
+    const mid = model.replayMigrations(repoRoot, { exclude: [LATE_GRANTS] }).state;
+    const { insert, update } = model.detachedSnapshotIds(await readMigration(DELTA));
     snapshots = {} as Record<Role, Map<string, boolean>>;
     for (const role of ROLES) {
       const snap = new Map(before.defaults[role]);
       for (const id of insert) {
-        if (!snap.has(id) && after.defaults[role].has(id)) snap.set(id, after.defaults[role].get(id)!);
+        if (!snap.has(id) && mid.defaults[role].has(id)) snap.set(id, mid.defaults[role].get(id)!);
       }
       for (const id of update) {
-        if (snap.has(id) && after.defaults[role].has(id)) snap.set(id, after.defaults[role].get(id)!);
+        if (snap.has(id) && mid.defaults[role].has(id)) snap.set(id, mid.defaults[role].get(id)!);
       }
       snapshots[role] = snap;
+    }
+
+    // 0421 against the post-migration group defaults.
+    const db: SimDb = { pgd: new Map(groupDefaults), baseline: new Map(), account: [] };
+    for (const role of ROLES) {
+      for (const [permission_id, granted] of snapshots[role]) {
+        db.account.push({
+          user: `detached-${role}`,
+          group: groupIds[role],
+          permission_id,
+          granted,
+          is_snapshot: true,
+          detached: true,
+        });
+      }
+    }
+    applyGrantStatements(await readMigration(LATE_GRANTS), db, model.splitSql);
+    for (const role of ROLES) {
+      for (const row of db.account) if (row.group === groupIds[role]) snapshots[role].set(row.permission_id, row.granted);
     }
   });
 
@@ -287,12 +434,142 @@ describe('enforcement on: detached memberships', () => {
     'bam.task_comment.create': 'AAAAA',
     'bill.payment.delete': 'AADDD',
     'blip.key.create': 'AADDD',
+    'bench.report.create': 'AADDD',
+    'bearing.create.period': 'AADDD',
+    'bolt.execution.list': 'AAADD',
+    'bolt.events.recent': 'AAADD',
   };
   for (const [id, expected] of Object.entries(CASES)) {
     it(`${id} -> ${expected} for detached users`, () => {
       expect(ROLES.map((r) => detachedStatus(r, id)).join('')).toBe(expected);
     });
   }
+});
+
+describe('enforcement on: 0421 changes only the groups and ids it names', () => {
+  // The database as 0421 finds it: every migration before it has run, and an
+  // operator has since denied two of 0421's ids to the built-in Admin group.
+  // Detached Member, Viewer and Admin users hold snapshot rows for every id
+  // 0421 changes; the detached Member also holds one operator override.
+  const OPERATOR_ADMIN_DENIES = ['bolt.execution.list', 'bench.report.create'];
+  const OVERRIDE_ID = 'bearing.update.period';
+  let changes: Map<string, boolean>;
+  let pre: SimDb;
+  let post: SimDb;
+
+  const copy = (db: SimDb): SimDb => ({
+    pgd: new Map(db.pgd),
+    baseline: new Map(db.baseline),
+    account: db.account.map((r) => ({ ...r })),
+  });
+  const row = (db: SimDb, user: string, id: string) =>
+    db.account.find((r) => r.user === user && r.permission_id === id)!;
+
+  beforeAll(async () => {
+    const model = await loadModel();
+    const sqlText = await readMigration(LATE_GRANTS);
+    changes = groupDefaultChanges(sqlText, model.splitSql);
+    const preState = model.replayMigrations(repoRoot, { exclude: [LATE_GRANTS] }).state;
+
+    const pgd = new Map<string, boolean>();
+    for (const role of ROLES) {
+      for (const [id, granted] of preState.defaults[role]) pgd.set(`${groupIds[role]}:${id}`, granted);
+    }
+    const baseline = new Map(pgd);
+    for (const id of OPERATOR_ADMIN_DENIES) pgd.set(`${groupIds.admin}:${id}`, false);
+
+    const ids = [...new Set([...changes.keys()].map((k) => k.slice(37)))].sort();
+    const account: SimRow[] = [];
+    for (const role of ['member', 'viewer', 'admin'] as const) {
+      for (const id of ids) {
+        if (role === 'member' && id === OVERRIDE_ID) continue;
+        account.push({
+          user: `detached-${role}`,
+          group: groupIds[role],
+          permission_id: id,
+          granted: preState.defaults[role].get(id) ?? false,
+          is_snapshot: true,
+          detached: true,
+        });
+      }
+    }
+    account.push({
+      user: 'detached-member',
+      group: groupIds.member,
+      permission_id: OVERRIDE_ID,
+      granted: true,
+      is_snapshot: false,
+      detached: true,
+    });
+
+    pre = { pgd, baseline, account };
+    post = copy(pre);
+    applyGrantStatements(sqlText, post, model.splitSql);
+  });
+
+  it('0421 changes Member and Viewer defaults only', () => {
+    const groups = new Set([...changes.keys()].map((k) => k.slice(0, 36)));
+    expect([...groups].sort()).toEqual([groupIds.member, groupIds.viewer].sort());
+    expect([...changes.values()].every((v) => v === false)).toBe(true);
+    expect(changes.has(`${groupIds.member}:bench.report.create`)).toBe(true);
+    expect(changes.has(`${groupIds.viewer}:bolt.execution.list`)).toBe(true);
+  });
+
+  it("a detached Member's and Viewer's snapshot rows take the new default", () => {
+    let flipped = 0;
+    for (const [key, value] of changes) {
+      const role = key.startsWith(groupIds.member) ? 'member' : 'viewer';
+      const id = key.slice(37);
+      const before = row(pre, `detached-${role}`, id);
+      if (!before.is_snapshot) continue;
+      if (before.granted !== value) flipped++;
+      expect(row(post, `detached-${role}`, id).granted, `${role} ${id}`).toBe(value);
+    }
+    expect(flipped).toBeGreaterThan(0);
+  });
+
+  it("a detached Admin's snapshot rows for the same ids are untouched", () => {
+    for (const r of pre.account.filter((x) => x.user === 'detached-admin')) {
+      expect(row(post, 'detached-admin', r.permission_id).granted, r.permission_id).toBe(r.granted);
+    }
+    for (const id of OPERATOR_ADMIN_DENIES) expect(row(post, 'detached-admin', id).granted).toBe(true);
+  });
+
+  it('an operator override (is_snapshot = false) is untouched', () => {
+    expect(row(post, 'detached-member', OVERRIDE_ID).granted).toBe(true);
+  });
+
+  it('the factory-defaults baseline follows the new defaults', () => {
+    for (const [key, value] of changes) {
+      expect(pre.baseline.get(key), key).toBeDefined();
+      expect(post.baseline.get(key), key).toBe(value);
+    }
+    for (const id of OPERATOR_ADMIN_DENIES) expect(post.baseline.get(`${groupIds.admin}:${id}`)).toBe(true);
+  });
+
+  it('the resolver gives the detached users the expected decisions', () => {
+    const decide = (role: 'member' | 'viewer' | 'admin', id: string) => {
+      const ctx = contextFor(role, {
+        memberships: [{ group_id: groupIds[role], scope_type: 'org', scope_id: ORG_ID, detached_at: '2026-01-01T00:00:00.000Z' }],
+        account_overrides: post.account
+          .filter((r) => r.user === `detached-${role}`)
+          .map((r) => ({
+            scope_type: 'org' as const,
+            scope_id: ORG_ID,
+            permission_id: r.permission_id,
+            granted: r.granted,
+            is_snapshot: r.is_snapshot,
+          })),
+      });
+      return resolve(ctx, id, { org_id: ORG_ID, project_id: null }).decision;
+    };
+    expect(decide('admin', 'bolt.execution.list')).toBe('allow');
+    expect(decide('admin', 'bench.report.create')).toBe('allow');
+    expect(decide('member', 'bench.report.create')).toBe('deny');
+    expect(decide('member', OVERRIDE_ID)).toBe('allow');
+    expect(decide('viewer', 'bolt.execution.list')).toBe('deny');
+    expect(decide('member', 'bolt.execution.list')).toBe('allow');
+  });
 });
 
 describe('enforcement on: project scope without a project role', () => {
