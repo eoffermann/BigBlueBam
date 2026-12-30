@@ -424,6 +424,7 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
       const [existing] = await db
         .select({
           id: bureauBookings.id,
+          org_id: bureauBookings.org_id,
           organizer_id: bureauBookings.organizer_id,
           cancelled_at: bureauBookings.cancelled_at,
           book_event_id: bureauBookings.book_event_id,
@@ -476,7 +477,7 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
       // because Book is unreachable is not.
       if (existing.book_event_id) {
         try {
-          await cancelBookEvent(existing.book_event_id);
+          await cancelBookEvent(existing.book_event_id, existing.org_id);
         } catch (err) {
           const kind = err instanceof BookClientError ? err.kind : 'unknown';
           const status =

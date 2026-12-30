@@ -1,0 +1,200 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+
+// The internal event cancel and get routes take the org the calling
+// service acts for (cancel: body `org_id`, get: query `org_id`) and look
+// the event up within that org. An event in another org reads as 404 and
+// is left unchanged.
+//
+// The database stand-in holds one event and evaluates the id and
+// organization_id equality predicates of each query against it, so a
+// lookup that omits the org predicate still finds the row.
+
+const SECRET = 's'.repeat(40);
+const ORG = '81818181-8181-4818-8818-818181818181';
+const OTHER_ORG = '82828282-8282-4828-8828-828282828282';
+const EVENT = '83838383-8383-4838-8838-838383838383';
+const CAL = '84848484-8484-4848-8848-848484848484';
+
+const h = vi.hoisted(() => ({
+  row: {} as Record<string, unknown>,
+  selects: [] as unknown[],
+  updates: [] as { set: Record<string, unknown>; where: unknown }[],
+}));
+
+vi.mock('../src/env.js', () => ({
+  env: {
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
+    INTERNAL_SERVICE_SECRET: 's'.repeat(40),
+    PUBLIC_URL: 'http://localhost',
+  },
+}));
+vi.mock('../src/services/external-sync.service.js', () => ({
+  syncDueConnections: vi.fn(async () => ({})),
+}));
+
+const dialect = new PgDialect();
+
+/** Equality predicates of a where clause, keyed by column. */
+function equalities(where: unknown): Record<string, unknown> {
+  const { sql, params } = dialect.sqlToQuery(where as SQL);
+  const out: Record<string, unknown> = {};
+  for (const m of sql.matchAll(/"book_events"\."(\w+)" = \$(\d+)/g)) {
+    out[m[1] ?? ''] = params[Number(m[2]) - 1];
+  }
+  return out;
+}
+
+function matches(where: unknown): boolean {
+  const eqs = equalities(where);
+  return Object.entries(eqs).every(([col, val]) => h.row[col] === val);
+}
+
+vi.mock('../src/db/index.js', () => {
+  function selectChain(fields: Record<string, unknown> | undefined) {
+    let where: unknown;
+    const obj: Record<string, unknown> = {};
+    for (const m of ['from', 'limit', 'orderBy']) obj[m] = () => obj;
+    obj.where = (w: unknown) => {
+      where = w;
+      return obj;
+    };
+    obj.then = (resolve: (v: unknown[]) => void) => {
+      h.selects.push(where);
+      if (!matches(where)) return Promise.resolve([]).then(resolve);
+      const picked: Record<string, unknown> = {};
+      for (const k of Object.keys(fields ?? h.row)) picked[k] = h.row[k];
+      return Promise.resolve([picked]).then(resolve);
+    };
+    return obj;
+  }
+  return {
+    db: {
+      select: (fields?: Record<string, unknown>) => selectChain(fields),
+      update: () => ({
+        set: (set: Record<string, unknown>) => ({
+          where: (where: unknown) => ({
+            returning: async () => {
+              h.updates.push({ set, where });
+              if (!matches(where)) return [];
+              Object.assign(h.row, set);
+              return [{ id: h.row.id, status: h.row.status }];
+            },
+          }),
+        }),
+      }),
+    },
+    connection: { end: vi.fn() },
+  };
+});
+
+import internalRoutes from '../src/routes/internal.routes.js';
+
+let app: FastifyInstance;
+
+beforeAll(async () => {
+  app = Fastify({ logger: false });
+  await app.register(internalRoutes, { prefix: '/v1' });
+  await app.ready();
+});
+
+afterAll(async () => {
+  await app.close();
+});
+
+beforeEach(() => {
+  h.selects = [];
+  h.updates = [];
+  h.row = {
+    id: EVENT,
+    organization_id: ORG,
+    calendar_id: CAL,
+    title: 'Lagoon Room: Rescue Planning',
+    status: 'confirmed',
+    start_at: '2026-01-06T15:00:00.000Z',
+    end_at: '2026-01-06T16:00:00.000Z',
+    meeting_url: null,
+  };
+});
+
+const headers = { 'x-internal-service-secret': SECRET };
+
+function cancel(body: unknown) {
+  return app.inject({
+    method: 'POST',
+    url: `/v1/internal/events/${EVENT}/cancel`,
+    headers,
+    payload: body as Record<string, unknown>,
+  });
+}
+
+describe('internal event cancel org scope', () => {
+  it('cancels the event when the org matches, scoping lookup and update by org', async () => {
+    const res = await cancel({ org_id: ORG });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toEqual({ id: EVENT, status: 'cancelled' });
+    expect(h.row.status).toBe('cancelled');
+    expect(equalities(h.selects[0])).toEqual({ id: EVENT, organization_id: ORG });
+    expect(h.updates).toHaveLength(1);
+    expect(equalities(h.updates[0]?.where)).toEqual({ id: EVENT, organization_id: ORG });
+  });
+
+  it('returns 404 and leaves the event unchanged for another org', async () => {
+    const res = await cancel({ org_id: OTHER_ORG });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('NOT_FOUND');
+    expect(h.row.status).toBe('confirmed');
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('returns 400 without an org id and leaves the event unchanged', async () => {
+    const res = await cancel({});
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('VALIDATION_ERROR');
+    expect(h.row.status).toBe('confirmed');
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('returns 400 for an org id that is not a uuid', async () => {
+    const res = await cancel({ org_id: 'not-a-uuid' });
+    expect(res.statusCode).toBe(400);
+    expect(h.updates).toHaveLength(0);
+  });
+});
+
+describe('internal event get org scope', () => {
+  it('returns the event when the org matches, scoping the lookup by org', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/internal/events/${EVENT}?org_id=${ORG}`,
+      headers,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.id).toBe(EVENT);
+    expect(res.json().data.organization_id).toBe(ORG);
+    expect(equalities(h.selects[0])).toEqual({ id: EVENT, organization_id: ORG });
+  });
+
+  it('returns 404 for another org', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/internal/events/${EVENT}?org_id=${OTHER_ORG}`,
+      headers,
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('NOT_FOUND');
+  });
+
+  it('returns 400 without an org id', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/internal/events/${EVENT}`,
+      headers,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('VALIDATION_ERROR');
+  });
+});
