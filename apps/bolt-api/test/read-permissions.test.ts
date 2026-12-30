@@ -26,6 +26,7 @@ const { svc } = vi.hoisted(() => ({
     automationAccess: vi.fn(),
     getTraceByEventId: vi.fn(async () => []),
     listRecentEvents: vi.fn(async () => []),
+    testAutomation: vi.fn(async () => ({ conditions_met: true, log: [] })),
   },
 }));
 
@@ -51,6 +52,7 @@ vi.mock('../src/services/automation.service.js', () => ({
   getAutomationByName: svc.getAutomationByName,
   getAutomation: svc.getAutomation,
   listAutomationVersions: svc.listAutomationVersions,
+  testAutomation: svc.testAutomation,
   validateActionTools: vi.fn(),
   validateActionParameters: vi.fn(async () => ({ valid: true, warnings: [] })),
 }));
@@ -81,9 +83,11 @@ import observabilityRoutes from '../src/routes/observability.routes.js';
 let currentRole = 'guest';
 const checked: string[] = [];
 
-// Built-in defaults for the Bolt read ids: Owner, Admin, Member and Viewer
-// allowed; Guest denied.
-function decisionFor(role: string): 'allow' | 'deny' {
+// Built-in defaults: the Bolt read ids allow Owner, Admin, Member and Viewer
+// and deny Guest; the create ids (bolt.automation_test.create) allow Owner,
+// Admin and Member and deny Viewer and Guest.
+function decisionFor(role: string, permission: string): 'allow' | 'deny' {
+  if (permission.endsWith('.create')) return role === 'guest' || role === 'viewer' ? 'deny' : 'allow';
   return role === 'guest' ? 'deny' : 'allow';
 }
 
@@ -107,7 +111,7 @@ describe('Bolt read routes enforce the read permission', () => {
     globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { permission_id: string };
       checked.push(body.permission_id);
-      return new Response(JSON.stringify({ data: { decision: decisionFor(currentRole) } }), {
+      return new Response(JSON.stringify({ data: { decision: decisionFor(currentRole, body.permission_id) } }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -167,6 +171,37 @@ describe('Bolt read routes enforce the read permission', () => {
       expect(checked).toContain(r.permission);
     });
   }
+
+  // A test run replays the automation's conditions (field, operator and
+  // expected value) back to the caller, so it needs the definition read id
+  // and its own create id, both decided before the automation is looked up.
+  for (const role of ['guest', 'viewer']) {
+    it(`the ${role} role is denied a test run at POST /automations/:id/test`, async () => {
+      currentRole = role;
+      const res = await app.inject({
+        method: 'POST',
+        url: `/automations/${AUTOMATION}/test`,
+        payload: { event: { task: { priority: 'high' } } },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe('PERMISSION_DENIED');
+      expect(svc.testAutomation).not.toHaveBeenCalled();
+      expect(svc.automationAccess).not.toHaveBeenCalled();
+    });
+  }
+
+  it('the member role runs a test at POST /automations/:id/test', async () => {
+    currentRole = 'member';
+    const res = await app.inject({
+      method: 'POST',
+      url: `/automations/${AUTOMATION}/test`,
+      payload: { event: { task: { priority: 'high' } } },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(checked).toContain('bolt.automation.get');
+    expect(checked).toContain('bolt.automation_test.create');
+    expect(svc.testAutomation).toHaveBeenCalled();
+  });
 
   // Run history: members and above only, whatever the read grant says.
   for (const url of [`/events/${EVENT}/trace`, '/events/recent']) {

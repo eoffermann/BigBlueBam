@@ -541,10 +541,12 @@ export default async function goalRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /goals/:id/watchers — Add watcher
+  // POST /goals/:id/watchers — Add watcher. A watcher is mailed the goal's
+  // title, status and progress on every status change, so the create id is
+  // enforced before the goal is looked up.
   fastify.post<{ Params: { id: string } }>(
     '/goals/:id/watchers',
-    { preHandler: [requireAuth, requireGoalAccess(), shadowOnly('bearing.goal_watcher.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.goal_watcher.create'), requireGoalAccess(), requireScope('read_write')] },
     async (request, reply) => {
       const goalRow = (request as any).goal as {
         id: string;

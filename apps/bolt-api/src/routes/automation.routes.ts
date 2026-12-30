@@ -490,12 +490,20 @@ export default async function automationRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /automations/:id/test — Test condition evaluation
+  // POST /automations/:id/test — Test condition evaluation. The result
+  // replays every condition (field, operator, expected value), so the caller
+  // needs the definition read id as well as the test id, both decided before
+  // the automation is looked up.
   fastify.post<{ Params: { id: string } }>(
     '/automations/:id/test',
     {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireAutomationAccess(), shadowOnly('bolt.automation_test.create')],
+      preHandler: [
+        requireAuth,
+        fastify.requireCan('bolt.automation.get'),
+        fastify.requireCan('bolt.automation_test.create'),
+        requireAutomationAccess(),
+      ],
     },
     async (request, reply) => {
       const { event } = testAutomationSchema.parse(request.body);

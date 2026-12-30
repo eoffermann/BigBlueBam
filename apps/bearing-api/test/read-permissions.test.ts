@@ -22,6 +22,7 @@ const { svc } = vi.hoisted(() => ({
     getGoal: vi.fn(async () => ({ id: 'g' })),
     listUpdates: vi.fn(async () => ({ data: [] })),
     listWatchers: vi.fn(async () => ({ data: [] })),
+    addWatcher: vi.fn(async () => ({ id: 'w', user_id: '72727272-7272-4272-8272-727272727272' })),
     getGoalHistory: vi.fn(async () => ({ data: [] })),
     // Resolves only goals in the caller's org.
     getGoalById: vi.fn(async (id: string, orgId: string) =>
@@ -68,6 +69,7 @@ vi.mock('../src/services/goal.service.js', () => ({
   getGoal: svc.getGoal,
   listUpdates: svc.listUpdates,
   listWatchers: svc.listWatchers,
+  addWatcher: svc.addWatcher,
   getGoalHistory: svc.getGoalHistory,
   getGoalById: svc.getGoalById,
 }));
@@ -90,7 +92,7 @@ vi.mock('../src/lib/bolt-event-enrich.js', () => ({
   loadOrg: vi.fn(async () => ({ id: 'o', name: 'O', slug: 'o' })),
   loadGoal: vi.fn(async () => null),
   loadKeyResult: vi.fn(async () => null),
-  loadPeriod: vi.fn(async () => null),
+  loadPeriod: vi.fn(async () => ({ id: 'p', name: 'P' })),
   buildGoalUrl: vi.fn(() => ''),
   buildKeyResultUrl: vi.fn(() => ''),
 }));
@@ -103,9 +105,11 @@ import reportRoutes from '../src/routes/reports.js';
 let currentRole = 'guest';
 const checked: string[] = [];
 
-// Built-in defaults for the Bearing read ids: Owner, Admin, Member and Viewer
-// allowed; Guest denied.
-function decisionFor(role: string): 'allow' | 'deny' {
+// Built-in defaults: the Bearing read ids allow Owner, Admin, Member and
+// Viewer and deny Guest; the create ids (bearing.goal_watcher.create) allow
+// Owner, Admin and Member and deny Viewer and Guest.
+function decisionFor(role: string, permission: string): 'allow' | 'deny' {
+  if (permission.endsWith('.create')) return role === 'guest' || role === 'viewer' ? 'deny' : 'allow';
   return role === 'guest' ? 'deny' : 'allow';
 }
 
@@ -137,7 +141,7 @@ describe('Bearing read routes enforce the read permission', () => {
     globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { permission_id: string };
       checked.push(body.permission_id);
-      return new Response(JSON.stringify({ data: { decision: decisionFor(currentRole) } }), {
+      return new Response(JSON.stringify({ data: { decision: decisionFor(currentRole, body.permission_id) } }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -200,6 +204,37 @@ describe('Bearing read routes enforce the read permission', () => {
       expect(r.fn).toHaveBeenCalled();
     });
   }
+
+  // Watching a goal mails its title, status and progress to the watcher on
+  // every status change, so adding a watcher enforces its create id before
+  // the goal is looked up.
+  for (const role of ['guest', 'viewer']) {
+    it(`the ${role} role is denied adding a watcher at POST /goals/:id/watchers`, async () => {
+      currentRole = role;
+      const res = await app.inject({
+        method: 'POST',
+        url: `/goals/${GOAL}/watchers`,
+        payload: { user_id: CALLER },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe('PERMISSION_DENIED');
+      expect(checked).toContain('bearing.goal_watcher.create');
+      expect(svc.addWatcher).not.toHaveBeenCalled();
+      expect(svc.goalAccess).not.toHaveBeenCalled();
+    });
+  }
+
+  it('the member role adds a watcher at POST /goals/:id/watchers', async () => {
+    currentRole = 'member';
+    const res = await app.inject({
+      method: 'POST',
+      url: `/goals/${GOAL}/watchers`,
+      payload: { user_id: CALLER },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(checked).toContain('bearing.goal_watcher.create');
+    expect(svc.addWatcher).toHaveBeenCalledWith(GOAL, CALLER, ORG);
+  });
 
   it("the key-result export for one goal covers only a goal in the caller's org", async () => {
     currentRole = 'viewer';
