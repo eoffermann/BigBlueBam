@@ -12,6 +12,8 @@
  *   { "type": "entry", "entry": {...} }         // live, as they arrive
  *   { "type": "error", "code", "message" }
  *   { "type": "ping" }                          // 25s keepalive
+ * A caller whose role lacks blip.entry.read is closed with 4003
+ * PERMISSION_DENIED before any frame is served.
  *
  * Read-only fanout: all writes go through the ingest edge + authenticated REST.
  * TODO(backpressure): per-socket delivery ceiling + `sampling` notices (§8.3).
@@ -20,6 +22,7 @@ import type { FastifyInstance } from 'fastify';
 import Redis from 'ioredis';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { wsRefusalForPermissionCheck } from '@bigbluebam/shared';
 import { env } from '../env.js';
 import { requireAuth } from '../plugins/auth.js';
 import { db } from '../db/index.js';
@@ -38,6 +41,9 @@ const subscribeSchema = z.object({
 
 const PING_INTERVAL_MS = 25_000;
 
+/** The socket streams log entries: the same read id as the REST entry query. */
+const SOCKET_PERMISSION = 'blip.entry.read';
+
 export default async function wsRoutes(fastify: FastifyInstance) {
   fastify.get('/ws', { websocket: true, preHandler: [requireAuth] }, (socket, request) => {
     const user = request.user!;
@@ -54,6 +60,22 @@ export default async function wsRoutes(fastify: FastifyInstance) {
         /* socket mid-close; close handler owns cleanup */
       }
     };
+
+    // The role must hold blip.entry.read before any entry is served. A
+    // refusal closes the socket with the contract code (4003 when denied).
+    const permitted = fastify
+      .checkPermission(request, SOCKET_PERMISSION)
+      .catch(() => 'unavailable' as const)
+      .then((check) => {
+        const refusal = wsRefusalForPermissionCheck(check);
+        if (!refusal) return true;
+        try {
+          socket.close(refusal.code, refusal.reason);
+        } catch {
+          /* already closing */
+        }
+        return false;
+      });
 
     // Each published entry is a redacted TailEntry; gate it through the
     // subscriber's compiled filter before pushing.
@@ -79,6 +101,7 @@ export default async function wsRoutes(fastify: FastifyInstance) {
 
     socket.on('message', (raw: Buffer | string) => {
       void (async () => {
+        if (!(await permitted) || closed) return;
         let parsed: unknown;
         try {
           parsed = JSON.parse(String(raw));

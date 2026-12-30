@@ -113,8 +113,12 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // as-built apps/api uploadRoutes registration).
   await fastify.register(multipart, { limits: { fileSize: env.UPLOAD_MAX_FILE_SIZE } });
 
+  // Every read below enforces its catalog read id, so the role defaults
+  // decide who reads Bin (the built-in Guest role holds none of them).
+  // Visibility (private / project assets) is applied on top, in the service.
+
   // GET /assets — list assets (optionally by folder/project)
-  fastify.get('/assets', { preHandler: [requireAuth] }, async (request, reply) => {
+  fastify.get('/assets', { preHandler: [requireAuth, fastify.requireCan('bin.asset.list')] }, async (request, reply) => {
     const q = request.query as Record<string, string>;
     const assets = await assetService.listAssets(viewer(request), {
       folder_id: q.folder_id === 'root' ? null : q.folder_id,
@@ -126,7 +130,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   });
 
   // GET /tags — distinct tags across the org's non-archived assets
-  fastify.get('/tags', { preHandler: [requireAuth] }, async (request, reply) => {
+  fastify.get('/tags', { preHandler: [requireAuth, fastify.requireCan('bin.tag.list')] }, async (request, reply) => {
     const tags = await assetService.listTags(viewer(request));
     return reply.send({ data: tags });
   });
@@ -149,7 +153,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /assets/:id — get a single asset
   fastify.get<{ Params: { id: string } }>(
     '/assets/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bin.asset.get')] },
     async (request, reply) => {
       try {
         const asset = await assetService.getAsset(request.params.id, viewer(request));
@@ -195,7 +199,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // is always downloadable.
   fastify.get<{ Params: { id: string } }>(
     '/assets/:id/download',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bin.asset_download.get')] },
     async (request, reply) => {
       try {
         const opts = await buildServeOpts(request);
@@ -343,7 +347,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // else download; always nosniff plus a sandboxing CSP.
   fastify.get<{ Params: { id: string }; Querystring: { variant?: string } }>(
     '/assets/:id/raw',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bin.asset_raw.get')] },
     async (request, reply) => {
       try {
         // ?variant=proxy|poster serves the worker-derived web-friendly
@@ -410,7 +414,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /assets/:id/versions — list versions for an asset
   fastify.get<{ Params: { id: string } }>(
     '/assets/:id/versions',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bin.asset_version.get')] },
     async (request, reply) => {
       try {
         const versions = await assetService.listVersions(request.params.id, viewer(request));
@@ -443,7 +447,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /versions/:id — get a single version
   fastify.get<{ Params: { id: string } }>(
     '/versions/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bin.version.get')] },
     async (request, reply) => {
       try {
         const version = await assetService.getVersion(request.params.id, viewer(request));

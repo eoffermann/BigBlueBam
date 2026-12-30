@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import Redis from 'ioredis';
 import { z } from 'zod';
+import { wsRefusalForPermissionCheck } from '@bigbluebam/shared';
 import { env } from '../env.js';
 import { requireAuth } from '../plugins/auth.js';
 import { getAsset, viewerOf } from '../services/asset.service.js';
@@ -29,6 +30,9 @@ const subscribeSchema = z.object({
   type: z.literal('subscribe'),
   asset_id: z.string().uuid(),
 });
+
+/** The socket streams structured-data edits: the same read id as GET /data/:assetId. */
+const SOCKET_PERMISSION = 'bin.data.get';
 
 const PING_INTERVAL_MS = 25_000;
 const PRESENCE_TTL_SECONDS = 7200;
@@ -56,6 +60,22 @@ export default async function wsRoutes(fastify: FastifyInstance) {
         /* socket mid-close */
       }
     };
+
+    // The role must hold the read permission before any frame is served. A
+    // refusal closes the socket with the contract code (4003 when denied).
+    const permitted = fastify
+      .checkPermission(request, SOCKET_PERMISSION)
+      .catch(() => 'unavailable' as const)
+      .then((check) => {
+        const refusal = wsRefusalForPermissionCheck(check);
+        if (!refusal) return true;
+        try {
+          socket.close(refusal.code, refusal.reason);
+        } catch {
+          /* already closing */
+        }
+        return false;
+      });
 
     subscriber.on('message', (_channel: string, message: string) => {
       if (closed) return;
@@ -87,6 +107,7 @@ export default async function wsRoutes(fastify: FastifyInstance) {
 
     socket.on('message', (raw: Buffer | string) => {
       void (async () => {
+        if (!(await permitted) || closed) return;
         let parsed: unknown;
         try {
           parsed = JSON.parse(String(raw));

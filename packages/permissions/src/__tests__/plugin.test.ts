@@ -115,6 +115,31 @@ describe('permissionsPlugin (in-process)', () => {
     expect(res.statusCode).toBe(200);
   });
 
+  it('checkPermission gives the answer requireCan acts on, without replying', async () => {
+    const cases: Array<[EnforcementMode, () => Promise<PermissionContext | null>, string]> = [
+      ['on', async () => ctx(false), 'deny'],
+      ['on', async () => ctx(true), 'allow'],
+      ['on', async () => null, 'unauthenticated'],
+      [
+        'on',
+        async () => {
+          throw new Error('database unavailable');
+        },
+        'unavailable',
+      ],
+      ['warn', async () => ctx(false), 'allow'],
+      ['off', async () => ctx(false), 'allow'],
+    ];
+    for (const [mode, loader, expected] of cases) {
+      const inst = Fastify({ logger: false });
+      await inst.register(permissionsPlugin, { mode, contextLoader: loader });
+      inst.get('/check', async (request) => ({ check: await inst.checkPermission(request, PERM) }));
+      const res = await inst.inject({ method: 'GET', url: '/check' });
+      expect(res.json()).toEqual({ check: expected });
+      await inst.close();
+    }
+  });
+
   it('canResolve answers false instead of throwing when the context cannot load', async () => {
     const logs = logCollector();
     app = Fastify({ logger: { level: 'info', stream: logs.stream } });
@@ -162,6 +187,7 @@ async function buildHttp(
     selfCheck: extra.selfCheck ?? false,
   });
   app.get('/items/:id', { preHandler: app.requireCan(PERM) }, async () => ({ ok: true }));
+  app.get('/check', async (request) => ({ check: await app.checkPermission(request, PERM) }));
   await app.ready();
   return { app, logs, fetchMock };
 }
@@ -257,6 +283,26 @@ describe('httpPermissionsPlugin (satellite)', () => {
     expect(body.route_path).toBe('/items/:id');
     expect(body.source).toBe('test-api');
     expect(body.permission_id).toBe(PERM);
+  });
+
+  it('checkPermission gives the answer requireCan acts on, without replying', async () => {
+    const cases: Array<[EnforcementMode, FetchImpl, string]> = [
+      ['on', async () => jsonResponse(200, { data: { decision: 'deny' } }), 'deny'],
+      ['on', async () => jsonResponse(200, { data: { decision: 'allow' } }), 'allow'],
+      ['on', async () => jsonResponse(500, {}), 'unavailable'],
+      ['warn', async () => jsonResponse(200, { data: { decision: 'deny' } }), 'allow'],
+      ['off', async () => jsonResponse(200, { data: { decision: 'deny' } }), 'allow'],
+    ];
+    for (const [mode, impl, expected] of cases) {
+      const built = await buildHttp(mode, impl);
+      app = built.app;
+      const res = await app.inject({ method: 'GET', url: '/check' });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ check: expected });
+      await app.close();
+      app = null;
+      vi.unstubAllGlobals();
+    }
   });
 
   it('startup self-check logs an error when the api rejects the secret', async () => {

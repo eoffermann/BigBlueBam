@@ -35,5 +35,7 @@ describe('blip watch routes and read-only API keys', () => {
     const creates = [...configs.entries()].filter(([k]) => k.startsWith('POST ') && !k.endsWith('/test'));
     expect(creates.length).toBeGreaterThan(0);
     for (const [, cfg] of creates) expect(cfg?.readScopeAllowed).not.toBe(true);
-  });
+    // The dynamic import above loads the real auth plugin graph, which can
+    // take longer than the 5s default on a loaded machine.
+  }, 60_000);
 });

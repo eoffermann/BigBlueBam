@@ -2,7 +2,6 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
 import { requireAutomationAccess } from '../middleware/authorize.js';
-import { shadowOnly } from '../middleware/dual-read.js';
 import {
   accessUserOf,
   requireAutomationRunsAccess,
@@ -30,9 +29,9 @@ export default async function executionRoutes(fastify: FastifyInstance) {
       preHandler: [
         requireAuth,
         requireRunHistoryRole(),
+        fastify.requireCan('bolt.automation_execution.get'),
         requireAutomationAccess(),
         requireAutomationRunsAccess(),
-        shadowOnly('bolt.automation_execution.get'),
       ],
     },
     async (request, reply) => {
@@ -71,7 +70,7 @@ export default async function executionRoutes(fastify: FastifyInstance) {
   // GET /executions/:id — Get execution detail with steps
   fastify.get<{ Params: { id: string } }>(
     '/executions/:id',
-    { preHandler: [requireAuth, requireRunHistoryRole(), shadowOnly('bolt.execution.get')] },
+    { preHandler: [requireAuth, requireRunHistoryRole(), fastify.requireCan('bolt.execution.get')] },
     async (request, reply) => {
       const { id } = request.params;
       if (!id || !UUID_REGEX.test(id)) {

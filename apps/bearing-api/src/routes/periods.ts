@@ -6,7 +6,6 @@ import {
   BearingPeriodStatus,
 } from '@bigbluebam/shared';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { shadowOnly } from '../middleware/dual-read.js';
 import * as periodService from '../services/period.service.js';
 import * as reportGenerator from '../services/report-generator.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -91,7 +90,7 @@ export default async function periodRoutes(fastify: FastifyInstance) {
   // GET /periods — List periods
   fastify.get(
     '/periods',
-    { preHandler: [requireAuth, shadowOnly('bearing.period.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.period.list')] },
     async (request, reply) => {
       const query = listPeriodsQuerySchema.parse(request.query);
       const result = await periodService.listPeriods({
@@ -122,7 +121,7 @@ export default async function periodRoutes(fastify: FastifyInstance) {
   // GET /periods/:id — Get period with stats
   fastify.get<{ Params: { id: string } }>(
     '/periods/:id',
-    { preHandler: [requireAuth, shadowOnly('bearing.period.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.period.get')] },
     async (request, reply) => {
       const period = await periodService.getPeriod(request.params.id, request.user!.org_id);
       if (!period) {
@@ -144,7 +143,7 @@ export default async function periodRoutes(fastify: FastifyInstance) {
     '/periods/:id/report',
     {
       config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.report_period.get')],
+      preHandler: [requireAuth, fastify.requireCan('bearing.period_report.get')],
     },
     async (request, reply) => {
       if (!UUID_REGEX.test(request.params.id)) {

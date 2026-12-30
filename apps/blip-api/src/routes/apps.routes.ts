@@ -1,6 +1,6 @@
 /**
- * Tracked-app REST surface (Blip §15). Reads are member-level (requireAuth);
- * writes are admin-level (requireOrgRole('admin') + requireScope('admin') +
+ * Tracked-app REST surface (Blip §15). Reads enforce blip.app.read, so the
+ * role defaults decide (Viewer and up by default); writes are admin-level (requireOrgRole('admin') + requireScope('admin') +
  * requireCan) and DELETE is owner-level. DELETE uses the inline two-step
  * confirm convention: call without confirmation for a preview,
  * again with ?confirm=true or { confirm_action: true } to execute.
@@ -58,8 +58,8 @@ export default async function appsRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // GET /apps — list tracked apps (member)
-  fastify.get('/apps', { preHandler: [requireAuth] }, async (request, reply) => {
+  // GET /apps: list tracked apps
+  fastify.get('/apps', { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] }, async (request, reply) => {
     try {
       const apps = await appService.listApps(request.user!.active_org_id);
       return reply.send({ data: apps });
@@ -68,10 +68,10 @@ export default async function appsRoutes(fastify: FastifyInstance) {
     }
   });
 
-  // GET /apps/:id — app detail (member)
+  // GET /apps/:id: app detail
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;
@@ -170,10 +170,10 @@ export default async function appsRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // GET /apps/:id/types — observed report types (member)
+  // GET /apps/:id/types: observed report types
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/types',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] },
     async (request, reply) => {
       try {
         const types = await appService.listReportTypes(

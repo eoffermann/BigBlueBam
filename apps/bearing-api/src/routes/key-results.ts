@@ -204,7 +204,7 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
   // GET /goals/:id/key-results — List KRs for goal
   fastify.get<{ Params: { id: string } }>(
     '/goals/:id/key-results',
-    { preHandler: [requireAuth, requireGoalAccess(), shadowOnly('bearing.goal_key_result.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.goal_key_result.get'), requireGoalAccess()] },
     async (request, reply) => {
       const result = await krService.listKeyResults((request as any).goal.id);
       return reply.send(result);
@@ -288,7 +288,7 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
   // GET /key-results/:id — Get KR
   fastify.get<{ Params: { id: string } }>(
     '/key-results/:id',
-    { preHandler: [requireAuth, shadowOnly('bearing.key_result.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.key_result.get')] },
     async (request, reply) => {
       const { id } = request.params;
       if (!UUID_REGEX.test(id)) {
@@ -504,7 +504,7 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
   // GET /key-results/:id/links — List links
   fastify.get<{ Params: { id: string } }>(
     '/key-results/:id/links',
-    { preHandler: [requireAuth, shadowOnly('bearing.key_result_link.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.key_result_link.get')] },
     async (request, reply) => {
       const result = await krService.listLinks(request.params.id, request.user!.org_id);
       return reply.send(result);
@@ -592,7 +592,7 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
   // GET /key-results/:id/history — Snapshot history
   fastify.get<{ Params: { id: string } }>(
     '/key-results/:id/history',
-    { preHandler: [requireAuth, shadowOnly('bearing.key_result_history.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.key_result_history.get')] },
     async (request, reply) => {
       const result = await krService.getHistory(request.params.id, request.user!.org_id);
       return reply.send(result);
