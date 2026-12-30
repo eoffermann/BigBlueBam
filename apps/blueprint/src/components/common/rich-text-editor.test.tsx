@@ -25,7 +25,9 @@ function ControlledHost({
 
 afterEach(cleanup);
 
-describe('RichTextEditor mode switching', () => {
+// The first render pays the editor's cold start, which passes the 5s default
+// when the suite runs alongside other files.
+describe('RichTextEditor mode switching', { timeout: 30_000 }, () => {
   it('starts empty in edit mode and STAYS in edit mode while the user types', () => {
     render(<ControlledHost initial="" />);
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;

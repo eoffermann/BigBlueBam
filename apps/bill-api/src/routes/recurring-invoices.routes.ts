@@ -87,7 +87,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
   // GET /recurring-invoices
   fastify.get(
     '/recurring-invoices',
-    { preHandler: [requireAuth, fastify.requireCan('bill.recurring_invoice.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.recurring_invoice.list')] },
     async (request, reply) => {
       const { status } = listQuerySchema.parse(request.query);
       const result = await recurringService.listRecurring(request.user!.org_id, status);
@@ -123,7 +123,7 @@ export default async function recurringInvoiceRoutes(fastify: FastifyInstance) {
   // GET /recurring-invoices/:id
   fastify.get<{ Params: { id: string } }>(
     '/recurring-invoices/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bill.recurring_invoice.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.recurring_invoice.get')] },
     async (request, reply) => {
       const schedule = await recurringService.getRecurring(request.params.id, request.user!.org_id);
       return reply.send({ data: schedule });

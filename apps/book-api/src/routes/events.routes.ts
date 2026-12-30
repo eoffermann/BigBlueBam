@@ -64,12 +64,13 @@ export default async function eventRoutes(fastify: FastifyInstance) {
   // GET /events
   fastify.get(
     '/events',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('book.event.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const calendar_ids = query.calendar_ids?.split(',').filter(Boolean);
       const result = await eventService.listEvents({
         organization_id: request.user!.org_id,
+        viewer_id: request.user!.id,
         calendar_ids,
         start_after: query.start_after,
         start_before: query.start_before,
@@ -123,11 +124,12 @@ export default async function eventRoutes(fastify: FastifyInstance) {
   // GET /events/:id
   fastify.get<{ Params: { id: string } }>(
     '/events/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('book.event.get')] },
     async (request, reply) => {
       const event = await eventService.getEvent(
         request.params.id,
         request.user!.org_id,
+        request.user!.id,
       );
       return reply.send({ data: event });
     },
@@ -142,6 +144,7 @@ export default async function eventRoutes(fastify: FastifyInstance) {
       const event = await eventService.updateEvent(
         request.params.id,
         request.user!.org_id,
+        request.user!.id,
         body,
       );
       // Fire-and-forget enriched Bolt event (Phase B / Tier 1)
@@ -178,6 +181,7 @@ export default async function eventRoutes(fastify: FastifyInstance) {
       const event = await eventService.deleteEvent(
         request.params.id,
         request.user!.org_id,
+        request.user!.id,
       );
       // deleteEvent is a soft-cancel: the row still exists with status set
       // to 'cancelled', so enriching after the call still yields the full

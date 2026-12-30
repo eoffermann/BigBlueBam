@@ -8,6 +8,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 import { resolve, can, matchesAllowedToolPattern } from './resolver.js';
 import { PermissionsCache, CACHE_KEYS, DEFAULT_TTL_SECONDS, INVALIDATION_CHANNELS } from './cache.js';
+import { hasOrgRole, type OrgRole } from './org-role.js';
 import type {
   AccountGroupMembership,
   AccountPermissionRow,
@@ -151,9 +152,36 @@ export const permissionsPlugin = fp<PermissionsPluginOptions>(
           // no-op
         };
       });
+      fastify.decorate('checkPermission', async (): Promise<PermissionCheck> => 'allow');
       fastify.decorate('canResolve', async () => true);
       return;
     }
+
+    // Same decision requireCan makes below (without the divergence report),
+    // for callers that cannot reply.
+    fastify.decorate(
+      'checkPermission',
+      async (request: FastifyRequest, permissionId: string): Promise<PermissionCheck> => {
+        let ctx: PermissionContext | null;
+        let result: ResolveResult | null = null;
+        try {
+          ctx = await opts.contextLoader(request);
+          if (ctx) {
+            const scope = opts.scopeLoader ? opts.scopeLoader(request) : { org_id: null };
+            result = resolve(ctx, permissionId, scope);
+          }
+        } catch (err) {
+          request.log.error(
+            { err, permission_id: permissionId, event: 'permissions.check_unavailable' },
+            'permissions: could not load the permission context',
+          );
+          return opts.mode === 'on' ? 'unavailable' : 'allow';
+        }
+        if (!ctx || !result) return opts.mode === 'on' ? 'unauthenticated' : 'allow';
+        if (opts.mode === 'warn') return 'allow';
+        return result.decision === 'deny' ? 'deny' : 'allow';
+      },
+    );
 
     fastify.decorate(
       'requireCan',
@@ -271,11 +299,21 @@ export const permissionsPlugin = fp<PermissionsPluginOptions>(
   },
 );
 
+/**
+ * The answer requireCan acts on, for callers that cannot send an HTTP reply
+ * (a WebSocket handler closes the socket instead). 'allow' also covers 'off'
+ * and 'warn' mode, which never block; 'unauthenticated' and 'unavailable'
+ * only occur in 'on' mode, where requireCan answers 401 and 503.
+ */
+export type PermissionCheck = 'allow' | 'deny' | 'unauthenticated' | 'unavailable';
+
 declare module 'fastify' {
   interface FastifyInstance {
     requireCan(
       permissionId: string,
     ): (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    /** Decide a check the way requireCan does, without replying. */
+    checkPermission(request: FastifyRequest, permissionId: string): Promise<PermissionCheck>;
     canResolve(
       request: FastifyRequest,
       permissionId: string,
@@ -392,6 +430,99 @@ export async function callDualRead(
   }
 }
 
+export type PermissionCheckOutcome = 'allow' | 'deny' | 'unavailable';
+
+/**
+ * The requireCan decision outside an HTTP route: a WebSocket connect or
+ * subscribe step, or an internal preflight that answers for a user (Bureau
+ * summon can-read). As with requireCan in production: 'off' allows without
+ * asking; 'warn' asks the resolver (so the decision is recorded) and
+ * allows; 'on' allows only an explicit allow and reports 'unavailable' when
+ * the resolver could not answer. Any other mode value behaves like 'warn'.
+ *
+ * min_role is the org-role floor the matching HTTP route puts next to
+ * requireCan (requireOrgRole): when given, a caller whose role in the org
+ * (`role`, SuperUsers always pass) is below it is denied in every mode,
+ * before the resolver is asked. Read paths pass 'viewer' so a guest is
+ * refused even while enforcement is 'off' or 'warn'.
+ *
+ * A socket handler closes the socket itself (socketPermitted): 4003 with
+ * reason PERMISSION_DENIED on 'deny', 1011 on 'unavailable'.
+ */
+export async function checkPermission(
+  cfg: { mode: EnforcementMode; apiInternalUrl: string; internalSecret: string; timeoutMs?: number },
+  check: {
+    user_id: string;
+    org_id: string | null;
+    permission_id: string;
+    route_path?: string | null;
+    source?: string | null;
+    /** Scope of the API key the caller authenticated with; null for a session or device token. */
+    api_key_scope?: string | null;
+    /** Lowest org role allowed, checked in every mode (see above). */
+    min_role?: OrgRole;
+    /** The caller's role in org_id; read only with min_role. */
+    role?: string | null;
+    /** A SuperUser passes min_role. */
+    is_superuser?: boolean | null;
+  },
+): Promise<PermissionCheckOutcome> {
+  if (check.min_role && !hasOrgRole({ role: check.role, is_superuser: check.is_superuser }, check.min_role)) {
+    return 'deny';
+  }
+  if (cfg.mode === 'off') return 'allow';
+  const outcome = await callDualRead(cfg, {
+    user_id: check.user_id,
+    permission_id: check.permission_id,
+    scope: { org_id: check.org_id, project_id: null },
+    route_method: 'GET',
+    route_path: check.route_path ?? null,
+    source: check.source ?? null,
+    api_key_scope: check.api_key_scope ?? null,
+  });
+  if (cfg.mode !== 'on') return 'allow';
+  if (outcome.kind === 'unavailable') return 'unavailable';
+  return outcome.decision === 'allow' ? 'allow' : 'deny';
+}
+
+/**
+ * Close code and reason for a socket whose permission check denied it.
+ * 4003 is the suite's "not allowed here" close code (WS_CLOSE in
+ * @bigbluebam/shared); the reason tells a client which case it is:
+ * PERMISSION_DENIED (the role lacks the permission in an org the user does
+ * belong to) versus NOT_A_MEMBER (the org is unavailable).
+ */
+export const SOCKET_PERMISSION_DENIED = { code: 4003, reason: 'PERMISSION_DENIED' } as const;
+/** Close code and reason when the permission check could not be completed. */
+export const SOCKET_PERMISSION_UNAVAILABLE = { code: 1011, reason: PERMISSION_CHECK_UNAVAILABLE } as const;
+
+/**
+ * checkPermission, then close the socket unless it is allowed: 4003
+ * PERMISSION_DENIED on deny, 1011 PERMISSION_CHECK_UNAVAILABLE when the
+ * resolver did not answer in 'on' mode. Returns true when the socket may go
+ * on. beforeClose runs just before a refusal closes the socket (a Yjs
+ * socket sends its auth-denied frame there).
+ */
+export async function socketPermitted(
+  socket: { close(code: number, reason: string): void },
+  cfg: Parameters<typeof checkPermission>[0],
+  check: Parameters<typeof checkPermission>[1],
+  beforeClose?: () => void,
+): Promise<boolean> {
+  let outcome: PermissionCheckOutcome;
+  try {
+    outcome = await checkPermission(cfg, check);
+  } catch {
+    // callDualRead never throws; this guards a future change.
+    outcome = cfg.mode === 'on' ? 'unavailable' : 'allow';
+  }
+  if (outcome === 'allow') return true;
+  const close = outcome === 'deny' ? SOCKET_PERMISSION_DENIED : SOCKET_PERMISSION_UNAVAILABLE;
+  beforeClose?.();
+  socket.close(close.code, close.reason);
+  return false;
+}
+
 export interface ResolverSelfCheckResult {
   ok: boolean;
   problem?: 'missing_secret' | 'secret_rejected' | 'unreachable' | 'unexpected_status';
@@ -496,6 +627,7 @@ export const httpPermissionsPlugin = fp<HttpPermissionsPluginOptions>(
           // no-op
         };
       });
+      fastify.decorate('checkPermission', async (): Promise<PermissionCheck> => 'allow');
       fastify.decorate('canResolve', async () => true);
       return;
     }
@@ -528,60 +660,69 @@ export const httpPermissionsPlugin = fp<HttpPermissionsPluginOptions>(
       });
     }
 
+    // The one place this plugin decides a check. requireCan turns the answer
+    // into a reply; checkPermission hands it to callers that cannot reply
+    // (WebSocket handlers, which close the socket instead).
+    const decide = async (request: FastifyRequest, permissionId: string): Promise<PermissionCheck> => {
+      let outcome: ResolverOutcome;
+      try {
+        const caller = opts.getCaller(request);
+        // Unauthenticated → can't resolve. In 'on' mode the legacy
+        // requireAuth gate should have already rejected; if it didn't,
+        // fail closed.
+        if (!caller.user_id) return opts.mode === 'on' ? 'unauthenticated' : 'allow';
+        const scope = {
+          org_id: caller.org_id ?? null,
+          project_id: opts.getProjectId ? opts.getProjectId(request) : null,
+        };
+        const route = routeOf(request);
+        outcome = await callDualRead(resolverCfg, {
+          user_id: caller.user_id,
+          permission_id: permissionId,
+          scope,
+          route_method: route.method,
+          route_path: route.path,
+          source: serviceName ?? null,
+          api_key_scope: caller.api_key_scope ?? null,
+        });
+      } catch (err) {
+        outcome = { kind: 'unavailable', reason: 'unreachable', err };
+      }
+
+      if (outcome.kind === 'unavailable') {
+        const logObj = {
+          event: 'permissions.check_unavailable',
+          permission_id: permissionId,
+          reason: outcome.reason,
+          status: outcome.status,
+          err: outcome.err,
+        };
+        if (opts.mode === 'on') {
+          request.log.error(logObj, 'permissions: resolver did not answer; request refused');
+          return 'unavailable';
+        }
+        request.log.warn(logObj, 'permissions: resolver did not answer; continuing (warn mode)');
+        return 'allow';
+      }
+
+      if (opts.mode === 'warn') return 'allow'; // resolver call already recorded divergence
+      return outcome.decision === 'deny' ? 'deny' : 'allow';
+    };
+
+    fastify.decorate('checkPermission', decide);
+
     fastify.decorate(
       'requireCan',
       (permissionId: string) =>
         async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-          let outcome: ResolverOutcome;
-          try {
-            const caller = opts.getCaller(request);
-            // Unauthenticated → can't resolve. In 'on' mode the legacy
-            // requireAuth gate should have already rejected; if it didn't,
-            // fail closed.
-            if (!caller.user_id) {
-              if (opts.mode === 'on') {
-                return reply.code(401).send({
-                  error: { code: 'UNAUTHENTICATED', message: 'Authentication required.' },
-                });
-              }
-              return;
-            }
-            const scope = {
-              org_id: caller.org_id ?? null,
-              project_id: opts.getProjectId ? opts.getProjectId(request) : null,
-            };
-            const route = routeOf(request);
-            outcome = await callDualRead(resolverCfg, {
-              user_id: caller.user_id,
-              permission_id: permissionId,
-              scope,
-              route_method: route.method,
-              route_path: route.path,
-              source: serviceName ?? null,
-              api_key_scope: caller.api_key_scope ?? null,
+          const check = await decide(request, permissionId);
+          if (check === 'unauthenticated') {
+            return reply.code(401).send({
+              error: { code: 'UNAUTHENTICATED', message: 'Authentication required.' },
             });
-          } catch (err) {
-            outcome = { kind: 'unavailable', reason: 'unreachable', err };
           }
-
-          if (outcome.kind === 'unavailable') {
-            const logObj = {
-              event: 'permissions.check_unavailable',
-              permission_id: permissionId,
-              reason: outcome.reason,
-              status: outcome.status,
-              err: outcome.err,
-            };
-            if (opts.mode === 'on') {
-              request.log.error(logObj, 'permissions: resolver did not answer; request refused');
-              return sendCheckUnavailable(request, reply, permissionId);
-            }
-            request.log.warn(logObj, 'permissions: resolver did not answer; continuing (warn mode)');
-            return;
-          }
-
-          if (opts.mode === 'warn') return; // resolver call already recorded divergence
-          if (outcome.decision === 'deny') {
+          if (check === 'unavailable') return sendCheckUnavailable(request, reply, permissionId);
+          if (check === 'deny') {
             // Return the reply so Fastify knows the response is done; otherwise
             // a stray FST_ERR_REP_ALREADY_SENT warning fires when the route's
             // own handler runs after this preHandler.

@@ -120,7 +120,7 @@ describe('listEvents', () => {
     const ev = makeEvent();
     mockSelect.mockReturnValue(chainable([ev]));
 
-    const result = await listEvents({ organization_id: ORG_ID });
+    const result = await listEvents({ organization_id: ORG_ID, viewer_id: USER_ID });
     expect(result.data).toHaveLength(1);
     expect(mockSelect).toHaveBeenCalled();
   });
@@ -128,7 +128,7 @@ describe('listEvents', () => {
   it('should cap limit to 500', async () => {
     mockSelect.mockReturnValue(chainable([]));
 
-    const result = await listEvents({ organization_id: ORG_ID, limit: 1000 });
+    const result = await listEvents({ organization_id: ORG_ID, viewer_id: USER_ID, limit: 1000 });
     expect(result.limit).toBe(500);
   });
 });
@@ -153,7 +153,7 @@ describe('getEvent', () => {
       .mockReturnValueOnce(chainable([ev]))
       .mockReturnValue(chainable([]));
 
-    const result = await getEvent(EVENT_ID, ORG_ID);
+    const result = await getEvent(EVENT_ID, ORG_ID, USER_ID);
     expect(result.id).toBe(EVENT_ID);
     expect(result.title).toBe('Team Sync');
     expect(result.attendees).toEqual([]);
@@ -162,7 +162,7 @@ describe('getEvent', () => {
   it('should throw NOT_FOUND when event does not exist', async () => {
     mockSelect.mockReturnValue(chainable([]));
 
-    await expect(getEvent('nonexistent', ORG_ID)).rejects.toThrow('Event not found');
+    await expect(getEvent('nonexistent', ORG_ID, USER_ID)).rejects.toThrow('Event not found');
   });
 });
 
@@ -239,7 +239,7 @@ describe('deleteEvent', () => {
       .mockReturnValue(chainable([]));
     mockUpdate.mockReturnValue(chainable([cancelled]));
 
-    const result = await deleteEvent(EVENT_ID, ORG_ID);
+    const result = await deleteEvent(EVENT_ID, ORG_ID, USER_ID);
     expect(result.status).toBe('cancelled');
   });
 });

@@ -56,7 +56,7 @@ export default async function importRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/imports/mappings',
     {
-      preHandler: [requireAuth, fastify.requireCan('bond.import_mapping.list')],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.import_mapping.list')],
     },
     async (request, reply) => {
       const query = listMappingsQuerySchema.parse(request.query);

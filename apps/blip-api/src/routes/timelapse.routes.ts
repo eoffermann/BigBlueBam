@@ -41,7 +41,7 @@ export default async function timelapseRoutes(fastify: FastifyInstance) {
   // GET /timelapse/:id — job status + video asset ref when ready.
   fastify.get<{ Params: { id: string } }>(
     '/timelapse/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blip.timelapse.read')] },
     async (request, reply) => {
       try {
         const job = await timelapseService.getJob(request.params.id, request.user!.active_org_id);
@@ -55,7 +55,7 @@ export default async function timelapseRoutes(fastify: FastifyInstance) {
   // GET /apps/:id/timelapse — list timelapse jobs for an app.
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/timelapse',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blip.timelapse.read')] },
     async (request, reply) => {
       try {
         const jobs = await timelapseService.listJobs(request.params.id, request.user!.active_org_id);

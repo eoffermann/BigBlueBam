@@ -79,7 +79,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
   // GET /goals — List goals (filterable)
   fastify.get(
     '/goals',
-    { preHandler: [requireAuth, shadowOnly('bearing.goal.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.goal.list')] },
     async (request, reply) => {
       const query = listGoalsQuerySchema.parse(request.query);
       const result = await goalService.listGoals({
@@ -167,7 +167,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
   // GET /goals/:id — Get goal with KRs
   fastify.get<{ Params: { id: string } }>(
     '/goals/:id',
-    { preHandler: [requireAuth, requireGoalAccess(), shadowOnly('bearing.goal.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.goal.get'), requireGoalAccess()] },
     async (request, reply) => {
       const goal = await goalService.getGoal(
         (request as any).goal.id,
@@ -499,7 +499,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
   // GET /goals/:id/updates — List updates
   fastify.get<{ Params: { id: string } }>(
     '/goals/:id/updates',
-    { preHandler: [requireAuth, requireGoalAccess(), shadowOnly('bearing.goal_update.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.goal_update.get'), requireGoalAccess()] },
     async (request, reply) => {
       const result = await goalService.listUpdates(
         (request as any).goal.id,
@@ -531,7 +531,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
   // GET /goals/:id/watchers — List watchers
   fastify.get<{ Params: { id: string } }>(
     '/goals/:id/watchers',
-    { preHandler: [requireAuth, requireGoalAccess(), shadowOnly('bearing.goal_watcher.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.goal_watcher.get'), requireGoalAccess()] },
     async (request, reply) => {
       const result = await goalService.listWatchers(
         (request as any).goal.id,
@@ -541,10 +541,12 @@ export default async function goalRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /goals/:id/watchers — Add watcher
+  // POST /goals/:id/watchers: add a watcher. A watcher is mailed the goal's
+  // title, status and progress on every status change, so the create id is
+  // enforced before the goal is looked up.
   fastify.post<{ Params: { id: string } }>(
     '/goals/:id/watchers',
-    { preHandler: [requireAuth, requireGoalAccess(), shadowOnly('bearing.goal_watcher.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.goal_watcher.create'), requireGoalAccess(), requireScope('read_write')] },
     async (request, reply) => {
       const goalRow = (request as any).goal as {
         id: string;
@@ -685,7 +687,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
   // GET /goals/:id/history — Progress history
   fastify.get<{ Params: { id: string } }>(
     '/goals/:id/history',
-    { preHandler: [requireAuth, requireGoalAccess(), shadowOnly('bearing.goal_history.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bearing.goal_history.get'), requireGoalAccess()] },
     async (request, reply) => {
       const result = await goalService.getGoalHistory(
         (request as any).goal.id,

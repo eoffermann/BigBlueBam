@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { publishBoltEvent } from '@bigbluebam/shared';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as svc from '../services/node.service.js';
 import * as diagramSvc from '../services/diagram.service.js';
@@ -81,7 +82,7 @@ const linkEntitySchema = z.object({
 export default async function nodeRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/diagrams/:id/nodes',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = createNodeSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -113,7 +114,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{ Params: { id: string; nodeId: string } }>(
     '/diagrams/:id/nodes/:nodeId',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = updateNodeSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -139,7 +140,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string; nodeId: string } }>(
     '/diagrams/:id/nodes/:nodeId/move',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = moveNodeSchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -176,7 +177,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string; nodeId: string } }>(
     '/diagrams/:id/nodes/:nodeId/duplicate',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = duplicateSchema.parse(request.body ?? {});
       const orgId = request.user!.org_id;
@@ -218,7 +219,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string; nodeId: string } }>(
     '/diagrams/:id/nodes/:nodeId',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const orgId = request.user!.org_id;
       const userId = request.user!.id;
@@ -243,7 +244,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
   // ─── Cross-product: link / promote ──────────────────────────────────
   fastify.post<{ Params: { id: string; nodeId: string } }>(
     '/diagrams/:id/nodes/:nodeId/link-entity',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = linkEntitySchema.parse(request.body);
       const orgId = request.user!.org_id;
@@ -267,7 +268,7 @@ export default async function nodeRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string; nodeId: string } }>(
     '/diagrams/:id/nodes/:nodeId/promote-to-task',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       const body = promoteSchema.parse(request.body);
       // The actual task creation lives in the Bam api. Blueprint records

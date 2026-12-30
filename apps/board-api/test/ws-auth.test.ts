@@ -9,7 +9,9 @@ import websocket from '@fastify/websocket';
 // active org, then the default), device (bbs_) Bearer sockets, the contract
 // close codes, the early-frame buffer and the periodic device recheck.
 
-vi.mock('../src/env.js', () => ({ env: { REDIS_URL: 'redis://localhost:6379' } }));
+// Mutable so the read-permission cases below can switch enforcement on.
+const envState = vi.hoisted(() => ({ env: { REDIS_URL: 'redis://localhost:6379' } as Record<string, unknown> }));
+vi.mock('../src/env.js', () => envState);
 vi.mock('ioredis', () => ({
   default: class {
     async connect() {}
@@ -308,6 +310,103 @@ describe('Board /ws auth (#518)', () => {
     await vi.advanceTimersByTimeAsync(60);
     s.ws.send(JSON.stringify({ type: 'ping' }));
     await s.next('pong');
+    s.ws.terminate();
+  });
+});
+
+// With enforcement on, the socket asks the resolver for the same read id as
+// GET /boards/:id and refuses a role without it (the built-in Guest group)
+// with 4003 at connect, before 'connected' and before any join_board.
+describe('Board /ws enforces the board read permission', () => {
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+  let decision: 'allow' | 'deny' = 'deny';
+
+  beforeEach(() => {
+    Object.assign(envState.env, {
+      BBB_PERMISSIONS_ENFORCE: 'on',
+      BBB_API_INTERNAL_URL: 'http://api:4000',
+      INTERNAL_SERVICE_SECRET: 'x'.repeat(32),
+    });
+    asked.length = 0;
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      asked.push((JSON.parse(String(init?.body ?? '{}')) as { permission_id: string }).permission_id);
+      return new Response(JSON.stringify({ data: { decision } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete envState.env.BBB_PERMISSIONS_ENFORCE;
+    delete envState.env.BBB_API_INTERNAL_URL;
+    delete envState.env.INTERNAL_SERVICE_SECRET;
+  });
+
+  it('closes 4003 PERMISSION_DENIED when the role does not hold board.board.get', async () => {
+    decision = 'deny';
+    const s = await open(web);
+    expect(await s.closed()).toEqual({ code: 4003, reason: 'PERMISSION_DENIED' });
+    expect(asked).toEqual(['board.board.get']);
+    expect(s.frames.find((f) => f.type === 'connected')).toBeUndefined();
+  });
+
+  it('connects when the role holds board.board.get', async () => {
+    decision = 'allow';
+    const s = await open(web);
+    await s.next('connected');
+    expect(asked).toEqual(['board.board.get']);
+    s.ws.terminate();
+  });
+});
+
+// In the default posture ('warn', and 'off') the resolver never refuses, so
+// the socket holds the same org-viewer floor as GET /boards/:id
+// (requireOrgRole('viewer')): a guest closes 4003 before the resolver is
+// asked, and a viewer joins.
+describe.each(['warn', 'off'] as const)('Board /ws holds the org-viewer floor (BBB_PERMISSIONS_ENFORCE=%s)', (mode) => {
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+  const setHomeRole = (role: string) => {
+    state.memberships = state.memberships.map((m) => (m.org_id === HOME_ORG ? { ...m, role } : m));
+  };
+
+  beforeEach(() => {
+    Object.assign(envState.env, {
+      BBB_PERMISSIONS_ENFORCE: mode,
+      BBB_API_INTERNAL_URL: 'http://api:4000',
+      INTERNAL_SERVICE_SECRET: 'x'.repeat(32),
+    });
+    asked.length = 0;
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      asked.push((JSON.parse(String(init?.body ?? '{}')) as { permission_id: string }).permission_id);
+      return new Response(JSON.stringify({ data: { decision: 'allow' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete envState.env.BBB_PERMISSIONS_ENFORCE;
+    delete envState.env.BBB_API_INTERNAL_URL;
+    delete envState.env.INTERNAL_SERVICE_SECRET;
+  });
+
+  it('closes a guest socket 4003 PERMISSION_DENIED without asking the resolver', async () => {
+    setHomeRole('guest');
+    const s = await open(web);
+    expect(await s.closed()).toEqual({ code: 4003, reason: 'PERMISSION_DENIED' });
+    expect(asked).toEqual([]);
+    expect(s.frames.find((f) => f.type === 'connected')).toBeUndefined();
+  });
+
+  it('lets a viewer socket join', async () => {
+    setHomeRole('viewer');
+    const s = await open(web);
+    await s.next('connected');
+    expect(asked).toEqual(mode === 'off' ? [] : ['board.board.get']);
     s.ws.terminate();
   });
 });

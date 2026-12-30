@@ -185,7 +185,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
   // GET /automations — List automations
   fastify.get(
     '/automations',
-    { preHandler: [requireAuth, shadowOnly('bolt.automation.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('bolt.automation.list')] },
     async (request, reply) => {
       const query = listAutomationsQuerySchema.parse(request.query);
       const result = await automationService.listAutomations({
@@ -280,7 +280,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
   // list (the list filtered by project, the stats didn't).
   fastify.get(
     '/automations/stats',
-    { preHandler: [requireAuth, shadowOnly('bolt.automation_stat.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('bolt.automation_stat.list')] },
     async (request, reply) => {
       const query = z
         .object({ project_id: z.string().uuid().optional() })
@@ -301,7 +301,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
   // directly without special-casing error envelopes.
   fastify.get<{ Params: { name: string } }>(
     '/automations/by-name/:name',
-    { preHandler: [requireAuth, shadowOnly('bolt.automation_by_name.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bolt.automation_by_name.get')] },
     async (request, reply) => {
       const rawName = request.params.name;
       if (!rawName || rawName.trim().length === 0) {
@@ -326,7 +326,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
   // GET /automations/:id — Get automation with conditions and actions
   fastify.get<{ Params: { id: string } }>(
     '/automations/:id',
-    { preHandler: [requireAuth, requireAutomationAccess(), shadowOnly('bolt.automation.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bolt.automation.get'), requireAutomationAccess()] },
     async (request, reply) => {
       const full = await automationService.getAutomation(
         (request as any).automation.id,
@@ -490,12 +490,20 @@ export default async function automationRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /automations/:id/test — Test condition evaluation
+  // POST /automations/:id/test: test condition evaluation. The result
+  // replays every condition (field, operator, expected value), so the caller
+  // needs the definition read id as well as the test id, both decided before
+  // the automation is looked up.
   fastify.post<{ Params: { id: string } }>(
     '/automations/:id/test',
     {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireAutomationAccess(), shadowOnly('bolt.automation_test.create')],
+      preHandler: [
+        requireAuth,
+        fastify.requireCan('bolt.automation.get'),
+        fastify.requireCan('bolt.automation_test.create'),
+        requireAutomationAccess(),
+      ],
     },
     async (request, reply) => {
       const { event } = testAutomationSchema.parse(request.body);
@@ -513,7 +521,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
   // GET /automations/:id/versions — List versions for an automation
   fastify.get<{ Params: { id: string } }>(
     '/automations/:id/versions',
-    { preHandler: [requireAuth, requireAutomationAccess(), shadowOnly('bolt.automation_version.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('bolt.automation_version.get'), requireAutomationAccess()] },
     async (request, reply) => {
       const versions = await automationService.listAutomationVersions(
         (request as any).automation.id,

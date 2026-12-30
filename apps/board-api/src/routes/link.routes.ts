@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -69,7 +70,7 @@ export default async function linkRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/links - List element-task links
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/links',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_link.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_link.get'), requireBoardAccess()] },
     async (request, reply) => {
       const links = await linkService.getLinks((request as any).board.id);
       return reply.send({ data: links });

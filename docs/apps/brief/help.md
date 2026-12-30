@@ -94,6 +94,12 @@ with the notice "You can view this document but not edit it."
 Creating documents, folders, and links, and promoting to Beacon, each require
 the matching permission and the `read_write` scope on your session or API key.
 
+Your org role also decides what you can do in Brief at all. Viewers can read
+documents they can see and comment and react on them; starring, duplicating,
+and resolving comments need the Member role or higher. Guests have no Brief
+access: reading Brief needs the Viewer role or higher, so every Brief page and
+API call answers 403 for a guest, even on an Organization-visible document.
+
 Press the `?` key (when your cursor is not in a text field) to open the in-app
 help from any Brief screen.
 

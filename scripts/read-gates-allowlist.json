@@ -1,0 +1,413 @@
+{
+  "description": "Ungated satellite read routes that a scheduled change is already gating. check-read-gates.mjs fails on any ungated route not listed here and on any entry that no longer matches an ungated route; remove entries as their routes gain a gate (node scripts/check-read-gates.mjs --prune).",
+  "entries": [
+    {
+      "file": "apps/banter-api/src/routes/admin.routes.ts",
+      "method": "GET",
+      "path": "/v1/admin/channel-groups",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/admin.routes.ts",
+      "method": "GET",
+      "path": "/v1/admin/channel-groups/:id",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/agent-subscriptions.routes.ts",
+      "method": "GET",
+      "path": "/v1/agent-subscriptions",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/agent-subscriptions.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id/agent-subscriptions",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/bookmark.routes.ts",
+      "method": "GET",
+      "path": "/v1/bookmarks",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/call.routes.ts",
+      "method": "GET",
+      "path": "/v1/calls/:id",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/call.routes.ts",
+      "method": "GET",
+      "path": "/v1/calls/:id/participants",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/call.routes.ts",
+      "method": "GET",
+      "path": "/v1/calls/:id/transcript",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/call.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id/calls",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/channel.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/channel.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/channel.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id/members",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/channel.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/browse",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/channel.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/by-name/:name",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/dm.routes.ts",
+      "method": "GET",
+      "path": "/v1/dm",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id/follow",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "GET",
+      "path": "/v1/feed",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "GET",
+      "path": "/v1/feed/:entryId",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "GET",
+      "path": "/v1/feed/subscriptions",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "GET",
+      "path": "/v1/feed/weights",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/link-preview.routes.ts",
+      "method": "GET",
+      "path": "/v1/link-preview",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/message.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id/messages",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/message.routes.ts",
+      "method": "GET",
+      "path": "/v1/messages/:id",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/pin.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id/pins",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/preference.routes.ts",
+      "method": "GET",
+      "path": "/v1/me/preferences",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/preference.routes.ts",
+      "method": "GET",
+      "path": "/v1/me/unread",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/presence.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id/presence",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/presence.routes.ts",
+      "method": "GET",
+      "path": "/v1/me/presence",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/presence.routes.ts",
+      "method": "GET",
+      "path": "/v1/users/presence",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/reaction.routes.ts",
+      "method": "GET",
+      "path": "/v1/messages/:id/reactions",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/scheduled-messages.routes.ts",
+      "method": "GET",
+      "path": "/v1/channels/:id/scheduled-messages",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/search.routes.ts",
+      "method": "GET",
+      "path": "/v1/search/channels",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/search.routes.ts",
+      "method": "GET",
+      "path": "/v1/search/messages",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/search.routes.ts",
+      "method": "GET",
+      "path": "/v1/search/transcripts",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/thread.routes.ts",
+      "method": "GET",
+      "path": "/v1/messages/:id/thread",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/user-group.routes.ts",
+      "method": "GET",
+      "path": "/v1/user-groups",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/user-group.routes.ts",
+      "method": "GET",
+      "path": "/v1/user-groups/:id/members",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/user-group.routes.ts",
+      "method": "GET",
+      "path": "/v1/user-groups/by-handle/:handle",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/user.routes.ts",
+      "method": "GET",
+      "path": "/v1/users/by-email",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/user.routes.ts",
+      "method": "GET",
+      "path": "/v1/users/by-handle/:handle",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/user.routes.ts",
+      "method": "GET",
+      "path": "/v1/users/search",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/ws/handler.ts",
+      "method": "WS",
+      "path": "/ws",
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/dashboards.routes.ts",
+      "method": "GET",
+      "path": "/dashboards",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/dashboards.routes.ts",
+      "method": "GET",
+      "path": "/dashboards/:id",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/data-sources.routes.ts",
+      "method": "GET",
+      "path": "/data-sources",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/data-sources.routes.ts",
+      "method": "GET",
+      "path": "/data-sources/:product/:entity",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/materialized-views.routes.ts",
+      "method": "GET",
+      "path": "/materialized-views",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/saved-queries.routes.ts",
+      "method": "GET",
+      "path": "/saved-queries",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/saved-queries.routes.ts",
+      "method": "GET",
+      "path": "/saved-queries/:id",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/widgets.routes.ts",
+      "method": "GET",
+      "path": "/widgets",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bench-api/src/routes/widgets.routes.ts",
+      "method": "GET",
+      "path": "/widgets/:id",
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/bookings.routes.ts",
+      "method": "GET",
+      "path": "/rooms/:id/bookings",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/chat.routes.ts",
+      "method": "GET",
+      "path": "/chat/rooms",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/chat.routes.ts",
+      "method": "GET",
+      "path": "/chat/rooms/:roomKey/messages",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/floors.routes.ts",
+      "method": "GET",
+      "path": "/floors",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/floors.routes.ts",
+      "method": "GET",
+      "path": "/floors/:id",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/knocks.routes.ts",
+      "method": "GET",
+      "path": "/knocks/inbox",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/me-status.routes.ts",
+      "method": "GET",
+      "path": "/presence",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/me-status.routes.ts",
+      "method": "GET",
+      "path": "/presence/locate",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/offices.routes.ts",
+      "method": "GET",
+      "path": "/offices",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/offices.routes.ts",
+      "method": "GET",
+      "path": "/offices/mine",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/presence-here.routes.ts",
+      "method": "GET",
+      "path": "/presence/here",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/presence-where.routes.ts",
+      "method": "GET",
+      "path": "/presence/where/:userId",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/rooms.routes.ts",
+      "method": "GET",
+      "path": "/rooms",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/rooms.routes.ts",
+      "method": "GET",
+      "path": "/rooms/:id",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/settings.routes.ts",
+      "method": "GET",
+      "path": "/settings",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/summons.routes.ts",
+      "method": "GET",
+      "path": "/summons/:id",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    },
+    {
+      "file": "apps/bureau-api/src/routes/ws.routes.ts",
+      "method": "WS",
+      "path": "/bureau/ws",
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
+    }
+  ]
+}

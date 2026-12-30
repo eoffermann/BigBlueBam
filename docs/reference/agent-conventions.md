@@ -33,11 +33,40 @@ delegates to `POST /v1/visibility/can_access` on the Bam API. Response:
     "reason": "ok" | "not_found" | "cross_org" | "not_project_member" |
               "private_document_no_collaborator" | "bond_restricted_role_not_owner" |
               "beacon_private_not_owner" | "beacon_project_not_member" |
-              "blueprint_private_no_collaborator" | "unsupported_entity_type",
+              "blueprint_private_no_collaborator" | "bin_private_not_owner" |
+              "book_event_not_visible" | "role_lacks_read_permission" |
+              "unsupported_entity_type",
     "entity_org_id": "<uuid, when resolvable>"
   }
 }
 ```
+
+`role_lacks_read_permission`: the entity's own visibility rule would allow
+it, but the asker fails the gate the entity's app enforces on its read
+routes (for example a guest, which holds no Brief, Beacon, Board or Bond
+permission, asking about an organization-visible document). The map of
+entity type to read gate is
+`apps/api/src/services/visibility-read-permission.ts`; it is the one place
+that records which read permission each type's route enforces and whether
+that route also holds the org-viewer floor. The check follows the route:
+
+- `brief.document`, `beacon.entry`, `board.board`, `bond.deal`,
+  `bond.contact`, `bond.company`, `book.event`, `bill.invoice`,
+  `blank.form`, `bay.asset`: the asker must be an org viewer or higher in
+  every enforcement mode, and its role must hold the read permission
+  (`book.event.get`, `bill.invoice.get`, `blank.form.get`,
+  `bay.asset.get`, ...) when `BBB_PERMISSIONS_ENFORCE=on`. A guest is
+  refused even a public Blank form.
+- `bin.asset`, `bin.folder`, `bearing.goal`, `bearing.kr`, `bolt.rule`,
+  `blip.tracked_app`, `blip.saved_view`: the role (or an account override)
+  must hold the read permission (`bin.asset.get`, `bin.folder.get`,
+  `bearing.goal.get`, `bearing.key_result.get`, `bolt.automation.get`,
+  `blip.app.read`, `blip.view.read`) when `BBB_PERMISSIONS_ENFORCE=on`, the
+  same mode in which those satellites block. The built-in Guest role holds
+  none of these.
+
+The permission is resolved in the entity's org through the same resolver
+the satellites use.
 
 The answer is limited to the org the calling session or API key is acting
 in. "Same org" in the table below means that org: an entity in any other
@@ -71,15 +100,20 @@ returns `allowed: false, reason: 'unsupported_entity_type'` (with a
 | `blueprint.node`     | `blueprint_nodes`       | reachable iff its parent diagram is                                                |
 | `banter.channel`     | `banter_channels`       | mirrors `requireChannelMember`: member-only; SuperUser bypass; archived hidden; non-member org admins NOT elevated |
 | `banter.message`     | `banter_messages`       | inherits parent channel access; soft-deleted messages are `not_found`              |
-| `bearing.goal`       | `bearing_goals`         | same org (Bearing has no per-goal visibility enum)                                 |
-| `bearing.kr`         | `bearing_key_results`   | inherits parent goal access                                                        |
+| `bearing.goal`       | `bearing_goals`         | same org (Bearing has no per-goal visibility enum), and the role holds `bearing.goal.get` |
+| `bearing.kr`         | `bearing_key_results`   | inherits parent goal access, and the role holds `bearing.key_result.get`           |
 | `board.board`        | `boards`                | mirrors board `visibilityFilter` (organization / private+collaborator / project member) |
-| `book.event`         | `book_events`           | same org (event `visibility` is a free/busy status, not a privacy gate)            |
-| `bill.invoice`       | `bill_invoices`         | same org                                                                           |
-| `blank.form`         | `blank_forms`           | visibility public / org / project (project member when `project_id` is set)        |
-| `bolt.rule`          | `bolt_automations`      | same org (automations are org-level infrastructure)                                |
+| `book.event`         | `book_events`           | the Book calendar rule (`@bigbluebam/shared` `book-calendar-visibility.ts`, the one book-api uses): the event's calendar is the asker's own or a shared type (team, project, bureau), or the asker created or attends the event; `book_event_not_visible` otherwise (org admins are not elevated). The role holds `book.event.get` and is viewer or higher |
+| `bill.invoice`       | `bill_invoices`         | same org, and the role holds `bill.invoice.get` and is viewer or higher            |
+| `blank.form`         | `blank_forms`           | visibility public / org / project (project member when `project_id` is set), and the role holds `blank.form.get` and is viewer or higher |
+| `bolt.rule`          | `bolt_automations`      | same org (automations are org-level infrastructure), and the role holds `bolt.automation.get` |
+| `bin.asset`          | `bin_assets`            | Bin §9.4 (private = creator; project = member or org admin/owner; organization = org), and the role holds `bin.asset.get` |
+| `bin.folder`         | `bin_folders`           | same org; project member or org admin/owner when `project_id` is set; and the role holds `bin.folder.get` |
+| `bay.asset`          | `bay_assets`            | same org; project member or org admin/owner when `project_id` is set; and the role holds `bay.asset.get` and is viewer or higher |
+| `blip.tracked_app`   | `blip_tracked_apps`     | same org, and the role holds `blip.app.read`                                       |
+| `blip.saved_view`    | `blip_saved_views`      | inherits parent tracked app's org, and the role holds `blip.view.read`             |
 
-The bottom 11 rows landed with the Banter Feed entity-type registration
+The 11 rows from `banter.channel` to `bolt.rule` landed with the Banter Feed entity-type registration
 (`docs/plans/banter-feed-design-document.md` §16), extending the original
 Wave 2 set so the Feed's `can_access` gate admits cross-app entities instead
 of denying-by-default. The `SUPPORTED_ENTITY_TYPES` export in

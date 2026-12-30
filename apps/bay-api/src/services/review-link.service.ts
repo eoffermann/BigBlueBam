@@ -66,14 +66,26 @@ export async function createReviewLink(
   return { ...link, url: shareUrl(link.token) };
 }
 
-/** List share links for one review (org-scoped). */
-export async function listReviewLinks(orgId: string, assetId: string) {
+/** Who is listing share links: canManage is true for callers who may mint and revoke them. */
+export interface ReviewLinkReader {
+  canManage: boolean;
+}
+
+/**
+ * List share links for one review (org-scoped). The token is the link's
+ * only credential, so the token and URL go only to callers who may manage
+ * share links; anyone else sees each link's settings and stats with
+ * token and url set to null.
+ */
+export async function listReviewLinks(orgId: string, assetId: string, reader: ReviewLinkReader) {
   const rows = await db
     .select()
     .from(bayReviewLinks)
     .where(and(eq(bayReviewLinks.org_id, orgId), eq(bayReviewLinks.asset_id, assetId)))
     .orderBy(desc(bayReviewLinks.created_at));
-  return rows.map((l) => ({ ...l, url: shareUrl(l.token) }));
+  return rows.map((l) =>
+    reader.canManage ? { ...l, url: shareUrl(l.token) } : { ...l, token: null, url: null },
+  );
 }
 
 /** Revoke a share link (org-scoped). Idempotent. */

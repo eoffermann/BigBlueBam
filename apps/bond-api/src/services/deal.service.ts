@@ -43,7 +43,7 @@ export interface DealFilters {
   limit?: number;
   offset?: number;
   sort?: string;
-  /** When set, only return deals owned by this user (for member/viewer "own only" visibility). */
+  /** When set, only return deals owned by this user ("own only" visibility, lib/own-only.ts). */
   visibility_owner_id?: string;
 }
 
@@ -242,6 +242,35 @@ export async function getDeal(id: string, orgId: string, visibilityOwnerId?: str
     stage_history: stageHistory,
     recent_activities: activities,
   };
+}
+
+/**
+ * With ownerId set (the "own only" rule, lib/own-only.ts), throw 404 unless
+ * the deal is in the org and owned by ownerId, the same answer a read of
+ * the deal gives. Writes call it before they change the deal. ownerId
+ * undefined (an org owner or admin) passes. includeDeleted admits a
+ * soft-deleted deal (for restore).
+ */
+export async function assertDealOwnedBy(
+  id: string,
+  orgId: string,
+  ownerId: string | undefined,
+  opts: { includeDeleted?: boolean } = {},
+): Promise<void> {
+  if (!ownerId) return;
+  const [row] = await db
+    .select({ id: bondDeals.id })
+    .from(bondDeals)
+    .where(
+      and(
+        eq(bondDeals.id, id),
+        eq(bondDeals.organization_id, orgId),
+        eq(bondDeals.owner_id, ownerId),
+        ...(opts.includeDeleted ? [] : [isNull(bondDeals.deleted_at)]),
+      ),
+    )
+    .limit(1);
+  if (!row) throw notFound('Deal not found');
 }
 
 // ---------------------------------------------------------------------------
@@ -1092,8 +1121,10 @@ export async function duplicateDeal(id: string, orgId: string, userId: string) {
 // Deal contacts
 // ---------------------------------------------------------------------------
 
-export async function listDealContacts(dealId: string, orgId: string) {
-  // Verify deal belongs to org and is not soft-deleted.
+export async function listDealContacts(dealId: string, orgId: string, visibilityOwnerId?: string) {
+  // Verify deal belongs to org and is not soft-deleted. With
+  // visibilityOwnerId (the "own only" rule), the deal must also be owned by
+  // that user, as in getDeal.
   const [deal] = await db
     .select({ id: bondDeals.id })
     .from(bondDeals)
@@ -1102,6 +1133,7 @@ export async function listDealContacts(dealId: string, orgId: string) {
         eq(bondDeals.id, dealId),
         eq(bondDeals.organization_id, orgId),
         isNull(bondDeals.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondDeals.owner_id, visibilityOwnerId)] : []),
       ),
     )
     .limit(1);

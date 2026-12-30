@@ -263,3 +263,25 @@ test('an owner-only grant must be listed as deliberate', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// 0156 and 0157 decided the built-in defaults from is_read. An id a later
+// migration flipped with UPDATE permissions SET is_read keeps the defaults
+// 0156 wrote from its earlier value: the flip changes no grant row.
+test('the replay decides 0156 from is_read as it stood then, not after a later flip', () => {
+  const { state } = replayMigrations(ROOT);
+  for (const id of [
+    'bam.expertise_for_topic.create',
+    'bam.visibility_can_access.create',
+    'bench.query_preview.create',
+    'bench.widget_query.create',
+    'blast.segment_evaluate.create',
+    'blast.template_preview.create',
+    'bolt.ai_explain.create',
+    'book.availability_meeting_time_mixed.create',
+  ]) {
+    assert.equal(state.defaults.member.get(id), true, `${id}: member`);
+    assert.equal(state.defaults.viewer.get(id), false, `${id}: viewer`);
+  }
+  // Ids 0420 flipped whose viewer grant came from a later migration keep it.
+  assert.equal(state.defaults.viewer.get('beacon.search.create'), true);
+});

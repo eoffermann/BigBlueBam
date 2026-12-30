@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { shadowOnly } from '../middleware/dual-read.js';
 import { requireAutomationAuthor } from '../lib/automation-access.js';
 import * as templateService from '../services/template.service.js';
 import * as automationService from '../services/automation.service.js';
@@ -18,7 +17,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // GET /templates — List pre-built automation templates
   fastify.get(
     '/templates',
-    { preHandler: [requireAuth, shadowOnly('bolt.template.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('bolt.template.list')] },
     async (_request, reply) => {
       const templates = templateService.listTemplates();
       return reply.send({ data: templates });

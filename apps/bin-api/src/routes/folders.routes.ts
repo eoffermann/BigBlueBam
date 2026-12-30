@@ -32,7 +32,7 @@ function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
 
 export default async function folderRoutes(fastify: FastifyInstance) {
   // GET /folders — list folders (optionally by parent/project)
-  fastify.get('/folders', { preHandler: [requireAuth] }, async (request, reply) => {
+  fastify.get('/folders', { preHandler: [requireAuth, fastify.requireCan('bin.folder.list')] }, async (request, reply) => {
     const q = request.query as Record<string, string>;
     const folders = await folderService.listFolders(request.user!.org_id, {
       parent_id: q.parent_id === 'root' ? null : q.parent_id,
@@ -59,7 +59,7 @@ export default async function folderRoutes(fastify: FastifyInstance) {
   // GET /folders/:id — get a single folder
   fastify.get<{ Params: { id: string } }>(
     '/folders/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bin.folder.get')] },
     async (request, reply) => {
       try {
         const folder = await folderService.getFolder(request.params.id, request.user!.org_id);

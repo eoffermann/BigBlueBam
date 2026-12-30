@@ -7,7 +7,9 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import Redis from 'ioredis';
 import { WS_CLOSE, WS_EARLY_FRAME_LIMIT } from '@bigbluebam/shared';
+import { socketPermitted } from '@bigbluebam/permissions';
 import { resolveSocketIdentity, startSocketRecheck } from '../lib/socket-identity.js';
+import { resolverConfig } from '../plugins/permissions.js';
 import { env } from '../env.js';
 import {
   loadYjsState,
@@ -262,6 +264,26 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     // The client may have gone while auth ran; its close event has fired.
     if (socket.readyState !== socket.OPEN) return;
     const { userId, orgId, displayName } = identity;
+
+    // Same gate as GET /documents/:id: an org viewer or higher in every
+    // enforcement mode (requireOrgRole('viewer')), and the document read
+    // permission (requireCan('brief.document.get')). Refused: 4003.
+    const permitted = await socketPermitted(
+      socket,
+      resolverConfig(),
+      {
+        user_id: userId,
+        org_id: orgId,
+        permission_id: 'brief.document.get',
+        route_path: '/ws',
+        source: 'brief-api',
+        min_role: 'viewer',
+        role: identity.role,
+        is_superuser: identity.isSuperuser,
+      },
+      () => sendAuthMessage(socket, AUTH_DENIED),
+    );
+    if (!permitted || socket.readyState !== socket.OPEN) return;
 
     // A device-token socket re-validates its session, membership and role
     // every DEVICE_SOCKET_RECHECK_MS (lib/socket-identity.ts).

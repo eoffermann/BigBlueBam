@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as scoringService from '../services/scoring.service.js';
+import * as contactService from '../services/contact.service.js';
+import { ownOnlyOwnerId } from '../lib/own-only.js';
 import { requireOrgRole } from '@bigbluebam/permissions';
 
 // ---------------------------------------------------------------------------
@@ -36,7 +38,7 @@ export default async function scoringRoutes(fastify: FastifyInstance) {
   // GET /scoring-rules — List scoring rules
   fastify.get(
     '/scoring-rules',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.scoring_rule.list')] },
     async (request, reply) => {
       const rules = await scoringService.listScoringRules(request.user!.org_id);
       return reply.send({ data: rules });
@@ -91,6 +93,9 @@ export default async function scoringRoutes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       const body = scoreContactSchema.parse(request.body);
+      // Below admin a caller rescores only a contact it owns; another
+      // owner's contact is not found, as its read is (lib/own-only.ts).
+      await contactService.assertContactOwnedBy(body.contact_id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       const result = await scoringService.scoreContact(body.contact_id, request.user!.org_id);
       return reply.send({ data: result });
     },

@@ -12,11 +12,11 @@ function callerCanOverride(user: { is_superuser: boolean; role: string } | null)
 }
 
 export default async function scanRoutes(fastify: FastifyInstance) {
-  // GET /scan/overview — org-scoped scan progress. Authenticated only; there's
-  // nothing private about scan counts, and every user benefits from seeing
-  // "N pending / which files errored". Also surfaces the effective policy and
-  // whether THIS caller can override (drives admin-only UI affordances).
-  fastify.get('/scan/overview', { preHandler: [requireAuth] }, async (request: FastifyRequest, reply: FastifyReply) => {
+  // GET /scan/overview: org-scoped scan progress for anyone who may list the
+  // org's assets (bin.asset.list): it names the recent files that failed a
+  // scan. Also surfaces the effective policy and whether THIS caller can
+  // override (drives admin-only UI affordances).
+  fastify.get('/scan/overview', { preHandler: [requireAuth, fastify.requireCan('bin.asset.list')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     // Counts are org-wide; the named recent-error list only shows files the
     // caller can see.
     const overview = await getScanOverview(viewerOf(request.user!), callerCanOverride(request.user));

@@ -8,8 +8,9 @@ import { tasks } from '../db/schema/tasks.js';
 import { sprints } from '../db/schema/sprints.js';
 import { projectMemberships } from '../db/schema/project-memberships.js';
 import { resolveUserOrgRoles } from './role-resolver.js';
+import { ENTITY_READ_GATE, askerPassesReadGate } from './visibility-read-permission.js';
 import { serviceAccountCreatorAllows } from './service-account-standing.js';
-import { evaluateBinAssetAccess } from '@bigbluebam/shared';
+import { evaluateBinAssetAccess, isBookEventVisibleTo } from '@bigbluebam/shared';
 import {
   helpdeskTicketsStub,
   bondDealsStub,
@@ -29,6 +30,8 @@ import {
   boardsStub,
   boardCollaboratorsStub,
   bookEventsStub,
+  bookCalendarsStub,
+  bookEventAttendeesStub,
   billInvoicesStub,
   blankFormsStub,
   boltAutomationsStub,
@@ -136,6 +139,17 @@ export type PreflightReason =
   | 'board_private_no_collaborator'
   | 'blueprint_private_no_collaborator'
   | 'bin_private_not_owner'
+  /**
+   * A Book event on a calendar the asker may not see (another user's
+   * personal calendar) that the asker neither created nor attends.
+   */
+  | 'book_event_not_visible'
+  /**
+   * The asker fails the read gate the entity's REST route enforces
+   * (visibility-read-permission.ts): below the org-viewer floor, or a role
+   * that lacks the read permission.
+   */
+  | 'role_lacks_read_permission'
   | 'unsupported_entity_type';
 
 export interface PreflightResult {
@@ -448,11 +462,15 @@ async function preflightHelpdeskTicket(
 // inconsistency noted in visibility-tools docs):
 //  - Same-org is required.
 //  - Role owner/admin: visible if same org.
-//  - Role member/viewer: visible if same org AND owner_id === asker.id.
+//  - Every other role (member, viewer, guest, anything unknown): visible if
+//     same org AND owner_id === asker.id.
 //     (bond.company has no owner_id, so only the org match gates it.)
+// Same allow-list as bond-api's apps/bond-api/src/lib/own-only.ts; keep the
+// two in step. The asker's role must also hold the Bond read id
+// (preflightAccess, visibility-read-permission.ts).
 
 function isBondRestrictedRole(role: string): boolean {
-  return role === 'member' || role === 'viewer' || role === 'guest';
+  return !isOrgAdmin(role);
 }
 
 async function preflightBondDeal(
@@ -561,7 +579,9 @@ async function preflightBondCompany(
 // brief.document
 // ---------------------------------------------------------------------------
 //
-// Mirrors apps/brief-api/src/services/document.service.ts :: documentVisibilityPredicate:
+// Mirrors apps/brief-api/src/services/document.service.ts :: documentVisibilityPredicate.
+// The asker's role must also hold brief.document.get (preflightAccess,
+// visibility-read-permission.ts), so a guest is refused every document.
 //  - visibility='organization': any org member.
 //  - visibility='private':      creator or explicit collaborator.
 //  - visibility='project':      creator, collaborator, or project member.
@@ -641,7 +661,9 @@ async function preflightBriefDocument(
 // beacon.entry
 // ---------------------------------------------------------------------------
 //
-// Mirrors apps/beacon-api/src/services/graph.service.ts visibility filter:
+// Mirrors apps/beacon-api/src/services/graph.service.ts visibility filter.
+// The asker's role must also hold beacon.beacon.get (preflightAccess,
+// visibility-read-permission.ts), so a guest is refused every entry.
 //  - visibility='Organization': any org member.
 //  - visibility='Private':      owned_by or created_by.
 //  - visibility='Project':      owned_by, created_by, or project member.
@@ -984,8 +1006,10 @@ async function preflightBanterMessage(
 // ---------------------------------------------------------------------------
 //
 // Bearing has no per-goal visibility enum: apps/bearing-api/src/middleware/
-// authorize.ts gates reads on org match only, so any org member can read any
-// goal in their org. A key result inherits its parent goal's visibility.
+// authorize.ts gates reads on org match only, so any org member whose role
+// holds bearing.goal.get (bearing.key_result.get for a key result) can read
+// any goal in their org; preflightAccess checks the role after this rule.
+// A key result inherits its parent goal's visibility.
 
 async function preflightBearingGoal(
   asker: AskerContext,
@@ -1037,7 +1061,9 @@ async function preflightBearingKr(
 // board.board
 // ---------------------------------------------------------------------------
 //
-// Mirrors apps/board-api/src/services/board.service.ts :: visibilityFilter:
+// Mirrors apps/board-api/src/services/board.service.ts :: visibilityFilter.
+// The asker's role must also hold board.board.get (preflightAccess,
+// visibility-read-permission.ts), so a guest is refused every board.
 //  - visibility='organization': any org member.
 //  - visibility='private':      creator or explicit collaborator (NO org-admin
 //     bypass, matching brief.document private semantics).
@@ -1118,9 +1144,15 @@ async function preflightBoardBoard(
 // book.event
 // ---------------------------------------------------------------------------
 //
-// book_events.visibility is a free/busy status, not a privacy enum. The list
-// route scopes on org, so any org member can read any event in their org
-// (creator and attendees are subsets). Org match is the entire gate.
+// book_events.visibility is a free/busy status, not a privacy enum. Who may
+// see an event is the rule book-api applies to every event read (listEvents,
+// getEvent, the timeline): isBookEventVisibleTo in @bigbluebam/shared
+// (book-calendar-visibility.ts), the one definition both use. The event's
+// calendar is the asker's own or a shared type (team, project, bureau), or
+// the asker created the event or attends it. Org admins are not elevated:
+// GET /events/:id answers 404 for another user's personal event to them
+// too. preflightAccess then applies the route's viewer floor and
+// book.event.get (visibility-read-permission.ts).
 
 async function preflightBookEvent(
   asker: AskerContext,
@@ -1130,6 +1162,8 @@ async function preflightBookEvent(
     .select({
       id: bookEventsStub.id,
       organization_id: bookEventsStub.organization_id,
+      calendar_id: bookEventsStub.calendar_id,
+      created_by: bookEventsStub.created_by,
     })
     .from(bookEventsStub)
     .where(eq(bookEventsStub.id, eventId))
@@ -1140,6 +1174,39 @@ async function preflightBookEvent(
   if (!inOrg(asker, event.organization_id)) {
     return { allowed: false, reason: 'not_found' };
   }
+
+  const loadCalendar = async () => {
+    const calendarRows = await db
+      .select({
+        calendar_type: bookCalendarsStub.calendar_type,
+        owner_user_id: bookCalendarsStub.owner_user_id,
+      })
+      .from(bookCalendarsStub)
+      .where(eq(bookCalendarsStub.id, event.calendar_id))
+      .limit(1);
+    return calendarRows[0] ?? null;
+  };
+  const calendar = event.created_by === asker.id ? null : await loadCalendar();
+  const visible = await isBookEventVisibleTo(
+    { created_by: event.created_by, calendar },
+    asker.id,
+    async () => {
+      const attendeeRows = await db
+        .select({ id: bookEventAttendeesStub.id })
+        .from(bookEventAttendeesStub)
+        .where(
+          and(
+            eq(bookEventAttendeesStub.event_id, event.id),
+            eq(bookEventAttendeesStub.user_id, asker.id),
+          ),
+        )
+        .limit(1);
+      return attendeeRows.length > 0;
+    },
+  );
+  if (!visible) {
+    return { allowed: false, reason: 'book_event_not_visible', entity_org_id: event.organization_id };
+  }
   return { allowed: true, reason: 'ok', entity_org_id: event.organization_id };
 }
 
@@ -1147,8 +1214,9 @@ async function preflightBookEvent(
 // bill.invoice
 // ---------------------------------------------------------------------------
 //
-// No per-invoice visibility enum: any org member can read any invoice in their
-// org. Org match is the entire rule.
+// No per-invoice visibility enum: org match is the entity rule. preflightAccess
+// then applies the route's viewer floor and bill.invoice.get
+// (visibility-read-permission.ts), so a guest is refused as over REST.
 
 async function preflightBillInvoice(
   asker: AskerContext,
@@ -1183,6 +1251,9 @@ async function preflightBillInvoice(
 //  - visibility='public': readable by anyone (within the org for our purposes).
 //  - visibility='org':    any org member.
 //  - visibility='project': project member when project_id is set, else org.
+// preflightAccess then applies the route's viewer floor and blank.form.get
+// (visibility-read-permission.ts), so a guest is refused even a public form,
+// as GET /forms/:id refuses it.
 
 async function preflightBlankForm(
   asker: AskerContext,
@@ -1237,8 +1308,9 @@ async function preflightBlankForm(
 // ---------------------------------------------------------------------------
 //
 // Bolt automations are org-level infrastructure with no per-rule visibility
-// enum: any org member can read any rule in their org. Note the org column is
-// org_id (not organization_id).
+// enum: any org member whose role holds bolt.automation.get can read any rule
+// in their org (preflightAccess checks the role after this rule). Note the
+// org column is org_id (not organization_id).
 
 async function preflightBoltRule(
   asker: AskerContext,
@@ -1270,6 +1342,8 @@ async function preflightBoltRule(
 //  - visibility='private': owner (created_by) only — no org-admin bypass.
 //  - if project_id is set: project member, or org admin/owner.
 //  - otherwise (organization): any org member.
+// preflightAccess then requires the role to hold bin.asset.get (bin.folder.get
+// for a folder), the id bin-api enforces on the same reads.
 
 async function preflightBinAsset(
   asker: AskerContext,
@@ -1356,7 +1430,8 @@ async function preflightBinFolder(
 // Bay review assets have no per-asset visibility enum (BAY-3: review layer over
 // Bin). Enforce org match + the same project gate as a Bin folder; org
 // admin/owner override on project-scoped assets. Annotations/decisions/versions
-// inherit this rule through their parent asset.
+// inherit this rule through their parent asset. preflightAccess then applies
+// the route's viewer floor and bay.asset.get (visibility-read-permission.ts).
 
 async function preflightBayAsset(
   asker: AskerContext,
@@ -1406,6 +1481,8 @@ async function preflightBayAsset(
 // container rather than registering one entity per object). A saved_view gates
 // through its parent tracked_app — joined via tracked_app_id — and is reachable
 // iff that parent tracked_app is reachable (the org match on the parent).
+// preflightAccess then requires the role to hold blip.app.read (blip.view.read
+// for a saved view), the ids blip-api enforces on the same reads.
 
 async function preflightBlipTrackedApp(
   asker: AskerContext,
@@ -1511,6 +1588,26 @@ export async function preflightAccess(
   const asker = await loadAsker(askerUserId, opts);
   if (!asker) return { allowed: false, reason: 'not_found' };
 
+  const result = await preflightEntity(asker, entityType, entityId);
+  // The entity's visibility rule allows it; the asker must also pass the gate
+  // the entity's REST read route enforces (visibility-read-permission.ts),
+  // so can_access never allows what that route refuses.
+  const gate = ENTITY_READ_GATE[entityType];
+  if (result.allowed && gate && !asker.is_superuser) {
+    const orgId = result.entity_org_id ?? asker.label_org_id;
+    const role = asker.org_roles.get(orgId);
+    if (!(await askerPassesReadGate(asker.id, orgId, role, gate))) {
+      return { allowed: false, reason: 'role_lacks_read_permission', entity_org_id: orgId };
+    }
+  }
+  return result;
+}
+
+async function preflightEntity(
+  asker: AskerContext,
+  entityType: string,
+  entityId: string,
+): Promise<PreflightResult> {
   switch (entityType) {
     case 'bam.task':
       return preflightBamTask(asker, entityId);

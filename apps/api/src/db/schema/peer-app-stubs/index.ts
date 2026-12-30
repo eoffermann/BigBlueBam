@@ -313,14 +313,29 @@ export const boardCollaboratorsStub = pgTable(
 // ---------------------------------------------------------------------------
 // book - events
 // ---------------------------------------------------------------------------
-// Real schema: apps/book-api/src/db/schema/book-events.ts.
-// book_events.visibility is a free/busy STATUS (busy/free/tentative/oof), not a
-// privacy enum. The list route scopes on org, so any org member can read any
-// event in their org; creator and attendees are subsets of that. Org match is
-// therefore the entire gate (no attendee join needed for the allow decision).
+// Real schema: apps/book-api/src/db/schema/book-events.ts, book-calendars.ts
+// and book-event-attendees.ts. book_events.visibility is a free/busy STATUS
+// (busy/free/tentative/oof), not a privacy enum. Who may see an event is the
+// calendar rule in @bigbluebam/shared book-calendar-visibility.ts: its
+// calendar is the viewer's own or a shared type, or the viewer created it or
+// attends it. These stubs carry the columns that rule reads.
 export const bookEventsStub = pgTable('book_events', {
   id: uuid('id').primaryKey(),
   organization_id: uuid('organization_id').notNull(),
+  calendar_id: uuid('calendar_id').notNull(),
+  created_by: uuid('created_by'),
+});
+
+export const bookCalendarsStub = pgTable('book_calendars', {
+  id: uuid('id').primaryKey(),
+  owner_user_id: uuid('owner_user_id'),
+  calendar_type: varchar('calendar_type', { length: 20 }).notNull(),
+});
+
+export const bookEventAttendeesStub = pgTable('book_event_attendees', {
+  id: uuid('id').primaryKey(),
+  event_id: uuid('event_id').notNull(),
+  user_id: uuid('user_id'),
 });
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { eq, and, sql, desc, isNull } from 'drizzle-orm';
+import { eq, and, or, sql, desc, isNull, isNotNull, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bondActivities, bondDeals, bondContacts, bondCompanies } from '../db/schema/index.js';
 import { notFound } from '../lib/utils.js';
@@ -27,6 +27,26 @@ export interface ActivityFilters {
   activity_type?: string;
   limit?: number;
   offset?: number;
+  /** "Own only" visibility (lib/own-only.ts); see activityVisibleTo. */
+  visibility_owner_id?: string;
+}
+
+/**
+ * "Own only" visibility for activities (lib/own-only.ts), with ownerId set.
+ * An activity belongs to the most specific record it names, and is visible
+ * when that record is: the deal, when it names one (as a deal's contacts
+ * are, the whole timeline of the caller's own deal is visible); otherwise
+ * the contact; an activity that names only a company is visible, as
+ * companies are shared. ownerId undefined: no condition.
+ */
+export function activityVisibleTo(ownerId: string | undefined): SQL | undefined {
+  if (!ownerId) return undefined;
+  const ownDeal = sql`exists (select 1 from ${bondDeals} where ${bondDeals.id} = ${bondActivities.deal_id} and ${bondDeals.owner_id} = ${ownerId})`;
+  const ownContact = sql`exists (select 1 from ${bondContacts} where ${bondContacts.id} = ${bondActivities.contact_id} and ${bondContacts.owner_id} = ${ownerId})`;
+  return or(
+    and(isNotNull(bondActivities.deal_id), ownDeal),
+    and(isNull(bondActivities.deal_id), or(isNull(bondActivities.contact_id), ownContact)),
+  );
 }
 
 export interface CreateActivityInput {
@@ -51,7 +71,9 @@ export interface UpdateActivityInput {
 // ---------------------------------------------------------------------------
 
 export async function listActivities(filters: ActivityFilters) {
-  const conditions = [eq(bondActivities.organization_id, filters.organization_id)];
+  const conditions: SQL[] = [eq(bondActivities.organization_id, filters.organization_id)];
+  const visible = activityVisibleTo(filters.visibility_owner_id);
+  if (visible) conditions.push(visible);
 
   if (filters.contact_id) {
     conditions.push(eq(bondActivities.contact_id, filters.contact_id));
@@ -95,11 +117,28 @@ export async function listActivities(filters: ActivityFilters) {
 // Create activity
 // ---------------------------------------------------------------------------
 
+/**
+ * The contact condition for an own-only activity write: the caller owns
+ * the contact, or `dealId` is given and the contact is linked to it.
+ */
+function ownOrDealContact(ownerId: string, dealId: string | null | undefined): SQL {
+  const own = eq(bondContacts.owner_id, ownerId);
+  if (!dealId) return own;
+  return or(
+    own,
+    sql`exists (select 1 from bond_deal_contacts dc where dc.deal_id = ${dealId} and dc.contact_id = ${bondContacts.id})`,
+  )!;
+}
+
 export async function createActivity(
   input: CreateActivityInput,
   orgId: string,
   userId: string,
+  visibilityOwnerId?: string,
 ) {
+  // With visibilityOwnerId ("own only"), the record the activity belongs
+  // to must be the caller's own (activityVisibleTo); anything else is not
+  // found, as on read.
   // Validate at least one entity is referenced
   if (!input.contact_id && !input.deal_id && !input.company_id) {
     throw notFound('Activity must reference at least one contact, deal, or company');
@@ -115,6 +154,11 @@ export async function createActivity(
           eq(bondContacts.id, input.contact_id),
           eq(bondContacts.organization_id, orgId),
           isNull(bondContacts.deleted_at),
+          // Own only: the contact is the caller's own, or (when the
+          // activity names a deal, which must be the caller's own, checked
+          // below) a contact already linked to that deal. Any other contact
+          // is not found, whether or not it exists.
+          ...(visibilityOwnerId ? [ownOrDealContact(visibilityOwnerId, input.deal_id)] : []),
         ),
       )
       .limit(1);
@@ -130,6 +174,7 @@ export async function createActivity(
           eq(bondDeals.id, input.deal_id),
           eq(bondDeals.organization_id, orgId),
           isNull(bondDeals.deleted_at),
+          ...(visibilityOwnerId ? [eq(bondDeals.owner_id, visibilityOwnerId)] : []),
         ),
       )
       .limit(1);
@@ -259,11 +304,17 @@ export async function createActivity(
 // Get activity
 // ---------------------------------------------------------------------------
 
-export async function getActivity(id: string, orgId: string) {
+export async function getActivity(id: string, orgId: string, visibilityOwnerId?: string) {
   const [activity] = await db
     .select()
     .from(bondActivities)
-    .where(and(eq(bondActivities.id, id), eq(bondActivities.organization_id, orgId)))
+    .where(
+      and(
+        eq(bondActivities.id, id),
+        eq(bondActivities.organization_id, orgId),
+        activityVisibleTo(visibilityOwnerId),
+      ),
+    )
     .limit(1);
 
   if (!activity) throw notFound('Activity not found');
@@ -278,11 +329,18 @@ export async function updateActivity(
   id: string,
   orgId: string,
   input: UpdateActivityInput,
+  visibilityOwnerId?: string,
 ) {
   const [updated] = await db
     .update(bondActivities)
     .set(input)
-    .where(and(eq(bondActivities.id, id), eq(bondActivities.organization_id, orgId)))
+    .where(
+      and(
+        eq(bondActivities.id, id),
+        eq(bondActivities.organization_id, orgId),
+        activityVisibleTo(visibilityOwnerId),
+      ),
+    )
     .returning();
 
   if (!updated) throw notFound('Activity not found');
@@ -293,10 +351,16 @@ export async function updateActivity(
 // Delete activity
 // ---------------------------------------------------------------------------
 
-export async function deleteActivity(id: string, orgId: string) {
+export async function deleteActivity(id: string, orgId: string, visibilityOwnerId?: string) {
   const [deleted] = await db
     .delete(bondActivities)
-    .where(and(eq(bondActivities.id, id), eq(bondActivities.organization_id, orgId)))
+    .where(
+      and(
+        eq(bondActivities.id, id),
+        eq(bondActivities.organization_id, orgId),
+        activityVisibleTo(visibilityOwnerId),
+      ),
+    )
     .returning({ id: bondActivities.id });
 
   if (!deleted) throw notFound('Activity not found');

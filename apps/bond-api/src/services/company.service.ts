@@ -120,7 +120,10 @@ export async function listCompanies(filters: CompanyFilters) {
 // Get company by ID
 // ---------------------------------------------------------------------------
 
-export async function getCompany(id: string, orgId: string) {
+export async function getCompany(id: string, orgId: string, visibilityOwnerId?: string) {
+  // Companies are shared, but with visibilityOwnerId ("own only"
+  // visibility) the embedded contacts and deals are only the caller's own,
+  // as on /companies/:id/contacts and /companies/:id/deals.
   const [company] = await db
     .select()
     .from(bondCompanies)
@@ -147,7 +150,13 @@ export async function getCompany(id: string, orgId: string) {
     })
     .from(bondContactCompanies)
     .innerJoin(bondContacts, eq(bondContactCompanies.contact_id, bondContacts.id))
-    .where(eq(bondContactCompanies.company_id, id));
+    .where(
+      and(
+        eq(bondContactCompanies.company_id, id),
+        isNull(bondContacts.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondContacts.owner_id, visibilityOwnerId)] : []),
+      ),
+    );
 
   // Fetch deals with this company (exclude soft-deleted)
   const deals = await db
@@ -164,6 +173,7 @@ export async function getCompany(id: string, orgId: string) {
         eq(bondDeals.company_id, id),
         eq(bondDeals.organization_id, orgId),
         isNull(bondDeals.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondDeals.owner_id, visibilityOwnerId)] : []),
       ),
     )
     .orderBy(desc(bondDeals.created_at));
@@ -305,7 +315,7 @@ export async function searchCompanies(
 // Get contacts for a company
 // ---------------------------------------------------------------------------
 
-export async function getCompanyContacts(companyId: string, orgId: string) {
+export async function getCompanyContacts(companyId: string, orgId: string, visibilityOwnerId?: string) {
   // Verify company belongs to org and is not soft-deleted.
   const [company] = await db
     .select({ id: bondCompanies.id })
@@ -340,6 +350,8 @@ export async function getCompanyContacts(companyId: string, orgId: string) {
       and(
         eq(bondContactCompanies.company_id, companyId),
         isNull(bondContacts.deleted_at),
+        // "Own only" visibility: only contacts this user owns.
+        ...(visibilityOwnerId ? [eq(bondContacts.owner_id, visibilityOwnerId)] : []),
       ),
     )
     .orderBy(asc(bondContacts.last_name));
@@ -353,6 +365,8 @@ export interface CompanyDealsOptions {
   limit?: number;
   offset?: number;
   sort?: string;
+  /** When set, only deals owned by this user ("own only" visibility, lib/own-only.ts). */
+  visibility_owner_id?: string;
 }
 
 export async function getCompanyDeals(
@@ -383,6 +397,9 @@ export async function getCompanyDeals(
     eq(bondDeals.organization_id, orgId),
     isNull(bondDeals.deleted_at),
   ];
+  if (options.visibility_owner_id) {
+    conditions.push(eq(bondDeals.owner_id, options.visibility_owner_id));
+  }
 
   let orderBy;
   switch (options.sort) {

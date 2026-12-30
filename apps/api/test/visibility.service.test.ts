@@ -951,9 +951,10 @@ describe('visibility.service preflightAccess', () => {
   });
 
   describe('book.event', () => {
-    it('allows any org member to read an event (org-wide)', async () => {
+    it('allows any org member to read an event on a team calendar', async () => {
       mockAsker(ORG_A, 'member');
-      pushSelect([{ id: ENTITY_ID, organization_id: ORG_A }]);
+      pushSelect([{ id: ENTITY_ID, organization_id: ORG_A, calendar_id: PROJECT_ID, created_by: USER_OTHER }]);
+      pushSelect([{ calendar_type: 'team', owner_user_id: USER_OTHER }]);
       const result = await preflightAccess(USER_ASKER, 'book.event', ENTITY_ID);
       expect(result.allowed).toBe(true);
     });

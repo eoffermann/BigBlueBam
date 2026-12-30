@@ -21,6 +21,8 @@ vi.mock('../src/env.js', () => ({
 async function routeConfigs(): Promise<Map<string, Record<string, unknown> | undefined>> {
   const { default: availabilityRoutes } = await import('../src/routes/availability.routes.js');
   const app = Fastify({ logger: false });
+  // The permissions plugin decorates requireCan in the real server.
+  app.decorate('requireCan', () => async () => {});
   const configs = new Map<string, Record<string, unknown> | undefined>();
   app.addHook('onRoute', (opts) => {
     const methods = Array.isArray(opts.method) ? opts.method : [opts.method];

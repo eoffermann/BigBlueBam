@@ -19,6 +19,7 @@ const bookSchema = z.object({
 
 export default async function publicBookingRoutes(fastify: FastifyInstance) {
   // GET /meet/:slug — public booking page info
+  // read-gate: public booking page for invitees outside the org
   fastify.get<{ Params: { slug: string } }>(
     '/meet/:slug',
     async (request, reply) => {
@@ -28,6 +29,7 @@ export default async function publicBookingRoutes(fastify: FastifyInstance) {
   );
 
   // GET /meet/:slug/slots — available time slots
+  // read-gate: public booking page free slots for invitees outside the org
   fastify.get<{ Params: { slug: string } }>(
     '/meet/:slug/slots',
     async (request, reply) => {

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as activityService from '../services/activity.service.js';
+import { ownOnlyOwnerId } from '../lib/own-only.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -48,12 +49,14 @@ export default async function activityRoutes(fastify: FastifyInstance) {
   // GET /activities — List activities
   fastify.get(
     '/activities',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.activity.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
+      // "Own only" visibility (lib/own-only.ts) for every role below admin.
       const result = await activityService.listActivities({
         organization_id: request.user!.org_id,
         ...query,
+        visibility_owner_id: ownOnlyOwnerId(request.user!),
       });
       return reply.send(result);
     },
@@ -72,6 +75,7 @@ export default async function activityRoutes(fastify: FastifyInstance) {
         body,
         request.user!.org_id,
         request.user!.id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.status(201).send({ data: activity });
     },
@@ -80,11 +84,12 @@ export default async function activityRoutes(fastify: FastifyInstance) {
   // GET /activities/:id — Get activity detail
   fastify.get<{ Params: { id: string } }>(
     '/activities/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.activity.get')] },
     async (request, reply) => {
       const activity = await activityService.getActivity(
         request.params.id,
         request.user!.org_id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: activity });
     },
@@ -100,6 +105,7 @@ export default async function activityRoutes(fastify: FastifyInstance) {
         request.params.id,
         request.user!.org_id,
         body,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: activity });
     },
@@ -110,7 +116,7 @@ export default async function activityRoutes(fastify: FastifyInstance) {
     '/activities/:id',
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.activity.delete'), requireScope('read_write')] },
     async (request, reply) => {
-      await activityService.deleteActivity(request.params.id, request.user!.org_id);
+      await activityService.deleteActivity(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       return reply.send({ data: { deleted: true } });
     },
   );

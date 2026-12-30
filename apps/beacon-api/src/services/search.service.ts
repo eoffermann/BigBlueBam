@@ -278,11 +278,13 @@ export async function hybridSearch(
     if (beacon.visibility === 'Private') {
       return beacon.owned_by === userId || beacon.created_by === userId;
     }
-    if (beacon.visibility === 'Project' && beacon.project_id) {
+    if (beacon.visibility === 'Project') {
+      // lib/beacon-access.ts: owner, creator or a member of the beacon's
+      // project; a Project beacon with no project only for owner/creator.
       return (
         beacon.owned_by === userId ||
         beacon.created_by === userId ||
-        userProjectIds.has(beacon.project_id)
+        (beacon.project_id !== null && userProjectIds.has(beacon.project_id))
       );
     }
     return true; // Public, Organization
@@ -485,11 +487,13 @@ export async function suggestBeacons(
       if (match.visibility === 'Private') {
         if (match.owned_by !== userId && match.created_by !== userId) continue;
       }
-      if (match.visibility === 'Project' && match.project_id) {
+      if (match.visibility === 'Project') {
+        // lib/beacon-access.ts: a Project beacon with no project is only
+        // for its owner and creator.
         if (
           match.owned_by !== userId &&
           match.created_by !== userId &&
-          !suggestUserProjectIds?.has(match.project_id)
+          !(match.project_id && suggestUserProjectIds?.has(match.project_id))
         ) {
           continue;
         }

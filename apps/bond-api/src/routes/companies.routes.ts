@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as companyService from '../services/company.service.js';
+import { ownOnlyOwnerId } from '../lib/own-only.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -59,7 +60,7 @@ export default async function companyRoutes(fastify: FastifyInstance) {
   // GET /companies — List companies
   fastify.get(
     '/companies',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await companyService.listCompanies({
@@ -94,7 +95,7 @@ export default async function companyRoutes(fastify: FastifyInstance) {
     '/companies/search',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company_search.list')],
     },
     async (request, reply) => {
       const query = searchQuerySchema.parse(request.query);
@@ -110,11 +111,12 @@ export default async function companyRoutes(fastify: FastifyInstance) {
   // GET /companies/:id — Get company detail
   fastify.get<{ Params: { id: string } }>(
     '/companies/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company.get')] },
     async (request, reply) => {
       const company = await companyService.getCompany(
         request.params.id,
         request.user!.org_id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: company });
     },
@@ -148,11 +150,13 @@ export default async function companyRoutes(fastify: FastifyInstance) {
   // GET /companies/:id/contacts — Contacts at this company
   fastify.get<{ Params: { id: string } }>(
     '/companies/:id/contacts',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company_contact.get')] },
     async (request, reply) => {
+      // "Own only" visibility (lib/own-only.ts) applies to the contacts listed.
       const contacts = await companyService.getCompanyContacts(
         request.params.id,
         request.user!.org_id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: contacts });
     },
@@ -168,14 +172,14 @@ export default async function companyRoutes(fastify: FastifyInstance) {
     };
   }>(
     '/companies/:id/deals',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company_deal.get')] },
     async (request, reply) => {
       const query = companyDealsQuerySchema.parse(request.query);
-      const result = await companyService.getCompanyDeals(
-        request.params.id,
-        request.user!.org_id,
-        query,
-      );
+      // "Own only" visibility (lib/own-only.ts) applies to the deals listed.
+      const result = await companyService.getCompanyDeals(request.params.id, request.user!.org_id, {
+        ...query,
+        visibility_owner_id: ownOnlyOwnerId(request.user!),
+      });
       return reply.send(result);
     },
   );

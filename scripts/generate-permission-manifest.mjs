@@ -599,6 +599,57 @@ function isFileExcluded(fileBasename) {
   return EXCLUDED_FILE_BASENAMES.has(fileBasename);
 }
 
+const ROUTE_START = /fastify\.(get|post|put|patch|delete)\s*[<(]/;
+
+/**
+ * The gate of the route registered at lines[i], read from the route's own
+ * text (up to the next registration): whether its config lets 'read' API
+ * keys call it (readScopeAllowed: true), and the ids its requireCan(...)
+ * gates name.
+ */
+function routeGate(lines, i) {
+  let end = i + 1;
+  while (end < lines.length && end < i + 40 && !ROUTE_START.test(lines[end])) end++;
+  const own = lines.slice(i, end).join('\n');
+  return {
+    read_scope: /readScopeAllowed:\s*true/.test(own),
+    gate_ids: [...own.matchAll(/requireCan\(\s*['"]([a-z0-9_.]+)['"]/g)].map((g) => g[1]),
+  };
+}
+
+/**
+ * Route gates in the apps extractRestRoutes does not scan (those outside
+ * APP_TO_PREFIX, such as blip-api, whose catalog rows come from MCP tool
+ * overrides). Only the gates are read: they feed the read-scope rule in
+ * buildManifest, which must see every route that names an id.
+ */
+function extraRouteGates() {
+  const gates = [];
+  if (!existsSync(APPS_DIR)) return gates;
+  for (const app of readdirSync(APPS_DIR)) {
+    if (Object.prototype.hasOwnProperty.call(APP_TO_PREFIX, app)) continue;
+    const dir = join(APPS_DIR, app, 'src/routes');
+    if (!existsSync(dir)) continue;
+    const stack = [dir];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      for (const entry of readdirSync(cur)) {
+        const path = join(cur, entry);
+        if (statSync(path).isDirectory()) {
+          stack.push(path);
+          continue;
+        }
+        if (!entry.endsWith('.ts')) continue;
+        const lines = readFileSync(path, 'utf8').split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          if (ROUTE_START.test(lines[i])) gates.push(routeGate(lines, i));
+        }
+      }
+    }
+  }
+  return gates;
+}
+
 function extractRestRoutes() {
   const routes = [];
   const apps = Object.keys(APP_TO_PREFIX);
@@ -648,6 +699,7 @@ function extractRestRoutes() {
             app,
             file: basename(path),
             inferred: { id, verb },
+            ...routeGate(lines, i),
           });
         }
       }
@@ -694,6 +746,28 @@ function buildManifest() {
 
   for (const t of tools) record(t);
   for (const r of routes) record(r);
+
+  // A route marked readScopeAllowed changes nothing, so 'read' API keys may
+  // call it (the auth plugin's scope ceiling). The resolver's ceiling reads
+  // is_read from this catalog, so the id that gates such a route is a read
+  // too, or a read key passes the auth plugin and is then refused by the
+  // resolver. An id becomes a read here only when every route it names
+  // (by path or by requireCan) is read-scope, so a read key never reaches
+  // a write through a shared id.
+  const readScopeUses = new Map();
+  for (const r of [...routes, ...extraRouteGates()]) {
+    const ids = new Set([r.inferred?.id, ...(r.gate_ids ?? [])].filter(Boolean));
+    for (const id of ids) {
+      const u = readScopeUses.get(id) ?? { read: 0, other: 0 };
+      if (r.read_scope) u.read++;
+      else u.other++;
+      readScopeUses.set(id, u);
+    }
+  }
+  for (const [id, u] of readScopeUses) {
+    const row = byId.get(id);
+    if (row && u.read > 0 && u.other === 0 && !row.is_destructive) row.is_read = true;
+  }
 
   // Add the always-permitted core trio explicitly even if they didn't
   // come through the tool scan (they might be wrapped differently).

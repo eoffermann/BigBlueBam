@@ -353,6 +353,35 @@ describe('GET /files/*', () => {
       expect(denied.statusCode).toBe(404);
     });
 
+    it('refuses Bill invoice PDFs and receipts to an org guest of the owning org', async () => {
+      dbRows.value = [{ organization_id: ORG_A }];
+      currentUser.value = member(ORG_A, { role: 'guest' });
+      for (const key of [`bill/invoices/${UUID_1}.pdf`, `bill/receipts/${UUID_1}.png`]) {
+        const res = await app.inject({ method: 'GET', url: `/files/${key}` });
+        expect(res.statusCode).toBe(404);
+      }
+      expect(getFileStream).not.toHaveBeenCalled();
+    });
+
+    it('refuses Bill files to a guest of the owning org while the request acts in another org', async () => {
+      dbRows.value = [{ organization_id: ORG_A }];
+      currentUser.value = member(ORG_B, {
+        org_memberships: [
+          { org_id: ORG_A, role: 'guest', is_default: false },
+          { org_id: ORG_B, role: 'member', is_default: true },
+        ],
+      });
+      const res = await app.inject({ method: 'GET', url: `/files/bill/invoices/${UUID_1}.pdf` });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('serves Bill invoice PDFs to a viewer of the owning org', async () => {
+      dbRows.value = [{ organization_id: ORG_A }];
+      currentUser.value = member(ORG_A, { role: 'viewer' });
+      const res = await app.inject({ method: 'GET', url: `/files/bill/invoices/${UUID_1}.pdf` });
+      expect(res.statusCode).toBe(200);
+    });
+
     it('refuses keys that climb out of their prefix', async () => {
       currentUser.value = member(ORG_B);
       const res = await app.inject({

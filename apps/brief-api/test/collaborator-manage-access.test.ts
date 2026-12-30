@@ -93,6 +93,9 @@ async function buildApp(userId: string, role = 'member') {
   ]);
 
   const app = Fastify();
+  // The collaborator list route is gated by requireCan; a no-op here (as in
+  // 'warn' mode), since these cases test the document-level edit check.
+  app.decorate('requireCan', () => async () => {});
   app.decorateRequest('user', null);
   app.addHook('onRequest', async (req) => {
     (req as any).user = {

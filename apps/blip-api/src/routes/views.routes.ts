@@ -50,7 +50,7 @@ export default async function viewsRoutes(fastify: FastifyInstance) {
   // GET /apps/:id/types/:t/views — list views visible to the caller.
   fastify.get<{ Params: { id: string; t: string } }>(
     '/apps/:id/types/:t/views',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blip.view.read')] },
     async (request, reply) => {
       try {
         const rows = await viewService.listViews(

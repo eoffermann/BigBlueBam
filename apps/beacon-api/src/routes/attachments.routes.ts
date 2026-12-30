@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import multipart from '@fastify/multipart';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -23,7 +24,7 @@ export default async function attachmentsRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id/attachments — list all attachments on a beacon
   fastify.get<{ Params: { id: string } }>(
     '/beacons/:id/attachments',
-    { preHandler: [requireAuth, requireBeaconReadAccess(), shadowOnly('beacon.beacon_attachment.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.beacon_attachment.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       const beacon = (request as any).beacon;
       const attachments = await attachmentService.listAttachments(beacon.id);

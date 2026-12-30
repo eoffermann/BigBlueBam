@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -14,7 +15,7 @@ export default async function linkRoutes(fastify: FastifyInstance) {
   // POST /beacons/:id/links — Create a link (Member+ can create)
   fastify.post<{ Params: { id: string } }>(
     '/beacons/:id/links',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon_link.create'), requireBeaconEditAccess(), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('beacon.beacon_link.create'), requireBeaconEditAccess(), requireScope('read_write')] },
     async (request, reply) => {
       const { target_id, link_type } = createLinkSchema.parse(request.body);
       const link = await linkService.createLink(
@@ -42,7 +43,7 @@ export default async function linkRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id/links — List all links for a beacon
   fastify.get<{ Params: { id: string } }>(
     '/beacons/:id/links',
-    { preHandler: [requireAuth, requireBeaconReadAccess(), shadowOnly('beacon.beacon_link.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.beacon_link.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       const beacon = (request as any).beacon;
       const links = await linkService.getLinks(beacon.id);

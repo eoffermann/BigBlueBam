@@ -1,12 +1,21 @@
 import type { FastifyInstance } from 'fastify';
-import { requireAuth } from '../plugins/auth.js';
+import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as icalService from '../services/ical.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 export default async function icalRoutes(fastify: FastifyInstance) {
-  // POST /calendars/:id/ical — generate iCal feed token
+  // POST /calendars/:id/ical: generate an iCal feed token. Minting stores a
+  // lasting feed credential, so a read-only API key may not do it.
   fastify.post<{ Params: { id: string } }>(
     '/calendars/:id/ical',
-    { preHandler: [requireAuth] },
+    {
+      preHandler: [
+        requireAuth,
+        requireOrgRole('viewer'),
+        fastify.requireCan('book.event.list'),
+        requireScope('read_write'),
+      ],
+    },
     async (request, reply) => {
       const token = await icalService.generateIcalToken(
         request.params.id,
@@ -18,6 +27,7 @@ export default async function icalRoutes(fastify: FastifyInstance) {
   );
 
   // GET /calendars/:id/ical — get iCal feed (public, authenticated by token query param)
+  // read-gate: public calendar feed for external calendar apps; the feed token is the credential
   fastify.get<{ Params: { id: string }; Querystring: { token?: string } }>(
     '/calendars/:id/ical',
     async (request, reply) => {
