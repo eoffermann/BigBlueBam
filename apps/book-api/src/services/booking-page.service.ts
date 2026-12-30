@@ -303,12 +303,15 @@ export async function bookSlot(
   const start = new Date(startAt);
   const end = new Date(start.getTime() + page.duration_minutes * 60 * 1000);
 
-  // Find the owner's default calendar
+  // Find the owner's default calendar in the booking page's org. An owner
+  // who belongs to several orgs has a default calendar in each, and the
+  // booking is an event of the page's org, so it goes on that org's one.
   const [calendar] = await db
     .select()
     .from(bookCalendars)
     .where(
       and(
+        eq(bookCalendars.organization_id, page.organization_id),
         eq(bookCalendars.owner_user_id, page.owner_user_id),
         eq(bookCalendars.is_default, true),
       ),
