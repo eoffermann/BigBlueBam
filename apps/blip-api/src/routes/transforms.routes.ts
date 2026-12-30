@@ -35,11 +35,12 @@ const authedUser = (request: FastifyRequest) =>
   request.user as NonNullable<FastifyRequest['user']>;
 
 export default async function transformsRoutes(fastify: FastifyInstance) {
-  // GET the app-wide transform ruleset (member read). Without this the SPA's
-  // transform editor 404s on load and can never display the saved rules.
+  // GET the app-wide transform ruleset (app config, so blip.app.read).
+  // Without this the SPA's transform editor 404s on load and can never
+  // display the saved rules.
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/transform',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] },
     async (request, reply) => {
       try {
         const row = await transformService.getTransform(

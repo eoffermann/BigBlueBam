@@ -17,11 +17,12 @@ const setRetentionSchema = z.object({
 });
 
 export default async function retentionRoutes(fastify: FastifyInstance) {
-  // GET all retention policies for the app (member read). Without this the SPA's
-  // retention page 404s on load and can never show the configured policy.
+  // GET all retention policies for the app (app config, so blip.app.read).
+  // Without this the SPA's retention page 404s on load and can never show
+  // the configured policy.
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/retention',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] },
     async (request, reply) => {
       try {
         const rows = await retentionService.listRetention(

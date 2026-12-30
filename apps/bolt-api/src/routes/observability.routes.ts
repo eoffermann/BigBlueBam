@@ -10,7 +10,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
-import { shadowOnly } from '../middleware/dual-read.js';
 import { accessUserOf, requireRunHistoryRole } from '../lib/automation-access.js';
 import {
   getTraceByEventId,
@@ -30,7 +29,7 @@ export default async function observabilityRoutes(fastify: FastifyInstance) {
   // GET /events/:event_id/trace — Full evaluation trail for one ingest event
   fastify.get<{ Params: { event_id: string } }>(
     '/events/:event_id/trace',
-    { preHandler: [requireAuth, requireRunHistoryRole(), shadowOnly('bolt.event_trace.get')] },
+    { preHandler: [requireAuth, requireRunHistoryRole(), fastify.requireCan('bolt.event_trace.get')] },
     async (request, reply) => {
       const { event_id } = request.params;
       if (!event_id || !UUID_REGEX.test(event_id)) {
@@ -64,7 +63,7 @@ export default async function observabilityRoutes(fastify: FastifyInstance) {
   // so we keep the trace-side listing under /events/recent.
   fastify.get(
     '/events/recent',
-    { preHandler: [requireAuth, requireRunHistoryRole(), shadowOnly('bolt.event_recent.list')] },
+    { preHandler: [requireAuth, requireRunHistoryRole(), fastify.requireCan('bolt.event_recent.list')] },
     async (request, reply) => {
       const query = recentEventsQuerySchema.parse(request.query);
       const events = await listRecentEvents({

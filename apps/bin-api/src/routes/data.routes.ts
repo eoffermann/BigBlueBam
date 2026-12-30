@@ -60,7 +60,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // GET /data/:assetId — read as records/tree (where/columns/limit/offset)
   fastify.get<{ Params: { assetId: string } }>(
     '/data/:assetId',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bin.data.get')] },
     async (request, reply) => {
       const q = request.query as Record<string, string>;
       // filter[col]=value -> where map
@@ -198,7 +198,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // GET /data/:assetId/comments
   fastify.get<{ Params: { assetId: string } }>(
     '/data/:assetId/comments',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bin.data_comment.get')] },
     async (request, reply) => {
       const q = request.query as Record<string, string>;
       try {

@@ -204,6 +204,33 @@ export interface WsRefusal {
   reason: string;
 }
 
+/** Close reason when the caller's role lacks the permission a socket needs. */
+export const WS_REASON_PERMISSION_DENIED = 'PERMISSION_DENIED';
+/** Close reason when the permission check could not be completed. */
+export const WS_REASON_PERMISSION_CHECK_UNAVAILABLE = 'PERMISSION_CHECK_UNAVAILABLE';
+
+/**
+ * How a socket closes for the answer of a permission check (the
+ * `checkPermission` decorator from @bigbluebam/permissions): null when the
+ * check allows. A denied permission closes 4003, which clients treat as
+ * final; an unanswered check closes 1011 (server error) so the client may
+ * retry; a missing session closes 4001.
+ */
+export function wsRefusalForPermissionCheck(
+  check: 'allow' | 'deny' | 'unauthenticated' | 'unavailable',
+): WsRefusal | null {
+  switch (check) {
+    case 'allow':
+      return null;
+    case 'deny':
+      return { code: WS_CLOSE.NOT_A_MEMBER, reason: WS_REASON_PERMISSION_DENIED };
+    case 'unauthenticated':
+      return { code: WS_CLOSE.UNAUTHORIZED, reason: WS_REASON_UNAUTHORIZED };
+    default:
+      return { code: 1011, reason: WS_REASON_PERMISSION_CHECK_UNAVAILABLE };
+  }
+}
+
 /** The 429 body when an IP has too many failed device-token checks. */
 export function deviceAuthThrottledBody(requestId: string) {
   return {

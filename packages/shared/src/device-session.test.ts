@@ -10,7 +10,21 @@ import {
   isDeviceToken,
   mintDeviceToken,
   nextDeviceSessionExpiry,
+  wsRefusalForPermissionCheck,
 } from './device-session.js';
+
+describe('wsRefusalForPermissionCheck', () => {
+  it('closes a denied permission with the final 4003 code', () => {
+    expect(wsRefusalForPermissionCheck('deny')).toEqual({ code: 4003, reason: 'PERMISSION_DENIED' });
+  });
+  it('lets an allowed check through', () => {
+    expect(wsRefusalForPermissionCheck('allow')).toBeNull();
+  });
+  it('closes an unanswered check as a retryable server error, and a missing session as 4001', () => {
+    expect(wsRefusalForPermissionCheck('unavailable')).toEqual({ code: 1011, reason: 'PERMISSION_CHECK_UNAVAILABLE' });
+    expect(wsRefusalForPermissionCheck('unauthenticated')).toEqual({ code: 4001, reason: 'Unauthorized' });
+  });
+});
 
 const NOW = new Date('2026-12-28T12:00:00Z');
 const later = (ms: number) => new Date(NOW.getTime() + ms);

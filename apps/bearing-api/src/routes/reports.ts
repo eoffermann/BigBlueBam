@@ -30,7 +30,7 @@ export default async function reportRoutes(fastify: FastifyInstance) {
     '/reports/period/:periodId',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.report_period.get')],
+      preHandler: [requireAuth, fastify.requireCan('bearing.report_period.get')],
     },
     async (request, reply) => {
       if (!UUID_REGEX.test(request.params.periodId)) {
@@ -56,7 +56,7 @@ export default async function reportRoutes(fastify: FastifyInstance) {
     '/reports/at-risk',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.report_at_risk.list')],
+      preHandler: [requireAuth, fastify.requireCan('bearing.report_at_risk.list')],
     },
     async (request, reply) => {
       const report = await reportGenerator.generateAtRiskReport(request.user!.org_id);
@@ -69,7 +69,7 @@ export default async function reportRoutes(fastify: FastifyInstance) {
     '/reports/owner/:userId',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.report_owner.get')],
+      preHandler: [requireAuth, fastify.requireCan('bearing.report_owner.get')],
     },
     async (request, reply) => {
       if (!UUID_REGEX.test(request.params.userId)) {
@@ -137,7 +137,7 @@ export default async function reportRoutes(fastify: FastifyInstance) {
     '/goals/export',
     {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.goal.list')],
+      preHandler: [requireAuth, fastify.requireCan('bearing.goal.list')],
     },
     async (request, reply) => {
       const query = exportGoalsQuerySchema.parse(request.query);
@@ -195,7 +195,7 @@ export default async function reportRoutes(fastify: FastifyInstance) {
     '/key-results/export',
     {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.key_result.list')],
+      preHandler: [requireAuth, fastify.requireCan('bearing.key_result.list')],
     },
     async (request, reply) => {
       const query = exportKrQuerySchema.parse(request.query);
@@ -204,7 +204,14 @@ export default async function reportRoutes(fastify: FastifyInstance) {
       // Otherwise, fetch all goals in the org and export their KRs.
       let goalIds: string[] = [];
       if (query.goal_id) {
-        goalIds = [query.goal_id];
+        // Only a goal in the caller's org; anything else is not found.
+        const goal = await goalService.getGoalById(query.goal_id, request.user!.org_id);
+        if (!goal) {
+          return reply.status(404).send({
+            error: { code: 'NOT_FOUND', message: 'Goal not found', details: [], request_id: request.id },
+          });
+        }
+        goalIds = [goal.id];
       } else {
         const result = await goalService.listGoals({
           orgId: request.user!.org_id,
