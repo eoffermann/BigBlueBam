@@ -6,6 +6,7 @@ import { notFound, badRequest } from '../lib/utils.js';
 import { eventUrl } from '../lib/urls.js';
 import { eventVisibleCondition } from '../lib/calendar-visibility.js';
 import { buildSurfaceHuddleRoomName } from '@bigbluebam/shared';
+import { getCalendarForEvents } from './calendar.service.js';
 
 /**
  * Canonical LiveKit room for a Book-native event (D-4). Matches the v2
@@ -59,6 +60,8 @@ export interface CreateEventInput {
 }
 
 export interface UpdateEventInput {
+  /** Move the event to this calendar; checked like createEvent's calendar_id. */
+  calendar_id?: string;
   title?: string;
   description?: string;
   location?: string;
@@ -163,10 +166,15 @@ function visibleEventCondition(id: string, orgId: string, viewerId: string) {
 // Create event
 // ---------------------------------------------------------------------------
 
+/**
+ * `canManageAnyCalendar` is the caller's standing as an org admin or owner,
+ * the same flag calendar edits take (calendar.service.ts CalendarEditor).
+ */
 export async function createEvent(
   input: CreateEventInput,
   orgId: string,
   userId: string,
+  canManageAnyCalendar = false,
 ) {
   const startAt = new Date(input.start_at);
   const endAt = new Date(input.end_at);
@@ -174,6 +182,11 @@ export async function createEvent(
   if (endAt <= startAt) {
     throw badRequest('End time must be after start time');
   }
+
+  // The calendar must be in the caller's org and one the caller may add
+  // events to (calendar.service.ts mayAddEventsToCalendar). Its iCal feed
+  // serves whatever is on it, so check before writing anything.
+  await getCalendarForEvents(input.calendar_id, orgId, { id: userId, canManageAny: canManageAnyCalendar });
 
   // D-4: every Book-native event without an explicit external meeting URL
   // gets the canonical huddle room + a deep link to the event page as its
@@ -233,8 +246,14 @@ export async function updateEvent(
   orgId: string,
   viewerId: string,
   input: UpdateEventInput,
+  canManageAnyCalendar = false,
 ) {
-  await getEvent(id, orgId, viewerId);
+  const existing = await getEvent(id, orgId, viewerId);
+
+  // Moving the event puts it on another calendar: the same check as createEvent.
+  if (input.calendar_id !== undefined && input.calendar_id !== existing.calendar_id) {
+    await getCalendarForEvents(input.calendar_id, orgId, { id: viewerId, canManageAny: canManageAnyCalendar });
+  }
 
   const updates: Record<string, unknown> = { ...input, updated_at: new Date() };
   if (input.start_at) updates.start_at = new Date(input.start_at);

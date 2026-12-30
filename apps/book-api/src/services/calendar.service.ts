@@ -2,7 +2,11 @@ import { eq, and, desc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bookCalendars } from '../db/schema/index.js';
 import { notFound, badRequest, forbidden } from '../lib/utils.js';
-import { calendarVisibleCondition } from '../lib/calendar-visibility.js';
+import {
+  calendarVisibleCondition,
+  isCalendarVisibleTo,
+  type CalendarVisibilityFields,
+} from '../lib/calendar-visibility.js';
 
 /** Who is changing a calendar: its owner may; anyone else needs canManageAny (an org admin or owner). */
 export interface CalendarEditor {
@@ -20,6 +24,33 @@ export function assertMayManageCalendar(calendar: { owner_user_id: string | null
   if (!mayManageCalendar(calendar, editor)) {
     throw forbidden('Only the calendar owner or an org admin or owner can change this calendar');
   }
+}
+
+/**
+ * Who may put an event on a calendar (create one there, or move one onto
+ * it). The calendar's iCal feed serves every event on it to its
+ * subscribers, so this is a write to the calendar:
+ *   - anyone who may manage the calendar (its owner, or an org admin or
+ *     owner), the same rule as editing it;
+ *   - any member who can see a shared calendar (team, project, bureau),
+ *     the read rule in lib/calendar-visibility.ts.
+ * Another member's personal or booking calendar is not open to others.
+ */
+export function mayAddEventsToCalendar(calendar: CalendarVisibilityFields, editor: CalendarEditor): boolean {
+  return mayManageCalendar(calendar, editor) || isCalendarVisibleTo(calendar, editor.id);
+}
+
+/**
+ * Loads a calendar an event is about to be put on. A calendar that is not
+ * in the caller's org is reported as not found; one the caller may not add
+ * events to is refused. Call before writing anything.
+ */
+export async function getCalendarForEvents(id: string, orgId: string, editor: CalendarEditor) {
+  const calendar = await getCalendar(id, orgId);
+  if (!mayAddEventsToCalendar(calendar, editor)) {
+    throw forbidden('Only the calendar owner or an org admin or owner can add events to this calendar');
+  }
+  return calendar;
 }
 
 // ---------------------------------------------------------------------------

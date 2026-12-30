@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { requireOrgRole } from '@bigbluebam/permissions';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as eventService from '../services/event.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -95,6 +95,7 @@ export default async function eventRoutes(fastify: FastifyInstance) {
         body,
         request.user!.org_id,
         request.user!.id,
+        isOrgAdminOrOwner(request.user),
       );
       // Fire-and-forget enriched Bolt event (Phase B / Tier 1)
       Promise.all([
@@ -146,6 +147,7 @@ export default async function eventRoutes(fastify: FastifyInstance) {
         request.user!.org_id,
         request.user!.id,
         body,
+        isOrgAdminOrOwner(request.user),
       );
       // Fire-and-forget enriched Bolt event (Phase B / Tier 1)
       Promise.all([

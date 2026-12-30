@@ -237,7 +237,7 @@ for (const mode of MODES) {
       currentRole = 'member';
       const patched = await app.inject({ method: 'PATCH', url: `/events/${ID}`, payload: {} });
       expect(patched.statusCode).toBe(200);
-      expect(svc.updateEvent).toHaveBeenCalledWith(ID, ORG, CALLER, {});
+      expect(svc.updateEvent).toHaveBeenCalledWith(ID, ORG, CALLER, {}, false);
       const cancelled = await app.inject({ method: 'DELETE', url: `/events/${ID}` });
       expect(cancelled.statusCode).toBe(200);
       expect(svc.deleteEvent).toHaveBeenCalledWith(ID, ORG, CALLER);
