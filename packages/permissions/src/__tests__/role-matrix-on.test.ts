@@ -82,10 +82,23 @@ const MATRIX: Record<string, Record<string, string>> = {
   bearing: {
     'bearing.goal.create': 'AAADD',
     'bearing.goal.get': 'AAAAD',
+    // Period writes are org-admin only (requireOrgRole('admin') in periods.ts).
+    'bearing.period.create': 'AADDD',
+    'bearing.period.update': 'AADDD',
+    'bearing.period.delete': 'AADDD',
+    'bearing.period_activate.create': 'AADDD',
+    'bearing.period_complete.create': 'AADDD',
+    'bearing.period.list': 'AAAAD',
   },
   bench: {
     'bench.dashboard.create': 'AAADD',
     'bench.dashboard.get': 'AAAAD',
+    // Scheduled report writes are org-admin only (requireOrgRole('admin') in reports.routes.ts).
+    'bench.report.create': 'AADDD',
+    'bench.report.update': 'AADDD',
+    'bench.report.delete': 'AADDD',
+    'bench.report_send_now.create': 'AADDD',
+    'bench.report.list': 'AAAAD',
   },
   bill: {
     'bill.invoice.create': 'AAADD',
@@ -129,6 +142,7 @@ const MATRIX: Record<string, Record<string, string>> = {
   bolt: {
     'bolt.automation.create': 'AAADD',
     'bolt.automation.get': 'AAAAD',
+    'bolt.execution.list': 'AAAAD',
   },
   bond: {
     'bond.deal.create': 'AAADD',
