@@ -10,6 +10,7 @@ import {
   users,
 } from '../db/schema/index.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
+import { requireUuidParam } from '../lib/params.js';
 
 const createBookmarkSchema = z.object({
   message_id: z.string().uuid(),
@@ -138,7 +139,8 @@ export default async function bookmarkRoutes(fastify: FastifyInstance) {
     '/v1/bookmarks/by-message/:messageId',
     { preHandler: [requireAuth, requireScope('read_write')] },
     async (request, reply) => {
-      const { messageId } = request.params as { messageId: string };
+      const messageId = requireUuidParam(request, reply, 'messageId');
+      if (messageId === null) return reply; // 400 already sent
       const user = request.user!;
 
       await db
@@ -159,7 +161,8 @@ export default async function bookmarkRoutes(fastify: FastifyInstance) {
     '/v1/bookmarks/:id',
     { preHandler: [requireAuth, requireScope('read_write')] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const id = requireUuidParam(request, reply, 'id');
+      if (id === null) return reply; // 400 already sent
       const user = request.user!;
 
       await db

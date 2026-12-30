@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { checkOutboundUrl, safeFetch } from '@bigbluebam/shared/outbound-url';
+import { checkOutboundUrl, safeFetch, WEB_PORTS_ONLY } from '@bigbluebam/shared/outbound-url';
 import { requireAuth } from '../plugins/auth.js';
 
 const querySchema = z.object({
@@ -26,8 +26,9 @@ export default async function linkPreviewRoutes(fastify: FastifyInstance) {
 
       // Only public internet destinations are previewed (shared outbound
       // URL rule). safeFetch below applies the same rule to the DNS answers
-      // and to every redirect hop.
-      const check = checkOutboundUrl(rawUrl);
+      // and to every redirect hop. Any member can ask for a preview, so only
+      // the ordinary web ports (80, 443) are reached.
+      const check = checkOutboundUrl(rawUrl, { allowedPorts: WEB_PORTS_ONLY });
       if (!check.ok) {
         return reply.status(400).send({
           error: {
@@ -58,7 +59,7 @@ export default async function linkPreviewRoutes(fastify: FastifyInstance) {
               'Accept': 'text/html',
             },
           },
-          { maxRedirects: 3, timeoutMs: 5000 },
+          { maxRedirects: 3, timeoutMs: 5000, allowedPorts: WEB_PORTS_ONLY },
         );
 
         if (!response.ok) {

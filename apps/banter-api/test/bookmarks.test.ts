@@ -131,9 +131,27 @@ describe('bookmark routes', () => {
   it('DELETE /v1/bookmarks/:id deletes by bookmark id', async () => {
     mockDeleteWhere();
     const app = await buildApp();
-    const res = await app.inject({ method: 'DELETE', url: '/v1/bookmarks/bm1', headers: auth });
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/v1/bookmarks/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+      headers: auth,
+    });
     expect(res.statusCode).toBe(200);
     expect(mockDb.delete).toHaveBeenCalledOnce();
+    await app.close();
+  });
+
+  it.each([
+    ['/v1/bookmarks/by-message/not-a-uuid', 'messageId'],
+    ['/v1/bookmarks/not-a-uuid', 'id'],
+  ])('DELETE %s answers 400 and never reaches the database', async (url, field) => {
+    const app = await buildApp();
+    const res = await app.inject({ method: 'DELETE', url, headers: auth });
+    expect(res.statusCode).toBe(400);
+    const body = JSON.parse(res.body);
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(body.error.details).toEqual([{ field, issue: 'must be a valid UUID' }]);
+    expect(mockDb.delete).not.toHaveBeenCalled();
     await app.close();
   });
 });

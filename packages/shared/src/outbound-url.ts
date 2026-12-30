@@ -309,6 +309,13 @@ export interface OutboundUrlPolicy {
    */
   allowHost?: (host: string) => boolean;
   /**
+   * Restrict destinations to these ports (applied to every redirect hop
+   * too). A URL with no explicit port counts as 80 for http: and 443 for
+   * https:. Requests any member or guest can trigger pass
+   * WEB_PORTS_ONLY so they can only reach ordinary web servers.
+   */
+  allowedPorts?: readonly number[];
+  /**
    * Honor the operator exemption list for this purpose (see the module
    * comment). Leave unset for any request a member or guest can trigger.
    */
@@ -316,6 +323,14 @@ export interface OutboundUrlPolicy {
 }
 
 export type OutboundUrlCheck = { ok: true; url: URL } | { ok: false; reason: string };
+
+/** The standard web ports, for requests any member or guest can trigger. */
+export const WEB_PORTS_ONLY: readonly number[] = [80, 443];
+
+function effectivePort(url: URL): number {
+  if (url.port) return Number(url.port);
+  return url.protocol === 'https:' ? 443 : 80;
+}
 
 /**
  * Parse-time check: scheme, host allowlist, hostname rules and literal IP
@@ -337,6 +352,9 @@ export function checkOutboundUrl(raw: string | URL, policy: OutboundUrlPolicy = 
   }
   const host = normalizeHost(url.hostname);
   if (!host) return { ok: false, reason: 'URL has no host' };
+  if (policy.allowedPorts && !policy.allowedPorts.includes(effectivePort(url))) {
+    return { ok: false, reason: `Port ${effectivePort(url)} is not an allowed destination port` };
+  }
   if (policy.allowHost && !policy.allowHost(host)) {
     return { ok: false, reason: `Host "${host}" is not an allowed destination` };
   }

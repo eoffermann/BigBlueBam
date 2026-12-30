@@ -38,6 +38,7 @@ import {
   isBlockedAddress,
   readBodyPrefix,
   safeFetch,
+  WEB_PORTS_ONLY,
 } from '@bigbluebam/shared/outbound-url';
 import { getDb } from '../utils/db.js';
 
@@ -123,7 +124,13 @@ async function fetchPageTitle(
           'user-agent': USER_AGENT,
         },
       },
-      { fetchImpl, maxRedirects: MAX_REDIRECT_HOPS, timeoutMs: FETCH_TIMEOUT_MS },
+      {
+        fetchImpl,
+        maxRedirects: MAX_REDIRECT_HOPS,
+        timeoutMs: FETCH_TIMEOUT_MS,
+        // Any member can add a link, so only ordinary web ports are reached.
+        allowedPorts: WEB_PORTS_ONLY,
+      },
     );
 
     if (!res.ok) {
@@ -218,7 +225,9 @@ export async function processTaskLinkTitleFetchJob(
 
 export const __test__ = {
   /** Parse-time half of the shared outbound rule, in this job's old shape. */
-  checkUrlSync: (rawUrl: string) => ({ safe: checkOutboundUrl(rawUrl).ok }),
+  checkUrlSync: (rawUrl: string) => ({
+    safe: checkOutboundUrl(rawUrl, { allowedPorts: WEB_PORTS_ONLY }).ok,
+  }),
   isBlockedIPv4: (ip: string) => isBlockedAddress(ip),
   isBlockedIPv6: (ip: string) => isBlockedAddress(ip),
   extractTitle,

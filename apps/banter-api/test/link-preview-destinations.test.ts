@@ -57,6 +57,14 @@ describe('link preview destinations', () => {
     'http://127.0.0.2/',
     'http://[::ffff:a9fe:a9fe]/',
     'http://qdrant.railway.internal/',
+    'http://[::1]/',
+    'http://[fd00::1]/',
+    'http://[fe80::1]/',
+    'http://192.168.1.1/',
+    'http://172.16.0.1/',
+    'ftp://93.184.216.34/',
+    'http://93.184.216.34:22/',
+    'https://93.184.216.34:8443/',
   ]) {
     it(`refuses ${target} without fetching it`, async () => {
       const app = await buildApp();
@@ -112,6 +120,17 @@ describe('link preview destinations', () => {
     await app.close();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ data: null });
+  });
+
+  it('does not follow a redirect to a public host on a non-web port', async () => {
+    fetchSpy.mockImplementationOnce(async () =>
+      new Response(null, { status: 302, headers: { location: 'http://93.184.216.34:6379/' } }),
+    );
+    const app = await buildApp();
+    const res = await app.inject({ method: 'GET', url: `/v1/link-preview?url=${encodeURIComponent('https://93.184.216.34/r')}` });
+    await app.close();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(res.json()).toEqual({ data: null });
   });
 

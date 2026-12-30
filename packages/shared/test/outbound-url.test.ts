@@ -10,6 +10,7 @@ import {
   createGuardedLookup,
   OutboundUrlError,
   OutboundBodyTooLargeError,
+  WEB_PORTS_ONLY,
 } from '../src/outbound-url.js';
 
 const EXEMPTION_VARS = [
@@ -130,6 +131,19 @@ describe('checkOutboundUrl', () => {
     expect(checkOutboundUrl('https://evil.example/x', { allowHost }).ok).toBe(false);
   });
 
+  it('allowedPorts: WEB_PORTS_ONLY keeps default and explicit 80/443, refuses others', () => {
+    const p = { allowedPorts: WEB_PORTS_ONLY };
+    expect(checkOutboundUrl('http://example.com/', p).ok).toBe(true);
+    expect(checkOutboundUrl('https://example.com/', p).ok).toBe(true);
+    expect(checkOutboundUrl('http://example.com:80/', p).ok).toBe(true);
+    expect(checkOutboundUrl('https://example.com:443/', p).ok).toBe(true);
+    expect(checkOutboundUrl('http://example.com:443/', p).ok).toBe(true);
+    for (const url of ['http://example.com:22/', 'https://example.com:8443/', 'http://93.184.216.34:6379/']) {
+      expect(checkOutboundUrl(url, p).ok).toBe(false);
+    }
+    // Without the option any port on a public host is still allowed.
+    expect(checkOutboundUrl('https://example.com:8443/').ok).toBe(true);
+  });
 });
 
 describe('operator exemptions are scoped by purpose', () => {
