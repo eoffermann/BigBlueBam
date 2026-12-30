@@ -157,6 +157,11 @@ await fastify.register(healthCheckPlugin, {
 fastify.get('/helpdesk/health', async () => {
   return { status: 'ok', timestamp: new Date().toISOString() };
 });
+// Same for readiness: external /helpdesk/api/health/ready arrives here.
+fastify.get('/helpdesk/health/ready', async (_req, reply) => {
+  const ready = await fastify.inject({ method: 'GET', url: '/health/ready' });
+  return reply.status(ready.statusCode).type('application/json').send(ready.body);
+});
 
 // Routes
 await fastify.register(authRoutes);
