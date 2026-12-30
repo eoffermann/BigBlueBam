@@ -387,6 +387,25 @@ describe('event writes need the edit rule', () => {
     expect(mockUpdate).toHaveBeenCalledTimes(2);
   });
 
+  it("when the event's calendar is not found in the org, lets only the creator or an org admin or owner edit", async () => {
+    const svc = await import('../src/services/event.service.js');
+    const ev = event({ created_by: OTHER });
+
+    selectsFor(ev, []);
+    await expect(svc.updateEvent(EVENT, ORG_A, CALLER, { title: 'Changed' })).rejects.toMatchObject({
+      statusCode: 403,
+    });
+    selectsFor(ev, []);
+    await expect(svc.deleteEvent(EVENT, ORG_A, CALLER)).rejects.toMatchObject({ statusCode: 403 });
+    expect(mockUpdate).not.toHaveBeenCalled();
+
+    selectsFor(ev, []);
+    await svc.deleteEvent(EVENT, ORG_A, CALLER, true);
+    selectsFor(event({ created_by: CALLER }), []);
+    await svc.updateEvent(EVENT, ORG_A, CALLER, { title: 'Changed' });
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
+  });
+
   it('lets any member edit and cancel an event on a shared team calendar', async () => {
     const svc = await import('../src/services/event.service.js');
     const ev = event({ created_by: OTHER });
