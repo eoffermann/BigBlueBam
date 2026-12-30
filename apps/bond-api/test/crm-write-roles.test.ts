@@ -14,10 +14,13 @@ const svc = vi.hoisted(() => ({
     getDeal: vi.fn(async () => ({ id: 'd', pipeline_id: 'p' })),
     deleteDeal: vi.fn(async () => undefined),
     restoreDeal: vi.fn(async () => ({ id: 'd', pipeline_id: 'p' })),
+    // The member owns the record (own-only checks pass).
+    assertDealOwnedBy: vi.fn(async () => undefined),
   },
   contact: {
     deleteContact: vi.fn(async () => undefined),
     restoreContact: vi.fn(async () => ({ id: 'c' })),
+    assertContactOwnedBy: vi.fn(async () => undefined),
   },
   company: {
     deleteCompany: vi.fn(async () => undefined),

@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { buildGatedApp, catalogReadRoutes, guestReadFailures, HARNESS_ID, type GatedApp } from './read-gate-harness.js';
+import {
+  buildGatedApp,
+  catalogReadRoutes,
+  guestReadFailures,
+  guestRouteFailures,
+  HARNESS_ID,
+  type GatedApp,
+} from '@bigbluebam/permissions/testing';
 
 // Every Board read route enforces the read permission id the catalog
 // defines for it, so the built-in role defaults decide who reads boards,
@@ -76,6 +83,19 @@ describe('Board read routes enforce the read permission', () => {
 
   it("a guest is denied every read route, by the route's catalog read id", async () => {
     expect(await guestReadFailures(g, readIdByRoute)).toEqual([]);
+  });
+
+  // A reader reaches these writes (they need only read access to the
+  // board), and duplicate returns the copied board with its content, so
+  // they enforce their ids too: the Guest group holds none of them.
+  it('a guest is refused duplicate, star and template use, by their ids', async () => {
+    expect(
+      await guestRouteFailures(g, {
+        'POST /boards/:id/duplicate': 'board.board.duplicate',
+        'POST /boards/:id/star': 'board.board_star.create',
+        'POST /templates/:id/instantiate': 'board.template_instantiate.create',
+      }),
+    ).toEqual([]);
   });
 
   it('a viewer passes the read gate (the role default allows it)', async () => {

@@ -116,6 +116,7 @@ export default async function companyRoutes(fastify: FastifyInstance) {
       const company = await companyService.getCompany(
         request.params.id,
         request.user!.org_id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: company });
     },

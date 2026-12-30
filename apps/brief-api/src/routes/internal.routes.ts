@@ -7,11 +7,12 @@
  *   a Brief document; we answer { allowed, can_share } so recipients
  *   without access are quietly filtered (§10 step 3).
  *
- * The decision is the shared Brief access rule in lib/document-access.ts
- * (private = creator + collaborators, project = project members or
- * collaborators, organization = whole org; org admins/owners and
- * superusers always pass), the same one the REST guards and the Yjs
- * WebSocket use.
+ * The decision is the one GET /documents/:id makes: the role must hold
+ * brief.document.get (the read permission the REST route and the Yjs
+ * WebSocket enforce), then the shared Brief access rule in
+ * lib/document-access.ts (private = creator + collaborators, project =
+ * project members or collaborators, organization = whole org; org
+ * admins/owners and superusers always pass).
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -19,7 +20,9 @@ import { timingSafeEqual } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { isOrgMember } from '@bigbluebam/db-stubs';
+import { checkPermission } from '@bigbluebam/permissions';
 import { db } from '../db/index.js';
+import { resolverConfig } from '../plugins/permissions.js';
 import {
   accountGroupMemberships,
   briefDocuments,
@@ -140,6 +143,19 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       // users.org_id is only the home org). A member removed since the
       // summon was planned is refused.
       if (!(await isOrgMember(db, user.id, body.org_id))) return deny('not_org_member');
+
+      // The role must hold the read permission GET /documents/:id enforces
+      // (requireCan('brief.document.get')), or the summon would land on a
+      // 403. The built-in Guest group holds no Brief id.
+      const permission = await checkPermission(resolverConfig(), {
+        user_id: user.id,
+        org_id: body.org_id,
+        permission_id: 'brief.document.get',
+        route_path: '/internal/can-read',
+        source: 'brief-api',
+      });
+      if (permission === 'deny') return deny('permission_denied');
+      if (permission === 'unavailable') return deny('permission_check_unavailable');
 
       let role = 'member';
       const [roleRow] = await db

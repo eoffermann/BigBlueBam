@@ -8,6 +8,7 @@ import { tasks } from '../db/schema/tasks.js';
 import { sprints } from '../db/schema/sprints.js';
 import { projectMemberships } from '../db/schema/project-memberships.js';
 import { resolveUserOrgRoles } from './role-resolver.js';
+import { ENTITY_READ_PERMISSION, askerHoldsReadPermission } from './visibility-read-permission.js';
 import { serviceAccountCreatorAllows } from './service-account-standing.js';
 import { evaluateBinAssetAccess } from '@bigbluebam/shared';
 import {
@@ -136,6 +137,8 @@ export type PreflightReason =
   | 'board_private_no_collaborator'
   | 'blueprint_private_no_collaborator'
   | 'bin_private_not_owner'
+  /** The asker's role lacks the read permission the entity's app enforces. */
+  | 'role_lacks_read_permission'
   | 'unsupported_entity_type';
 
 export interface PreflightResult {
@@ -452,7 +455,8 @@ async function preflightHelpdeskTicket(
 //     same org AND owner_id === asker.id.
 //     (bond.company has no owner_id, so only the org match gates it.)
 // Same allow-list as bond-api's apps/bond-api/src/lib/own-only.ts; keep the
-// two in step.
+// two in step. The asker's role must also hold the Bond read id
+// (preflightAccess, visibility-read-permission.ts).
 
 function isBondRestrictedRole(role: string): boolean {
   return !isOrgAdmin(role);
@@ -564,7 +568,9 @@ async function preflightBondCompany(
 // brief.document
 // ---------------------------------------------------------------------------
 //
-// Mirrors apps/brief-api/src/services/document.service.ts :: documentVisibilityPredicate:
+// Mirrors apps/brief-api/src/services/document.service.ts :: documentVisibilityPredicate.
+// The asker's role must also hold brief.document.get (preflightAccess,
+// visibility-read-permission.ts), so a guest is refused every document.
 //  - visibility='organization': any org member.
 //  - visibility='private':      creator or explicit collaborator.
 //  - visibility='project':      creator, collaborator, or project member.
@@ -644,7 +650,9 @@ async function preflightBriefDocument(
 // beacon.entry
 // ---------------------------------------------------------------------------
 //
-// Mirrors apps/beacon-api/src/services/graph.service.ts visibility filter:
+// Mirrors apps/beacon-api/src/services/graph.service.ts visibility filter.
+// The asker's role must also hold beacon.beacon.get (preflightAccess,
+// visibility-read-permission.ts), so a guest is refused every entry.
 //  - visibility='Organization': any org member.
 //  - visibility='Private':      owned_by or created_by.
 //  - visibility='Project':      owned_by, created_by, or project member.
@@ -1040,7 +1048,9 @@ async function preflightBearingKr(
 // board.board
 // ---------------------------------------------------------------------------
 //
-// Mirrors apps/board-api/src/services/board.service.ts :: visibilityFilter:
+// Mirrors apps/board-api/src/services/board.service.ts :: visibilityFilter.
+// The asker's role must also hold board.board.get (preflightAccess,
+// visibility-read-permission.ts), so a guest is refused every board.
 //  - visibility='organization': any org member.
 //  - visibility='private':      creator or explicit collaborator (NO org-admin
 //     bypass, matching brief.document private semantics).
@@ -1514,6 +1524,24 @@ export async function preflightAccess(
   const asker = await loadAsker(askerUserId, opts);
   if (!asker) return { allowed: false, reason: 'not_found' };
 
+  const result = await preflightEntity(asker, entityType, entityId);
+  // The entity's visibility rule allows it; the asker's role must also hold
+  // the read id the entity's app enforces on its read routes
+  // (visibility-read-permission.ts), as a request would need.
+  const readPermission = ENTITY_READ_PERMISSION[entityType];
+  if (result.allowed && readPermission && result.entity_org_id && !asker.is_superuser) {
+    if (!(await askerHoldsReadPermission(asker.id, result.entity_org_id, readPermission))) {
+      return { allowed: false, reason: 'role_lacks_read_permission', entity_org_id: result.entity_org_id };
+    }
+  }
+  return result;
+}
+
+async function preflightEntity(
+  asker: AskerContext,
+  entityType: string,
+  entityId: string,
+): Promise<PreflightResult> {
   switch (entityType) {
     case 'bam.task':
       return preflightBamTask(asker, entityId);

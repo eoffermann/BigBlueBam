@@ -244,6 +244,35 @@ export async function getDeal(id: string, orgId: string, visibilityOwnerId?: str
   };
 }
 
+/**
+ * With ownerId set (the "own only" rule, lib/own-only.ts), throw 404 unless
+ * the deal is in the org and owned by ownerId, the same answer a read of
+ * the deal gives. Writes call it before they change the deal. ownerId
+ * undefined (an org owner or admin) passes. includeDeleted admits a
+ * soft-deleted deal (for restore).
+ */
+export async function assertDealOwnedBy(
+  id: string,
+  orgId: string,
+  ownerId: string | undefined,
+  opts: { includeDeleted?: boolean } = {},
+): Promise<void> {
+  if (!ownerId) return;
+  const [row] = await db
+    .select({ id: bondDeals.id })
+    .from(bondDeals)
+    .where(
+      and(
+        eq(bondDeals.id, id),
+        eq(bondDeals.organization_id, orgId),
+        eq(bondDeals.owner_id, ownerId),
+        ...(opts.includeDeleted ? [] : [isNull(bondDeals.deleted_at)]),
+      ),
+    )
+    .limit(1);
+  if (!row) throw notFound('Deal not found');
+}
+
 // ---------------------------------------------------------------------------
 // Company link validation
 // ---------------------------------------------------------------------------

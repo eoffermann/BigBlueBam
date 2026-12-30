@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
 import * as analyticsService from '../services/analytics.service.js';
+import { ownOnlyOwnerId } from '../lib/own-only.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -99,6 +100,7 @@ export default async function analyticsRoutes(fastify: FastifyInstance) {
       const data = await analyticsService.staleDeals(
         request.user!.org_id,
         query.pipeline_id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data });
     },

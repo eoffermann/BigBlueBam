@@ -392,20 +392,20 @@ export async function callDualRead(
   }
 }
 
-export type SocketPermissionOutcome = 'allow' | 'deny' | 'unavailable';
+export type PermissionCheckOutcome = 'allow' | 'deny' | 'unavailable';
 
 /**
- * The requireCan decision for a WebSocket connect or subscribe step, where
- * there is no HTTP reply to carry a 403. As with requireCan in production:
- * 'off' allows without asking; 'warn' asks the resolver (so the decision
- * is recorded) and allows; 'on' allows only an explicit allow and reports
- * 'unavailable' when the resolver could not answer. Any other mode value
- * behaves like 'warn'.
+ * The requireCan decision outside an HTTP route: a WebSocket connect or
+ * subscribe step, or an internal preflight that answers for a user (Bureau
+ * summon can-read). As with requireCan in production: 'off' allows without
+ * asking; 'warn' asks the resolver (so the decision is recorded) and
+ * allows; 'on' allows only an explicit allow and reports 'unavailable' when
+ * the resolver could not answer. Any other mode value behaves like 'warn'.
  *
- * The socket handler closes the socket itself: 4003 (WS_CLOSE.NOT_A_MEMBER
- * in @bigbluebam/shared) on 'deny', 1011 on 'unavailable'.
+ * A socket handler closes the socket itself (socketPermitted): 4003 with
+ * reason PERMISSION_DENIED on 'deny', 1011 on 'unavailable'.
  */
-export async function checkSocketPermission(
+export async function checkPermission(
   cfg: { mode: EnforcementMode; apiInternalUrl: string; internalSecret: string; timeoutMs?: number },
   check: {
     user_id: string;
@@ -413,10 +413,10 @@ export async function checkSocketPermission(
     permission_id: string;
     route_path?: string | null;
     source?: string | null;
-    /** Scope of the API key the socket authenticated with; null for a session or device token. */
+    /** Scope of the API key the caller authenticated with; null for a session or device token. */
     api_key_scope?: string | null;
   },
-): Promise<SocketPermissionOutcome> {
+): Promise<PermissionCheckOutcome> {
   if (cfg.mode === 'off') return 'allow';
   const outcome = await callDualRead(cfg, {
     user_id: check.user_id,
@@ -432,27 +432,33 @@ export async function checkSocketPermission(
   return outcome.decision === 'allow' ? 'allow' : 'deny';
 }
 
-/** Close code and reason for a socket whose permission check denied it. */
+/**
+ * Close code and reason for a socket whose permission check denied it.
+ * 4003 is the suite's "not allowed here" close code (WS_CLOSE in
+ * @bigbluebam/shared); the reason tells a client which case it is:
+ * PERMISSION_DENIED (the role lacks the permission in an org the user does
+ * belong to) versus NOT_A_MEMBER (the org is unavailable).
+ */
 export const SOCKET_PERMISSION_DENIED = { code: 4003, reason: 'PERMISSION_DENIED' } as const;
 /** Close code and reason when the permission check could not be completed. */
 export const SOCKET_PERMISSION_UNAVAILABLE = { code: 1011, reason: PERMISSION_CHECK_UNAVAILABLE } as const;
 
 /**
- * checkSocketPermission, then close the socket unless it is allowed:
- * 4003 PERMISSION_DENIED on deny, 1011 PERMISSION_CHECK_UNAVAILABLE when the
+ * checkPermission, then close the socket unless it is allowed: 4003
+ * PERMISSION_DENIED on deny, 1011 PERMISSION_CHECK_UNAVAILABLE when the
  * resolver did not answer in 'on' mode. Returns true when the socket may go
  * on. beforeClose runs just before a refusal closes the socket (a Yjs
  * socket sends its auth-denied frame there).
  */
 export async function socketPermitted(
   socket: { close(code: number, reason: string): void },
-  cfg: Parameters<typeof checkSocketPermission>[0],
-  check: Parameters<typeof checkSocketPermission>[1],
+  cfg: Parameters<typeof checkPermission>[0],
+  check: Parameters<typeof checkPermission>[1],
   beforeClose?: () => void,
 ): Promise<boolean> {
-  let outcome: SocketPermissionOutcome;
+  let outcome: PermissionCheckOutcome;
   try {
-    outcome = await checkSocketPermission(cfg, check);
+    outcome = await checkPermission(cfg, check);
   } catch {
     // callDualRead never throws; this guards a future change.
     outcome = cfg.mode === 'on' ? 'unavailable' : 'allow';

@@ -4,7 +4,7 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as contactService from '../services/contact.service.js';
 import * as contactUpsertService from '../services/contact-upsert.service.js';
 import { requireOrgRole } from '@bigbluebam/permissions';
-import { ownOnlyOwnerId } from '../lib/own-only.js';
+import { assertMayAssignOwner, ownOnlyOwnerId } from '../lib/own-only.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -117,6 +117,7 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       const body = createContactSchema.parse(request.body);
+      assertMayAssignOwner(request.user!, body.owner_id);
       const contact = await contactService.createContact(
         body,
         request.user!.org_id,
@@ -157,10 +158,12 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       const body = upsertContactSchema.parse(request.body);
+      assertMayAssignOwner(request.user!, body.owner_id);
       const result = await contactUpsertService.upsertContactByEmail(
         body,
         request.user!.org_id,
         request.user!.id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.status(result.created ? 201 : 200).send(result);
     },
@@ -217,6 +220,10 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.contact.update'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateContactSchema.parse(request.body);
+      // Own only (lib/own-only.ts): below admin, only a contact the caller
+      // owns, and only org admins move it to another owner.
+      await contactService.assertContactOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
+      assertMayAssignOwner(request.user!, body.owner_id);
       const contact = await contactService.updateContact(
         request.params.id,
         request.user!.org_id,
@@ -231,6 +238,7 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     '/contacts/:id',
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.contact.delete'), requireScope('read_write')] },
     async (request, reply) => {
+      await contactService.assertContactOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       await contactService.deleteContact(request.params.id, request.user!.org_id);
       return reply.send({ data: { deleted: true } });
     },
@@ -241,6 +249,9 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     '/contacts/:id/restore',
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.contact.restore'), requireScope('read_write')] },
     async (request, reply) => {
+      await contactService.assertContactOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!), {
+        includeDeleted: true,
+      });
       const contact = await contactService.restoreContact(
         request.params.id,
         request.user!.org_id,
@@ -255,10 +266,15 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.contact.merge'), requireScope('read_write')] },
     async (request, reply) => {
       const body = mergeContactSchema.parse(request.body);
+      // Both contacts must be the caller's own below admin.
+      const ownerId = ownOnlyOwnerId(request.user!);
+      await contactService.assertContactOwnedBy(request.params.id, request.user!.org_id, ownerId);
+      await contactService.assertContactOwnedBy(body.source_id, request.user!.org_id, ownerId);
       const result = await contactService.mergeContacts(
         request.params.id,
         body.source_id,
         request.user!.org_id,
+        ownerId,
       );
       return reply.send({ data: result });
     },

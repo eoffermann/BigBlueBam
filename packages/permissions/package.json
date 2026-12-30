@@ -17,6 +17,11 @@
       "types": "./dist/generated/permissions.d.ts",
       "import": "./dist/generated/permissions.js",
       "require": "./dist/generated/permissions.cjs"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js",
+      "require": "./dist/testing.cjs"
     }
   },
   "main": "./dist/index.cjs",

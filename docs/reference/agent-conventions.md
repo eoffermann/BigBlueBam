@@ -33,11 +33,20 @@ delegates to `POST /v1/visibility/can_access` on the Bam API. Response:
     "reason": "ok" | "not_found" | "cross_org" | "not_project_member" |
               "private_document_no_collaborator" | "bond_restricted_role_not_owner" |
               "beacon_private_not_owner" | "beacon_project_not_member" |
-              "blueprint_private_no_collaborator" | "unsupported_entity_type",
+              "blueprint_private_no_collaborator" | "role_lacks_read_permission" |
+              "unsupported_entity_type",
     "entity_org_id": "<uuid, when resolvable>"
   }
 }
 ```
+
+`role_lacks_read_permission`: the entity's own visibility rule would allow
+it, but the asker's role does not hold the read permission the entity's app
+enforces on its read routes (for example a guest, which holds no Brief,
+Beacon, Board or Bond permission, asking about an organization-visible
+document). The map of entity type to read permission is
+`apps/api/src/services/visibility-read-permission.ts`; it applies when
+`BBB_PERMISSIONS_ENFORCE=on`, as the read routes' gates do.
 
 The answer is limited to the org the calling session or API key is acting
 in. "Same org" in the table below means that org: an entity in any other

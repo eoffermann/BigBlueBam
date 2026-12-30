@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as dealService from '../services/deal.service.js';
+import * as contactService from '../services/contact.service.js';
 import { broadcastToPipeline } from '../lib/broadcast.js';
-import { ownOnlyOwnerId } from '../lib/own-only.js';
+import { assertMayAssignOwner, ownOnlyOwnerId } from '../lib/own-only.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -103,6 +104,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       const body = createDealSchema.parse(request.body);
+      assertMayAssignOwner(request.user!, body.owner_id);
       const deal = await dealService.createDeal(
         body,
         request.user!.org_id,
@@ -137,6 +139,10 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.deal.update'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateDealSchema.parse(request.body);
+      // Own only (lib/own-only.ts): below admin, only a deal the caller
+      // owns, and only org admins move it to another owner.
+      await dealService.assertDealOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
+      assertMayAssignOwner(request.user!, body.owner_id);
       const deal = await dealService.updateDeal(
         request.params.id,
         request.user!.org_id,
@@ -160,7 +166,11 @@ export default async function dealRoutes(fastify: FastifyInstance) {
       // Capture pipeline_id before the soft-delete so we can tell the board
       // which room to refresh. getDeal throws notFound for a missing deal,
       // which yields the correct 404 before we attempt the delete.
-      const existing = await dealService.getDeal(request.params.id, request.user!.org_id);
+      const existing = await dealService.getDeal(
+        request.params.id,
+        request.user!.org_id,
+        ownOnlyOwnerId(request.user!),
+      );
       await dealService.deleteDeal(request.params.id, request.user!.org_id);
       await broadcastToPipeline(fastify.redis, existing.pipeline_id, {
         type: 'bond.deal.deleted',
@@ -176,6 +186,9 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     '/deals/:id/restore',
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.deal.restore'), requireScope('read_write')] },
     async (request, reply) => {
+      await dealService.assertDealOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!), {
+        includeDeleted: true,
+      });
       const deal = await dealService.restoreDeal(
         request.params.id,
         request.user!.org_id,
@@ -195,6 +208,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.deal_stage.move'), requireScope('read_write')] },
     async (request, reply) => {
       const body = moveStageSchema.parse(request.body);
+      await dealService.assertDealOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       const deal = await dealService.moveDealStage(
         request.params.id,
         request.user!.org_id,
@@ -217,6 +231,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.deal_won.close'), requireScope('read_write')] },
     async (request, reply) => {
       const body = closeWonSchema.parse(request.body ?? {});
+      await dealService.assertDealOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       const deal = await dealService.closeDealWon(
         request.params.id,
         request.user!.org_id,
@@ -239,6 +254,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.deal_lost.close'), requireScope('read_write')] },
     async (request, reply) => {
       const body = closeLostSchema.parse(request.body ?? {});
+      await dealService.assertDealOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       const deal = await dealService.closeDealLost(
         request.params.id,
         request.user!.org_id,
@@ -261,6 +277,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     '/deals/:id/duplicate',
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.deal.duplicate'), requireScope('read_write')] },
     async (request, reply) => {
+      await dealService.assertDealOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       const deal = await dealService.duplicateDeal(
         request.params.id,
         request.user!.org_id,
@@ -295,6 +312,10 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.deal_contact.create'), requireScope('read_write')] },
     async (request, reply) => {
       const body = addContactSchema.parse(request.body);
+      // Below admin, the deal and the contact must both be the caller's own.
+      const ownerId = ownOnlyOwnerId(request.user!);
+      await dealService.assertDealOwnedBy(request.params.id, request.user!.org_id, ownerId);
+      await contactService.assertContactOwnedBy(body.contact_id, request.user!.org_id, ownerId);
       const link = await dealService.addDealContact(
         request.params.id,
         body.contact_id,
@@ -310,6 +331,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     '/deals/:id/contacts/:contactId',
     { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bond.deal_contact.delete'), requireScope('read_write')] },
     async (request, reply) => {
+      await dealService.assertDealOwnedBy(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       await dealService.removeDealContact(
         request.params.id,
         request.params.contactId,
@@ -346,6 +368,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
       const result = await listActivities({
         organization_id: request.user!.org_id,
         deal_id: request.params.id,
+        visibility_owner_id: ownOnlyOwnerId(request.user!),
       });
       return reply.send(result);
     },

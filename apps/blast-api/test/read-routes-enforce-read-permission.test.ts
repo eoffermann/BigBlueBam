@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { buildGatedApp, catalogReadRoutes, guestReadFailures, HARNESS_ID, type GatedApp } from './read-gate-harness.js';
+import { buildGatedApp, catalogReadRoutes, guestReadFailures, HARNESS_ID, type GatedApp } from '@bigbluebam/permissions/testing';
 
 // Every Blast read route enforces the read permission id the catalog
 // (docs/permissions-action-manifest.json) defines for it, so the built-in

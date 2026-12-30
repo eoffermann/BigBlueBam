@@ -13,7 +13,7 @@
  * Protocol (client → server):
  *   { "type": "subscribe", "pipeline_id": "<uuid>" }
  *     Switches this socket's subscription to that pipeline (at most one per
- *     socket — the board shows one pipeline at a time). The caller's role
+ *     socket; the board shows one pipeline at a time). The caller's role
  *     must hold bond.deal.list (as GET /deals requires); without it the
  *     socket is closed with 4003 PERMISSION_DENIED. Access to the pipeline is
  *     verified with the same getPipeline org check the REST routes use; a

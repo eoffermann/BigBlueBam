@@ -28,7 +28,7 @@ Board does not have its own login. It reads your shared BigBlueBam session, and 
 - **Version** - a named snapshot of a board's canvas that you can restore later.
 - **Template** - a reusable board blueprint you start new boards from. System templates ship with the platform; your org can also create its own.
 - **Integrity issue** - a flag on a board whose project link is broken (cross-org, missing, or auto-detached). You resolve it by detaching the board from the project or reassigning it to a valid one.
-- **Roles** - org roles resolve as viewer, member, admin, owner. Admins and owners get full access to any board in the org.
+- **Roles** - org roles resolve as viewer, member, admin, owner. Admins and owners get full access to any board in the org. Viewers read the boards they can see; starring, duplicating, and starting a board from a template need the member role or higher. Guests have no Board access by default: the built-in Guest role holds none of Board's permissions, so every Board page and API call answers 403 for a guest (even on an organization-visible board) unless an admin grants the permission.
 
 ### Where to find it
 

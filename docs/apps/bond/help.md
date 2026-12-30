@@ -39,7 +39,9 @@ Prerequisites:
 
 Roles and visibility:
 
-- Admins and owners see everything in the org. Every other role sees only the deals and contacts it owns. This "own only" filtering applies to deal and contact lists, search and export, deal and contact detail, stage history, duplicates, related lookups, a deal's contacts and activities, and a company's contacts and deals.
+- Admins and owners see everything in the org. Every other role sees only the deals and contacts it owns. This "own only" filtering applies to deal and contact lists, search and export, deal and contact detail, stage history, duplicates, related lookups, a deal's contacts and activities, the contacts and deals shown on a company (its detail page and its Contacts and Deals tabs), the deals and activities shown on a contact, the activity list, and the Stale Deals report. Companies themselves are shared: everyone with Bond access sees every company. The other Analytics reports are totals by stage and include every deal.
+- An activity belongs to the deal it is about, or to its contact when it names no deal; you see an activity when you can see that record.
+- Below admin, you also change only what you own: editing, deleting, restoring, merging, moving, closing, or duplicating a deal or contact, linking contacts to a deal, and editing or deleting activities all answer "not found" for a record someone else owns. Only admins and owners can assign a deal or contact to another owner, whether creating it, editing it, or upserting it by email; an upsert whose email matches someone else's contact answers 409.
 - Guests have no access to Bond by default: the built-in Guest role holds none of Bond's permissions, so every Bond page and API call answers 403 for a guest unless an admin grants the permission.
 - Creating, editing, deleting, restoring, and merging deals, contacts, companies, and activities needs the member role or higher and read/write access; viewers are read-only. Administering pipelines, stages, scoring rules, custom fields, and import mappings requires admin access. Bulk contact import requires admin access.
 

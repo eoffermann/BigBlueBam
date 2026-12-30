@@ -255,7 +255,9 @@ export async function forecast(orgId: string, pipelineId?: string) {
 // Stale Deals
 // ---------------------------------------------------------------------------
 
-export async function staleDeals(orgId: string, pipelineId?: string) {
+export async function staleDeals(orgId: string, pipelineId?: string, visibilityOwnerId?: string) {
+  // A list of deals, not an aggregate: with visibilityOwnerId ("own only",
+  // lib/own-only.ts) only the caller's own deals.
   const conditions = [
     eq(bondDeals.organization_id, orgId),
     isNull(bondDeals.closed_at),
@@ -263,6 +265,9 @@ export async function staleDeals(orgId: string, pipelineId?: string) {
   ];
   if (pipelineId) {
     conditions.push(eq(bondDeals.pipeline_id, pipelineId));
+  }
+  if (visibilityOwnerId) {
+    conditions.push(eq(bondDeals.owner_id, visibilityOwnerId));
   }
 
   // Join deals with their stage to get rotting_days threshold

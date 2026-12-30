@@ -321,7 +321,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
     '/boards/:id/duplicate',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board.duplicate'), requireScope('read_write')],
+      preHandler: [requireAuth, fastify.requireCan('board.board.duplicate'), requireBoardAccess(), requireScope('read_write')],
     },
     async (request, reply) => {
       const board = await boardService.duplicateBoard(
@@ -336,7 +336,7 @@ export default async function boardRoutes(fastify: FastifyInstance) {
   // POST /boards/:id/star — Toggle star on board
   fastify.post<{ Params: { id: string } }>(
     '/boards/:id/star',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_star.create')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_star.create'), requireBoardAccess()] },
     async (request, reply) => {
       const result = await boardService.toggleStar(
         (request as any).board.id,

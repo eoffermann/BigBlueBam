@@ -6,15 +6,40 @@
 // owns. The rule is an allow-list of the privileged roles, so a new or
 // lower role is restricted by default.
 //
-// Every read that returns deals or contacts passes the result of
+// Reads: every read that returns deals or contacts passes the result of
 // ownOnlyOwnerId() to its service as the owner filter: deal and contact
 // list, detail, search and export, contact duplicates, deal stage history,
-// related records, contacts and activities, and a company's contacts and
-// deals. Aggregate analytics are not filtered by owner.
+// related records, contacts and activities, a company's contacts and
+// deals (its own routes and the ones embedded in company detail), the
+// deals embedded in contact detail, the activity list and detail, and the
+// stale-deal list. The other analytics are aggregates (counts and sums by
+// stage) and are not filtered by owner.
+//
+// Writes: a restricted role changes only the deals and contacts it owns
+// (update, delete, restore, merge, stage moves, win or loss, duplicate,
+// deal contacts, activities), and only org owners and admins move a
+// record to another owner. A record the caller may not see is "not
+// found", the same answer the read gives.
 
 import { isOrgAdminOrOwner, type OrgRoleSubject } from '@bigbluebam/permissions';
+import { BondError } from './utils.js';
 
 /** The owner id to filter deals and contacts by, or undefined to see all. */
 export function ownOnlyOwnerId(user: OrgRoleSubject & { id: string }): string | undefined {
   return isOrgAdminOrOwner(user) ? undefined : user.id;
+}
+
+/**
+ * Refuse an owner_id the caller may not set. Org owners and admins may give
+ * a deal or contact to anyone in the org; every other role may only keep
+ * it (or create it) as its own. `ownerId` undefined means "not changing".
+ */
+export function assertMayAssignOwner(
+  user: OrgRoleSubject & { id: string },
+  ownerId: string | null | undefined,
+): void {
+  if (ownerId === undefined) return;
+  if (ownOnlyOwnerId(user) === undefined) return;
+  if (ownerId === user.id) return;
+  throw new BondError(403, 'FORBIDDEN', 'Only org admins and owners can assign a record to another owner');
 }

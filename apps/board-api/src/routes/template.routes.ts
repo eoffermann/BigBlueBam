@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { shadowOnly } from '../middleware/dual-read.js';
 import * as templateService from '../services/template.service.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -109,7 +108,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
     '/templates/:id/instantiate',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('board.template_instantiate.create'), requireScope('read_write')],
+      preHandler: [requireAuth, fastify.requireCan('board.template_instantiate.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const { id } = request.params;

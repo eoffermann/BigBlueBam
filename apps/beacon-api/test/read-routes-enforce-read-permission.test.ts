@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { buildGatedApp, catalogReadRoutes, guestReadFailures, HARNESS_ID, type GatedApp } from './read-gate-harness.js';
+import {
+  buildGatedApp,
+  catalogReadRoutes,
+  guestReadFailures,
+  guestRouteFailures,
+  HARNESS_ID,
+  type GatedApp,
+} from '@bigbluebam/permissions/testing';
 
 // Every Beacon read route enforces the read permission id the catalog
 // defines for it, so the built-in role defaults decide who reads articles,
@@ -88,6 +95,18 @@ describe('Beacon read routes enforce the read permission', () => {
 
   it("a guest is denied every read route, by the route's catalog read id", async () => {
     expect(await guestReadFailures(g, readIdByRoute)).toEqual([]);
+  });
+
+  // Commenting needs only read access to the article, so the comment
+  // writes enforce their ids too: the Guest group holds none of them.
+  it('a guest is refused the comment writes, by their ids', async () => {
+    expect(
+      await guestRouteFailures(g, {
+        'POST /beacons/:id/comments': 'beacon.beacon_comment.create',
+        'PUT /beacons/:id/comments/:commentId': 'beacon.beacon_comment.update',
+        'DELETE /beacons/:id/comments/:commentId': 'beacon.beacon_comment.delete',
+      }),
+    ).toEqual([]);
   });
 
   it('a viewer passes the read gate (the role default allows it)', async () => {

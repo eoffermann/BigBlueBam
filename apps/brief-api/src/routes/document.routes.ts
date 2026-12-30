@@ -360,7 +360,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     '/documents/:id/duplicate',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireDocumentAccess(), shadowOnly('brief.document.duplicate'), requireScope('read_write')],
+      preHandler: [requireAuth, fastify.requireCan('brief.document.duplicate'), requireDocumentAccess(), requireScope('read_write')],
     },
     async (request, reply) => {
       const doc = await documentService.duplicateDocument(
@@ -375,7 +375,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // POST /documents/:id/star — Toggle star
   fastify.post<{ Params: { id: string } }>(
     '/documents/:id/star',
-    { preHandler: [requireAuth, requireDocumentAccess(), shadowOnly('brief.document_star.create')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document_star.create'), requireDocumentAccess()] },
     async (request, reply) => {
       const result = await documentService.toggleStar(
         (request as any).document.id,
