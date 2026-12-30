@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   whereArgs: [] as unknown[],
   selectQueue: [] as unknown[][],
   inserted: [] as unknown[],
+  updateWheres: [] as unknown[],
 }));
 
 vi.mock('../src/db/index.js', () => {
@@ -45,6 +46,14 @@ vi.mock('../src/db/index.js', () => {
           return { returning: async () => [{ id: 'new', ...(v as object) }] };
         },
       }),
+      update: () => ({
+        set: () => ({
+          where: (arg: unknown) => {
+            h.updateWheres.push(arg);
+            return { returning: async () => [{ id: 'updated' }] };
+          },
+        }),
+      }),
     },
     connection: { end: vi.fn() },
   };
@@ -62,7 +71,13 @@ vi.mock('../src/lib/secret-box.js', () => ({
   decryptSecret: (v: string | null) => v,
 }));
 
-import { listEvents, getEvent } from '../src/services/event.service.js';
+import {
+  listEvents,
+  getEvent,
+  updateEvent,
+  deleteEvent,
+  rsvpEvent,
+} from '../src/services/event.service.js';
 import { getTimeline } from '../src/services/timeline.service.js';
 import { generateIcalToken, getIcalFeed } from '../src/services/ical.service.js';
 import { createIcsConnection, createOAuthConnection } from '../src/services/external-sync.service.js';
@@ -89,6 +104,7 @@ beforeEach(() => {
   h.whereArgs.length = 0;
   h.selectQueue.length = 0;
   h.inserted.length = 0;
+  h.updateWheres.length = 0;
 });
 
 describe('event reads apply the visibility rule for the viewer', () => {
@@ -114,6 +130,37 @@ describe('event reads apply the visibility rule for the viewer', () => {
       vi.unstubAllGlobals();
     }
     expectEventRuleFor(h.whereArgs[0], VIEWER);
+  });
+});
+
+describe('event changes apply the visibility rule for the caller', () => {
+  it('an update of an event the caller may not see is not found and changes nothing', async () => {
+    h.selectQueue.push([]);
+    await expect(updateEvent(EVENT, ORG, VIEWER, {})).rejects.toThrow('Event not found');
+    expectEventRuleFor(h.whereArgs[0], VIEWER);
+    expect(h.updateWheres).toEqual([]);
+  });
+
+  it('a cancel of an event the caller may not see is not found and changes nothing', async () => {
+    h.selectQueue.push([]);
+    await expect(deleteEvent(EVENT, ORG, VIEWER)).rejects.toThrow('Event not found');
+    expectEventRuleFor(h.whereArgs[0], VIEWER);
+    expect(h.updateWheres).toEqual([]);
+  });
+
+  it('an RSVP to an event the caller may not see is not found', async () => {
+    h.selectQueue.push([]);
+    await expect(rsvpEvent(EVENT, ORG, VIEWER, 'accepted')).rejects.toThrow('Event not found');
+    expectEventRuleFor(h.whereArgs[0], VIEWER);
+  });
+
+  it('an update and a cancel of a visible event write only through the same rule', async () => {
+    h.selectQueue.push([{ id: EVENT }], []);
+    await updateEvent(EVENT, ORG, VIEWER, { title: 'Moved' } as never);
+    h.selectQueue.push([{ id: EVENT }], []);
+    await deleteEvent(EVENT, ORG, VIEWER);
+    expect(h.updateWheres.length).toBe(2);
+    for (const where of h.updateWheres) expectEventRuleFor(where, VIEWER);
   });
 });
 

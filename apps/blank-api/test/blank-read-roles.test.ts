@@ -8,8 +8,11 @@ import { httpPermissionsPlugin } from '@bigbluebam/permissions';
 // Member, Viewer; not Guest). Public forms stay public: they are served by
 // public.routes.ts, which is not part of this check.
 //
-// The permissions plugin runs in 'on' mode. The mocked resolver answers
-// from the role defaults the grant migrations seed for each id.
+// Each case runs with the permissions plugin in 'on' mode and in 'warn'
+// mode. In 'on' the mocked resolver answers from the role defaults the
+// grant migrations seed for each id. In 'warn' requireCan never refuses,
+// so the same results hold only because each read also carries an
+// org-role gate.
 
 const ORG = 'c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1';
 const CALLER = 'c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2';
@@ -18,6 +21,7 @@ const SUBMISSION = 'c4c4c4c4-c4c4-4c4c-8c4c-c4c4c4c4c4c4';
 
 const RANK = ['guest', 'viewer', 'member', 'admin', 'owner'] as const;
 type Role = (typeof RANK)[number];
+const MODES = ['on', 'warn'] as const;
 
 const DEFAULTS: Record<string, Role> = {
   'blank.form.list': 'viewer',
@@ -98,76 +102,83 @@ const steps: Array<{ url: string; permission: string; fn: ReturnType<typeof vi.f
   { url: `/submissions/${SUBMISSION}/files/0`, permission: 'blank.submission_file.get', fn: svc.getFileStream },
 ];
 
-describe('Blank read routes enforce the read permission', () => {
-  let app: FastifyInstance;
-  const realFetch = globalThis.fetch;
+const realFetch = globalThis.fetch;
 
-  beforeAll(async () => {
-    globalThis.fetch = vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { permission_id?: string };
-      const id = body.permission_id ?? '';
-      asked.push(id);
-      const min = DEFAULTS[id];
-      const allow = min !== undefined && RANK.indexOf(currentRole) >= RANK.indexOf(min);
-      return new Response(JSON.stringify({ data: { decision: allow ? 'allow' : 'deny' } }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }) as unknown as typeof fetch;
-
-    app = Fastify({ logger: false });
-    app.decorateRequest('user', null);
-    app.addHook('preHandler', async (req) => {
-      (req as unknown as { user: unknown }).user = {
-        id: CALLER,
-        org_id: ORG,
-        active_org_id: ORG,
-        role: currentRole,
-        is_superuser: false,
-        api_key_scope: null,
-      };
+function resolverFetch() {
+  return vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { permission_id?: string };
+    const id = body.permission_id ?? '';
+    asked.push(id);
+    const min = DEFAULTS[id];
+    const allow = min !== undefined && RANK.indexOf(currentRole) >= RANK.indexOf(min);
+    return new Response(JSON.stringify({ data: { decision: allow ? 'allow' : 'deny' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
     });
-    await app.register(httpPermissionsPlugin, {
-      mode: 'on',
-      apiInternalUrl: 'http://api:4000',
-      internalSecret: 'x'.repeat(32),
-      selfCheck: false,
-      getCaller: (r) => ({
-        user_id: (r as unknown as { user: { id: string } }).user?.id ?? null,
-        org_id: ORG,
-      }),
-    });
-    await app.register(formRoutes);
-    await app.register(submissionRoutes);
-    await app.ready();
-  });
-  afterAll(async () => {
-    globalThis.fetch = realFetch;
-    await app.close();
-  });
-  beforeEach(() => {
-    vi.clearAllMocks();
-    asked.length = 0;
-  });
+  }) as unknown as typeof fetch;
+}
 
-  for (const step of steps) {
-    const label = `GET ${step.url.replace(FORM, ':id').replace(SUBMISSION, ':id')}`;
-    const min = DEFAULTS[step.permission]!;
-    for (const role of RANK) {
-      const allowed = RANK.indexOf(role) >= RANK.indexOf(min);
-      it(`${label} by an org ${role} is ${allowed ? 'allowed' : 'refused'}`, async () => {
-        currentRole = role;
-        const res = await app.inject({ method: 'GET', url: step.url });
-        if (allowed) {
-          expect(asked).toContain(step.permission);
-          expect(res.statusCode).toBe(200);
-          expect(step.fn).toHaveBeenCalled();
-        } else {
-          expect(res.statusCode).toBe(403);
-          expect(step.fn).not.toHaveBeenCalled();
-          expect(res.body).not.toContain('castaway@example.com');
-        }
+for (const mode of MODES) {
+  describe(`Blank read routes enforce the read permission (${mode} mode)`, () => {
+    let app: FastifyInstance;
+
+    beforeAll(async () => {
+      globalThis.fetch = resolverFetch();
+
+      app = Fastify({ logger: false });
+      app.decorateRequest('user', null);
+      app.addHook('preHandler', async (req) => {
+        (req as unknown as { user: unknown }).user = {
+          id: CALLER,
+          org_id: ORG,
+          active_org_id: ORG,
+          role: currentRole,
+          is_superuser: false,
+          api_key_scope: null,
+        };
       });
+      await app.register(httpPermissionsPlugin, {
+        mode,
+        apiInternalUrl: 'http://api:4000',
+        internalSecret: 'x'.repeat(32),
+        selfCheck: false,
+        getCaller: (r) => ({
+          user_id: (r as unknown as { user: { id: string } }).user?.id ?? null,
+          org_id: ORG,
+        }),
+      });
+      await app.register(formRoutes);
+      await app.register(submissionRoutes);
+      await app.ready();
+    });
+    afterAll(async () => {
+      globalThis.fetch = realFetch;
+      await app.close();
+    });
+    beforeEach(() => {
+      vi.clearAllMocks();
+      asked.length = 0;
+    });
+
+    for (const step of steps) {
+      const label = `GET ${step.url.replace(FORM, ':id').replace(SUBMISSION, ':id')}`;
+      const min = DEFAULTS[step.permission]!;
+      for (const role of RANK) {
+        const allowed = RANK.indexOf(role) >= RANK.indexOf(min);
+        it(`${label} by an org ${role} is ${allowed ? 'allowed' : 'refused'}`, async () => {
+          currentRole = role;
+          const res = await app.inject({ method: 'GET', url: step.url });
+          if (allowed) {
+            expect(asked).toContain(step.permission);
+            expect(res.statusCode).toBe(200);
+            expect(step.fn).toHaveBeenCalled();
+          } else {
+            expect(res.statusCode).toBe(403);
+            expect(step.fn).not.toHaveBeenCalled();
+            expect(res.body).not.toContain('castaway@example.com');
+          }
+        });
+      }
     }
-  }
-});
+  });
+}

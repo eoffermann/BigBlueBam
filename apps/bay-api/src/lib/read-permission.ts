@@ -1,5 +1,6 @@
 // Permission check for code paths that no route preHandler covers, such as
-// the realtime socket. It asks the same resolver as fastify.requireCan and
+// the realtime socket, and the share-link list deciding whether a caller may
+// see working tokens. It asks the same resolver as fastify.requireCan and
 // follows the same BBB_PERMISSIONS_ENFORCE modes: 'off' allows without
 // asking, 'warn' asks (so the check is measured) and allows, 'on' returns
 // the resolver's answer, or 'unavailable' when the resolver cannot answer.

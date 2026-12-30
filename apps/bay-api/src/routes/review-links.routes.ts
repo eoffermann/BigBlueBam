@@ -4,6 +4,10 @@ import { hasOrgRole, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as reviewLinkService from '../services/review-link.service.js';
 import { NotFoundError, ConflictError } from '../services/errors.js';
+import { hasApiKeyScope } from '../lib/api-key-scope.js';
+import { checkPermission } from '../lib/read-permission.js';
+
+const REVIEW_LINK_CREATE_PERMISSION = 'bay.review_link.create';
 
 const createLinkSchema = z.object({
   asset_id: z.string().uuid(),
@@ -23,6 +27,28 @@ function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
     });
   }
   throw err;
+}
+
+/**
+ * True when the caller passes every gate on POST /review-links: an org
+ * member or higher, an API key (if any) with read_write scope, and the
+ * create permission (asked of the resolver as requireCan does, so it
+ * decides when BBB_PERMISSIONS_ENFORCE is 'on').
+ */
+async function mayMintReviewLinks(request: FastifyRequest): Promise<boolean> {
+  const user = request.user;
+  if (!user) return false;
+  if (!hasOrgRole(user, 'member')) return false;
+  if (!hasApiKeyScope(user.api_key_scope, 'read_write')) return false;
+  try {
+    const result = await checkPermission(user, REVIEW_LINK_CREATE_PERMISSION, {
+      method: 'POST',
+      path: '/review-links',
+    });
+    return result === 'allow';
+  } catch {
+    return false;
+  }
 }
 
 export default async function reviewLinkRoutes(fastify: FastifyInstance) {
@@ -49,7 +75,7 @@ export default async function reviewLinkRoutes(fastify: FastifyInstance) {
   // GET /review-links?asset_id=... — list a review's share links
   fastify.get<{ Querystring: { asset_id?: string } }>(
     '/review-links',
-    { preHandler: [requireAuth, fastify.requireCan('bay.review_link.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bay.review_link.list')] },
     async (request, reply) => {
       const assetId = (request.query as { asset_id?: string }).asset_id;
       if (!assetId) {
@@ -57,10 +83,10 @@ export default async function reviewLinkRoutes(fastify: FastifyInstance) {
           error: { code: 'BAD_REQUEST', message: 'asset_id is required', details: [], request_id: request.id },
         });
       }
-      // Minting and revoking a link needs an org member or higher (the
-      // routes beside this one); only those callers get working tokens.
+      // Only a caller who could mint a link gets working tokens: the same
+      // org role, API key scope and permission as POST /review-links.
       const links = await reviewLinkService.listReviewLinks(request.user!.org_id, assetId, {
-        canManage: hasOrgRole(request.user, 'member'),
+        canManage: await mayMintReviewLinks(request),
       });
       return reply.send({ data: links });
     },

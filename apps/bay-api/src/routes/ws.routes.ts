@@ -16,7 +16,8 @@ import { env } from '../env.js';
 import { requireAuth } from '../plugins/auth.js';
 import { getVersion } from '../services/version.service.js';
 import { versionChannel } from '../lib/broadcast.js';
-import { checkPermission } from '../lib/read-permission.js';
+import { hasOrgRole } from '@bigbluebam/permissions';
+import { checkPermission, type PermissionCheck } from '../lib/read-permission.js';
 
 const VERSION_READ_PERMISSION = 'bay.version.get';
 
@@ -55,10 +56,14 @@ export default async function wsRoutes(fastify: FastifyInstance) {
     const pingTimer = setInterval(() => send({ type: 'ping' }), PING_INTERVAL_MS);
 
     // The socket streams version annotations and decisions, so it needs the
-    // same read permission as GET /versions/:id. Checked once on connect
-    // (the permission is org-wide); every subscribe waits for the answer.
+    // same gate as GET /versions/:id: an org viewer or higher (in every
+    // enforcement mode), and the read permission. Checked once on connect
+    // (both are org-wide); every subscribe waits for the answer.
     // Not allowed closes 4003; a resolver that cannot answer closes 1011.
-    const readAllowed = checkPermission(user, VERSION_READ_PERMISSION, { method: 'GET', path: '/ws' })
+    const permission: Promise<PermissionCheck> = hasOrgRole(user, 'viewer')
+      ? checkPermission(user, VERSION_READ_PERMISSION, { method: 'GET', path: '/ws' })
+      : Promise.resolve('deny');
+    const readAllowed = permission
       .catch(() => 'unavailable' as const)
       .then((result) => {
         if (result === 'allow') return true;

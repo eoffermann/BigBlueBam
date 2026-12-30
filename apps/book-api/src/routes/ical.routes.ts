@@ -1,12 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { requireAuth } from '../plugins/auth.js';
 import * as icalService from '../services/ical.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 export default async function icalRoutes(fastify: FastifyInstance) {
   // POST /calendars/:id/ical — generate iCal feed token
   fastify.post<{ Params: { id: string } }>(
     '/calendars/:id/ical',
-    { preHandler: [requireAuth, fastify.requireCan('book.event.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('book.event.list')] },
     async (request, reply) => {
       const token = await icalService.generateIcalToken(
         request.params.id,

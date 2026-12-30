@@ -36,7 +36,7 @@ export default async function rateRoutes(fastify: FastifyInstance) {
   // GET /rates
   fastify.get(
     '/rates',
-    { preHandler: [requireAuth, fastify.requireCan('bill.rate.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.rate.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await rateService.listRates({
@@ -82,7 +82,7 @@ export default async function rateRoutes(fastify: FastifyInstance) {
   // GET /rates/resolve
   fastify.get(
     '/rates/resolve',
-    { preHandler: [requireAuth, fastify.requireCan('bill.rate_resolve.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.rate_resolve.list')] },
     async (request, reply) => {
       const query = resolveQuerySchema.parse(request.query);
       const result = await rateService.resolveRate(

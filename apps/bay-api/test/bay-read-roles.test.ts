@@ -10,10 +10,14 @@ import { httpPermissionsPlugin } from '@bigbluebam/permissions';
 // subscribes, and closes with 4003 when the caller may not read.
 //
 // A share-link list carries the working token and URL only for callers who
-// may manage share links (org member and up, as for minting one).
+// pass every gate on minting a link: org member and up, an API key (if any)
+// with read_write scope, and the create permission.
 //
-// The permissions plugin runs in 'on' mode. The mocked resolver answers
-// from the role defaults the grant migrations seed for each id.
+// Each case runs with the permissions plugin (and the socket's check) in
+// 'on' mode and in 'warn' mode. In 'on' the mocked resolver answers from
+// the role defaults the grant migrations seed for each id. In 'warn' the
+// resolver never refuses, so the same results hold only because each read
+// also carries an org-role gate.
 
 const ORG = 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1';
 const CALLER = 'b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2';
@@ -23,6 +27,8 @@ const TOKEN = 'f'.repeat(48);
 
 const RANK = ['guest', 'viewer', 'member', 'admin', 'owner'] as const;
 type Role = (typeof RANK)[number];
+const MODES = ['on', 'warn'] as const;
+type Mode = (typeof MODES)[number];
 
 const DEFAULTS: Record<string, Role> = {
   'bay.asset.list': 'viewer',
@@ -32,13 +38,25 @@ const DEFAULTS: Record<string, Role> = {
   'bay.version_annotation.get': 'viewer',
   'bay.version_decision.get': 'viewer',
   'bay.review_link.list': 'viewer',
+  'bay.review_link.create': 'member',
 };
 
 const h = vi.hoisted(() => ({
   role: 'viewer' as string,
+  apiKeyScope: null as string | null,
+  denied: new Set<string>(),
   asked: [] as string[],
   subscribed: [] as string[],
   linkRows: [] as unknown[],
+  env: {
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
+    REDIS_URL: 'redis://localhost:6379',
+    PUBLIC_URL: 'https://bay.example',
+    BBB_API_INTERNAL_URL: 'http://api:4000',
+    INTERNAL_SERVICE_SECRET: 'x'.repeat(32),
+    BBB_PERMISSIONS_ENFORCE: 'on' as string,
+  },
 }));
 
 const { svc } = vi.hoisted(() => ({
@@ -52,17 +70,7 @@ const { svc } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('../src/env.js', () => ({
-  env: {
-    NODE_ENV: 'test',
-    LOG_LEVEL: 'silent',
-    REDIS_URL: 'redis://localhost:6379',
-    PUBLIC_URL: 'https://bay.example',
-    BBB_API_INTERNAL_URL: 'http://api:4000',
-    INTERNAL_SERVICE_SECRET: 'x'.repeat(32),
-    BBB_PERMISSIONS_ENFORCE: 'on',
-  },
-}));
+vi.mock('../src/env.js', () => ({ env: h.env }));
 vi.mock('../src/db/index.js', () => {
   const chain: Record<string, unknown> = {};
   for (const m of ['select', 'from', 'where', 'leftJoin', 'innerJoin']) chain[m] = () => chain;
@@ -114,7 +122,8 @@ function resolverFetch() {
     const id = body.permission_id ?? '';
     h.asked.push(id);
     const min = DEFAULTS[id];
-    const allow = min !== undefined && RANK.indexOf(h.role as Role) >= RANK.indexOf(min);
+    const allow =
+      min !== undefined && !h.denied.has(id) && RANK.indexOf(h.role as Role) >= RANK.indexOf(min);
     return new Response(JSON.stringify({ data: { decision: allow ? 'allow' : 'deny' } }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -122,7 +131,7 @@ function resolverFetch() {
   }) as unknown as typeof fetch;
 }
 
-async function buildApp(register: (app: FastifyInstance) => Promise<void>) {
+async function buildApp(mode: Mode, register: (app: FastifyInstance) => Promise<void>) {
   const app = Fastify({ logger: false });
   app.decorateRequest('user', null);
   app.addHook('preHandler', async (req) => {
@@ -132,11 +141,11 @@ async function buildApp(register: (app: FastifyInstance) => Promise<void>) {
       active_org_id: ORG,
       role: h.role,
       is_superuser: false,
-      api_key_scope: null,
+      api_key_scope: h.apiKeyScope,
     };
   });
   await app.register(httpPermissionsPlugin, {
-    mode: 'on',
+    mode,
     apiInternalUrl: 'http://api:4000',
     internalSecret: 'x'.repeat(32),
     selfCheck: false,
@@ -152,136 +161,176 @@ async function buildApp(register: (app: FastifyInstance) => Promise<void>) {
 
 const realFetch = globalThis.fetch;
 
-describe('Bay read routes enforce the read permission', () => {
-  let app: FastifyInstance;
+const steps: Array<{ url: string; permission: string; fn?: ReturnType<typeof vi.fn> }> = [
+  { url: '/assets', permission: 'bay.asset.list', fn: svc.listAssets },
+  { url: `/assets/${ASSET}`, permission: 'bay.asset.get', fn: svc.getAsset },
+  { url: `/assets/${ASSET}/versions`, permission: 'bay.asset_version.get', fn: svc.listVersions },
+  { url: `/versions/${VERSION}`, permission: 'bay.version.get', fn: svc.getVersion },
+  { url: `/versions/${VERSION}/annotations`, permission: 'bay.version_annotation.get', fn: svc.listAnnotations },
+  { url: `/versions/${VERSION}/decisions`, permission: 'bay.version_decision.get', fn: svc.listDecisions },
+  { url: `/review-links?asset_id=${ASSET}`, permission: 'bay.review_link.list' },
+];
 
-  beforeAll(async () => {
-    globalThis.fetch = resolverFetch();
-    app = await buildApp(async (a) => {
-      await a.register((await import('../src/routes/assets.routes.js')).default);
-      await a.register((await import('../src/routes/annotations.routes.js')).default);
-      await a.register((await import('../src/routes/decisions.routes.js')).default);
-      await a.register((await import('../src/routes/review-links.routes.js')).default);
+for (const mode of MODES) {
+  describe(`Bay read routes enforce the read permission (${mode} mode)`, () => {
+    let app: FastifyInstance;
+
+    beforeAll(async () => {
+      h.env.BBB_PERMISSIONS_ENFORCE = mode;
+      globalThis.fetch = resolverFetch();
+      app = await buildApp(mode, async (a) => {
+        await a.register((await import('../src/routes/assets.routes.js')).default);
+        await a.register((await import('../src/routes/annotations.routes.js')).default);
+        await a.register((await import('../src/routes/decisions.routes.js')).default);
+        await a.register((await import('../src/routes/review-links.routes.js')).default);
+      });
     });
-  });
-  afterAll(async () => {
-    globalThis.fetch = realFetch;
-    await app.close();
-  });
-  beforeEach(() => {
-    vi.clearAllMocks();
-    h.asked.length = 0;
-    h.linkRows = [
-      { id: 'l1', org_id: ORG, asset_id: ASSET, token: TOKEN, allow_comments: true, revoked_at: null },
-    ];
-  });
+    afterAll(async () => {
+      globalThis.fetch = realFetch;
+      h.env.BBB_PERMISSIONS_ENFORCE = 'on';
+      await app.close();
+    });
+    beforeEach(() => {
+      vi.clearAllMocks();
+      h.asked.length = 0;
+      h.apiKeyScope = null;
+      h.denied.clear();
+      h.linkRows = [
+        { id: 'l1', org_id: ORG, asset_id: ASSET, token: TOKEN, allow_comments: true, revoked_at: null },
+      ];
+    });
 
-  const steps: Array<{ url: string; permission: string; fn?: ReturnType<typeof vi.fn> }> = [
-    { url: '/assets', permission: 'bay.asset.list', fn: svc.listAssets },
-    { url: `/assets/${ASSET}`, permission: 'bay.asset.get', fn: svc.getAsset },
-    { url: `/assets/${ASSET}/versions`, permission: 'bay.asset_version.get', fn: svc.listVersions },
-    { url: `/versions/${VERSION}`, permission: 'bay.version.get', fn: svc.getVersion },
-    { url: `/versions/${VERSION}/annotations`, permission: 'bay.version_annotation.get', fn: svc.listAnnotations },
-    { url: `/versions/${VERSION}/decisions`, permission: 'bay.version_decision.get', fn: svc.listDecisions },
-    { url: `/review-links?asset_id=${ASSET}`, permission: 'bay.review_link.list' },
-  ];
+    for (const step of steps) {
+      const label = `GET ${step.url.replace(ASSET, ':id').replace(VERSION, ':id')}`;
+      const min = DEFAULTS[step.permission]!;
+      for (const role of RANK) {
+        const allowed = RANK.indexOf(role) >= RANK.indexOf(min);
+        it(`${label} by an org ${role} is ${allowed ? 'allowed' : 'refused'}`, async () => {
+          h.role = role;
+          const res = await app.inject({ method: 'GET', url: step.url });
+          if (allowed) {
+            expect(h.asked).toContain(step.permission);
+            expect(res.statusCode).toBe(200);
+            if (step.fn) expect(step.fn).toHaveBeenCalled();
+          } else {
+            expect(res.statusCode).toBe(403);
+            if (step.fn) expect(step.fn).not.toHaveBeenCalled();
+            expect(JSON.stringify(res.json())).not.toContain(TOKEN);
+          }
+        });
+      }
+    }
 
-  for (const step of steps) {
-    const label = `GET ${step.url.replace(ASSET, ':id').replace(VERSION, ':id')}`;
-    const min = DEFAULTS[step.permission]!;
-    for (const role of RANK) {
-      const allowed = RANK.indexOf(role) >= RANK.indexOf(min);
-      it(`${label} by an org ${role} is ${allowed ? 'allowed' : 'refused'}`, async () => {
-        h.role = role;
-        const res = await app.inject({ method: 'GET', url: step.url });
-        if (allowed) {
-          expect(h.asked).toContain(step.permission);
-          expect(res.statusCode).toBe(200);
-          if (step.fn) expect(step.fn).toHaveBeenCalled();
-        } else {
-          expect(res.statusCode).toBe(403);
-          if (step.fn) expect(step.fn).not.toHaveBeenCalled();
-          expect(JSON.stringify(res.json())).not.toContain(TOKEN);
-        }
+    async function listLinks() {
+      const res = await app.inject({ method: 'GET', url: `/review-links?asset_id=${ASSET}` });
+      expect(res.statusCode).toBe(200);
+      return { body: res.body, link: res.json().data[0] };
+    }
+
+    it('a viewer sees the share links without their token or URL', async () => {
+      h.role = 'viewer';
+      const { body, link } = await listLinks();
+      expect(link.id).toBe('l1');
+      expect(link.token).toBeNull();
+      expect(link.url).toBeNull();
+      expect(body).not.toContain(TOKEN);
+    });
+
+    it('a member sees the share links with their token and URL', async () => {
+      h.role = 'member';
+      const { link } = await listLinks();
+      expect(link.token).toBe(TOKEN);
+      expect(link.url).toBe(`https://bay.example/bay/r/${TOKEN}`);
+      expect(h.asked).toContain('bay.review_link.create');
+    });
+
+    it('a member using a read-only API key sees no token or URL', async () => {
+      h.role = 'member';
+      h.apiKeyScope = 'read';
+      const { body, link } = await listLinks();
+      expect(link.token).toBeNull();
+      expect(link.url).toBeNull();
+      expect(body).not.toContain(TOKEN);
+    });
+
+    it('a member with a read_write API key sees the token and URL', async () => {
+      h.role = 'member';
+      h.apiKeyScope = 'read_write';
+      const { link } = await listLinks();
+      expect(link.token).toBe(TOKEN);
+    });
+
+    if (mode === 'on') {
+      it('a member whose org withholds share-link creation sees no token or URL', async () => {
+        h.role = 'member';
+        h.denied.add('bay.review_link.create');
+        const { body, link } = await listLinks();
+        expect(link.token).toBeNull();
+        expect(link.url).toBeNull();
+        expect(body).not.toContain(TOKEN);
       });
     }
-  }
-
-  it('a viewer sees the share links without their token or URL', async () => {
-    h.role = 'viewer';
-    const res = await app.inject({ method: 'GET', url: `/review-links?asset_id=${ASSET}` });
-    expect(res.statusCode).toBe(200);
-    const [link] = res.json().data;
-    expect(link.id).toBe('l1');
-    expect(link.token).toBeNull();
-    expect(link.url).toBeNull();
-    expect(res.body).not.toContain(TOKEN);
   });
 
-  it('a member sees the share links with their token and URL', async () => {
-    h.role = 'member';
-    const res = await app.inject({ method: 'GET', url: `/review-links?asset_id=${ASSET}` });
-    expect(res.statusCode).toBe(200);
-    const [link] = res.json().data;
-    expect(link.token).toBe(TOKEN);
-    expect(link.url).toBe(`https://bay.example/bay/r/${TOKEN}`);
-  });
-});
+  describe(`Bay realtime socket checks the version read before subscribing (${mode} mode)`, () => {
+    let app: FastifyInstance | null = null;
 
-describe('Bay realtime socket checks the version read before subscribing', () => {
-  let app: FastifyInstance | null = null;
-
-  beforeEach(() => {
-    globalThis.fetch = resolverFetch();
-    h.asked.length = 0;
-    h.subscribed.length = 0;
-    vi.clearAllMocks();
-  });
-  afterEach(async () => {
-    globalThis.fetch = realFetch;
-    if (app) await app.close();
-    app = null;
-  });
-
-  async function subscribeAs(role: Role) {
-    h.role = role;
-    app = await buildApp(async (a) => {
-      await a.register(websocket);
-      await a.register((await import('../src/routes/ws.routes.js')).default);
+    beforeEach(() => {
+      h.env.BBB_PERMISSIONS_ENFORCE = mode;
+      globalThis.fetch = resolverFetch();
+      h.asked.length = 0;
+      h.subscribed.length = 0;
+      h.apiKeyScope = null;
+      h.denied.clear();
+      vi.clearAllMocks();
     });
-    const ws = await (app as unknown as { injectWS: (path: string) => Promise<any> }).injectWS('/ws');
-    const frames: Array<Record<string, unknown>> = [];
-    let closeCode: number | null = null;
-    ws.on('message', (raw: Buffer) => frames.push(JSON.parse(String(raw))));
-    ws.on('close', (code: number) => {
-      closeCode = code;
+    afterEach(async () => {
+      globalThis.fetch = realFetch;
+      h.env.BBB_PERMISSIONS_ENFORCE = 'on';
+      if (app) await app.close();
+      app = null;
     });
-    ws.send(JSON.stringify({ type: 'subscribe', version_id: VERSION }));
-    const start = Date.now();
-    while (Date.now() - start < 3000) {
-      if (closeCode !== null || frames.some((f) => f.type === 'subscribed')) break;
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    try {
-      ws.terminate();
-    } catch {
-      /* already closed */
-    }
-    return { frames, closeCode: closeCode as number | null };
-  }
 
-  it('closes a guest socket with 4003 and subscribes to nothing', async () => {
-    const { frames, closeCode } = await subscribeAs('guest');
-    expect(closeCode).toBe(4003);
-    expect(frames.some((f) => f.type === 'subscribed')).toBe(false);
-    expect(h.subscribed).toEqual([]);
-  });
+    async function subscribeAs(role: Role) {
+      h.role = role;
+      app = await buildApp(mode, async (a) => {
+        await a.register(websocket);
+        await a.register((await import('../src/routes/ws.routes.js')).default);
+      });
+      const ws = await (app as unknown as { injectWS: (path: string) => Promise<any> }).injectWS('/ws');
+      const frames: Array<Record<string, unknown>> = [];
+      let closeCode: number | null = null;
+      ws.on('message', (raw: Buffer) => frames.push(JSON.parse(String(raw))));
+      ws.on('close', (code: number) => {
+        closeCode = code;
+      });
+      ws.send(JSON.stringify({ type: 'subscribe', version_id: VERSION }));
+      const start = Date.now();
+      while (Date.now() - start < 3000) {
+        if (closeCode !== null || frames.some((f) => f.type === 'subscribed')) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      try {
+        ws.terminate();
+      } catch {
+        /* already closed */
+      }
+      return { frames, closeCode: closeCode as number | null };
+    }
 
-  it('subscribes a viewer to the version channel', async () => {
-    const { frames, closeCode } = await subscribeAs('viewer');
-    expect(h.asked).toContain('bay.version.get');
-    expect(closeCode).toBeNull();
-    expect(frames.some((f) => f.type === 'subscribed')).toBe(true);
-    expect(h.subscribed).toEqual([`bay:version:${VERSION}`]);
+    it('closes a guest socket with 4003 and subscribes to nothing', async () => {
+      const { frames, closeCode } = await subscribeAs('guest');
+      expect(closeCode).toBe(4003);
+      expect(frames.some((f) => f.type === 'subscribed')).toBe(false);
+      expect(h.subscribed).toEqual([]);
+    });
+
+    it('subscribes a viewer to the version channel', async () => {
+      const { frames, closeCode } = await subscribeAs('viewer');
+      expect(h.asked).toContain('bay.version.get');
+      expect(closeCode).toBeNull();
+      expect(frames.some((f) => f.type === 'subscribed')).toBe(true);
+      expect(h.subscribed).toEqual([`bay:version:${VERSION}`]);
+    });
   });
-});
+}

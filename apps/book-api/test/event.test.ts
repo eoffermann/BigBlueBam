@@ -239,7 +239,7 @@ describe('deleteEvent', () => {
       .mockReturnValue(chainable([]));
     mockUpdate.mockReturnValue(chainable([cancelled]));
 
-    const result = await deleteEvent(EVENT_ID, ORG_ID);
+    const result = await deleteEvent(EVENT_ID, ORG_ID, USER_ID);
     expect(result.status).toBe('cancelled');
   });
 });

@@ -129,24 +129,15 @@ export async function listEvents(filters: EventFilters) {
 /**
  * One event with its attendees, for a viewer. An event the viewer may not
  * see (on another user's personal calendar, and neither created nor
- * attended by the viewer) is reported as not found.
+ * attended by the viewer) is reported as not found. Update, cancel and RSVP
+ * go through the same check, so they neither change nor return an event
+ * the caller cannot read.
  */
 export async function getEvent(id: string, orgId: string, viewerId: string) {
-  return loadEventWithAttendees(id, orgId, viewerId);
-}
-
-/** Org-scoped existence check for the write paths (update, cancel, RSVP). */
-async function getEventInOrg(id: string, orgId: string) {
-  return loadEventWithAttendees(id, orgId, null);
-}
-
-async function loadEventWithAttendees(id: string, orgId: string, viewerId: string | null) {
-  const conditions = [eq(bookEvents.id, id), eq(bookEvents.organization_id, orgId)];
-  if (viewerId !== null) conditions.push(eventVisibleCondition(viewerId));
   const [event] = await db
     .select()
     .from(bookEvents)
-    .where(and(...conditions))
+    .where(visibleEventCondition(id, orgId, viewerId))
     .limit(1);
 
   if (!event) throw notFound('Event not found');
@@ -157,6 +148,15 @@ async function loadEventWithAttendees(id: string, orgId: string, viewerId: strin
     .where(eq(bookEventAttendees.event_id, id));
 
   return { ...event, attendees };
+}
+
+/** This event, in this org, and visible to this viewer (lib/calendar-visibility.ts). */
+function visibleEventCondition(id: string, orgId: string, viewerId: string) {
+  return and(
+    eq(bookEvents.id, id),
+    eq(bookEvents.organization_id, orgId),
+    eventVisibleCondition(viewerId),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -231,9 +231,10 @@ export async function createEvent(
 export async function updateEvent(
   id: string,
   orgId: string,
+  viewerId: string,
   input: UpdateEventInput,
 ) {
-  await getEventInOrg(id, orgId);
+  await getEvent(id, orgId, viewerId);
 
   const updates: Record<string, unknown> = { ...input, updated_at: new Date() };
   if (input.start_at) updates.start_at = new Date(input.start_at);
@@ -242,7 +243,7 @@ export async function updateEvent(
   const [updated] = await db
     .update(bookEvents)
     .set(updates)
-    .where(and(eq(bookEvents.id, id), eq(bookEvents.organization_id, orgId)))
+    .where(visibleEventCondition(id, orgId, viewerId))
     .returning();
 
   if (!updated) throw notFound('Event not found');
@@ -253,14 +254,14 @@ export async function updateEvent(
 // Delete/cancel event
 // ---------------------------------------------------------------------------
 
-export async function deleteEvent(id: string, orgId: string) {
-  await getEventInOrg(id, orgId);
+export async function deleteEvent(id: string, orgId: string, viewerId: string) {
+  await getEvent(id, orgId, viewerId);
 
   // Soft-cancel rather than hard-delete
   const [updated] = await db
     .update(bookEvents)
     .set({ status: 'cancelled', updated_at: new Date() })
-    .where(and(eq(bookEvents.id, id), eq(bookEvents.organization_id, orgId)))
+    .where(visibleEventCondition(id, orgId, viewerId))
     .returning();
 
   if (!updated) throw notFound('Event not found');
@@ -277,8 +278,8 @@ export async function rsvpEvent(
   userId: string,
   responseStatus: string,
 ) {
-  // Verify event exists
-  await getEventInOrg(eventId, orgId);
+  // The event must exist and be visible to the caller
+  await getEvent(eventId, orgId, userId);
 
   const [attendee] = await db
     .select()

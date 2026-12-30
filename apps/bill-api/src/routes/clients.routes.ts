@@ -31,7 +31,7 @@ export default async function clientRoutes(fastify: FastifyInstance) {
   // GET /clients
   fastify.get(
     '/clients',
-    { preHandler: [requireAuth, fastify.requireCan('bill.client.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.client.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await clientService.listClients({
@@ -56,7 +56,7 @@ export default async function clientRoutes(fastify: FastifyInstance) {
   // GET /clients/:id
   fastify.get<{ Params: { id: string } }>(
     '/clients/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bill.client.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bill.client.get')] },
     async (request, reply) => {
       const client = await clientService.getClient(request.params.id, request.user!.org_id);
       return reply.send({ data: client });

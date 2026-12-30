@@ -114,7 +114,7 @@ export default async function formRoutes(fastify: FastifyInstance) {
   // GET /forms — List forms
   fastify.get(
     '/forms',
-    { preHandler: [requireAuth, fastify.requireCan('blank.form.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blank.form.list')] },
     async (request, reply) => {
       const query = request.query as Record<string, string>;
       const forms = await formService.listForms(request.user!.org_id, {
@@ -142,7 +142,7 @@ export default async function formRoutes(fastify: FastifyInstance) {
   // GET /forms/:id — Get form with fields
   fastify.get<{ Params: { id: string } }>(
     '/forms/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blank.form.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blank.form.get')] },
     async (request, reply) => {
       const form = await formService.getForm(request.params.id, request.user!.org_id);
       return reply.send({ data: form });
@@ -268,7 +268,7 @@ export default async function formRoutes(fastify: FastifyInstance) {
   // GET /forms/:id/embed-code — Get embed snippet
   fastify.get<{ Params: { id: string } }>(
     '/forms/:id/embed-code',
-    { preHandler: [requireAuth, fastify.requireCan('blank.form_embed_code.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blank.form_embed_code.get')] },
     async (request, reply) => {
       const publicUrl = (request.headers['x-forwarded-proto'] ?? 'http') + '://' + (request.headers.host ?? 'localhost');
       const result = await formService.getEmbedCode(request.params.id, request.user!.org_id, publicUrl);

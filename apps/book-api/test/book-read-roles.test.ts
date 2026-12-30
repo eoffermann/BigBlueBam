@@ -10,8 +10,11 @@ import { httpPermissionsPlugin } from '@bigbluebam/permissions';
 // Public booking pages (/meet/:slug) and the token-served iCal feed are
 // public routes outside this check.
 //
-// The permissions plugin runs in 'on' mode. The mocked resolver answers
-// from the role defaults the grant migrations seed for each id.
+// Each case runs with the permissions plugin in 'on' mode and in 'warn'
+// mode. In 'on' the mocked resolver answers from the role defaults the
+// grant migrations seed for each id. In 'warn' requireCan never refuses,
+// so the same results hold only because each read also carries an
+// org-role gate.
 
 const ORG = 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1';
 const CALLER = 'd2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2';
@@ -21,10 +24,13 @@ const END = '2026-01-08T00:00:00.000Z';
 
 const RANK = ['guest', 'viewer', 'member', 'admin', 'owner'] as const;
 type Role = (typeof RANK)[number];
+const MODES = ['on', 'warn'] as const;
 
 const DEFAULTS: Record<string, Role> = {
   'book.event.list': 'viewer',
   'book.event.get': 'viewer',
+  'book.event.update': 'member',
+  'book.event.delete': 'member',
   'book.timeline.list': 'viewer',
   'book.calendar.list': 'viewer',
   'book.availability.get': 'viewer',
@@ -39,6 +45,8 @@ const { svc } = vi.hoisted(() => ({
   svc: {
     listEvents: vi.fn(async () => ({ data: [], total: 0, limit: 100, offset: 0 })),
     getEvent: vi.fn(async () => ({ id: 'e', attendees: [] })),
+    updateEvent: vi.fn(async () => ({ id: 'e', title: 'Sync' })),
+    deleteEvent: vi.fn(async () => ({ id: 'e', title: 'Sync', status: 'cancelled' })),
     getTimeline: vi.fn(async () => ({ data: [] })),
     listCalendars: vi.fn(async () => ({ data: [] })),
     getAvailability: vi.fn(async () => ({ data: [] })),
@@ -80,6 +88,8 @@ vi.mock('../src/lib/bolt-enrich.js', () => ({
 vi.mock('../src/services/event.service.js', () => ({
   listEvents: svc.listEvents,
   getEvent: svc.getEvent,
+  updateEvent: svc.updateEvent,
+  deleteEvent: svc.deleteEvent,
 }));
 vi.mock('../src/services/timeline.service.js', () => ({ getTimeline: svc.getTimeline }));
 vi.mock('../src/services/calendar.service.js', () => ({ listCalendars: svc.listCalendars }));
@@ -126,94 +136,111 @@ const steps: Array<{
   { method: 'POST', url: `/calendars/${ID}/ical`, permission: 'book.event.list', fn: svc.generateIcalToken },
 ];
 
-describe('Book read routes enforce the read permission', () => {
-  let app: FastifyInstance;
-  const realFetch = globalThis.fetch;
+const realFetch = globalThis.fetch;
 
-  beforeAll(async () => {
-    globalThis.fetch = vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { permission_id?: string };
-      const id = body.permission_id ?? '';
-      asked.push(id);
-      const min = DEFAULTS[id];
-      const allow = min !== undefined && RANK.indexOf(currentRole) >= RANK.indexOf(min);
-      return new Response(JSON.stringify({ data: { decision: allow ? 'allow' : 'deny' } }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }) as unknown as typeof fetch;
-
-    app = Fastify({ logger: false });
-    app.decorateRequest('user', null);
-    app.addHook('preHandler', async (req) => {
-      (req as unknown as { user: unknown }).user = {
-        id: CALLER,
-        org_id: ORG,
-        active_org_id: ORG,
-        role: currentRole,
-        is_superuser: false,
-        api_key_scope: null,
-      };
+function resolverFetch() {
+  return vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { permission_id?: string };
+    const id = body.permission_id ?? '';
+    asked.push(id);
+    const min = DEFAULTS[id];
+    const allow = min !== undefined && RANK.indexOf(currentRole) >= RANK.indexOf(min);
+    return new Response(JSON.stringify({ data: { decision: allow ? 'allow' : 'deny' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
     });
-    await app.register(httpPermissionsPlugin, {
-      mode: 'on',
-      apiInternalUrl: 'http://api:4000',
-      internalSecret: 'x'.repeat(32),
-      selfCheck: false,
-      getCaller: (r) => ({
-        user_id: (r as unknown as { user: { id: string } }).user?.id ?? null,
-        org_id: ORG,
-      }),
-    });
-    for (const routes of [
-      eventRoutes,
-      timelineRoutes,
-      calendarRoutes,
-      availabilityRoutes,
-      bookingPageRoutes,
-      connectionRoutes,
-      icalRoutes,
-    ]) {
-      await app.register(routes);
-    }
-    await app.ready();
-  });
-  afterAll(async () => {
-    globalThis.fetch = realFetch;
-    await app.close();
-  });
-  beforeEach(() => {
-    vi.clearAllMocks();
-    asked.length = 0;
-  });
+  }) as unknown as typeof fetch;
+}
 
-  for (const step of steps) {
-    const label = `${step.method} ${step.url.split('?')[0]!.replace(ID, ':id')}`;
-    const min = DEFAULTS[step.permission]!;
-    for (const role of RANK) {
-      const allowed = RANK.indexOf(role) >= RANK.indexOf(min);
-      it(`${label} by an org ${role} is ${allowed ? 'allowed' : 'refused'}`, async () => {
-        currentRole = role;
-        const res = await app.inject({ method: step.method, url: step.url });
-        if (allowed) {
-          expect(asked).toContain(step.permission);
-          expect(res.statusCode).toBeLessThan(300);
-          expect(step.fn).toHaveBeenCalled();
-        } else {
-          expect(res.statusCode).toBe(403);
-          expect(step.fn).not.toHaveBeenCalled();
-        }
+for (const mode of MODES) {
+  describe(`Book read routes enforce the read permission (${mode} mode)`, () => {
+    let app: FastifyInstance;
+
+    beforeAll(async () => {
+      globalThis.fetch = resolverFetch();
+
+      app = Fastify({ logger: false });
+      app.decorateRequest('user', null);
+      app.addHook('preHandler', async (req) => {
+        (req as unknown as { user: unknown }).user = {
+          id: CALLER,
+          org_id: ORG,
+          active_org_id: ORG,
+          role: currentRole,
+          is_superuser: false,
+          api_key_scope: null,
+        };
       });
-    }
-  }
+      await app.register(httpPermissionsPlugin, {
+        mode,
+        apiInternalUrl: 'http://api:4000',
+        internalSecret: 'x'.repeat(32),
+        selfCheck: false,
+        getCaller: (r) => ({
+          user_id: (r as unknown as { user: { id: string } }).user?.id ?? null,
+          org_id: ORG,
+        }),
+      });
+      for (const routes of [
+        eventRoutes,
+        timelineRoutes,
+        calendarRoutes,
+        availabilityRoutes,
+        bookingPageRoutes,
+        connectionRoutes,
+        icalRoutes,
+      ]) {
+        await app.register(routes);
+      }
+      await app.ready();
+    });
+    afterAll(async () => {
+      globalThis.fetch = realFetch;
+      await app.close();
+    });
+    beforeEach(() => {
+      vi.clearAllMocks();
+      asked.length = 0;
+    });
 
-  it('lists and loads events and the timeline for the calling user', async () => {
-    currentRole = 'member';
-    await app.inject({ method: 'GET', url: '/events' });
-    expect(svc.listEvents).toHaveBeenCalledWith(expect.objectContaining({ organization_id: ORG, viewer_id: CALLER }));
-    await app.inject({ method: 'GET', url: `/events/${ID}` });
-    expect(svc.getEvent).toHaveBeenCalledWith(ID, ORG, CALLER);
-    await app.inject({ method: 'GET', url: `/timeline?${range}` });
-    expect(svc.getTimeline).toHaveBeenCalledWith(ORG, CALLER, START, END, undefined);
+    for (const step of steps) {
+      const label = `${step.method} ${step.url.split('?')[0]!.replace(ID, ':id')}`;
+      const min = DEFAULTS[step.permission]!;
+      for (const role of RANK) {
+        const allowed = RANK.indexOf(role) >= RANK.indexOf(min);
+        it(`${label} by an org ${role} is ${allowed ? 'allowed' : 'refused'}`, async () => {
+          currentRole = role;
+          const res = await app.inject({ method: step.method, url: step.url });
+          if (allowed) {
+            expect(asked).toContain(step.permission);
+            expect(res.statusCode).toBeLessThan(300);
+            expect(step.fn).toHaveBeenCalled();
+          } else {
+            expect(res.statusCode).toBe(403);
+            expect(step.fn).not.toHaveBeenCalled();
+          }
+        });
+      }
+    }
+
+    it('lists and loads events and the timeline for the calling user', async () => {
+      currentRole = 'member';
+      await app.inject({ method: 'GET', url: '/events' });
+      expect(svc.listEvents).toHaveBeenCalledWith(expect.objectContaining({ organization_id: ORG, viewer_id: CALLER }));
+      await app.inject({ method: 'GET', url: `/events/${ID}` });
+      expect(svc.getEvent).toHaveBeenCalledWith(ID, ORG, CALLER);
+      await app.inject({ method: 'GET', url: `/timeline?${range}` });
+      expect(svc.getTimeline).toHaveBeenCalledWith(ORG, CALLER, START, END, undefined);
+    });
+
+    it('updates and cancels events as the calling user, so hidden events stay hidden', async () => {
+      currentRole = 'member';
+      const patched = await app.inject({ method: 'PATCH', url: `/events/${ID}`, payload: {} });
+      expect(patched.statusCode).toBe(200);
+      expect(svc.updateEvent).toHaveBeenCalledWith(ID, ORG, CALLER, {});
+      const cancelled = await app.inject({ method: 'DELETE', url: `/events/${ID}` });
+      expect(cancelled.statusCode).toBe(200);
+      expect(svc.deleteEvent).toHaveBeenCalledWith(ID, ORG, CALLER);
+    });
   });
-});
+}
