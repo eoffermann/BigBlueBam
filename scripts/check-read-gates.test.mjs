@@ -296,6 +296,56 @@ test('a WebSocket route needs a role or permission check that closes with 4003',
   assert.equal(only(guestCheck).gate, null);
 });
 
+test('a WebSocket route gated by the shared socket permission helpers counts', () => {
+  // socketPermitted checks the permission and closes 4003 itself.
+  const permitted = wrap(`  fastify.get('/ws', { websocket: true }, async (socket, request) => {
+    const ok = await socketPermitted(socket, cfg, { user_id: request.user.id, permission_id: 'brief.document.get' });
+    if (!ok) return;
+  });`);
+  assert.equal(only(permitted).gate, 'ws-handler');
+
+  // A checkPermission decision closed through wsRefusalForPermissionCheck.
+  const refusal = wrap(`  fastify.get('/ws', { websocket: true }, (socket, request) => {
+    void fastify.checkPermission(request, 'bin.asset.list').then((check) => {
+      const refused = wsRefusalForPermissionCheck(check);
+      if (refused) socket.close(refused.code, refused.reason);
+    });
+  });`);
+  assert.equal(only(refusal).gate, 'ws-handler');
+
+  // A checkPermission whose answer never closes the socket does not count.
+  const unused = wrap(`  fastify.get('/ws', { websocket: true }, async (socket, request) => {
+    await fastify.checkPermission(request, 'bin.asset.list');
+  });`);
+  assert.equal(only(unused).gate, null);
+});
+
+test('a WebSocket handler passed by name is read from its same-file definition', () => {
+  const src = wrap(`  const connectionHandler = async (socket, request) => {
+    if (!(await socketPermitted(socket, cfg, check))) return;
+  };
+  const openHandler = async (socket) => {
+    socket.on('message', () => {});
+  };
+  fastify.get('/ws', { websocket: true }, connectionHandler);
+  fastify.get('/ws/open', { websocket: true }, openHandler);`);
+  assert.deepEqual(
+    scanSource(src).map((r) => [r.path, r.gate]),
+    [['/ws', 'ws-handler'], ['/ws/open', null]],
+  );
+
+  // Only the named definition is read: a helper it calls is not followed.
+  const indirect = wrap(`  const gate = async (socket) => {
+    if (!(await socketPermitted(socket, cfg, check))) return false;
+    return true;
+  };
+  const connectionHandler = async (socket) => {
+    await gate(socket);
+  };
+  fastify.get('/ws', { websocket: true }, connectionHandler);`);
+  assert.equal(only(indirect).gate, null);
+});
+
 function fakeRepo(files) {
   const root = mkdtempSync(join(tmpdir(), 'read-gates-'));
   for (const [rel, body] of Object.entries(files)) {

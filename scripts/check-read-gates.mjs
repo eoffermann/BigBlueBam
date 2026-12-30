@@ -24,7 +24,9 @@
 //     session: in the hook options, or as the handler's first statement
 //     (`if (!(await requireInternalSecret(request, reply))) return;`);
 //   - for a WebSocket route, a role or permission check in the handler that
-//     closes the socket with 4003 (WS_CLOSE.NOT_A_MEMBER) when it fails;
+//     closes the socket with 4003 (WS_CLOSE.NOT_A_MEMBER) when it fails, or
+//     one of the shared socket helpers that does so (socketPermitted, or
+//     checkPermission with wsRefusalForPermissionCheck);
 //   - an annotation in the comment block directly above the route:
 //       // read-gate: public <reason>   (public by token, public forms, health)
 //       // read-gate: self <reason>     (returns only the caller's own data)
@@ -44,8 +46,9 @@
 // therefore gated in production and logged-only elsewhere. The guard counts
 // it as gated, because the read permission id plus the role defaults is the
 // rule, and prints how many routes depend on enforce mode. A route that must
-// hold in every mode pairs requireCan with requireOrgRole, as #535's routes
-// do.
+// hold in every mode pairs requireCan with requireOrgRole, as the Blast,
+// Bond, Beacon, Brief, Board, Bill, Book, Bay, Blank and Blueprint read
+// routes do.
 //
 // Known looseness: the WebSocket in-handler credit needs a role or
 // permission check and a 4003 close somewhere in the handler; it does not
@@ -97,6 +100,11 @@ const ENFORCED_CAN = /\brequireCan\s*\(/;
 const SHADOW_OPTION = /\bshadowOnly\s*:\s*true\b/;
 const ANNOTATION = /^\s*\/\/\s*read-gate:\s*(public|self)\b\s*(.*)$/;
 const WS_DENY_CLOSE = /\b4003\b|NOT_A_MEMBER/;
+// The shared socket helpers that check a permission and close with 4003 on
+// a denial: socketPermitted (@bigbluebam/permissions) does both, and a
+// fastify.checkPermission decision handed to wsRefusalForPermissionCheck
+// (@bigbluebam/shared) yields the 4003 refusal the handler closes with.
+const WS_PERMISSION_HELPER = /\bsocketPermitted\s*\(|\bcheckPermission\s*\([\s\S]*\bwsRefusalForPermissionCheck\s*\(/;
 const IN_HANDLER_CAN = /\b(requireCan|canResolve|isOrgAdminOrOwner)\s*\(/;
 const ROUTE_CALL = /\.\s*(get|post|put|patch|delete|all|route)\s*(?=[<(])/g;
 const DEFAULT_INSTANCE_NAMES = ['fastify', 'app', 'server', 'instance'];
@@ -668,6 +676,11 @@ export function scanSource(src) {
       if (c.args.length >= 3) optionsSpan = c.args[1];
       const last = c.args[c.args.length - 1];
       handlerText = noComments.slice(last[0], last[1]);
+      // A handler passed by name (fastify.get('/ws', opts, connectionHandler))
+      // is read from its same-file definition. Only that one definition is
+      // followed, not identifiers inside it.
+      const named = handlerText.trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(named) && defs.has(named)) handlerText = defs.get(named).text;
     }
 
     const optionsText = optionsSpan ? noComments.slice(optionsSpan[0], optionsSpan[1]) : '';
@@ -691,6 +704,7 @@ export function scanSource(src) {
     else if (hasInternalGate(hookText) || handlerStartsWithInternalGate(handlerText)) gate = 'internal';
     else if (hookCovered) gate = 'file-hook';
     else if (websocket && hasHandlerCheck(handlerText) && WS_DENY_CLOSE.test(handlerText)) gate = 'ws-handler';
+    else if (websocket && WS_PERMISSION_HELPER.test(handlerText)) gate = 'ws-handler';
     const note = annotationAbove(lines, line);
     let annotation = null;
     if (note) {

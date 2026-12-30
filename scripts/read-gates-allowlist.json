@@ -5,1537 +5,409 @@
       "file": "apps/banter-api/src/routes/admin.routes.ts",
       "method": "GET",
       "path": "/v1/admin/channel-groups",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/admin.routes.ts",
       "method": "GET",
       "path": "/v1/admin/channel-groups/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/agent-subscriptions.routes.ts",
       "method": "GET",
       "path": "/v1/agent-subscriptions",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/agent-subscriptions.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id/agent-subscriptions",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/bookmark.routes.ts",
       "method": "GET",
       "path": "/v1/bookmarks",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/call.routes.ts",
       "method": "GET",
       "path": "/v1/calls/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/call.routes.ts",
       "method": "GET",
       "path": "/v1/calls/:id/participants",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/call.routes.ts",
       "method": "GET",
       "path": "/v1/calls/:id/transcript",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/call.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id/calls",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/channel.routes.ts",
       "method": "GET",
       "path": "/v1/channels",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/channel.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/channel.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id/members",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/channel.routes.ts",
       "method": "GET",
       "path": "/v1/channels/browse",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/channel.routes.ts",
       "method": "GET",
       "path": "/v1/channels/by-name/:name",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/dm.routes.ts",
       "method": "GET",
       "path": "/v1/dm",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/feed.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id/follow",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/feed.routes.ts",
       "method": "GET",
       "path": "/v1/feed",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/feed.routes.ts",
       "method": "GET",
       "path": "/v1/feed/:entryId",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/feed.routes.ts",
       "method": "GET",
       "path": "/v1/feed/subscriptions",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/feed.routes.ts",
       "method": "GET",
       "path": "/v1/feed/weights",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/link-preview.routes.ts",
       "method": "GET",
       "path": "/v1/link-preview",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/message.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id/messages",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/message.routes.ts",
       "method": "GET",
       "path": "/v1/messages/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/pin.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id/pins",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/preference.routes.ts",
       "method": "GET",
       "path": "/v1/me/preferences",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/preference.routes.ts",
       "method": "GET",
       "path": "/v1/me/unread",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/presence.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id/presence",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/presence.routes.ts",
       "method": "GET",
       "path": "/v1/me/presence",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/presence.routes.ts",
       "method": "GET",
       "path": "/v1/users/presence",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/reaction.routes.ts",
       "method": "GET",
       "path": "/v1/messages/:id/reactions",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/scheduled-messages.routes.ts",
       "method": "GET",
       "path": "/v1/channels/:id/scheduled-messages",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/search.routes.ts",
       "method": "GET",
       "path": "/v1/search/channels",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/search.routes.ts",
       "method": "GET",
       "path": "/v1/search/messages",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/search.routes.ts",
       "method": "GET",
       "path": "/v1/search/transcripts",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/thread.routes.ts",
       "method": "GET",
       "path": "/v1/messages/:id/thread",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/user-group.routes.ts",
       "method": "GET",
       "path": "/v1/user-groups",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/user-group.routes.ts",
       "method": "GET",
       "path": "/v1/user-groups/:id/members",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/user-group.routes.ts",
       "method": "GET",
       "path": "/v1/user-groups/by-handle/:handle",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/user.routes.ts",
       "method": "GET",
       "path": "/v1/users/by-email",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/user.routes.ts",
       "method": "GET",
       "path": "/v1/users/by-handle/:handle",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/routes/user.routes.ts",
       "method": "GET",
       "path": "/v1/users/search",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/banter-api/src/ws/handler.ts",
       "method": "WS",
       "path": "/ws",
-      "reason": "no read-gate batch scheduled yet"
-    },
-    {
-      "file": "apps/bay-api/src/routes/annotations.routes.ts",
-      "method": "GET",
-      "path": "/versions/:id/annotations",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bay-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/assets",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bay-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/assets/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bay-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/assets/:id/versions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bay-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/versions/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bay-api/src/routes/decisions.routes.ts",
-      "method": "GET",
-      "path": "/versions/:id/decisions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bay-api/src/routes/review-links.routes.ts",
-      "method": "GET",
-      "path": "/review-links",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bay-api/src/routes/ws.routes.ts",
-      "method": "WS",
-      "path": "/ws",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/attachments.routes.ts",
-      "method": "GET",
-      "path": "/beacons/:id/attachments",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/beacon.routes.ts",
-      "method": "GET",
-      "path": "/beacons",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/beacon.routes.ts",
-      "method": "GET",
-      "path": "/beacons/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/beacon.routes.ts",
-      "method": "GET",
-      "path": "/beacons/by-slug/:slug",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/beacon.routes.ts",
-      "method": "GET",
-      "path": "/beacons/stats",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/comments.routes.ts",
-      "method": "GET",
-      "path": "/beacons/:id/comments",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/link.routes.ts",
-      "method": "GET",
-      "path": "/beacons/:id/links",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/policy.routes.ts",
-      "method": "GET",
-      "path": "/policies",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/search.routes.ts",
-      "method": "GET",
-      "path": "/search/saved",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/search.routes.ts",
-      "method": "GET",
-      "path": "/search/saved/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/search.routes.ts",
-      "method": "GET",
-      "path": "/search/suggest",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/tag.routes.ts",
-      "method": "GET",
-      "path": "/tags",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/version.routes.ts",
-      "method": "GET",
-      "path": "/beacons/:id/versions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/routes/version.routes.ts",
-      "method": "GET",
-      "path": "/beacons/:id/versions/:v",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/ws/handler.ts",
-      "method": "WS",
-      "path": "/ws",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/beacon-api/src/ws/handler.ts",
-      "method": "WS",
-      "path": "/ws/:beaconId",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/goals.ts",
-      "method": "GET",
-      "path": "/goals",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/goals.ts",
-      "method": "GET",
-      "path": "/goals/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/goals.ts",
-      "method": "GET",
-      "path": "/goals/:id/history",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/goals.ts",
-      "method": "GET",
-      "path": "/goals/:id/updates",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/goals.ts",
-      "method": "GET",
-      "path": "/goals/:id/watchers",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/key-results.ts",
-      "method": "GET",
-      "path": "/goals/:id/key-results",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/key-results.ts",
-      "method": "GET",
-      "path": "/key-results/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/key-results.ts",
-      "method": "GET",
-      "path": "/key-results/:id/history",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/key-results.ts",
-      "method": "GET",
-      "path": "/key-results/:id/links",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/periods.ts",
-      "method": "GET",
-      "path": "/periods",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/periods.ts",
-      "method": "GET",
-      "path": "/periods/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/periods.ts",
-      "method": "GET",
-      "path": "/periods/:id/report",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/reports.ts",
-      "method": "GET",
-      "path": "/goals/export",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/reports.ts",
-      "method": "GET",
-      "path": "/key-results/export",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/reports.ts",
-      "method": "GET",
-      "path": "/reports/at-risk",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/reports.ts",
-      "method": "GET",
-      "path": "/reports/owner/:userId",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bearing-api/src/routes/reports.ts",
-      "method": "GET",
-      "path": "/reports/period/:periodId",
-      "reason": "pending read-gate batch"
+      "reason": "Banter is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has banter.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Banter batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/dashboards.routes.ts",
       "method": "GET",
       "path": "/dashboards",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/dashboards.routes.ts",
       "method": "GET",
       "path": "/dashboards/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/data-sources.routes.ts",
       "method": "GET",
       "path": "/data-sources",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/data-sources.routes.ts",
       "method": "GET",
       "path": "/data-sources/:product/:entity",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/materialized-views.routes.ts",
       "method": "GET",
       "path": "/materialized-views",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/saved-queries.routes.ts",
       "method": "GET",
       "path": "/saved-queries",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/saved-queries.routes.ts",
       "method": "GET",
       "path": "/saved-queries/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/widgets.routes.ts",
       "method": "GET",
       "path": "/widgets",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bench-api/src/routes/widgets.routes.ts",
       "method": "GET",
       "path": "/widgets/:id",
-      "reason": "no read-gate batch scheduled yet"
-    },
-    {
-      "file": "apps/bill-api/src/routes/clients.routes.ts",
-      "method": "GET",
-      "path": "/clients",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/clients.routes.ts",
-      "method": "GET",
-      "path": "/clients/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/expenses.routes.ts",
-      "method": "GET",
-      "path": "/expenses",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/invoices.routes.ts",
-      "method": "GET",
-      "path": "/invoices",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/invoices.routes.ts",
-      "method": "GET",
-      "path": "/invoices/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/invoices.routes.ts",
-      "method": "GET",
-      "path": "/invoices/:id/jobs",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/invoices.routes.ts",
-      "method": "GET",
-      "path": "/invoices/:id/pdf",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/rates.routes.ts",
-      "method": "GET",
-      "path": "/rates",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/rates.routes.ts",
-      "method": "GET",
-      "path": "/rates/resolve",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bill-api/src/routes/settings.routes.ts",
-      "method": "GET",
-      "path": "/settings",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/assets",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/assets/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/assets/:id/download",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/assets/:id/raw",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/assets/:id/versions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/tags",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/assets.routes.ts",
-      "method": "GET",
-      "path": "/versions/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/data.routes.ts",
-      "method": "GET",
-      "path": "/data/:assetId",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/data.routes.ts",
-      "method": "GET",
-      "path": "/data/:assetId/comments",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/folders.routes.ts",
-      "method": "GET",
-      "path": "/folders",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/folders.routes.ts",
-      "method": "GET",
-      "path": "/folders/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/scan.routes.ts",
-      "method": "GET",
-      "path": "/scan/overview",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bin-api/src/routes/ws.routes.ts",
-      "method": "WS",
-      "path": "/ws",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blank-api/src/routes/forms.routes.ts",
-      "method": "GET",
-      "path": "/forms",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blank-api/src/routes/forms.routes.ts",
-      "method": "GET",
-      "path": "/forms/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blank-api/src/routes/forms.routes.ts",
-      "method": "GET",
-      "path": "/forms/:id/embed-code",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blank-api/src/routes/submissions.routes.ts",
-      "method": "GET",
-      "path": "/forms/:id/analytics",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blank-api/src/routes/submissions.routes.ts",
-      "method": "GET",
-      "path": "/forms/:id/submissions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blank-api/src/routes/submissions.routes.ts",
-      "method": "GET",
-      "path": "/forms/:id/submissions/export",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blank-api/src/routes/submissions.routes.ts",
-      "method": "GET",
-      "path": "/submissions/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blank-api/src/routes/submissions.routes.ts",
-      "method": "GET",
-      "path": "/submissions/:id/files/:idx",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/engagement-trend",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/overview",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/unsubscribe-check",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/campaigns.routes.ts",
-      "method": "GET",
-      "path": "/campaigns",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/campaigns.routes.ts",
-      "method": "GET",
-      "path": "/campaigns/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/campaigns.routes.ts",
-      "method": "GET",
-      "path": "/campaigns/:id/analytics",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/campaigns.routes.ts",
-      "method": "GET",
-      "path": "/campaigns/:id/analytics/devices",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/campaigns.routes.ts",
-      "method": "GET",
-      "path": "/campaigns/:id/recipients",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/segments.routes.ts",
-      "method": "GET",
-      "path": "/segments",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/segments.routes.ts",
-      "method": "GET",
-      "path": "/segments/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/segments.routes.ts",
-      "method": "GET",
-      "path": "/segments/:id/preview",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/sender-domains.routes.ts",
-      "method": "GET",
-      "path": "/sender-domains",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/templates.routes.ts",
-      "method": "GET",
-      "path": "/templates",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blast-api/src/routes/templates.routes.ts",
-      "method": "GET",
-      "path": "/templates/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/apps.routes.ts",
-      "method": "GET",
-      "path": "/apps",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/apps.routes.ts",
-      "method": "GET",
-      "path": "/apps/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/apps.routes.ts",
-      "method": "GET",
-      "path": "/apps/:id/types",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/retention.routes.ts",
-      "method": "GET",
-      "path": "/apps/:id/retention",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/timelapse.routes.ts",
-      "method": "GET",
-      "path": "/apps/:id/timelapse",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/timelapse.routes.ts",
-      "method": "GET",
-      "path": "/timelapse/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/transforms.routes.ts",
-      "method": "GET",
-      "path": "/apps/:id/transform",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/views.routes.ts",
-      "method": "GET",
-      "path": "/apps/:id/types/:t/views",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/watches.routes.ts",
-      "method": "GET",
-      "path": "/watches/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/watches.routes.ts",
-      "method": "GET",
-      "path": "/watches/:id/history",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/blip-api/src/routes/ws.routes.ts",
-      "method": "WS",
-      "path": "/ws",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/board.routes.ts",
-      "method": "GET",
-      "path": "/boards",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/board.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/board.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/integrity",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/board.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/stats",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/board.routes.ts",
-      "method": "GET",
-      "path": "/boards/recent",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/board.routes.ts",
-      "method": "GET",
-      "path": "/boards/search",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/board.routes.ts",
-      "method": "GET",
-      "path": "/boards/starred",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/board.routes.ts",
-      "method": "GET",
-      "path": "/boards/stats",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/chat.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/chat",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/collaborator.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/collaborators",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/element.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/elements",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/element.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/elements/frames",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/element.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/elements/stickies",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/element.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/export/:format",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/link.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/links",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/scene.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/scene",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/template.routes.ts",
-      "method": "GET",
-      "path": "/templates",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/routes/version.routes.ts",
-      "method": "GET",
-      "path": "/boards/:id/versions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/board-api/src/ws/handler.ts",
-      "method": "WS",
-      "path": "/ws",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/automation.routes.ts",
-      "method": "GET",
-      "path": "/automations",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/automation.routes.ts",
-      "method": "GET",
-      "path": "/automations/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/automation.routes.ts",
-      "method": "GET",
-      "path": "/automations/:id/versions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/automation.routes.ts",
-      "method": "GET",
-      "path": "/automations/by-name/:name",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/automation.routes.ts",
-      "method": "GET",
-      "path": "/automations/stats",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/event.routes.ts",
-      "method": "GET",
-      "path": "/actions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/event.routes.ts",
-      "method": "GET",
-      "path": "/events",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/event.routes.ts",
-      "method": "GET",
-      "path": "/events/:source",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bolt-api/src/routes/template.routes.ts",
-      "method": "GET",
-      "path": "/templates",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/activities.routes.ts",
-      "method": "GET",
-      "path": "/activities",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/activities.routes.ts",
-      "method": "GET",
-      "path": "/activities/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/conversion-rates",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/deal-velocity",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/forecast",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/pipeline-summary",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/stale-deals",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/analytics.routes.ts",
-      "method": "GET",
-      "path": "/analytics/win-loss",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/companies.routes.ts",
-      "method": "GET",
-      "path": "/companies",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/companies.routes.ts",
-      "method": "GET",
-      "path": "/companies/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/companies.routes.ts",
-      "method": "GET",
-      "path": "/companies/:id/contacts",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/companies.routes.ts",
-      "method": "GET",
-      "path": "/companies/:id/deals",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/companies.routes.ts",
-      "method": "GET",
-      "path": "/companies/search",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/contacts.routes.ts",
-      "method": "GET",
-      "path": "/contacts",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/contacts.routes.ts",
-      "method": "GET",
-      "path": "/contacts/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/contacts.routes.ts",
-      "method": "GET",
-      "path": "/contacts/search",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/custom-fields.routes.ts",
-      "method": "GET",
-      "path": "/custom-field-definitions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/custom-fields.routes.ts",
-      "method": "GET",
-      "path": "/custom-field-definitions/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/deals.routes.ts",
-      "method": "GET",
-      "path": "/deals",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/deals.routes.ts",
-      "method": "GET",
-      "path": "/deals/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/deals.routes.ts",
-      "method": "GET",
-      "path": "/deals/:id/activities",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/deals.routes.ts",
-      "method": "GET",
-      "path": "/deals/:id/contacts",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/deals.routes.ts",
-      "method": "GET",
-      "path": "/deals/:id/related",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/deals.routes.ts",
-      "method": "GET",
-      "path": "/deals/:id/stage-history",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/dedupe.routes.ts",
-      "method": "GET",
-      "path": "/contacts/:id/duplicates",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/pipelines.routes.ts",
-      "method": "GET",
-      "path": "/pipelines",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/pipelines.routes.ts",
-      "method": "GET",
-      "path": "/pipelines/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/pipelines.routes.ts",
-      "method": "GET",
-      "path": "/pipelines/:id/stages",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/scoring.routes.ts",
-      "method": "GET",
-      "path": "/scoring-rules",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/user-settings.routes.ts",
-      "method": "GET",
-      "path": "/user-settings",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/bond-api/src/routes/ws.routes.ts",
-      "method": "WS",
-      "path": "/ws",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/availability.routes.ts",
-      "method": "GET",
-      "path": "/availability/:userId",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/availability.routes.ts",
-      "method": "GET",
-      "path": "/availability/team",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/availability.routes.ts",
-      "method": "GET",
-      "path": "/working-hours",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/booking-pages.routes.ts",
-      "method": "GET",
-      "path": "/booking-pages",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/booking-pages.routes.ts",
-      "method": "GET",
-      "path": "/booking-pages/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/calendars.routes.ts",
-      "method": "GET",
-      "path": "/calendars",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/connections.routes.ts",
-      "method": "GET",
-      "path": "/connections",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/events.routes.ts",
-      "method": "GET",
-      "path": "/events",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/events.routes.ts",
-      "method": "GET",
-      "path": "/events/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/book-api/src/routes/timeline.routes.ts",
-      "method": "GET",
-      "path": "/timeline",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/collaborator.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/collaborators",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/comment.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/comments",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/yjs-state",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents/by-slug/:slug",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents/recent",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents/search",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents/semantic-search",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents/starred",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/document.routes.ts",
-      "method": "GET",
-      "path": "/documents/stats",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/embed.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/embeds",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/export.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/export/html",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/export.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/export/markdown",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/folder.routes.ts",
-      "method": "GET",
-      "path": "/folders",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/link.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/links",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/template.routes.ts",
-      "method": "GET",
-      "path": "/templates",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/version.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/versions",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/version.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/versions/:v1/diff/:v2",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/routes/version.routes.ts",
-      "method": "GET",
-      "path": "/documents/:id/versions/:versionId",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/ws/handler.ts",
-      "method": "WS",
-      "path": "/ws",
-      "reason": "pending read-gate batch"
-    },
-    {
-      "file": "apps/brief-api/src/ws/handler.ts",
-      "method": "WS",
-      "path": "/ws/:docId",
-      "reason": "pending read-gate batch"
+      "reason": "Bench is outside this read-gate batch. The route has no viewer-level role gate and no enforced requireCan; the catalog has bench.* read ids, so the fix is requireOrgRole(viewer) plus requireCan, as on the Blast, Bond, Beacon, Brief and Board reads, in a Bench batch with its own tests."
     },
     {
       "file": "apps/bureau-api/src/routes/bookings.routes.ts",
       "method": "GET",
       "path": "/rooms/:id/bookings",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/chat.routes.ts",
       "method": "GET",
       "path": "/chat/rooms",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/chat.routes.ts",
       "method": "GET",
       "path": "/chat/rooms/:roomKey/messages",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/floors.routes.ts",
       "method": "GET",
       "path": "/floors",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/floors.routes.ts",
       "method": "GET",
       "path": "/floors/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/knocks.routes.ts",
       "method": "GET",
       "path": "/knocks/inbox",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/me-status.routes.ts",
       "method": "GET",
       "path": "/presence",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/me-status.routes.ts",
       "method": "GET",
       "path": "/presence/locate",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/offices.routes.ts",
       "method": "GET",
       "path": "/offices",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/offices.routes.ts",
       "method": "GET",
       "path": "/offices/mine",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/presence-here.routes.ts",
       "method": "GET",
       "path": "/presence/here",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/presence-where.routes.ts",
       "method": "GET",
       "path": "/presence/where/:userId",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/rooms.routes.ts",
       "method": "GET",
       "path": "/rooms",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/rooms.routes.ts",
       "method": "GET",
       "path": "/rooms/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/settings.routes.ts",
       "method": "GET",
       "path": "/settings",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/summons.routes.ts",
       "method": "GET",
       "path": "/summons/:id",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     },
     {
       "file": "apps/bureau-api/src/routes/ws.routes.ts",
       "method": "WS",
       "path": "/bureau/ws",
-      "reason": "no read-gate batch scheduled yet"
+      "reason": "Bureau is outside this read-gate batch, and the permission catalog has no bureau.* read ids yet. Gating these reads needs the ids added to the manifest and seeded by a migration first, then requireOrgRole(viewer) plus requireCan."
     }
   ]
 }
