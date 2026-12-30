@@ -42,6 +42,7 @@ import {
   BookClientError,
   cancelBookEvent,
   createBookEvent,
+  getBookEvent,
 } from '../services/book-client.service.js';
 import {
   cancelBookingLifecycle,
@@ -197,14 +198,66 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
         );
       }
 
-      // Resolve the Book event id. If the caller supplied one, trust it
-      // (they may be replaying an import or running a recovery script).
-      // Otherwise call book-api to mint a real Book event so the row is
-      // not anchored to a dangling UUID. On Book failure we degrade to a
-      // self-minted UUID + warning — the bureau row is still valid, only
-      // the calendar mirror is missing and can be backfilled later.
+      // Resolve the Book event id. A caller-supplied id (an import or a
+      // recovery script re-anchoring a booking) is accepted only when Book
+      // confirms it is an event on this org's bureau calendar and no other
+      // active booking in the org is anchored to it. Cancelling the booking
+      // cancels the anchored Book event, so an unchecked id would let a
+      // member cancel any event they can name. If Book cannot be reached
+      // the id cannot be checked, and the booking is refused rather than
+      // written with an unverified anchor.
+      //
+      // Without a supplied id, call book-api to mint a real Book event so
+      // the row is not anchored to a dangling UUID. On Book failure we
+      // degrade to a self-minted UUID + warning: the bureau row is still
+      // valid, only the calendar mirror is missing and can be backfilled
+      // later.
       let bookEventId = parsed.data.book_event_id ?? null;
-      if (!bookEventId) {
+      if (bookEventId) {
+        const invalidAnchor = () =>
+          badRequest(
+            request,
+            reply,
+            'book_event_id is not an available Bureau booking event in this organization',
+            [{ field: 'book_event_id', issue: 'not_a_bureau_event' }],
+          );
+        let bookEvent: Awaited<ReturnType<typeof getBookEvent>>;
+        try {
+          bookEvent = await getBookEvent(bookEventId, user.org_id);
+        } catch (err) {
+          const kind = err instanceof BookClientError ? err.kind : 'unknown';
+          const status =
+            err instanceof BookClientError ? err.status : undefined;
+          request.log.warn(
+            { err, kind, status, roomId: room.id, bookEventId },
+            'bookings.create: could not verify the supplied book_event_id with book-api',
+          );
+          return reply.status(503).send({
+            error: {
+              code: 'BOOK_UNAVAILABLE',
+              message:
+                'Could not verify book_event_id with Book right now. Try again, or omit book_event_id.',
+              details: [],
+              request_id: request.id,
+            },
+          });
+        }
+        if (!bookEvent || bookEvent.organization_id !== user.org_id) {
+          return invalidAnchor();
+        }
+        const [anchored] = await db
+          .select({ id: bureauBookings.id })
+          .from(bureauBookings)
+          .where(
+            and(
+              eq(bureauBookings.org_id, user.org_id),
+              eq(bureauBookings.book_event_id, bookEventId),
+              isNull(bureauBookings.cancelled_at),
+            ),
+          )
+          .limit(1);
+        if (anchored) return invalidAnchor();
+      } else {
         try {
           const result = await createBookEvent({
             orgId: user.org_id,

@@ -386,7 +386,7 @@ export function registerBureauTools(
       starts_at: z.string().datetime({ offset: true }).describe('Start time (ISO-8601 with offset)'),
       ends_at: z.string().datetime({ offset: true }).describe('End time (ISO-8601 with offset)'),
       access: z.enum(['open', 'locked']).optional().describe("'open' lets non-attendees wander in; 'locked' (default behavior) holds the room private for the meeting"),
-      book_event_id: z.string().uuid().optional().describe('Optional Book event id to anchor against (skips the internal book-api call)'),
+      book_event_id: z.string().uuid().optional().describe('Optional Book event id to anchor against instead of minting a new Book event. Must be an event on this org\'s Bureau calendar that no other active booking is anchored to; anything else is refused with 400.'),
       confirm_action: z.boolean().describe('Must be true to actually book. Call once with false (or omit) to preview, then call again with true.'),
     },
     returns: z.object({ data: bookingShape }),

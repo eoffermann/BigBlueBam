@@ -56,6 +56,7 @@ vi.mock('../src/services/book-client.service.js', () => ({
   BookClientError: class BookClientError extends Error {},
   cancelBookEvent: h.cancelBookEvent,
   createBookEvent: vi.fn(),
+  getBookEvent: vi.fn(),
 }));
 
 import bookingsRoutes from '../src/routes/bookings.routes.js';

@@ -5,18 +5,28 @@ import type { SQL } from 'drizzle-orm';
 
 // The internal event cancel and get routes take the org the calling
 // service acts for (cancel: body `org_id`, get: query `org_id`) and look
-// the event up within that org. An event in another org reads as 404 and
+// the event up within that org, on that org's bureau calendar. An event in
+// another org, or on any other calendar of the same org, reads as 404 and
 // is left unchanged.
 //
-// The database stand-in holds one event and evaluates the id and
-// organization_id equality predicates of each query against it, so a
-// lookup that omits the org predicate still finds the row.
+// The database stand-in holds one event and two calendars of the org (its
+// bureau calendar and a member's personal calendar). It evaluates each
+// query's id and organization_id equality predicates against the event,
+// and its "calendar_id in (select ... from book_calendars where ...)"
+// predicate against the calendars, so a lookup that omits a predicate
+// still finds the row.
 
 const SECRET = 's'.repeat(40);
 const ORG = '81818181-8181-4818-8818-818181818181';
 const OTHER_ORG = '82828282-8282-4828-8828-828282828282';
 const EVENT = '83838383-8383-4838-8838-838383838383';
 const CAL = '84848484-8484-4848-8848-848484848484';
+const PERSONAL_CAL = '85858585-8585-4858-8858-858585858585';
+
+const calendars: Record<string, unknown>[] = [
+  { id: CAL, organization_id: ORG, calendar_type: 'bureau' },
+  { id: PERSONAL_CAL, organization_id: ORG, calendar_type: 'personal' },
+];
 
 const h = vi.hoisted(() => ({
   row: {} as Record<string, unknown>,
@@ -48,9 +58,29 @@ function equalities(where: unknown): Record<string, unknown> {
   return out;
 }
 
+/**
+ * The calendar ids a "calendar_id in (select ... from book_calendars
+ * where ...)" predicate admits, or null when the query has no such
+ * predicate.
+ */
+function admittedCalendars(where: unknown): string[] | null {
+  const { sql, params } = dialect.sqlToQuery(where as SQL);
+  const sub = sql.match(/"book_events"\."calendar_id" in \(select (.*?)\)/);
+  if (!sub) return null;
+  const eqs: Record<string, unknown> = {};
+  for (const m of (sub[1] ?? '').matchAll(/"book_calendars"\."(\w+)" = \$(\d+)/g)) {
+    eqs[m[1] ?? ''] = params[Number(m[2]) - 1];
+  }
+  return calendars
+    .filter((c) => Object.entries(eqs).every(([col, val]) => c[col] === val))
+    .map((c) => String(c.id));
+}
+
 function matches(where: unknown): boolean {
   const eqs = equalities(where);
-  return Object.entries(eqs).every(([col, val]) => h.row[col] === val);
+  if (!Object.entries(eqs).every(([col, val]) => h.row[col] === val)) return false;
+  const admitted = admittedCalendars(where);
+  return admitted === null || admitted.includes(String(h.row.calendar_id));
 }
 
 vi.mock('../src/db/index.js', () => {
@@ -196,5 +226,46 @@ describe('internal event get org scope', () => {
     });
     expect(res.statusCode).toBe(400);
     expect(res.json().error.code).toBe('VALIDATION_ERROR');
+  });
+});
+
+describe('internal event routes bureau calendar scope', () => {
+  it('cancels an event on the org bureau calendar, limiting lookup and update to it', async () => {
+    const res = await cancel({ org_id: ORG });
+    expect(res.statusCode).toBe(200);
+    expect(h.row.status).toBe('cancelled');
+    expect(admittedCalendars(h.selects[0])).toEqual([CAL]);
+    expect(admittedCalendars(h.updates[0]?.where)).toEqual([CAL]);
+  });
+
+  it('returns 404 and leaves a same-org event on a personal calendar unchanged', async () => {
+    h.row.calendar_id = PERSONAL_CAL;
+    const res = await cancel({ org_id: ORG });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('NOT_FOUND');
+    expect(h.row.status).toBe('confirmed');
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('gets an event on the org bureau calendar, limiting the lookup to it', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/internal/events/${EVENT}?org_id=${ORG}`,
+      headers,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.calendar_id).toBe(CAL);
+    expect(admittedCalendars(h.selects[0])).toEqual([CAL]);
+  });
+
+  it('returns 404 on get for a same-org event on a personal calendar', async () => {
+    h.row.calendar_id = PERSONAL_CAL;
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/internal/events/${EVENT}?org_id=${ORG}`,
+      headers,
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('NOT_FOUND');
   });
 });

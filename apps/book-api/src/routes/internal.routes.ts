@@ -42,7 +42,7 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { timingSafeEqual } from 'node:crypto';
 import { db } from '../db/index.js';
 import { env } from '../env.js';
@@ -144,6 +144,21 @@ const getParams = z.object({
 const orgScope = z.object({
   org_id: z.string().uuid(),
 });
+
+/**
+ * The events the internal cancel and get routes may touch: the event with
+ * this id, in this org, on that org's bureau calendar. These routes exist
+ * for Bureau's own room-booking events, so an event on any other calendar
+ * (a member's personal calendar, a team calendar) reads as not found and
+ * is never updated here, whatever id the caller passes.
+ */
+function bureauEventCondition(eventId: string, orgId: string): SQL {
+  return and(
+    eq(bookEvents.id, eventId),
+    eq(bookEvents.organization_id, orgId),
+    sql`${bookEvents.calendar_id} in (select ${bookCalendars.id} from ${bookCalendars} where ${bookCalendars.organization_id} = ${orgId} and ${bookCalendars.calendar_type} = ${'bureau'})`,
+  ) as SQL;
+}
 
 function validationError(
   request: FastifyRequest,
@@ -370,7 +385,8 @@ export default async function internalRoutes(fastify: FastifyInstance) {
    * Bureau-driven cancellation. Flips the event status to 'cancelled'.
    * Body: { org_id } (required), the org the caller is acting for.
    * Idempotent: cancelling an already-cancelled event is a no-op success.
-   * Returns 404 if the event does not exist in that org.
+   * Returns 404 unless the event is on that org's bureau calendar
+   * (bureauEventCondition).
    */
   fastify.post(
     '/internal/events/:id/cancel',
@@ -390,12 +406,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       const [existing] = await db
         .select({ id: bookEvents.id, status: bookEvents.status })
         .from(bookEvents)
-        .where(
-          and(
-            eq(bookEvents.id, parsed.data.id),
-            eq(bookEvents.organization_id, orgId),
-          ),
-        )
+        .where(bureauEventCondition(parsed.data.id, orgId))
         .limit(1);
 
       if (!existing) {
@@ -418,12 +429,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       const [updated] = await db
         .update(bookEvents)
         .set({ status: 'cancelled', updated_at: new Date() })
-        .where(
-          and(
-            eq(bookEvents.id, existing.id),
-            eq(bookEvents.organization_id, orgId),
-          ),
-        )
+        .where(bureauEventCondition(existing.id, orgId))
         .returning({ id: bookEvents.id, status: bookEvents.status });
 
       return reply.status(200).send({ data: updated });
@@ -439,7 +445,8 @@ export default async function internalRoutes(fastify: FastifyInstance) {
    * the v1 consumer (Bureau) does not need them.
    *
    * Query: ?org_id= (required), the org the caller is acting for.
-   * Returns 404 if the event does not exist in that org.
+   * Returns 404 unless the event is on that org's bureau calendar
+   * (bureauEventCondition).
    */
   fastify.get(
     '/internal/events/:id',
@@ -467,12 +474,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
           calendar_id: bookEvents.calendar_id,
         })
         .from(bookEvents)
-        .where(
-          and(
-            eq(bookEvents.id, parsed.data.id),
-            eq(bookEvents.organization_id, scope.data.org_id),
-          ),
-        )
+        .where(bureauEventCondition(parsed.data.id, scope.data.org_id))
         .limit(1);
 
       if (!event) {
