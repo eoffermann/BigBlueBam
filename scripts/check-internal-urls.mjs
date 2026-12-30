@@ -17,7 +17,8 @@
 //
 // Live mode (--live): additionally reads key NAMES (never values) of each
 // Railway service with the Railway CLI and fails when a key the code reads is
-// unset there. Needs a Railway-linked checkout and `railway login`.
+// unset there. Needs a Railway-linked checkout and `railway login`; from a
+// worktree that is not linked, set RAILWAY_LINKED_DIR to a linked checkout.
 //
 // Boot check: the same per-service key list is written to
 // packages/shared/src/internal-address-keys.generated.ts, which each service
@@ -182,7 +183,9 @@ export function renderKeysModule(reads, deployedNames) {
 /** Key names set on a Railway service (values are discarded). */
 function liveKeyNames(service) {
   const out = execFileSync('railway', ['variables', '--service', service, '--kv'], {
-    cwd: REPO,
+    // The Railway CLI finds the project from the directory it is linked in,
+    // so a worktree that is not linked can point at a linked checkout.
+    cwd: process.env.RAILWAY_LINKED_DIR || REPO,
     shell: process.platform === 'win32',
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
