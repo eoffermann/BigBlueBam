@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { eq, and, gte, lte, sql, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { bookEvents, bookEventAttendees } from '../db/schema/index.js';
-import { notFound, badRequest } from '../lib/utils.js';
+import {
+  bookCalendars,
+  bookEvents,
+  bookEventAttendees,
+  organizationMemberships,
+} from '../db/schema/index.js';
+import { notFound, badRequest, forbidden } from '../lib/utils.js';
 import { eventUrl } from '../lib/urls.js';
 import { eventVisibleCondition } from '../lib/calendar-visibility.js';
 import { buildSurfaceHuddleRoomName } from '@bigbluebam/shared';
-import { getCalendarForEvents } from './calendar.service.js';
+import { getCalendarForEvents, mayEditEvent, type CalendarEditor } from './calendar.service.js';
 
 /**
  * Canonical LiveKit room for a Book-native event (D-4). Matches the v2
@@ -134,7 +139,8 @@ export async function listEvents(filters: EventFilters) {
  * see (on another user's personal calendar, and neither created nor
  * attended by the viewer) is reported as not found. Update, cancel and RSVP
  * go through the same check, so they neither change nor return an event
- * the caller cannot read.
+ * the caller cannot read. Update and cancel also need the edit rule
+ * (getEventForEdit); RSVP needs only this one and an attendee row.
  */
 export async function getEvent(id: string, orgId: string, viewerId: string) {
   const [event] = await db
@@ -162,6 +168,60 @@ function visibleEventCondition(id: string, orgId: string, viewerId: string) {
   );
 }
 
+/**
+ * Loads an event the caller is about to change or cancel. One the caller
+ * cannot see is not found (getEvent); one they can see but may not edit
+ * (calendar.service.ts mayEditEvent) is refused. Call before writing.
+ */
+async function getEventForEdit(id: string, orgId: string, editor: CalendarEditor) {
+  const event = await getEvent(id, orgId, editor.id);
+
+  const [calendar] = await db
+    .select({
+      calendar_type: bookCalendars.calendar_type,
+      owner_user_id: bookCalendars.owner_user_id,
+    })
+    .from(bookCalendars)
+    .where(and(eq(bookCalendars.id, event.calendar_id), eq(bookCalendars.organization_id, orgId)))
+    .limit(1);
+
+  if (!mayEditEvent(event, calendar ?? null, editor)) {
+    throw forbidden('Only the event creator, the calendar owner or an org admin or owner can change this event');
+  }
+  return event;
+}
+
+/**
+ * Every attendee named by user_id must be a member of the event's org (an
+ * organization_memberships row, the rule in @bigbluebam/db-stubs
+ * orgMemberCondition). An attendee given only by email is an external
+ * guest and is not checked. Call before writing anything.
+ */
+async function assertAttendeesInOrg(
+  attendees: CreateEventInput['attendees'],
+  orgId: string,
+) {
+  const ids = [
+    ...new Set((attendees ?? []).map((a) => a.user_id).filter((id): id is string => !!id)),
+  ];
+  if (ids.length === 0) return;
+
+  const rows = await db
+    .select({ user_id: organizationMemberships.user_id })
+    .from(organizationMemberships)
+    .where(
+      and(
+        inArray(organizationMemberships.user_id, ids),
+        eq(organizationMemberships.org_id, orgId),
+      ),
+    );
+
+  const members = new Set(rows.map((r) => r.user_id));
+  if (ids.some((id) => !members.has(id))) {
+    throw badRequest('Every attendee given by user_id must be a member of this organization');
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Create event
 // ---------------------------------------------------------------------------
@@ -187,6 +247,10 @@ export async function createEvent(
   // events to (calendar.service.ts mayAddEventsToCalendar). Its iCal feed
   // serves whatever is on it, so check before writing anything.
   await getCalendarForEvents(input.calendar_id, orgId, { id: userId, canManageAny: canManageAnyCalendar });
+
+  // Attendees named by user_id must belong to this org: an attendee's
+  // events count against their free/busy time (availability.service.ts).
+  await assertAttendeesInOrg(input.attendees, orgId);
 
   // D-4: every Book-native event without an explicit external meeting URL
   // gets the canonical huddle room + a deep link to the event page as its
@@ -241,6 +305,11 @@ export async function createEvent(
 // Update event
 // ---------------------------------------------------------------------------
 
+/**
+ * `canManageAnyCalendar` is the caller's standing as an org admin or owner,
+ * as for createEvent. The caller must be allowed to edit the event
+ * (getEventForEdit), and, when moving it, to add events to the new calendar.
+ */
 export async function updateEvent(
   id: string,
   orgId: string,
@@ -248,11 +317,12 @@ export async function updateEvent(
   input: UpdateEventInput,
   canManageAnyCalendar = false,
 ) {
-  const existing = await getEvent(id, orgId, viewerId);
+  const editor: CalendarEditor = { id: viewerId, canManageAny: canManageAnyCalendar };
+  const existing = await getEventForEdit(id, orgId, editor);
 
   // Moving the event puts it on another calendar: the same check as createEvent.
   if (input.calendar_id !== undefined && input.calendar_id !== existing.calendar_id) {
-    await getCalendarForEvents(input.calendar_id, orgId, { id: viewerId, canManageAny: canManageAnyCalendar });
+    await getCalendarForEvents(input.calendar_id, orgId, editor);
   }
 
   const updates: Record<string, unknown> = { ...input, updated_at: new Date() };
@@ -273,8 +343,14 @@ export async function updateEvent(
 // Delete/cancel event
 // ---------------------------------------------------------------------------
 
-export async function deleteEvent(id: string, orgId: string, viewerId: string) {
-  await getEvent(id, orgId, viewerId);
+/** Cancels an event; the same edit rule as updateEvent. */
+export async function deleteEvent(
+  id: string,
+  orgId: string,
+  viewerId: string,
+  canManageAnyCalendar = false,
+) {
+  await getEventForEdit(id, orgId, { id: viewerId, canManageAny: canManageAnyCalendar });
 
   // Soft-cancel rather than hard-delete
   const [updated] = await db

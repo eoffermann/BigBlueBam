@@ -253,8 +253,10 @@ export async function getPublicBookingPage(slug: string) {
 export async function getPublicSlots(slug: string, startDate: string, endDate: string) {
   const page = await getPublicBookingPage(slug);
 
+  // Free/busy as seen from the page's org: only that org's events count.
   const slots = await availabilityService.getAvailability(
     page.owner_user_id,
+    page.organization_id,
     startDate,
     endDate,
   );

@@ -73,6 +73,7 @@ export default async function availabilityRoutes(fastify: FastifyInstance) {
 
       const slots = await availabilityService.getAvailability(
         request.params.userId,
+        request.user!.org_id,
         query.start_date,
         query.end_date,
       );
@@ -105,6 +106,7 @@ export default async function availabilityRoutes(fastify: FastifyInstance) {
 
       const result = await availabilityService.getTeamAvailability(
         userIds,
+        request.user!.org_id,
         query.start_date,
         query.end_date,
       );
@@ -162,6 +164,7 @@ export default async function availabilityRoutes(fastify: FastifyInstance) {
       const filteredIds = sameOrgMembers.map((m) => m.user_id);
 
       const result = await availabilityService.findMeetingTimeForMixedRoster({
+        organization_id: request.user!.org_id,
         user_ids: filteredIds,
         duration_minutes: body.duration_minutes,
         window: body.window,

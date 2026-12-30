@@ -67,6 +67,7 @@ const HUMAN_A = '11111111-1111-1111-1111-111111111111';
 const HUMAN_B = '22222222-2222-2222-2222-222222222222';
 const AGENT = '33333333-3333-3333-3333-333333333333';
 const SERVICE = '44444444-4444-4444-4444-444444444444';
+const ORG = '55555555-5555-5555-5555-555555555555';
 
 describe('findMeetingTimeForMixedRoster (§18 Wave 5)', () => {
   let service: typeof import('../src/services/availability.service.js');
@@ -105,6 +106,7 @@ describe('findMeetingTimeForMixedRoster (§18 Wave 5)', () => {
       .mockReturnValueOnce(makeChain([])); // external events
 
     const result = await service.findMeetingTimeForMixedRoster({
+      organization_id: ORG,
       user_ids: [HUMAN_A, HUMAN_B],
       duration_minutes: 30,
       window: {
@@ -142,6 +144,7 @@ describe('findMeetingTimeForMixedRoster (§18 Wave 5)', () => {
       .mockReturnValueOnce(makeChain([])); // external events
 
     const result = await service.findMeetingTimeForMixedRoster({
+      organization_id: ORG,
       user_ids: [HUMAN_A, AGENT, SERVICE],
       duration_minutes: 30,
       window: {
@@ -175,6 +178,7 @@ describe('findMeetingTimeForMixedRoster (§18 Wave 5)', () => {
     );
 
     const result = await service.findMeetingTimeForMixedRoster({
+      organization_id: ORG,
       user_ids: [AGENT, SERVICE],
       duration_minutes: 30,
       window: {
@@ -197,6 +201,7 @@ describe('findMeetingTimeForMixedRoster (§18 Wave 5)', () => {
     mockSelect.mockReturnValueOnce(makeChain([{ id: AGENT, kind: 'agent' }]));
 
     const result = await service.findMeetingTimeForMixedRoster({
+      organization_id: ORG,
       user_ids: [AGENT],
       duration_minutes: 60,
       window: {
@@ -229,6 +234,7 @@ describe('findMeetingTimeForMixedRoster (§18 Wave 5)', () => {
       .mockReturnValueOnce(makeChain([])); // external events
 
     const result = await service.findMeetingTimeForMixedRoster({
+      organization_id: ORG,
       user_ids: [HUMAN_A, AGENT],
       duration_minutes: 30,
       window: {

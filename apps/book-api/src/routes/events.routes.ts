@@ -184,6 +184,7 @@ export default async function eventRoutes(fastify: FastifyInstance) {
         request.params.id,
         request.user!.org_id,
         request.user!.id,
+        isOrgAdminOrOwner(request.user),
       );
       // deleteEvent is a soft-cancel: the row still exists with status set
       // to 'cancelled', so enriching after the call still yields the full

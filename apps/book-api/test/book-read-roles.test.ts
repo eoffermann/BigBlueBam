@@ -240,7 +240,7 @@ for (const mode of MODES) {
       expect(svc.updateEvent).toHaveBeenCalledWith(ID, ORG, CALLER, {}, false);
       const cancelled = await app.inject({ method: 'DELETE', url: `/events/${ID}` });
       expect(cancelled.statusCode).toBe(200);
-      expect(svc.deleteEvent).toHaveBeenCalledWith(ID, ORG, CALLER);
+      expect(svc.deleteEvent).toHaveBeenCalledWith(ID, ORG, CALLER, false);
     });
   });
 }
