@@ -8,7 +8,7 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import { broadcastToOrg } from '../services/realtime.js';
 import { logAudit } from '../services/audit.js';
 import { invalidateBanterSettingsCache } from '../services/settings-cache.js';
-import { checkOutboundUrl, safeFetch } from '@bigbluebam/shared/outbound-url';
+import { checkOutboundUrl, safeFetch, WEB_PORTS_ONLY } from '@bigbluebam/shared/outbound-url';
 
 // ── Schemas ──────────────────────────────────────────────────────
 
@@ -79,8 +79,17 @@ const reorderGroupsSchema = z.object({
  * STT/TTS providers are AI model providers configured by Banter admins, so
  * they share the LLM exemption list (BBB_OUTBOUND_ALLOWED_LLM_HOSTS).
  */
+/**
+ * The one rule for provider endpoints an org admin enters (STT, TTS and the
+ * voice agent's LLM): public internet hosts on ports 80/443, unless an
+ * operator exempted the host for AI providers (BBB_OUTBOUND_ALLOWED_LLM_HOSTS),
+ * which may then use any port. Applied when the settings are saved and again
+ * on every probe request (safeFetch re-checks DNS answers and redirects).
+ */
+const PROVIDER_URL_POLICY = { operatorExemption: 'llm', allowedPorts: WEB_PORTS_ONLY } as const;
+
 function validateExternalUrl(url: string): { valid: boolean; reason?: string } {
-  const r = checkOutboundUrl(url, { operatorExemption: 'llm' });
+  const r = checkOutboundUrl(url, PROVIDER_URL_POLICY);
   return r.ok ? { valid: true } : { valid: false, reason: r.reason };
 }
 
@@ -89,7 +98,7 @@ async function probeProviderUrl(url: string): Promise<Response> {
   const res = await safeFetch(
     url,
     { method: 'GET' },
-    { timeoutMs: 10_000, maxRedirects: 3, operatorExemption: 'llm' },
+    { timeoutMs: 10_000, maxRedirects: 3, ...PROVIDER_URL_POLICY },
   );
   await res.body?.cancel().catch(() => {});
   return res;
@@ -183,6 +192,29 @@ function normalizeEndpoint(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const v = value.trim();
   return v.length > 0 ? v : null;
+}
+
+/**
+ * Endpoint values in the provider configs of a settings save that break the
+ * provider URL rule. A bare hostname (the `host` key) is checked as https.
+ * Returns one `{ field, issue }` per bad value, for a 400 VALIDATION_ERROR.
+ */
+export function providerEndpointProblems(
+  body: Partial<Record<(typeof PROVIDER_CONFIG_FIELDS)[number], unknown>>,
+): Array<{ field: string; issue: string }> {
+  const problems: Array<{ field: string; issue: string }> = [];
+  for (const field of PROVIDER_CONFIG_FIELDS) {
+    const config = body[field];
+    if (!config || typeof config !== 'object') continue;
+    for (const key of PROVIDER_ENDPOINT_KEYS) {
+      const value = normalizeEndpoint((config as Record<string, unknown>)[key]);
+      if (value === null) continue;
+      const candidate = value.includes('://') ? value : `https://${value}`;
+      const check = validateExternalUrl(candidate);
+      if (!check.valid) problems.push({ field: `${field}.${key}`, issue: check.reason ?? 'not allowed' });
+    }
+  }
+  return problems;
 }
 
 /** True when the incoming config names a different endpoint than the stored one. */
@@ -298,6 +330,20 @@ export default async function adminRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const user = request.user!;
       const parsedBody = updateSettingsSchema.parse(request.body);
+
+      // Provider endpoints must pass the outbound URL rule before they are
+      // stored (the probes re-check them on every request).
+      const endpointProblems = providerEndpointProblems(parsedBody);
+      if (endpointProblems.length > 0) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'A provider endpoint is not an allowed destination',
+            details: endpointProblems,
+            request_id: request.id,
+          },
+        });
+      }
 
       // Upsert settings
       const [existing] = await db

@@ -297,4 +297,52 @@ describe('Banter admin settings keep secrets private', () => {
     });
     expect(res.statusCode).toBe(403);
   });
+
+  // Provider endpoints are checked against the outbound URL rule when saved.
+  it.each([
+    ['stt_provider_config', 'endpoint_url', 'http://10.0.0.5/v1'],
+    ['tts_provider_config', 'url', 'http://169.254.169.254/latest/'],
+    ['ai_voice_agent_llm_config', 'base_url', 'http://minio:9000/'],
+    ['stt_provider_config', 'host', 'qdrant.railway.internal'],
+    ['tts_provider_config', 'url', 'https://tts.example:6379/'],
+    ['stt_provider_config', 'api_base', 'ftp://stt.example/'],
+  ])('refuses to save %s.%s = %s and stores nothing', async (field, key, value) => {
+    h.state.user = userWithRole('admin');
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/v1/admin/settings',
+      payload: { [field]: { [key]: value } },
+    });
+    expect(res.statusCode).toBe(400);
+    const body = res.json();
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(body.error.details[0].field).toBe(`${field}.${key}`);
+    expect(h.state.lastSet).toBeNull();
+  });
+
+  it('saves a public https provider endpoint', async () => {
+    h.state.user = userWithRole('admin');
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/v1/admin/settings',
+      payload: { tts_provider_config: { url: 'https://tts.example/health', voice: 'v1' } },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(h.state.row.tts_provider_config).toMatchObject({ url: 'https://tts.example/health' });
+  });
+
+  it('saves an operator-exempt self-hosted endpoint on its own port', async () => {
+    process.env.BBB_OUTBOUND_ALLOWED_LLM_HOSTS = 'ollama';
+    try {
+      h.state.user = userWithRole('admin');
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/v1/admin/settings',
+        payload: { ai_voice_agent_llm_config: { base_url: 'http://ollama:11434', model: 'm-1' } },
+      });
+      expect(res.statusCode).toBe(200);
+    } finally {
+      delete process.env.BBB_OUTBOUND_ALLOWED_LLM_HOSTS;
+    }
+  });
 });

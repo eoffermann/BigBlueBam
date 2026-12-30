@@ -103,6 +103,21 @@ function isZodLikeError(err: unknown): err is { issues: Array<{ path: unknown[];
   return !!err && typeof err === 'object' && 'issues' in err && Array.isArray((err as { issues: unknown }).issues);
 }
 
+/**
+ * True when Postgres refused a value because it is not valid text for the
+ * column's type (SQLSTATE 22P02: a malformed uuid, integer or enum label in
+ * a path param or query). That is a bad request, not a server fault. The
+ * error may come straight from postgres-js or wrapped by Drizzle in `cause`.
+ */
+export function isInvalidTextRepresentation(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let i = 0; i < 5 && cur && typeof cur === 'object'; i++) {
+    if ((cur as { code?: unknown }).code === '22P02') return true;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export function createErrorHandler(options: CreateErrorHandlerOptions) {
   return async function errorHandler(
     error: FastifyError,
@@ -142,6 +157,20 @@ export function createErrorHandler(options: CreateErrorHandlerOptions) {
           code: 'VALIDATION_ERROR',
           message: error.message ?? 'Validation failed',
           details: error.validation.map((v) => ({ field: v.instancePath ?? v.schemaPath, issue: v.message })),
+          request_id: String(requestId),
+        },
+      };
+      return reply.status(400).send(envelope);
+    }
+
+    if (isInvalidTextRepresentation(error)) {
+      // Logged at warn so a server-built bad cast still shows up in the logs.
+      request.log.warn({ request_id: requestId, route: request.url.split('?')[0] }, 'malformed value refused by Postgres (22P02)');
+      const envelope: ErrorEnvelope = {
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'A value in the request has the wrong format',
+          details: [],
           request_id: String(requestId),
         },
       };
