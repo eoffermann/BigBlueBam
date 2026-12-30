@@ -249,7 +249,8 @@ export async function createEvent(
   await getCalendarForEvents(input.calendar_id, orgId, { id: userId, canManageAny: canManageAnyCalendar });
 
   // Attendees named by user_id must belong to this org: an attendee's
-  // events count against their free/busy time (availability.service.ts).
+  // events in their own orgs count against their free/busy time
+  // (availability.service.ts getAvailability).
   await assertAttendeesInOrg(input.attendees, orgId);
 
   // D-4: every Book-native event without an explicit external meeting URL

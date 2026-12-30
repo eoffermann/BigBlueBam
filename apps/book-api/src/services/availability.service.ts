@@ -6,6 +6,7 @@ import {
   bookExternalEvents,
 } from '../db/schema/index.js';
 import { users } from '../db/schema/bbb-refs.js';
+import { orgMemberCondition } from '@bigbluebam/db-stubs';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -29,16 +30,16 @@ export interface WorkingHoursInput {
 // ---------------------------------------------------------------------------
 
 /**
- * A user's free slots as seen from one org. `orgId` is the org being asked
- * about: the caller's org for member queries, the booking page's org for
- * public slots. Only that org's Book events count as busy, so an event in
- * another org (where anyone could name this user as an attendee) never
- * blocks time here. The user's own synced external events and working
- * hours are the user's, not an org's, and always count.
+ * A user's free slots. Busy time is every Book event the user created or
+ * attends in any org the user is a member of (organization_memberships,
+ * the db-stubs orgMemberCondition rule), so a person in two orgs is not
+ * offered time they already spend in the other one. An event row in an org
+ * the user does not belong to never counts: createEvent refuses such
+ * attendees, and this also ignores any written before that check. The
+ * user's own synced external events and working hours always count.
  */
 export async function getAvailability(
   userId: string,
-  orgId: string,
   startDate: string,
   endDate: string,
 ): Promise<AvailabilitySlot[]> {
@@ -55,7 +56,8 @@ export async function getAvailability(
     return []; // No working hours configured
   }
 
-  // 2. Get this org's Book events where user is attendee or creator
+  // 2. Get Book events where user is attendee or creator, in orgs the user
+  //    is a member of
   const events = await db
     .select({
       start_at: bookEvents.start_at,
@@ -65,7 +67,7 @@ export async function getAvailability(
     .from(bookEvents)
     .where(
       and(
-        eq(bookEvents.organization_id, orgId),
+        orgMemberCondition(sql`${userId}`, bookEvents.organization_id),
         gte(bookEvents.end_at, rangeStart),
         lte(bookEvents.start_at, rangeEnd),
         or(
@@ -148,14 +150,13 @@ export async function getAvailability(
 
 export async function getTeamAvailability(
   userIds: string[],
-  orgId: string,
   startDate: string,
   endDate: string,
 ): Promise<Record<string, AvailabilitySlot[]>> {
   const result: Record<string, AvailabilitySlot[]> = {};
 
   for (const userId of userIds) {
-    result[userId] = await getAvailability(userId, orgId, startDate, endDate);
+    result[userId] = await getAvailability(userId, startDate, endDate);
   }
 
   return result;
@@ -201,8 +202,6 @@ export interface MixedMeetingSlot {
 }
 
 export interface FindMeetingTimeForMixedRosterParams {
-  /** The org being asked about (the caller's); only its Book events count as busy. */
-  organization_id: string;
   user_ids: string[];
   duration_minutes: number;
   window: { since: string; until: string };
@@ -307,7 +306,7 @@ export async function findMeetingTimeForMixedRoster(
   const perUser = await Promise.all(
     humanIds.map(async (id) => ({
       id,
-      slots: await getAvailability(id, params.organization_id, params.window.since, params.window.until),
+      slots: await getAvailability(id, params.window.since, params.window.until),
     })),
   );
 

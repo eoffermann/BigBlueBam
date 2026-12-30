@@ -4,9 +4,9 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 // Three rules about who an event involves and who may change it:
 //   - An attendee named by user_id must be a member of the event's org.
 //     An attendee given only by email is an external guest.
-//   - Free/busy time is computed from the Book events of the org being
-//     asked about: the caller's org for member queries, the booking page's
-//     org for public slots.
+//   - Free/busy time counts the Book events a user created or attends in
+//     every org the user is a member of, and none in an org the user is not
+//     in, whichever org is asking.
 //   - Changing or cancelling an event needs the edit rule
 //     (calendar.service.ts mayEditEvent): the event's creator, the
 //     calendar's owner, an org admin or owner, or any member on a shared
@@ -181,7 +181,10 @@ describe('createEvent attendees', () => {
 // Availability
 // ---------------------------------------------------------------------------
 
-describe("availability counts only the asked org's events", () => {
+describe("availability counts the user's events in the orgs the user belongs to", () => {
+  const ORG_C = 'b4b4b4b4-b4b4-4b4b-8b4b-b4b4b4b4b4b4';
+  const WINDOW = { since: '2027-01-04T00:00:00.000Z', until: '2027-01-05T00:00:00.000Z' };
+
   const workingHours = [0, 1, 2, 3, 4, 5, 6].map((d) => ({
     day_of_week: d,
     start_time: '09:00:00',
@@ -189,32 +192,62 @@ describe("availability counts only the asked org's events", () => {
     enabled: true,
   }));
 
-  /** The Book events query getAvailability ran. */
-  function eventsQuery() {
-    return selectWhereQueries().find(({ sql }) => sql.includes('"book_events"."end_at" >='));
+  /** MEMBER belongs to org A (the asking org) and org C, not org B. */
+  const memberships = new Map([[MEMBER, new Set([ORG_A, ORG_C])]]);
+
+  /** Book events MEMBER created or attends. */
+  const IN_NON_MEMBER_ORG = { start: '2027-01-04T10:00:00.000Z', end: '2027-01-04T11:00:00.000Z' };
+  const IN_OTHER_MEMBER_ORG = { start: '2027-01-04T13:00:00.000Z', end: '2027-01-04T14:00:00.000Z' };
+  const userEvents = [
+    // A row in an org MEMBER is not in (an attendee row written before the
+    // attendee check existed).
+    { organization_id: ORG_B, ...IN_NON_MEMBER_ORG },
+    // MEMBER's real meeting in their other org.
+    { organization_id: ORG_C, ...IN_OTHER_MEMBER_ORG },
+  ];
+
+  /**
+   * Stands in for Postgres on the Book events query: applies the org part
+   * of its WHERE clause to userEvents. It understands the two forms that
+   * condition can take: a membership test on the checked user's orgs, or a
+   * fixed org id.
+   */
+  function eventsQueryChain() {
+    const c = chain([]);
+    c.where = vi.fn((cond: unknown) => {
+      const { sql, params } = dialect.sqlToQuery(cond as any);
+      let rows = userEvents;
+      const member =
+        /om_member\.user_id = \$(\d+) and om_member\.org_id = "book_events"\."organization_id"/.exec(sql);
+      const fixed = /"book_events"\."organization_id" = \$(\d+)/.exec(sql);
+      if (member) {
+        const orgs = memberships.get(params[Number(member[1]) - 1] as string) ?? new Set<string>();
+        rows = rows.filter((e) => orgs.has(e.organization_id));
+      } else if (fixed) {
+        rows = rows.filter((e) => e.organization_id === params[Number(fixed[1]) - 1]);
+      }
+      return chain(
+        rows.map((e) => ({ start_at: new Date(e.start), end_at: new Date(e.end), visibility: 'busy' })),
+      );
+    });
+    return c;
   }
 
-  it('reads a member query against the given org only', async () => {
-    // Working hours, then Book events (none in org A), then external events.
-    mockSelect
-      .mockImplementationOnce(() => chain(workingHours))
-      .mockImplementationOnce(() => chain([]))
-      .mockImplementation(() => chain([]));
-    const { getAvailability } = await import('../src/services/availability.service.js');
-    await getAvailability(MEMBER, ORG_A, '2027-01-04T00:00:00.000Z', '2027-01-05T00:00:00.000Z');
-    const q = eventsQuery();
-    expect(q).toBeDefined();
-    expect(paramFor(q!, '"book_events"."organization_id"')).toBe(ORG_A);
-    expect(q!.params).not.toContain(ORG_B);
-  });
+  /** True when some free slot overlaps the interval. */
+  function freeDuring(slots: Array<{ start: string; end: string }>, interval: { start: string; end: string }) {
+    const s = new Date(interval.start).getTime();
+    const e = new Date(interval.end).getTime();
+    return slots.some((slot) => new Date(slot.start).getTime() < e && new Date(slot.end).getTime() > s);
+  }
 
-  it("reads public booking slots against the booking page's org", async () => {
+  /** getPublicSlots: the page, its owner, then the owner's working hours, Book events, external events. */
+  async function publicSlots() {
     const page = {
       id: 'p1',
       title: 'Intro call',
       duration_minutes: 30,
       owner_user_id: MEMBER,
-      organization_id: ORG_B,
+      organization_id: ORG_A,
       buffer_before_min: 0,
       buffer_after_min: 0,
     };
@@ -222,31 +255,52 @@ describe("availability counts only the asked org's events", () => {
       .mockImplementationOnce(() => chain([page]))
       .mockImplementationOnce(() => chain([{ display_name: 'Owner', avatar_url: null }]))
       .mockImplementationOnce(() => chain(workingHours))
-      .mockImplementationOnce(() => chain([]))
+      .mockImplementationOnce(() => eventsQueryChain())
       .mockImplementation(() => chain([]));
     const { getPublicSlots } = await import('../src/services/booking-page.service.js');
-    await getPublicSlots('intro', '2027-01-04T00:00:00.000Z', '2027-01-05T00:00:00.000Z');
-    const q = eventsQuery();
-    expect(q).toBeDefined();
-    expect(paramFor(q!, '"book_events"."organization_id"')).toBe(ORG_B);
+    const { data } = await getPublicSlots('intro', WINDOW.since, WINDOW.until);
+    return data.map((s) => ({ start: s.start_at, end: s.end_at }));
+  }
+
+  it("ignores an event in an org the user is not a member of (public booking slots)", async () => {
+    expect(freeDuring(await publicSlots(), IN_NON_MEMBER_ORG)).toBe(true);
   });
 
-  it('reads the mixed-roster meeting-time finder against the given org', async () => {
+  it('still blocks time for an event in another org the user is a member of (public booking slots)', async () => {
+    expect(freeDuring(await publicSlots(), IN_OTHER_MEMBER_ORG)).toBe(false);
+  });
+
+  it('applies the same rule to member and team availability', async () => {
+    mockSelect
+      .mockImplementationOnce(() => chain(workingHours))
+      .mockImplementationOnce(() => eventsQueryChain())
+      .mockImplementation(() => chain([]));
+    const { getTeamAvailability } = await import('../src/services/availability.service.js');
+    const result = await getTeamAvailability([MEMBER], WINDOW.since, WINDOW.until);
+    const slots = result[MEMBER]!;
+    expect(freeDuring(slots, IN_NON_MEMBER_ORG)).toBe(true);
+    expect(freeDuring(slots, IN_OTHER_MEMBER_ORG)).toBe(false);
+  });
+
+  it('applies the same rule to the mixed-roster meeting-time finder', async () => {
     mockSelect
       .mockImplementationOnce(() => chain([{ id: MEMBER, kind: 'human' }]))
       .mockImplementationOnce(() => chain(workingHours))
-      .mockImplementationOnce(() => chain([]))
+      .mockImplementationOnce(() => eventsQueryChain())
       .mockImplementation(() => chain([]));
     const { findMeetingTimeForMixedRoster } = await import('../src/services/availability.service.js');
-    await findMeetingTimeForMixedRoster({
-      organization_id: ORG_A,
+    const { slots } = await findMeetingTimeForMixedRoster({
       user_ids: [MEMBER],
       duration_minutes: 30,
-      window: { since: '2027-01-04T00:00:00.000Z', until: '2027-01-05T00:00:00.000Z' },
+      window: WINDOW,
     });
-    const q = eventsQuery();
-    expect(q).toBeDefined();
-    expect(paramFor(q!, '"book_events"."organization_id"')).toBe(ORG_A);
+    // The finder offers one meeting-length slot at the start of each free
+    // window. A counted 10:00-11:00 event would open a window at 11:00; the
+    // counted 13:00-14:00 event opens one at 14:00.
+    const starts = slots.map((s) => new Date(s.start).toISOString());
+    expect(starts).not.toContain(IN_NON_MEMBER_ORG.end);
+    expect(starts).toContain(IN_OTHER_MEMBER_ORG.end);
+    expect(freeDuring(slots, IN_OTHER_MEMBER_ORG)).toBe(false);
   });
 });
 
