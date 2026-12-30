@@ -13,10 +13,12 @@
  * Protocol (client → server):
  *   { "type": "subscribe", "pipeline_id": "<uuid>" }
  *     Switches this socket's subscription to that pipeline (at most one per
- *     socket — the board shows one pipeline at a time). Access is verified
- *     with the same getPipeline org check the REST routes use; a denied
- *     subscribe gets {type:'error', code:'FORBIDDEN'} and the previous
- *     subscription (if any) stays.
+ *     socket — the board shows one pipeline at a time). The caller's role
+ *     must hold bond.deal.list (as GET /deals requires); without it the
+ *     socket is closed with 4003 PERMISSION_DENIED. Access to the pipeline is
+ *     verified with the same getPipeline org check the REST routes use; a
+ *     denied subscribe gets {type:'error', code:'FORBIDDEN'} and the
+ *     previous subscription (if any) stays.
  *
  * Server → client: the DealEvent payloads exactly as published (see
  * lib/broadcast.ts), plus:
@@ -32,7 +34,9 @@ import type { FastifyInstance } from 'fastify';
 import Redis from 'ioredis';
 import { z } from 'zod';
 import { env } from '../env.js';
+import { socketPermitted } from '@bigbluebam/permissions';
 import { requireAuth } from '../plugins/auth.js';
+import { resolverConfig } from '../plugins/permissions.js';
 import { getPipeline } from '../services/pipeline.service.js';
 
 const subscribeSchema = z.object({
@@ -95,6 +99,18 @@ export default async function wsRoutes(fastify: FastifyInstance) {
             return;
           }
           const pipelineId = sub.data.pipeline_id;
+          // The role must hold the deal read permission, as GET /deals
+          // requires (requireCan('bond.deal.list')): the room streams deal
+          // events. Refused: the socket closes with 4003.
+          const permitted = await socketPermitted(socket, resolverConfig(), {
+            user_id: user.id,
+            org_id: user.active_org_id ?? user.org_id,
+            permission_id: 'bond.deal.list',
+            route_path: '/ws',
+            source: 'bond-api',
+            api_key_scope: user.api_key_scope ?? null,
+          });
+          if (!permitted || closed) return;
           try {
             // Same org gate the REST routes use — getPipeline throws when the
             // pipeline is not in the caller's org. A socket may only ever

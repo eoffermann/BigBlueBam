@@ -13,7 +13,7 @@ export default async function chatRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/chat - List recent messages (limit 100)
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/chat',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_chat.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_chat.get'), requireBoardAccess()] },
     async (request, reply) => {
       const messages = await chatService.getMessages((request as any).board.id);
       return reply.send({ data: messages });

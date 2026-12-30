@@ -13,7 +13,7 @@ export default async function tagRoutes(fastify: FastifyInstance) {
   // GET /tags — List all tags in scope with counts
   fastify.get(
     '/tags',
-    { preHandler: [requireAuth, shadowOnly('beacon.tag.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('beacon.tag.list')] },
     async (request, reply) => {
       const projectId = (request.query as { project_id?: string }).project_id;
       const tags = await tagService.listTags(request.user!.org_id, projectId);

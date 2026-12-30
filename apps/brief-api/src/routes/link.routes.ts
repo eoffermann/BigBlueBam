@@ -22,7 +22,7 @@ export default async function linkRoutes(fastify: FastifyInstance) {
   // GET /documents/:id/links — List all links for a document
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id/links',
-    { preHandler: [requireAuth, requireDocumentAccess(), shadowOnly('brief.document_link.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document_link.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const links = await linkService.getLinks(doc.id);

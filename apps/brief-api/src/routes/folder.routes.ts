@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { shadowOnly } from '../middleware/dual-read.js';
 import * as folderService from '../services/folder.service.js';
 
 const createFolderSchema = z.object({
@@ -25,7 +24,7 @@ export default async function folderRoutes(fastify: FastifyInstance) {
   // GET /folders — List folder tree for project/org
   fastify.get(
     '/folders',
-    { preHandler: [requireAuth, shadowOnly('brief.folder.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.folder.list')] },
     async (request, reply) => {
       const query = listFoldersQuerySchema.parse(request.query);
       const folders = await folderService.listFolders(

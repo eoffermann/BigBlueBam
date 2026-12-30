@@ -42,7 +42,7 @@ export default async function linkRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id/links — List all links for a beacon
   fastify.get<{ Params: { id: string } }>(
     '/beacons/:id/links',
-    { preHandler: [requireAuth, requireBeaconReadAccess(), shadowOnly('beacon.beacon_link.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon_link.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       const beacon = (request as any).beacon;
       const links = await linkService.getLinks(beacon.id);

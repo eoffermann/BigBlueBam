@@ -30,7 +30,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // GET /templates
   fastify.get(
     '/templates',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blast.template.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await templateService.listTemplates({
@@ -62,7 +62,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // GET /templates/:id
   fastify.get<{ Params: { id: string } }>(
     '/templates/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blast.template.get')] },
     async (request, reply) => {
       const template = await templateService.getTemplate(
         request.params.id,
@@ -102,7 +102,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/templates/:id/preview',
     // Renders without saving: 'read' API keys may call it.
-    { preHandler: [requireAuth], config: { readScopeAllowed: true } },
+    { preHandler: [requireAuth, fastify.requireCan('blast.template_preview.create')], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const mergeData = (request.body as Record<string, string> | null) ?? undefined;
       const result = await templateService.previewTemplate(

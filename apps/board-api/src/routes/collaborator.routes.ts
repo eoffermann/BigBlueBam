@@ -63,7 +63,7 @@ export default async function collaboratorRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/collaborators - List collaborators
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/collaborators',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_collaborator.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_collaborator.get'), requireBoardAccess()] },
     async (request, reply) => {
       const collaborators = await collaboratorService.listCollaborators(
         (request as any).board.id,

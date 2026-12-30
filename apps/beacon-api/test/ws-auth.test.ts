@@ -13,7 +13,9 @@ import * as decoding from 'lib0/decoding';
 // session's active org, then the default), device (bbs_) Bearer sockets, the
 // contract close codes, the early-frame buffer and the device recheck.
 
-vi.mock('../src/env.js', () => ({ env: { REDIS_URL: 'redis://localhost:6379' } }));
+// Mutable so the read-permission cases below can switch enforcement on.
+const envState = vi.hoisted(() => ({ env: { REDIS_URL: 'redis://localhost:6379' } as Record<string, unknown> }));
+vi.mock('../src/env.js', () => envState);
 vi.mock('ioredis', () => ({
   default: class {
     async connect() {}
@@ -349,5 +351,52 @@ describe('Beacon /ws auth (#518)', () => {
     state.executeQueue.push([deviceRow({ active_org_id: OTHER_ORG })]); // recheck
     await vi.advanceTimersByTimeAsync(60);
     expect(await s.closed()).toEqual({ code: 4012, reason: 'ROLE_CHANGED' });
+  });
+});
+
+// With enforcement on, the socket asks the resolver for the same read id as
+// GET /beacons/:id and refuses a role without it (the built-in Guest group)
+// with 4003, before any beacon access check or room join.
+describe('Beacon /ws enforces the beacon read permission', () => {
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+  let decision: 'allow' | 'deny' = 'deny';
+
+  beforeEach(() => {
+    Object.assign(envState.env, {
+      BBB_PERMISSIONS_ENFORCE: 'on',
+      BBB_API_INTERNAL_URL: 'http://api:4000',
+      INTERNAL_SERVICE_SECRET: 'x'.repeat(32),
+    });
+    asked.length = 0;
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      asked.push((JSON.parse(String(init?.body ?? '{}')) as { permission_id: string }).permission_id);
+      return new Response(JSON.stringify({ data: { decision } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete envState.env.BBB_PERMISSIONS_ENFORCE;
+    delete envState.env.BBB_API_INTERNAL_URL;
+    delete envState.env.INTERNAL_SERVICE_SECRET;
+  });
+
+  it('closes 4003 PERMISSION_DENIED when the role does not hold beacon.beacon.get', async () => {
+    decision = 'deny';
+    const s = await open(web);
+    expect(await s.closed()).toEqual({ code: 4003, reason: 'PERMISSION_DENIED' });
+    expect(asked).toEqual(['beacon.beacon.get']);
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it('joins when the role holds beacon.beacon.get', async () => {
+    decision = 'allow';
+    const s = await open(web);
+    await s.joined();
+    expect(asked).toEqual(['beacon.beacon.get']);
+    s.ws.terminate();
   });
 });

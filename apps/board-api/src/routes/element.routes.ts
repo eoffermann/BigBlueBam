@@ -42,7 +42,7 @@ export default async function elementRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/elements - All elements with positions, text, types
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/elements',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_element.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_element.get'), requireBoardAccess()] },
     async (request, reply) => {
       const elements = await elementService.getElements((request as any).board.id);
       return reply.send({ data: elements });
@@ -52,7 +52,7 @@ export default async function elementRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/elements/stickies - Sticky notes only
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/elements/stickies',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_element_sticky.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_element_sticky.get'), requireBoardAccess()] },
     async (request, reply) => {
       const stickies = await elementService.getStickies((request as any).board.id);
       return reply.send({ data: stickies });
@@ -62,7 +62,7 @@ export default async function elementRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/elements/frames - Frames with contained elements
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/elements/frames',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_element_frame.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_element_frame.get'), requireBoardAccess()] },
     async (request, reply) => {
       const frames = await elementService.getFrames((request as any).board.id);
       return reply.send({ data: frames });
@@ -275,7 +275,7 @@ export default async function elementRoutes(fastify: FastifyInstance) {
   // POST /boards/:id/export — Export the board scene
   fastify.post<{ Params: { id: string } }>(
     '/boards/:id/export',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board.export')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board.export'), requireBoardAccess()] },
     async (request, reply) => {
       const board = (request as any).board;
       const body = exportSchema.parse(request.body ?? {});
@@ -328,7 +328,7 @@ export default async function elementRoutes(fastify: FastifyInstance) {
   // PNG rendering uses sharp to rasterize the server-generated SVG.
   fastify.get<{ Params: { id: string; format: string } }>(
     '/boards/:id/export/:format',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_export.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_export.get'), requireBoardAccess()] },
     async (request, reply) => {
       const board = (request as any).board;
       const format = request.params.format;

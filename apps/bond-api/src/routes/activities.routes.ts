@@ -48,7 +48,7 @@ export default async function activityRoutes(fastify: FastifyInstance) {
   // GET /activities — List activities
   fastify.get(
     '/activities',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.activity.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await activityService.listActivities({
@@ -80,7 +80,7 @@ export default async function activityRoutes(fastify: FastifyInstance) {
   // GET /activities/:id — Get activity detail
   fastify.get<{ Params: { id: string } }>(
     '/activities/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.activity.get')] },
     async (request, reply) => {
       const activity = await activityService.getActivity(
         request.params.id,

@@ -43,7 +43,7 @@ export interface DealFilters {
   limit?: number;
   offset?: number;
   sort?: string;
-  /** When set, only return deals owned by this user (for member/viewer "own only" visibility). */
+  /** When set, only return deals owned by this user ("own only" visibility, lib/own-only.ts). */
   visibility_owner_id?: string;
 }
 
@@ -1092,8 +1092,10 @@ export async function duplicateDeal(id: string, orgId: string, userId: string) {
 // Deal contacts
 // ---------------------------------------------------------------------------
 
-export async function listDealContacts(dealId: string, orgId: string) {
-  // Verify deal belongs to org and is not soft-deleted.
+export async function listDealContacts(dealId: string, orgId: string, visibilityOwnerId?: string) {
+  // Verify deal belongs to org and is not soft-deleted. With
+  // visibilityOwnerId (the "own only" rule), the deal must also be owned by
+  // that user, as in getDeal.
   const [deal] = await db
     .select({ id: bondDeals.id })
     .from(bondDeals)
@@ -1102,6 +1104,7 @@ export async function listDealContacts(dealId: string, orgId: string) {
         eq(bondDeals.id, dealId),
         eq(bondDeals.organization_id, orgId),
         isNull(bondDeals.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondDeals.owner_id, visibilityOwnerId)] : []),
       ),
     )
     .limit(1);

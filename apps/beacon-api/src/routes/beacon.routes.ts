@@ -147,7 +147,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
   // GET /beacons/stats — Org-wide beacon statistics
   fastify.get(
     '/beacons/stats',
-    { preHandler: [requireAuth, shadowOnly('beacon.beacon_stat.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon_stat.list')] },
     async (request, reply) => {
       const stats = await beaconService.getStats(request.user!.org_id);
       return reply.send({ data: stats });
@@ -157,7 +157,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
   // GET /beacons — List beacons with filters
   fastify.get(
     '/beacons',
-    { preHandler: [requireAuth, shadowOnly('beacon.beacon.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon.list')] },
     async (request, reply) => {
       const query = listBeaconsQuerySchema.parse(request.query);
       const filters: beaconService.ListBeaconsFilters = {
@@ -198,11 +198,11 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
       // reusing it keeps the auth rules in sync.
       preHandler: [
         requireAuth,
+        fastify.requireCan('beacon.beacon_by_slug.get'),
         async (request, _reply) => {
           (request.params as { id?: string }).id = (request.params as { slug: string }).slug;
         },
         requireBeaconReadAccess(),
-        shadowOnly('beacon.beacon_by_slug.get'),
       ],
     },
     async (request, reply) => {
@@ -213,7 +213,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id — Get a single beacon by UUID or slug
   fastify.get<{ Params: { id: string } }>(
     '/beacons/:id',
-    { preHandler: [requireAuth, requireBeaconReadAccess(), shadowOnly('beacon.beacon.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       // beacon already loaded and attached by middleware
       return reply.send({ data: (request as any).beacon });

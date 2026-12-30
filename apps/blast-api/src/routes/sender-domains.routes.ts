@@ -12,7 +12,7 @@ export default async function senderDomainRoutes(fastify: FastifyInstance) {
   // GET /sender-domains
   fastify.get(
     '/sender-domains',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blast.sender_domain.list')] },
     async (request, reply) => {
       const domains = await senderDomainService.listSenderDomains(request.user!.org_id);
       return reply.send({ data: domains });

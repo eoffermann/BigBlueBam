@@ -69,7 +69,7 @@ export default async function linkRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/links - List element-task links
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/links',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_link.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_link.get'), requireBoardAccess()] },
     async (request, reply) => {
       const links = await linkService.getLinks((request as any).board.id);
       return reply.send({ data: links });

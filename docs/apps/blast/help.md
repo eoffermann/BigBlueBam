@@ -36,7 +36,7 @@ Prerequisites:
 - A BigBlueBam account and membership in an org (shared with Bam).
 - Bond contacts in your org, since segments and sends draw from the contact pool.
 - A configured platform SMTP relay for any real delivery (see the SMTP feature below).
-- Adding and removing sender domains needs the org admin or owner role (and, for an API key, `admin` scope). Sending or scheduling a campaign needs the member role or higher; viewers and guests cannot send. Creating, editing, pausing, cancelling, and deleting campaigns, templates, and segments also needs the member role or higher, so viewers and guests are read-only. Most write actions also need `read_write` scope.
+- Adding and removing sender domains needs the org admin or owner role (and, for an API key, `admin` scope). Sending or scheduling a campaign needs the member role or higher; viewers and guests cannot send. Creating, editing, pausing, cancelling, and deleting campaigns, templates, and segments also needs the member role or higher, so viewers are read-only. Guests have no access to Blast by default: the built-in Guest role holds none of Blast's permissions, so campaigns, recipients, segments, templates, and analytics answer 403 for a guest unless an admin grants the permission. Previewing a template and evaluating or recounting a segment use their own permissions, which the built-in defaults give to members and above. Most write actions also need `read_write` scope.
 
 ## Feature reference
 

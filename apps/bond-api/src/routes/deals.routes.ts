@@ -4,6 +4,7 @@ import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as dealService from '../services/deal.service.js';
 import { broadcastToPipeline } from '../lib/broadcast.js';
+import { ownOnlyOwnerId } from '../lib/own-only.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -78,17 +79,16 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals — List deals
   fastify.get(
     '/deals',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.deal.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
-      // "Own only" visibility: members and viewers only see deals they own
-      const role = request.user!.role;
-      const isRestrictedRole = role === 'member' || role === 'viewer';
+      // "Own only" visibility (lib/own-only.ts): below admin, a caller sees
+      // only the deals it owns.
       const result = await dealService.listDeals({
         organization_id: request.user!.org_id,
         ...query,
         include_deleted: query.include_deleted === 'true',
-        visibility_owner_id: isRestrictedRole ? request.user!.id : undefined,
+        visibility_owner_id: ownOnlyOwnerId(request.user!),
       });
       return reply.send(result);
     },
@@ -120,14 +120,12 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals/:id — Get deal detail
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.deal.get')] },
     async (request, reply) => {
-      const role = request.user!.role;
-      const isRestrictedRole = role === 'member' || role === 'viewer';
       const deal = await dealService.getDeal(
         request.params.id,
         request.user!.org_id,
-        isRestrictedRole ? request.user!.id : undefined,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: deal });
     },
@@ -280,11 +278,12 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals/:id/contacts — List deal contacts
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/contacts',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.deal_contact.get')] },
     async (request, reply) => {
       const contacts = await dealService.listDealContacts(
         request.params.id,
         request.user!.org_id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: contacts });
     },
@@ -323,14 +322,12 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals/:id/stage-history — Stage transition history
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/stage-history',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.deal_stage_history.get')] },
     async (request, reply) => {
-      const role = request.user!.role;
-      const isRestrictedRole = role === 'member' || role === 'viewer';
       const history = await dealService.getDealStageHistory(
         request.params.id,
         request.user!.org_id,
-        isRestrictedRole ? request.user!.id : undefined,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: history });
     },
@@ -339,8 +336,11 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals/:id/activities — Activity timeline for a deal
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/activities',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.deal_activity.get')] },
     async (request, reply) => {
+      // Same owner check as GET /deals/:id: 404 when the caller may not see
+      // the deal (getDeal throws notFound).
+      await dealService.getDeal(request.params.id, request.user!.org_id, ownOnlyOwnerId(request.user!));
       // Import activity service inline to avoid circular deps
       const { listActivities } = await import('../services/activity.service.js');
       const result = await listActivities({
@@ -357,21 +357,15 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // fails, that section returns an empty array.
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/related',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.deal_related.get')] },
     async (request, reply) => {
       const dealId = request.params.id;
       const orgId = request.user!.org_id;
-      const role = request.user!.role;
-      const isRestrictedRole = role === 'member' || role === 'viewer';
 
-      // Verify the deal exists and belongs to the caller's org. Restricted
-      // roles (member/viewer/guest) only see deals they own; the same rule
+      // Verify the deal exists and belongs to the caller's org. Below admin
+      // a caller only sees deals it owns (lib/own-only.ts), the same rule
       // the list endpoint enforces via visibility_owner_id.
-      const deal = await dealService.getDeal(
-        dealId,
-        orgId,
-        isRestrictedRole ? request.user!.id : undefined,
-      );
+      const deal = await dealService.getDeal(dealId, orgId, ownOnlyOwnerId(request.user!));
       if (!deal) {
         return reply.status(404).send({
           error: {

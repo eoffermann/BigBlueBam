@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { shadowOnly } from '../middleware/dual-read.js';
 import * as templateService from '../services/template.service.js';
 import { requireOrgRole } from '@bigbluebam/permissions';
 
@@ -27,7 +26,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // GET /templates — List system + org templates
   fastify.get(
     '/templates',
-    { preHandler: [requireAuth, shadowOnly('brief.template.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.template.list')] },
     async (request, reply) => {
       const templates = await templateService.listTemplates(request.user!.org_id);
       return reply.send({ data: templates });

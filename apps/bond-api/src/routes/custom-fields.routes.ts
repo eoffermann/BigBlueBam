@@ -51,7 +51,7 @@ export default async function customFieldRoutes(fastify: FastifyInstance) {
   // GET /custom-field-definitions — List custom field definitions
   fastify.get(
     '/custom-field-definitions',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.custom_field_definition.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const fields = await customFieldService.listCustomFieldDefinitions(
@@ -65,7 +65,7 @@ export default async function customFieldRoutes(fastify: FastifyInstance) {
   // GET /custom-field-definitions/:id — Get a custom field definition
   fastify.get<{ Params: { id: string } }>(
     '/custom-field-definitions/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.custom_field_definition.get')] },
     async (request, reply) => {
       const field = await customFieldService.getCustomFieldDefinition(
         request.params.id,

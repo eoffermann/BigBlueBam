@@ -50,7 +50,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // GET /templates - List system + org templates
   fastify.get(
     '/templates',
-    { preHandler: [requireAuth, shadowOnly('board.template.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.template.list')] },
     async (request, reply) => {
       const { category } = listTemplatesQuerySchema.parse(request.query);
       const templates = await templateService.listTemplates(

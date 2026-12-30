@@ -34,7 +34,7 @@ export interface ContactFilters {
   limit?: number;
   offset?: number;
   sort?: string;
-  /** When set, only return contacts owned by this user (for member/viewer "own only" visibility). */
+  /** When set, only return contacts owned by this user ("own only" visibility, lib/own-only.ts). */
   visibility_owner_id?: string;
 }
 
@@ -160,7 +160,9 @@ export async function listContacts(filters: ContactFilters) {
 // Get contact by ID
 // ---------------------------------------------------------------------------
 
-export async function getContact(id: string, orgId: string) {
+export async function getContact(id: string, orgId: string, visibilityOwnerId?: string) {
+  // With visibilityOwnerId ("own only" visibility), a contact owned by
+  // someone else is not found.
   const [contact] = await db
     .select()
     .from(bondContacts)
@@ -169,6 +171,7 @@ export async function getContact(id: string, orgId: string) {
         eq(bondContacts.id, id),
         eq(bondContacts.organization_id, orgId),
         isNull(bondContacts.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondContacts.owner_id, visibilityOwnerId)] : []),
       ),
     )
     .limit(1);
@@ -494,6 +497,7 @@ export async function searchContacts(
   orgId: string,
   query: string,
   limit: number = 20,
+  visibilityOwnerId?: string,
 ) {
   const pattern = `%${escapeLike(query)}%`;
 
@@ -504,6 +508,7 @@ export async function searchContacts(
       and(
         eq(bondContacts.organization_id, orgId),
         isNull(bondContacts.deleted_at),
+        ...(visibilityOwnerId ? [eq(bondContacts.owner_id, visibilityOwnerId)] : []),
         or(
           ilike(bondContacts.first_name, pattern),
           ilike(bondContacts.last_name, pattern),

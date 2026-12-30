@@ -15,7 +15,7 @@ export default async function sceneRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/scene — Load saved Excalidraw scene
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/scene',
-    { preHandler: [requireAuth, requireBoardAccess(), shadowOnly('board.board_scene.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('board.board_scene.get'), requireBoardAccess()] },
     async (request, reply) => {
       const board = (request as any).board;
       const scene = await loadScene(board.id, request.user!.org_id);

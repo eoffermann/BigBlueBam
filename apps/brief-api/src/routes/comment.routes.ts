@@ -31,7 +31,7 @@ export default async function commentRoutes(fastify: FastifyInstance) {
   // GET /documents/:id/comments — List threaded comments
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id/comments',
-    { preHandler: [requireAuth, requireDocumentAccess(), shadowOnly('brief.document_comment.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document_comment.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const comments = await commentService.listComments(doc.id);

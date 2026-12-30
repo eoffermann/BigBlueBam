@@ -110,7 +110,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents/starred — User's starred documents
   fastify.get(
     '/documents/starred',
-    { preHandler: [requireAuth, shadowOnly('brief.document_starred.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document_starred.list')] },
     async (request, reply) => {
       const docs = await documentService.getStarredDocuments(
         request.user!.id,
@@ -123,7 +123,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents/recent — Recently updated documents
   fastify.get(
     '/documents/recent',
-    { preHandler: [requireAuth, shadowOnly('brief.document_recent.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document_recent.list')] },
     async (request, reply) => {
       const query = z.object({ limit: z.coerce.number().int().min(1).max(50).optional() }).parse(request.query);
       const docs = await documentService.getRecentDocuments(
@@ -140,7 +140,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     '/documents/search',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('brief.document_search.list')],
+      preHandler: [requireAuth, fastify.requireCan('brief.document_search.list')],
     },
     async (request, reply) => {
       const query = searchDocumentsQuerySchema.parse(request.query);
@@ -164,7 +164,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     '/documents/semantic-search',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('brief.document_semantic_search.list')],
+      preHandler: [requireAuth, fastify.requireCan('brief.document_semantic_search.list')],
     },
     async (request, reply) => {
       const query = z
@@ -238,7 +238,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents/stats — Org-wide document statistics
   fastify.get(
     '/documents/stats',
-    { preHandler: [requireAuth, shadowOnly('brief.document_stat.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document_stat.list')] },
     async (request, reply) => {
       const stats = await documentService.getStats(
         request.user!.org_id,
@@ -251,7 +251,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents — List documents with filters
   fastify.get(
     '/documents',
-    { preHandler: [requireAuth, shadowOnly('brief.document.list')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document.list')] },
     async (request, reply) => {
       const query = listDocumentsQuerySchema.parse(request.query);
       const result = await documentService.listDocuments({
@@ -282,11 +282,11 @@ export default async function documentRoutes(fastify: FastifyInstance) {
       // auth rules in sync.
       preHandler: [
         requireAuth,
+        fastify.requireCan('brief.document_by_slug.get'),
         async (request, _reply) => {
           (request.params as { id?: string }).id = (request.params as { slug: string }).slug;
         },
         requireDocumentAccess(),
-        shadowOnly('brief.document_by_slug.get'),
       ],
     },
     async (request, reply) => {
@@ -299,7 +299,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents/:id — Get a single document
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id',
-    { preHandler: [requireAuth, requireDocumentAccess(), shadowOnly('brief.document.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       // Exclude yjs_state from default response for size; clients fetch it separately.
@@ -464,7 +464,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // large and most callers do not need it.
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id/yjs-state',
-    { preHandler: [requireAuth, requireDocumentAccess(), shadowOnly('brief.document_yjs_state.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('brief.document_yjs_state.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const result = await loadYjsState(doc.id, request.user!.org_id);

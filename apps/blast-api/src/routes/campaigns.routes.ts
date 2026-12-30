@@ -39,7 +39,7 @@ export default async function campaignRoutes(fastify: FastifyInstance) {
   // GET /campaigns
   fastify.get(
     '/campaigns',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blast.campaign.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await campaignService.listCampaigns({
@@ -90,7 +90,7 @@ export default async function campaignRoutes(fastify: FastifyInstance) {
   // GET /campaigns/:id
   fastify.get<{ Params: { id: string } }>(
     '/campaigns/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blast.campaign.get')] },
     async (request, reply) => {
       const campaign = await campaignService.getCampaign(
         request.params.id,
@@ -201,7 +201,7 @@ export default async function campaignRoutes(fastify: FastifyInstance) {
   // GET /campaigns/:id/analytics
   fastify.get<{ Params: { id: string } }>(
     '/campaigns/:id/analytics',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blast.campaign_analytic.get')] },
     async (request, reply) => {
       const result = await campaignService.getCampaignAnalytics(
         request.params.id,
@@ -214,7 +214,7 @@ export default async function campaignRoutes(fastify: FastifyInstance) {
   // GET /campaigns/:id/recipients
   fastify.get<{ Params: { id: string } }>(
     '/campaigns/:id/recipients',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blast.campaign_recipient.get')] },
     async (request, reply) => {
       const query = recipientsQuerySchema.parse(request.query);
       const result = await campaignService.getCampaignRecipients(
@@ -230,7 +230,7 @@ export default async function campaignRoutes(fastify: FastifyInstance) {
   // GET /campaigns/:id/analytics/devices
   fastify.get<{ Params: { id: string } }>(
     '/campaigns/:id/analytics/devices',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('blast.campaign_analytic_device.get')] },
     async (request, reply) => {
       const result = await analyticsService.getCampaignDeviceAnalytics(
         request.params.id,

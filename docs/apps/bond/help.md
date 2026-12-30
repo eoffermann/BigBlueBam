@@ -39,8 +39,9 @@ Prerequisites:
 
 Roles and visibility:
 
-- Members and viewers see only the deals and contacts they own. Admins and owners see everything in the org. This "own only" filtering applies to deal and contact lists, deal detail, stage history, duplicates, and related lookups.
-- Creating, editing, deleting, restoring, and merging deals, contacts, companies, and activities needs the member role or higher and read/write access; viewers and guests are read-only. Administering pipelines, stages, scoring rules, custom fields, and import mappings requires admin access. Bulk contact import requires admin access.
+- Admins and owners see everything in the org. Every other role sees only the deals and contacts it owns. This "own only" filtering applies to deal and contact lists, search and export, deal and contact detail, stage history, duplicates, related lookups, a deal's contacts and activities, and a company's contacts and deals.
+- Guests have no access to Bond by default: the built-in Guest role holds none of Bond's permissions, so every Bond page and API call answers 403 for a guest unless an admin grants the permission.
+- Creating, editing, deleting, restoring, and merging deals, contacts, companies, and activities needs the member role or higher and read/write access; viewers are read-only. Administering pipelines, stages, scoring rules, custom fields, and import mappings requires admin access. Bulk contact import requires admin access.
 
 The sidebar nav has five items: **Pipeline Board**, **Contacts**, **Companies**, **Analytics**, and **Bond Settings**. A pipeline scope selector sits at the top of the sidebar (showing the active pipeline name, or "Default Pipeline"); it sets the active pipeline used across the board and Analytics. Press the `?` key anywhere in Bond to open the in-app Help viewer.
 
@@ -358,7 +359,7 @@ Cross-cutting agent platform: Bond data is reachable through the platform read p
 
 Event-driven automation: Bond emits Bolt events on the `bond` source for `deal.created`, `deal.updated`, `deal.stage_changed`, `deal.won`, `deal.lost`, `contact.created`, `contact.upserted`, `activity.logged`, and `deal.rotting`. A daily worker job emits `deal.rotting` for open deals that have aged past their stage's rotting threshold, so downstream Bolt rules can nudge an owner or hand off to another app.
 
-Reviewing agent work: own-only visibility is enforced server-side, so a member or viewer service account only sees and acts on records it owns.
+Reviewing agent work: own-only visibility is enforced server-side, so a service account below the admin role only sees records it owns.
 
 For the full tool catalog and schemas, see the Bond MCP-tools reference and guide in `docs/apps/bond/`.
 

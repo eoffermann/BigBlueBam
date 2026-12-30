@@ -25,7 +25,7 @@ export default async function commentsRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id/comments — list all comments on a beacon
   fastify.get<{ Params: { id: string } }>(
     '/beacons/:id/comments',
-    { preHandler: [requireAuth, requireBeaconReadAccess(), shadowOnly('beacon.beacon_comment.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon_comment.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       const beacon = (request as any).beacon;
       const comments = await commentService.listComments(beacon.id);

@@ -448,11 +448,14 @@ async function preflightHelpdeskTicket(
 // inconsistency noted in visibility-tools docs):
 //  - Same-org is required.
 //  - Role owner/admin: visible if same org.
-//  - Role member/viewer: visible if same org AND owner_id === asker.id.
+//  - Every other role (member, viewer, guest, anything unknown): visible if
+//     same org AND owner_id === asker.id.
 //     (bond.company has no owner_id, so only the org match gates it.)
+// Same allow-list as bond-api's apps/bond-api/src/lib/own-only.ts; keep the
+// two in step.
 
 function isBondRestrictedRole(role: string): boolean {
-  return role === 'member' || role === 'viewer' || role === 'guest';
+  return !isOrgAdmin(role);
 }
 
 async function preflightBondDeal(

@@ -4,6 +4,7 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as contactService from '../services/contact.service.js';
 import * as contactUpsertService from '../services/contact-upsert.service.js';
 import { requireOrgRole } from '@bigbluebam/permissions';
+import { ownOnlyOwnerId } from '../lib/own-only.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -92,17 +93,16 @@ export default async function contactRoutes(fastify: FastifyInstance) {
   // GET /contacts — List contacts
   fastify.get(
     '/contacts',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.contact.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
-      // "Own only" visibility: members and viewers only see contacts they own
-      const role = request.user!.role;
-      const isRestrictedRole = role === 'member' || role === 'viewer';
+      // "Own only" visibility (lib/own-only.ts): below admin, a caller sees
+      // only the contacts it owns.
       const result = await contactService.listContacts({
         organization_id: request.user!.org_id,
         ...query,
         include_deleted: query.include_deleted === 'true',
-        visibility_owner_id: isRestrictedRole ? request.user!.id : undefined,
+        visibility_owner_id: ownOnlyOwnerId(request.user!),
       });
       return reply.send(result);
     },
@@ -131,7 +131,7 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     '/contacts/search',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth],
+      preHandler: [requireAuth, fastify.requireCan('bond.contact_search.list')],
     },
     async (request, reply) => {
       const query = searchQuerySchema.parse(request.query);
@@ -139,6 +139,7 @@ export default async function contactRoutes(fastify: FastifyInstance) {
         request.user!.org_id,
         query.q,
         query.limit,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: results });
     },
@@ -188,7 +189,10 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     '/contacts/export',
     { preHandler: [requireAuth, fastify.requireCan('bond.contact.list')] },
     async (request, reply) => {
-      const data = await contactService.exportContacts(request.user!.org_id);
+      const data = await contactService.exportContacts(request.user!.org_id, {
+        organization_id: request.user!.org_id,
+        visibility_owner_id: ownOnlyOwnerId(request.user!),
+      });
       return reply.send({ data });
     },
   );
@@ -196,11 +200,12 @@ export default async function contactRoutes(fastify: FastifyInstance) {
   // GET /contacts/:id — Get contact detail
   fastify.get<{ Params: { id: string } }>(
     '/contacts/:id',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth, fastify.requireCan('bond.contact.get')] },
     async (request, reply) => {
       const contact = await contactService.getContact(
         request.params.id,
         request.user!.org_id,
+        ownOnlyOwnerId(request.user!),
       );
       return reply.send({ data: contact });
     },

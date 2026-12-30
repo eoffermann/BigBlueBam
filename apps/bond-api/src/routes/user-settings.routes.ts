@@ -10,7 +10,7 @@ import * as userSettingsService from '../services/user-settings.service.js';
  */
 export default async function userSettingsRoutes(fastify: FastifyInstance) {
   // GET /user-settings — the current user's Bond settings.
-  fastify.get('/user-settings', { preHandler: [requireAuth] }, async (request, reply) => {
+  fastify.get('/user-settings', { preHandler: [requireAuth, fastify.requireCan('bond.user_setting.list')] }, async (request, reply) => {
     const settings = await userSettingsService.getUserSettings(request.user!.id);
     return reply.send({ data: settings });
   });

@@ -79,10 +79,14 @@ function regenerate() {
   }
 
   // Compare regenerated against the committed copies in tmp.
+  // Line endings are not content: a Windows checkout with core.autocrlf
+  // holds CRLF copies while the codegen writes LF, which git stores the
+  // same way.
+  const normalize = (s) => s.replace(/\r\n/g, '\n');
   const drifted = [];
   for (const f of COMMITTED_FILES) {
-    const fresh = readFile(join(ROOT, f));
-    const committed = readFile(join(tmp, f));
+    const fresh = normalize(readFile(join(ROOT, f)));
+    const committed = normalize(readFile(join(tmp, f)));
     if (fresh !== committed) drifted.push(f);
   }
 

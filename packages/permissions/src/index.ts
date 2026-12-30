@@ -392,6 +392,78 @@ export async function callDualRead(
   }
 }
 
+export type SocketPermissionOutcome = 'allow' | 'deny' | 'unavailable';
+
+/**
+ * The requireCan decision for a WebSocket connect or subscribe step, where
+ * there is no HTTP reply to carry a 403. As with requireCan in production:
+ * 'off' allows without asking; 'warn' asks the resolver (so the decision
+ * is recorded) and allows; 'on' allows only an explicit allow and reports
+ * 'unavailable' when the resolver could not answer. Any other mode value
+ * behaves like 'warn'.
+ *
+ * The socket handler closes the socket itself: 4003 (WS_CLOSE.NOT_A_MEMBER
+ * in @bigbluebam/shared) on 'deny', 1011 on 'unavailable'.
+ */
+export async function checkSocketPermission(
+  cfg: { mode: EnforcementMode; apiInternalUrl: string; internalSecret: string; timeoutMs?: number },
+  check: {
+    user_id: string;
+    org_id: string | null;
+    permission_id: string;
+    route_path?: string | null;
+    source?: string | null;
+    /** Scope of the API key the socket authenticated with; null for a session or device token. */
+    api_key_scope?: string | null;
+  },
+): Promise<SocketPermissionOutcome> {
+  if (cfg.mode === 'off') return 'allow';
+  const outcome = await callDualRead(cfg, {
+    user_id: check.user_id,
+    permission_id: check.permission_id,
+    scope: { org_id: check.org_id, project_id: null },
+    route_method: 'GET',
+    route_path: check.route_path ?? null,
+    source: check.source ?? null,
+    api_key_scope: check.api_key_scope ?? null,
+  });
+  if (cfg.mode !== 'on') return 'allow';
+  if (outcome.kind === 'unavailable') return 'unavailable';
+  return outcome.decision === 'allow' ? 'allow' : 'deny';
+}
+
+/** Close code and reason for a socket whose permission check denied it. */
+export const SOCKET_PERMISSION_DENIED = { code: 4003, reason: 'PERMISSION_DENIED' } as const;
+/** Close code and reason when the permission check could not be completed. */
+export const SOCKET_PERMISSION_UNAVAILABLE = { code: 1011, reason: PERMISSION_CHECK_UNAVAILABLE } as const;
+
+/**
+ * checkSocketPermission, then close the socket unless it is allowed:
+ * 4003 PERMISSION_DENIED on deny, 1011 PERMISSION_CHECK_UNAVAILABLE when the
+ * resolver did not answer in 'on' mode. Returns true when the socket may go
+ * on. beforeClose runs just before a refusal closes the socket (a Yjs
+ * socket sends its auth-denied frame there).
+ */
+export async function socketPermitted(
+  socket: { close(code: number, reason: string): void },
+  cfg: Parameters<typeof checkSocketPermission>[0],
+  check: Parameters<typeof checkSocketPermission>[1],
+  beforeClose?: () => void,
+): Promise<boolean> {
+  let outcome: SocketPermissionOutcome;
+  try {
+    outcome = await checkSocketPermission(cfg, check);
+  } catch {
+    // callDualRead never throws; this guards a future change.
+    outcome = cfg.mode === 'on' ? 'unavailable' : 'allow';
+  }
+  if (outcome === 'allow') return true;
+  const close = outcome === 'deny' ? SOCKET_PERMISSION_DENIED : SOCKET_PERMISSION_UNAVAILABLE;
+  beforeClose?.();
+  socket.close(close.code, close.reason);
+  return false;
+}
+
 export interface ResolverSelfCheckResult {
   ok: boolean;
   problem?: 'missing_secret' | 'secret_rejected' | 'unreachable' | 'unexpected_status';

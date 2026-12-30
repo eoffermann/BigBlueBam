@@ -304,7 +304,9 @@ function scopeClauses(
       const ownerOrCreator = `(owned_by = ${userParam} OR created_by = ${userParam})`;
       const publicOrOrg = `visibility IN ('Public', 'Organization')`;
       const privateRule = `(visibility = 'Private' AND ${ownerOrCreator})`;
-      const projectRule = `(visibility = 'Project' AND (${ownerOrCreator} OR project_id IS NULL OR project_id IN (${memberProjects})))`;
+      // Same rule as apps/beacon-api/src/lib/beacon-access.ts: a Project
+      // beacon with no project is only for its owner and creator.
+      const projectRule = `(visibility = 'Project' AND (${ownerOrCreator} OR project_id IN (${memberProjects})))`;
       clauses.push(`(${publicOrOrg} OR ${privateRule} OR ${projectRule})`);
       break;
     }

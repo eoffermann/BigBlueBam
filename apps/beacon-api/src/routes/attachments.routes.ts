@@ -23,7 +23,7 @@ export default async function attachmentsRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id/attachments — list all attachments on a beacon
   fastify.get<{ Params: { id: string } }>(
     '/beacons/:id/attachments',
-    { preHandler: [requireAuth, requireBeaconReadAccess(), shadowOnly('beacon.beacon_attachment.get')] },
+    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon_attachment.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       const beacon = (request as any).beacon;
       const attachments = await attachmentService.listAttachments(beacon.id);
