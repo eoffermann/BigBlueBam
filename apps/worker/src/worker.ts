@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { Worker, type Job } from 'bullmq';
 import Redis from 'ioredis';
 import pino from 'pino';
+import { reportInternalAddressProblems } from '@bigbluebam/shared/internal-addresses';
 import { loadEnv } from './env.js';
 import { createDb, closeDb } from './utils/db.js';
 import { recordWorkerError } from './utils/record-error.js';
@@ -230,6 +231,11 @@ const logger = pino({
 });
 
 logger.info({ concurrency: env.WORKER_CONCURRENCY }, 'Starting BigBlueBam worker');
+
+// On Railway, name any internal address this worker reads that is unset or
+// points at a Docker-only host (jobs that use it would fail). Logs only; the
+// worker keeps running.
+reportInternalAddressProblems('worker', logger);
 
 // Connect to Redis
 const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });

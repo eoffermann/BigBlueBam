@@ -20,6 +20,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@bigbluebam/shared": "workspace:*",
     "fastify-plugin": "^5.0.0"
   },
   "peerDependencies": {

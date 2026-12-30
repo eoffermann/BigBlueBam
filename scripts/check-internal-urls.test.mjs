@@ -1,11 +1,17 @@
 // Tests for check-internal-urls.mjs. Run: node --test scripts/check-internal-urls.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findAddressReads, findCatalogGaps, isDockerOnlyUrl } from './check-internal-urls.mjs';
+import {
+  findAddressReads,
+  findCatalogGaps,
+  isDockerOnlyUrl,
+  renderKeysModule,
+  GENERATED_KEYS_FILE,
+} from './check-internal-urls.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -105,4 +111,23 @@ test('the real code, deploy catalog and env hints agree', async () => {
   const reads = findAddressReads(join(REPO, 'apps'));
   assert.ok(reads.get('worker')?.has('BOOK_API_INTERNAL_URL'), 'scanner sees the worker calendar sync read');
   assert.deepEqual(findCatalogGaps(reads, APP_SERVICES, ENV_HINTS), []);
+
+  // The boot check's key list is generated from the same scan.
+  const deployed = new Set(APP_SERVICES.map((s) => s.name));
+  const onDisk = readFileSync(join(REPO, GENERATED_KEYS_FILE), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(onDisk, renderKeysModule(reads, deployed), 'run pnpm gen:internal-urls');
+});
+
+test('the generated key list: deployed apps only, sorted, long lists split one per line', () => {
+  const reads = new Map([
+    ['zeta-api', new Map([['B_URL', []], ['A_URL', []]])],
+    ['harness', new Map([['X_URL', []]])],
+    ['worker', new Map(Array.from({ length: 9 }, (_, i) => [`SOME_LONG_ADDRESS_KEY_${i}_URL`, []]))],
+  ]);
+  const out = renderKeysModule(reads, new Set(['zeta-api', 'worker']));
+  assert.match(out, /^ {2}'zeta-api': \['A_URL', 'B_URL'\],$/m);
+  assert.match(out, /^ {2}worker: \[\n {4}'SOME_LONG_ADDRESS_KEY_0_URL',$/m);
+  assert.doesNotMatch(out, /harness/);
+  assert.ok(out.indexOf('worker') < out.indexOf("'zeta-api'"), 'apps sorted');
+  for (const line of out.split('\n')) assert.ok(line.length <= 100, `fits biome lineWidth: ${line}`);
 });
