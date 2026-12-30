@@ -8,6 +8,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 import { resolve, can, matchesAllowedToolPattern } from './resolver.js';
 import { PermissionsCache, CACHE_KEYS, DEFAULT_TTL_SECONDS, INVALIDATION_CHANNELS } from './cache.js';
+import { hasOrgRole, type OrgRole } from './org-role.js';
 import type {
   AccountGroupMembership,
   AccountPermissionRow,
@@ -402,6 +403,12 @@ export type PermissionCheckOutcome = 'allow' | 'deny' | 'unavailable';
  * allows; 'on' allows only an explicit allow and reports 'unavailable' when
  * the resolver could not answer. Any other mode value behaves like 'warn'.
  *
+ * min_role is the org-role floor the matching HTTP route puts next to
+ * requireCan (requireOrgRole): when given, a caller whose role in the org
+ * (`role`, SuperUsers always pass) is below it is denied in every mode,
+ * before the resolver is asked. Read paths pass 'viewer' so a guest is
+ * refused even while enforcement is 'off' or 'warn'.
+ *
  * A socket handler closes the socket itself (socketPermitted): 4003 with
  * reason PERMISSION_DENIED on 'deny', 1011 on 'unavailable'.
  */
@@ -415,8 +422,17 @@ export async function checkPermission(
     source?: string | null;
     /** Scope of the API key the caller authenticated with; null for a session or device token. */
     api_key_scope?: string | null;
+    /** Lowest org role allowed, checked in every mode (see above). */
+    min_role?: OrgRole;
+    /** The caller's role in org_id; read only with min_role. */
+    role?: string | null;
+    /** A SuperUser passes min_role. */
+    is_superuser?: boolean | null;
   },
 ): Promise<PermissionCheckOutcome> {
+  if (check.min_role && !hasOrgRole({ role: check.role, is_superuser: check.is_superuser }, check.min_role)) {
+    return 'deny';
+  }
   if (cfg.mode === 'off') return 'allow';
   const outcome = await callDualRead(cfg, {
     user_id: check.user_id,

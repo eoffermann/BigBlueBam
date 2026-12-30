@@ -26,7 +26,7 @@ export default async function templateRoutes(fastify: FastifyInstance) {
   // GET /templates — List system + org templates
   fastify.get(
     '/templates',
-    { preHandler: [requireAuth, fastify.requireCan('brief.template.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.template.list')] },
     async (request, reply) => {
       const templates = await templateService.listTemplates(request.user!.org_id);
       return reply.send({ data: templates });

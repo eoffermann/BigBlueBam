@@ -318,11 +318,16 @@ export async function staleDeals(orgId: string, pipelineId?: string, visibilityO
 // Win/Loss Rate
 // ---------------------------------------------------------------------------
 
+// The counts and values are org totals. The loss reasons and competitor
+// names are free text written on single deals, so for an own-only caller
+// (lib/own-only.ts; `reasonsOwnerId` set) they come from that caller's own
+// lost deals only.
 export async function winLossRate(
   orgId: string,
   pipelineId?: string,
   startDate?: string,
   endDate?: string,
+  reasonsOwnerId?: string,
 ) {
   const conditions = [
     eq(bondDeals.organization_id, orgId),
@@ -346,6 +351,7 @@ export async function winLossRate(
       value: bondDeals.value,
       close_reason: bondDeals.close_reason,
       lost_to_competitor: bondDeals.lost_to_competitor,
+      owner_id: bondDeals.owner_id,
     })
     .from(bondDeals)
     .innerJoin(bondPipelineStages, eq(bondDeals.stage_id, bondPipelineStages.id))
@@ -361,6 +367,7 @@ export async function winLossRate(
   const lossReasons: Record<string, number> = {};
   const competitors: Record<string, number> = {};
   for (const deal of lost) {
+    if (reasonsOwnerId !== undefined && deal.owner_id !== reasonsOwnerId) continue;
     const reason = deal.close_reason ?? 'Not specified';
     lossReasons[reason] = (lossReasons[reason] ?? 0) + 1;
     if (deal.lost_to_competitor) {

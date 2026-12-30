@@ -10,6 +10,7 @@
  * DELETE /search/saved/:id — delete saved query
  */
 
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -65,7 +66,7 @@ export default async function searchRoutes(fastify: FastifyInstance) {
     {
       // A read-only query: 'read' API keys may call it.
       config: { rateLimit: { max: 30, timeWindow: '1 minute' }, readScopeAllowed: true },
-      preHandler: [requireAuth, fastify.requireCan('beacon.search.create')],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.search.create')],
     },
     async (request, reply) => {
       const body = searchRequestSchema.parse(request.body);
@@ -92,7 +93,7 @@ export default async function searchRoutes(fastify: FastifyInstance) {
   // GET /search/suggest — Typeahead suggestions
   fastify.get(
     '/search/suggest',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.search_suggest.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.search_suggest.list')] },
     async (request, reply) => {
       const query = suggestQuerySchema.parse(request.query);
       const results = await searchService.suggestBeacons(
@@ -109,7 +110,7 @@ export default async function searchRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/search/context',
     // A read-only query: 'read' API keys may call it.
-    { preHandler: [requireAuth, fastify.requireCan('beacon.search_context.create')], config: { readScopeAllowed: true } },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.search_context.create')], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const body = searchRequestSchema.parse(request.body);
 
@@ -140,7 +141,7 @@ export default async function searchRoutes(fastify: FastifyInstance) {
   // POST /search/saved — Save a named query
   fastify.post(
     '/search/saved',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.search_saved.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('beacon.search_saved.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = saveQuerySchema.parse(request.body);
       const saved = await savedQueryService.saveQuery(
@@ -155,7 +156,7 @@ export default async function searchRoutes(fastify: FastifyInstance) {
   // GET /search/saved — List saved queries
   fastify.get(
     '/search/saved',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.search_saved.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.search_saved.list')] },
     async (request, reply) => {
       const query = z
         .object({ project_id: z.string().uuid().optional() })
@@ -173,7 +174,7 @@ export default async function searchRoutes(fastify: FastifyInstance) {
   // GET /search/saved/:id — Get a saved query
   fastify.get<{ Params: { id: string } }>(
     '/search/saved/:id',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.search_saved.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.search_saved.get')] },
     async (request, reply) => {
       const result = await savedQueryService.getQuery(
         request.params.id,

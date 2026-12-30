@@ -42,11 +42,12 @@ import userSettingsRoutes from '../src/routes/user-settings.routes.js';
 
 const readIdByRoute = catalogReadRoutes('bond');
 
-describe('Bond read routes enforce the read permission', () => {
+describe.each(['on', 'warn'] as const)('Bond read routes hold their gate (BBB_PERMISSIONS_ENFORCE=%s)', (mode) => {
   let g: GatedApp;
 
   beforeAll(async () => {
     g = await buildGatedApp({
+      mode,
       decorate: (app) => app.decorate('redis', null),
       register: async (app) => {
         for (const r of [
@@ -79,7 +80,7 @@ describe('Bond read routes enforce the read permission', () => {
     }
   });
 
-  it("a guest is denied every read route, by the route's catalog read id", async () => {
+  it("a guest is denied every read route in this mode; in 'on' each enforces its catalog read id", async () => {
     expect(await guestReadFailures(g, readIdByRoute)).toEqual([]);
   });
 
@@ -88,6 +89,8 @@ describe('Bond read routes enforce the read permission', () => {
     g.asked.length = 0;
     const res = await g.app.inject({ method: 'GET', url: `/deals/${HARNESS_ID}` });
     expect(g.asked).toContain('bond.deal.get');
-    expect((res.json() as { error?: { code?: string } }).error?.code).not.toBe('PERMISSION_DENIED');
+    const err = (res.json() as { error?: { code?: string; details?: { required_role?: string }[] } }).error;
+    expect(err?.code).not.toBe('PERMISSION_DENIED');
+    expect(err?.details?.[0]?.required_role).toBeUndefined();
   });
 });

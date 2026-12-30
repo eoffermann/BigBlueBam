@@ -60,7 +60,7 @@ export default async function companyRoutes(fastify: FastifyInstance) {
   // GET /companies — List companies
   fastify.get(
     '/companies',
-    { preHandler: [requireAuth, fastify.requireCan('bond.company.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await companyService.listCompanies({
@@ -95,7 +95,7 @@ export default async function companyRoutes(fastify: FastifyInstance) {
     '/companies/search',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bond.company_search.list')],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company_search.list')],
     },
     async (request, reply) => {
       const query = searchQuerySchema.parse(request.query);
@@ -111,7 +111,7 @@ export default async function companyRoutes(fastify: FastifyInstance) {
   // GET /companies/:id — Get company detail
   fastify.get<{ Params: { id: string } }>(
     '/companies/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bond.company.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company.get')] },
     async (request, reply) => {
       const company = await companyService.getCompany(
         request.params.id,
@@ -150,7 +150,7 @@ export default async function companyRoutes(fastify: FastifyInstance) {
   // GET /companies/:id/contacts — Contacts at this company
   fastify.get<{ Params: { id: string } }>(
     '/companies/:id/contacts',
-    { preHandler: [requireAuth, fastify.requireCan('bond.company_contact.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company_contact.get')] },
     async (request, reply) => {
       // "Own only" visibility (lib/own-only.ts) applies to the contacts listed.
       const contacts = await companyService.getCompanyContacts(
@@ -172,7 +172,7 @@ export default async function companyRoutes(fastify: FastifyInstance) {
     };
   }>(
     '/companies/:id/deals',
-    { preHandler: [requireAuth, fastify.requireCan('bond.company_deal.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.company_deal.get')] },
     async (request, reply) => {
       const query = companyDealsQuerySchema.parse(request.query);
       // "Own only" visibility (lib/own-only.ts) applies to the deals listed.

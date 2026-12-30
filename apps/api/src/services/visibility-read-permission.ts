@@ -6,14 +6,16 @@
 // Beacon, Board or Bond id. The can_access preflight (visibility.service.ts)
 // answers "may this user read this entity", so after the entity's own
 // visibility rule allows it, the asker's role must also hold the id the
-// entity's read route enforces. Otherwise a guest would be told it may read
-// an organization-visible document that GET /documents/:id refuses, and the
-// Banter Feed, agent posts and task-link titles that trust the preflight
-// would show it.
+// entity's read route enforces: the org-viewer floor in every enforcement
+// mode, and the read id itself in 'on'. Otherwise a guest would be told it
+// may read an organization-visible document that GET /documents/:id
+// refuses, and the Banter Feed and agent posts that trust the preflight
+// would show it. Task-link titles (task-links.service.ts) are stamped only
+// when this preflight allows the user who saved the link.
 //
 // Add an entity type here when its app's read routes enforce their read id.
 
-import { resolve as resolvePermission } from '@bigbluebam/permissions';
+import { hasOrgRole, resolve as resolvePermission } from '@bigbluebam/permissions';
 import { env } from '../env.js';
 import { loadPermissionContextForUser } from './permissions.service.js';
 
@@ -28,16 +30,21 @@ export const ENTITY_READ_PERMISSION: Readonly<Record<string, string>> = Object.f
 });
 
 /**
- * Whether the user's role in `orgId` holds `permissionId`, decided by the
- * same resolver the satellites' requireCan asks. As with requireCan, only
- * BBB_PERMISSIONS_ENFORCE=on refuses: in 'off' and 'warn' the satellite
- * routes let every caller through, and so does this.
+ * Whether the asker may use the read route behind `permissionId` in
+ * `orgId`, with the gate the satellite read routes put on it:
+ *   - an org viewer or higher (`role`, the asker's role in orgId), in every
+ *     enforcement mode, as their requireOrgRole('viewer') decides; then
+ *   - the role holds `permissionId`, decided by the same resolver the
+ *     satellites' requireCan asks. As with requireCan, only
+ *     BBB_PERMISSIONS_ENFORCE=on refuses on this step.
  */
 export async function askerHoldsReadPermission(
   userId: string,
   orgId: string,
+  role: string | null | undefined,
   permissionId: string,
 ): Promise<boolean> {
+  if (!hasOrgRole({ role }, 'viewer')) return false;
   if (env.BBB_PERMISSIONS_ENFORCE !== 'on') return true;
   const scope = { org_id: orgId, project_id: null };
   const ctx = await loadPermissionContextForUser(userId, scope);

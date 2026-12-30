@@ -7,8 +7,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 // returns deals or contacts: list, detail, search, export, duplicates,
 // stage history, related records, deal contacts and activities, and a
 // company's contacts and deals. requireCan is a no-op here (as in 'warn'
-// mode, or when an admin grants a role the read ids), so this checks the
-// row filter on its own.
+// mode), so this checks the row filter and the org-viewer floor the read
+// routes carry in every mode (a guest is refused before the filter).
 
 const ORG = '81818181-8181-4818-8818-818181818181';
 const CALLER = '82828282-8282-4828-8828-828282828282';
@@ -128,7 +128,28 @@ describe('Bond own-only visibility covers every role below admin, guests include
   });
   beforeEach(() => vi.clearAllMocks());
 
-  for (const role of ['guest', 'viewer', 'member']) {
+  // The read routes carry requireOrgRole('viewer'), so a guest never
+  // reaches the row filter, whatever the enforcement mode or its grants.
+  it('an org guest is refused every read by the org-viewer floor', async () => {
+    currentRole = 'guest';
+    for (const url of URLS) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode, url).toBe(403);
+      expect((res.json() as { error: { details: { required_role?: string }[] } }).error.details[0]?.required_role, url).toBe('viewer');
+    }
+    expect(svc.deal.listDeals).not.toHaveBeenCalled();
+    expect(svc.contact.listContacts).not.toHaveBeenCalled();
+  });
+
+  it('the own-only filter itself restricts a guest or an unknown role, too', async () => {
+    const { ownOnlyOwnerId } = await import('../src/lib/own-only.js');
+    for (const role of ['guest', 'something-new', null]) {
+      expect(ownOnlyOwnerId({ id: CALLER, role, is_superuser: false })).toBe(CALLER);
+    }
+    expect(ownOnlyOwnerId({ id: CALLER, role: 'admin', is_superuser: false })).toBeUndefined();
+  });
+
+  for (const role of ['viewer', 'member']) {
     it(`an org ${role} reads only the deals and contacts it owns`, async () => {
       currentRole = role;
       for (const url of URLS) {

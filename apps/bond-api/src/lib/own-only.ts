@@ -12,8 +12,11 @@
 // related records, contacts and activities, a company's contacts and
 // deals (its own routes and the ones embedded in company detail), the
 // deals embedded in contact detail, the activity list and detail, and the
-// stale-deal list. The other analytics are aggregates (counts and sums by
-// stage) and are not filtered by owner.
+// stale-deal list, and the loss reasons and competitor names in the
+// win/loss report. The other analytics are aggregates (counts and sums by
+// stage) and are not filtered by owner. The pipeline WebSocket
+// (routes/ws.routes.ts) tells a restricted role only that a deal on the
+// pipeline changed, without the deal id, stage or outcome.
 //
 // Writes: a restricted role changes only the deals and contacts it owns
 // (update, delete, restore, merge, stage moves, win or loss, duplicate,

@@ -117,6 +117,19 @@ export async function listActivities(filters: ActivityFilters) {
 // Create activity
 // ---------------------------------------------------------------------------
 
+/**
+ * The contact condition for an own-only activity write: the caller owns
+ * the contact, or `dealId` is given and the contact is linked to it.
+ */
+function ownOrDealContact(ownerId: string, dealId: string | null | undefined): SQL {
+  const own = eq(bondContacts.owner_id, ownerId);
+  if (!dealId) return own;
+  return or(
+    own,
+    sql`exists (select 1 from bond_deal_contacts dc where dc.deal_id = ${dealId} and dc.contact_id = ${bondContacts.id})`,
+  )!;
+}
+
 export async function createActivity(
   input: CreateActivityInput,
   orgId: string,
@@ -141,10 +154,11 @@ export async function createActivity(
           eq(bondContacts.id, input.contact_id),
           eq(bondContacts.organization_id, orgId),
           isNull(bondContacts.deleted_at),
-          // The activity belongs to its deal when it names one
-          // (activityVisibleTo), so the contact must be the caller's own
-          // only when there is no deal.
-          ...(visibilityOwnerId && !input.deal_id ? [eq(bondContacts.owner_id, visibilityOwnerId)] : []),
+          // Own only: the contact is the caller's own, or (when the
+          // activity names a deal, which must be the caller's own, checked
+          // below) a contact already linked to that deal. Any other contact
+          // is not found, whether or not it exists.
+          ...(visibilityOwnerId ? [ownOrDealContact(visibilityOwnerId, input.deal_id)] : []),
         ),
       )
       .limit(1);

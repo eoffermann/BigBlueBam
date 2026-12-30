@@ -93,7 +93,7 @@ export default async function contactRoutes(fastify: FastifyInstance) {
   // GET /contacts — List contacts
   fastify.get(
     '/contacts',
-    { preHandler: [requireAuth, fastify.requireCan('bond.contact.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.contact.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       // "Own only" visibility (lib/own-only.ts): below admin, a caller sees
@@ -132,7 +132,7 @@ export default async function contactRoutes(fastify: FastifyInstance) {
     '/contacts/search',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bond.contact_search.list')],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.contact_search.list')],
     },
     async (request, reply) => {
       const query = searchQuerySchema.parse(request.query);
@@ -190,7 +190,7 @@ export default async function contactRoutes(fastify: FastifyInstance) {
   // GET /contacts/export — Export contacts
   fastify.get(
     '/contacts/export',
-    { preHandler: [requireAuth, fastify.requireCan('bond.contact.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.contact.list')] },
     async (request, reply) => {
       const data = await contactService.exportContacts(request.user!.org_id, {
         organization_id: request.user!.org_id,
@@ -203,7 +203,7 @@ export default async function contactRoutes(fastify: FastifyInstance) {
   // GET /contacts/:id — Get contact detail
   fastify.get<{ Params: { id: string } }>(
     '/contacts/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bond.contact.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.contact.get')] },
     async (request, reply) => {
       const contact = await contactService.getContact(
         request.params.id,

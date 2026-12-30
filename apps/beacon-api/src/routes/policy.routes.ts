@@ -22,7 +22,7 @@ export default async function policyRoutes(fastify: FastifyInstance) {
   // GET /policies — returns the effective policy for the requester's scope
   fastify.get(
     '/policies',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.policy.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.policy.list')] },
     async (request, reply) => {
       const query = resolveQuerySchema.parse(request.query);
       const policy = await policyService.resolveExpiryPolicy(
@@ -105,7 +105,7 @@ export default async function policyRoutes(fastify: FastifyInstance) {
   // GET /policies/resolve — preview resolved policy for a project
   fastify.get(
     '/policies/resolve',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.policy_resolve.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.policy_resolve.list')] },
     async (request, reply) => {
       const query = resolveQuerySchema.parse(request.query);
       const policy = await policyService.resolveExpiryPolicy(

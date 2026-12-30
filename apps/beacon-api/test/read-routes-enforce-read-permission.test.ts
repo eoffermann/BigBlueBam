@@ -59,11 +59,12 @@ import versionRoutes from '../src/routes/version.routes.js';
 
 const readIdByRoute = catalogReadRoutes('beacon', EXTRA);
 
-describe('Beacon read routes enforce the read permission', () => {
+describe.each(['on', 'warn'] as const)('Beacon read routes hold their gate (BBB_PERMISSIONS_ENFORCE=%s)', (mode) => {
   let g: GatedApp;
 
   beforeAll(async () => {
     g = await buildGatedApp({
+      mode,
       register: async (app) => {
         for (const r of [
           attachmentsRoutes,
@@ -93,7 +94,7 @@ describe('Beacon read routes enforce the read permission', () => {
     }
   });
 
-  it("a guest is denied every read route, by the route's catalog read id", async () => {
+  it("a guest is denied every read route in this mode; in 'on' each enforces its catalog read id", async () => {
     expect(await guestReadFailures(g, readIdByRoute)).toEqual([]);
   });
 
@@ -114,6 +115,8 @@ describe('Beacon read routes enforce the read permission', () => {
     g.asked.length = 0;
     const res = await g.app.inject({ method: 'GET', url: `/beacons/${HARNESS_ID}` });
     expect(g.asked).toContain('beacon.beacon.get');
-    expect((res.json() as { error?: { code?: string } }).error?.code).not.toBe('PERMISSION_DENIED');
+    const err = (res.json() as { error?: { code?: string; details?: { required_role?: string }[] } }).error;
+    expect(err?.code).not.toBe('PERMISSION_DENIED');
+    expect(err?.details?.[0]?.required_role).toBeUndefined();
   });
 });

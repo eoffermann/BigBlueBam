@@ -49,7 +49,7 @@ export default async function activityRoutes(fastify: FastifyInstance) {
   // GET /activities — List activities
   fastify.get(
     '/activities',
-    { preHandler: [requireAuth, fastify.requireCan('bond.activity.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.activity.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       // "Own only" visibility (lib/own-only.ts) for every role below admin.
@@ -84,7 +84,7 @@ export default async function activityRoutes(fastify: FastifyInstance) {
   // GET /activities/:id — Get activity detail
   fastify.get<{ Params: { id: string } }>(
     '/activities/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bond.activity.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.activity.get')] },
     async (request, reply) => {
       const activity = await activityService.getActivity(
         request.params.id,

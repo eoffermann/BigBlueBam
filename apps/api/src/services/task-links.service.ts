@@ -259,6 +259,19 @@ export interface TaskLinkMirror {
   dst_id: string;
 }
 
+/** Whether `userId` may read the link's target, by the can_access preflight. */
+async function readerMayRead(
+  userId: string,
+  target: ResolvedInternalLink,
+  orgId: string,
+): Promise<boolean> {
+  // Loaded on use: visibility.service pulls in every peer-app stub and the
+  // permission resolver, which the link normalizers do not need.
+  const { preflightAccess } = await import('./visibility.service.js');
+  const result = await preflightAccess(userId, target.dst_type, target.dst_id, { scopeOrgId: orgId });
+  return result.allowed;
+}
+
 /**
  * Resolve suite-internal links (org-scoped) and collect entity_links mirror
  * targets. Every internal link that resolves contributes a mirror REGARDLESS
@@ -267,17 +280,30 @@ export interface TaskLinkMirror {
  * title is only filled in for links that are still untitled (§4.3 priority:
  * a user title always wins and is never overwritten). Untitled EXTERNAL links
  * pass through for the async worker to backfill.
+ *
+ * The title is stored on the task, where everyone who reads the task sees
+ * it, so it is filled in only when `titleReaderId` (the user saving the
+ * links) may read the target: the can_access preflight
+ * (visibility.service.ts preflightAccess, scoped to `orgId`) decides, as it
+ * does for the entity's own read route. Without a reader (a caller that
+ * only needs the mirrors) no title is filled in. A link whose target the
+ * reader may not read stays untitled.
  */
 export async function resolveInternalLinkTitles(
   links: TaskLink[],
   orgId: string,
+  titleReaderId?: string | null,
 ): Promise<{ links: TaskLink[]; mirrors: TaskLinkMirror[] }> {
   const out: TaskLink[] = [];
   const mirrors: TaskLinkMirror[] = [];
   for (const link of links) {
     let resolved: ResolvedInternalLink | null = null;
+    let mayTitle = false;
     try {
       resolved = await resolveInternalLink(link.url, orgId);
+      if (resolved && link.title === null && titleReaderId) {
+        mayTitle = await readerMayRead(titleReaderId, resolved, orgId);
+      }
     } catch (err) {
       // Lookup failure must never block the task write; the link simply
       // stays untitled.
@@ -293,7 +319,7 @@ export async function resolveInternalLinkTitles(
     // Mirror every resolved internal link; only overwrite the title when the
     // link was untitled.
     mirrors.push({ dst_type: resolved.dst_type, dst_id: resolved.dst_id });
-    if (link.title === null) {
+    if (link.title === null && mayTitle) {
       out.push({ ...link, title: resolved.title, title_source: 'fetched' });
     } else {
       out.push(link);

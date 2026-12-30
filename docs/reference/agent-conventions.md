@@ -45,8 +45,9 @@ it, but the asker's role does not hold the read permission the entity's app
 enforces on its read routes (for example a guest, which holds no Brief,
 Beacon, Board or Bond permission, asking about an organization-visible
 document). The map of entity type to read permission is
-`apps/api/src/services/visibility-read-permission.ts`; it applies when
-`BBB_PERMISSIONS_ENFORCE=on`, as the read routes' gates do.
+`apps/api/src/services/visibility-read-permission.ts`. As on the read
+routes, the asker must be an org viewer or higher in every enforcement mode,
+and its role must hold the read permission when `BBB_PERMISSIONS_ENFORCE=on`.
 
 The answer is limited to the org the calling session or API key is acting
 in. "Same org" in the table below means that org: an entity in any other

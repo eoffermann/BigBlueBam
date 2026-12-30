@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { requireAuth } from '../plugins/auth.js';
 import { requireBeaconReadAccess } from '../middleware/authorize.js';
@@ -7,7 +8,7 @@ export default async function versionRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id/versions — List version history
   fastify.get<{ Params: { id: string } }>(
     '/beacons/:id/versions',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon_version.get'), requireBeaconReadAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.beacon_version.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       const beacon = (request as any).beacon;
       const versions = await versionService.listVersions(beacon.id);
@@ -18,7 +19,7 @@ export default async function versionRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id/versions/:v — Get a specific version
   fastify.get<{ Params: { id: string; v: string } }>(
     '/beacons/:id/versions/:v',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon_version.get'), requireBeaconReadAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.beacon_version.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       const beacon = (request as any).beacon;
       const versionNumber = parseInt(request.params.v, 10);

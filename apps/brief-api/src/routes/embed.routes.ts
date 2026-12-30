@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -47,7 +48,7 @@ export default async function embedRoutes(fastify: FastifyInstance) {
   // GET /documents/:id/embeds — List embeds for a document
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id/embeds',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_embed.get'), requireDocumentAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_embed.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const embeds = await embedService.listEmbeds(doc.id);

@@ -2,19 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // The can_access preflight answers "may this user read this entity" the way
 // the entity's app does: after the entity's own visibility rule, the
-// asker's role must hold the read id the app's read routes enforce
-// (visibility-read-permission.ts). The built-in Guest group holds no Brief,
-// Beacon, Board or Bond id, so a guest is refused an Organization-visible
-// document, article or board, and every Bond record, while a viewer (which
-// holds the read ids) is allowed. Feeds, agent posts and task-link titles
-// that trust the preflight then show a guest nothing it cannot open.
+// asker must pass the gate the app's read routes put on it
+// (visibility-read-permission.ts): an org viewer or higher in every
+// enforcement mode, and in 'on' a role holding the read id. A guest is
+// refused an Organization-visible document, article or board, and every
+// Bond record, in every mode, while a viewer (which holds the read ids) is
+// allowed. Feeds, agent posts and task-link titles that trust the preflight
+// then show a guest nothing it cannot open.
 
-const { mockDb, perm } = vi.hoisted(() => ({
+const { mockDb, perm, env } = vi.hoisted(() => ({
   mockDb: { select: vi.fn() },
   perm: { granted: new Set<string>() },
-}));
-
-vi.mock('../src/env.js', () => ({
   env: {
     DATABASE_URL: 'postgres://test:test@localhost:5432/test',
     NODE_ENV: 'test',
@@ -22,8 +20,10 @@ vi.mock('../src/env.js', () => ({
     REDIS_URL: 'redis://localhost:6379',
     LOG_LEVEL: 'silent',
     BBB_PERMISSIONS_ENFORCE: 'on',
-  },
+  } as Record<string, unknown>,
 }));
+
+vi.mock('../src/env.js', () => ({ env }));
 vi.mock('../src/db/index.js', () => ({ db: mockDb, connection: { end: vi.fn() } }));
 
 // The permission context the api builds for the asker: one org-scope
@@ -91,14 +91,28 @@ const CASES: Array<{ type: string; readId: string; row: Record<string, unknown> 
   },
 ];
 
-describe('can_access applies the read permission of the entity app', () => {
+// The org-viewer floor holds in every enforcement mode, as the satellites'
+// requireOrgRole('viewer') does; the read id itself is decided in 'on'.
+describe.each(['on', 'warn'] as const)('can_access applies the read gate of the entity app (BBB_PERMISSIONS_ENFORCE=%s)', (mode) => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockDb.select.mockReset();
     perm.granted = new Set();
+    env.BBB_PERMISSIONS_ENFORCE = mode;
   });
 
   for (const c of CASES) {
+    it(`a viewer whose role lacks ${c.readId} is ${mode === 'on' ? 'refused' : 'allowed'} a ${c.type}`, async () => {
+      mockAsker('viewer');
+      pushSelect([c.row]);
+      const result = await preflightAccess(ASKER, c.type, ENTITY, { scopeOrgId: ORG });
+      if (mode === 'on') {
+        expect(result).toEqual({ allowed: false, reason: 'role_lacks_read_permission', entity_org_id: ORG });
+      } else {
+        expect(result).toMatchObject({ allowed: true, reason: 'ok' });
+      }
+    });
+
     it(`a guest is refused a ${c.type} its visibility rule would show`, async () => {
       mockAsker('guest');
       pushSelect([c.row]);

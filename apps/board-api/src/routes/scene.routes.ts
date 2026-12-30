@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -15,7 +16,7 @@ export default async function sceneRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/scene — Load saved Excalidraw scene
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/scene',
-    { preHandler: [requireAuth, fastify.requireCan('board.board_scene.get'), requireBoardAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_scene.get'), requireBoardAccess()] },
     async (request, reply) => {
       const board = (request as any).board;
       const scene = await loadScene(board.id, request.user!.org_id);

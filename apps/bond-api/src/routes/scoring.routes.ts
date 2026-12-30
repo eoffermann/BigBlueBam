@@ -36,7 +36,7 @@ export default async function scoringRoutes(fastify: FastifyInstance) {
   // GET /scoring-rules — List scoring rules
   fastify.get(
     '/scoring-rules',
-    { preHandler: [requireAuth, fastify.requireCan('bond.scoring_rule.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.scoring_rule.list')] },
     async (request, reply) => {
       const rules = await scoringService.listScoringRules(request.user!.org_id);
       return reply.send({ data: rules });

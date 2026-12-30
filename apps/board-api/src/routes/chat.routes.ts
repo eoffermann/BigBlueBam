@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
@@ -13,7 +14,7 @@ export default async function chatRoutes(fastify: FastifyInstance) {
   // GET /boards/:id/chat - List recent messages (limit 100)
   fastify.get<{ Params: { id: string } }>(
     '/boards/:id/chat',
-    { preHandler: [requireAuth, fastify.requireCan('board.board_chat.get'), requireBoardAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('board.board_chat.get'), requireBoardAccess()] },
     async (request, reply) => {
       const messages = await chatService.getMessages((request as any).board.id);
       return reply.send({ data: messages });

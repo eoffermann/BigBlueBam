@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -14,7 +15,7 @@ export default async function versionRoutes(fastify: FastifyInstance) {
   // GET /documents/:id/versions — List version history
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id/versions',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_version.get'), requireDocumentAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_version.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const versions = await versionService.listVersions(doc.id);
@@ -45,7 +46,7 @@ export default async function versionRoutes(fastify: FastifyInstance) {
   // GET /documents/:id/versions/:versionId — Get a specific version
   fastify.get<{ Params: { id: string; versionId: string } }>(
     '/documents/:id/versions/:versionId',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_version.get'), requireDocumentAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_version.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const version = await versionService.getVersion(doc.id, request.params.versionId);
@@ -84,7 +85,7 @@ export default async function versionRoutes(fastify: FastifyInstance) {
   // GET /documents/:id/versions/:v1/diff/:v2 — Compare two versions
   fastify.get<{ Params: { id: string; v1: string; v2: string } }>(
     '/documents/:id/versions/:v1/diff/:v2',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_version_diff.get'), requireDocumentAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_version_diff.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const { v1, v2 } = request.params;

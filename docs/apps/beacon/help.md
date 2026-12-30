@@ -35,10 +35,9 @@ verified, or retired.
   **Project**, or **Private**. Public and Organization are visible to all org
   members; Private is visible only to the owner or creator; Project is visible
   to the owner, creator, or members of that project. Visibility applies to
-  roles that read Beacon: guests have no Beacon access by default (the
-  built-in Guest role holds none of Beacon's permissions), so a guest gets 403
-  even on a Public or Organization article, and cannot comment, unless an
-  admin grants the permission.
+  roles that read Beacon: guests have no Beacon access. Reading Beacon needs
+  the Viewer role or higher, so a guest gets 403 even on a Public or
+  Organization article, and cannot comment.
 - **Freshness** - A computed signal based on when the article was last verified
   and when it expires. The detail page and cards show one of four states:
   **Verified recently**, **Content is stale**, **Expiring soon**, or **Needs

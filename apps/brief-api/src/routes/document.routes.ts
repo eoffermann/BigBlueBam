@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
@@ -94,7 +95,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     '/documents',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('brief.document.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('brief.document.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const data = createDocumentSchema.parse(request.body);
@@ -110,7 +111,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents/starred — User's starred documents
   fastify.get(
     '/documents/starred',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_starred.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_starred.list')] },
     async (request, reply) => {
       const docs = await documentService.getStarredDocuments(
         request.user!.id,
@@ -123,7 +124,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents/recent — Recently updated documents
   fastify.get(
     '/documents/recent',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_recent.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_recent.list')] },
     async (request, reply) => {
       const query = z.object({ limit: z.coerce.number().int().min(1).max(50).optional() }).parse(request.query);
       const docs = await documentService.getRecentDocuments(
@@ -140,7 +141,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     '/documents/search',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('brief.document_search.list')],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_search.list')],
     },
     async (request, reply) => {
       const query = searchDocumentsQuerySchema.parse(request.query);
@@ -164,7 +165,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     '/documents/semantic-search',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('brief.document_semantic_search.list')],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_semantic_search.list')],
     },
     async (request, reply) => {
       const query = z
@@ -238,7 +239,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents/stats — Org-wide document statistics
   fastify.get(
     '/documents/stats',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_stat.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_stat.list')] },
     async (request, reply) => {
       const stats = await documentService.getStats(
         request.user!.org_id,
@@ -251,7 +252,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents — List documents with filters
   fastify.get(
     '/documents',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document.list')] },
     async (request, reply) => {
       const query = listDocumentsQuerySchema.parse(request.query);
       const result = await documentService.listDocuments({
@@ -282,6 +283,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
       // auth rules in sync.
       preHandler: [
         requireAuth,
+        requireOrgRole('viewer'),
         fastify.requireCan('brief.document_by_slug.get'),
         async (request, _reply) => {
           (request.params as { id?: string }).id = (request.params as { slug: string }).slug;
@@ -299,7 +301,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // GET /documents/:id — Get a single document
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document.get'), requireDocumentAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       // Exclude yjs_state from default response for size; clients fetch it separately.
@@ -360,7 +362,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
     '/documents/:id/duplicate',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('brief.document.duplicate'), requireDocumentAccess(), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('brief.document.duplicate'), requireDocumentAccess(), requireScope('read_write')],
     },
     async (request, reply) => {
       const doc = await documentService.duplicateDocument(
@@ -375,7 +377,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // POST /documents/:id/star — Toggle star
   fastify.post<{ Params: { id: string } }>(
     '/documents/:id/star',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_star.create'), requireDocumentAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('brief.document_star.create'), requireDocumentAccess()] },
     async (request, reply) => {
       const result = await documentService.toggleStar(
         (request as any).document.id,
@@ -388,7 +390,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // POST /documents/:id/promote — Graduate to Beacon
   fastify.post<{ Params: { id: string } }>(
     '/documents/:id/promote',
-    { preHandler: [requireAuth, requireDocumentEditAccess(), fastify.requireCan('brief.document.promote'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireDocumentEditAccess(), fastify.requireCan('brief.document.promote'), requireScope('read_write')] },
     async (request, reply) => {
       const result = await documentService.promoteToBeacon(
         (request as any).document.id,
@@ -464,7 +466,7 @@ export default async function documentRoutes(fastify: FastifyInstance) {
   // large and most callers do not need it.
   fastify.get<{ Params: { id: string } }>(
     '/documents/:id/yjs-state',
-    { preHandler: [requireAuth, fastify.requireCan('brief.document_yjs_state.get'), requireDocumentAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('brief.document_yjs_state.get'), requireDocumentAccess()] },
     async (request, reply) => {
       const doc = (request as any).document;
       const result = await loadYjsState(doc.id, request.user!.org_id);

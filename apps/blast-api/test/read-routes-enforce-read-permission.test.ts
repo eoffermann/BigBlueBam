@@ -55,11 +55,12 @@ import trackingRoutes from '../src/routes/tracking.routes.js';
 
 const readIdByRoute = catalogReadRoutes('blast', EXTRA, PUBLIC_IDS);
 
-describe('Blast read routes enforce the read permission', () => {
+describe.each(['on', 'warn'] as const)('Blast read routes hold their gate (BBB_PERMISSIONS_ENFORCE=%s)', (mode) => {
   let g: GatedApp;
 
   beforeAll(async () => {
     g = await buildGatedApp({
+      mode,
       register: async (app) => {
         for (const r of [campaignRoutes, segmentRoutes, templateRoutes, analyticsRoutes, senderDomainRoutes, trackingRoutes]) {
           await app.register(r);
@@ -82,7 +83,7 @@ describe('Blast read routes enforce the read permission', () => {
     }
   });
 
-  it("a guest is denied every read route, by the route's catalog read id", async () => {
+  it("a guest is denied every read route in this mode; in 'on' each enforces its catalog read id", async () => {
     expect(await guestReadFailures(g, readIdByRoute)).toEqual([]);
   });
 
@@ -91,7 +92,9 @@ describe('Blast read routes enforce the read permission', () => {
     g.asked.length = 0;
     const res = await g.app.inject({ method: 'GET', url: `/campaigns/${HARNESS_ID}/recipients` });
     expect(g.asked).toContain('blast.campaign_recipient.get');
-    expect((res.json() as { error?: { code?: string } }).error?.code).not.toBe('PERMISSION_DENIED');
+    const err = (res.json() as { error?: { code?: string; details?: { required_role?: string }[] } }).error;
+    expect(err?.code).not.toBe('PERMISSION_DENIED');
+    expect(err?.details?.[0]?.required_role).toBeUndefined();
   });
 
   it('the tracking pixel stays public: no session and no permission check', async () => {

@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
@@ -25,7 +26,7 @@ export default async function dedupeRoutes(fastify: FastifyInstance) {
     '/contacts/:id/duplicates',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bond.contact_duplicate.get')],
+      preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.contact_duplicate.get')],
     },
     async (request, reply) => {
       const query = querySchema.parse(request.query);

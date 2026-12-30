@@ -398,3 +398,53 @@ describe('Brief /ws enforces the document read permission', () => {
     s.ws.terminate();
   });
 });
+
+// In the default posture ('warn', and 'off') the resolver never refuses, so
+// the socket holds the same org-viewer floor as GET /documents/:id
+// (requireOrgRole('viewer')): a guest closes 4003 before the resolver is
+// asked, and a viewer joins.
+describe.each(['warn', 'off'] as const)('Brief /ws holds the org-viewer floor (BBB_PERMISSIONS_ENFORCE=%s)', (mode) => {
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+  const setHomeRole = (role: string) => {
+    state.memberships = state.memberships.map((m) => (m.org_id === HOME_ORG ? { ...m, role } : m));
+  };
+
+  beforeEach(() => {
+    Object.assign(envState.env, {
+      BBB_PERMISSIONS_ENFORCE: mode,
+      BBB_API_INTERNAL_URL: 'http://api:4000',
+      INTERNAL_SERVICE_SECRET: 'x'.repeat(32),
+    });
+    asked.length = 0;
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      asked.push((JSON.parse(String(init?.body ?? '{}')) as { permission_id: string }).permission_id);
+      return new Response(JSON.stringify({ data: { decision: 'allow' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete envState.env.BBB_PERMISSIONS_ENFORCE;
+    delete envState.env.BBB_API_INTERNAL_URL;
+    delete envState.env.INTERNAL_SERVICE_SECRET;
+  });
+
+  it('closes a guest socket 4003 PERMISSION_DENIED without asking the resolver', async () => {
+    setHomeRole('guest');
+    const s = await open(web);
+    expect(await s.closed()).toEqual({ code: 4003, reason: 'PERMISSION_DENIED' });
+    expect(asked).toEqual([]);
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it('lets a viewer socket join', async () => {
+    setHomeRole('viewer');
+    const s = await open(web);
+    await s.joined();
+    expect(asked).toEqual(mode === 'off' ? [] : ['brief.document.get']);
+    s.ws.terminate();
+  });
+});

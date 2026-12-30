@@ -265,12 +265,22 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     if (socket.readyState !== socket.OPEN) return;
     const { userId, orgId, displayName } = identity;
 
-    // The role must hold the document read permission, as GET /documents/:id
-    // requires (requireCan('brief.document.get')). Refused: 4003.
+    // Same gate as GET /documents/:id: an org viewer or higher in every
+    // enforcement mode (requireOrgRole('viewer')), and the document read
+    // permission (requireCan('brief.document.get')). Refused: 4003.
     const permitted = await socketPermitted(
       socket,
       resolverConfig(),
-      { user_id: userId, org_id: orgId, permission_id: 'brief.document.get', route_path: '/ws', source: 'brief-api' },
+      {
+        user_id: userId,
+        org_id: orgId,
+        permission_id: 'brief.document.get',
+        route_path: '/ws',
+        source: 'brief-api',
+        min_role: 'viewer',
+        role: identity.role,
+        is_superuser: identity.isSuperuser,
+      },
       () => sendAuthMessage(socket, AUTH_DENIED),
     );
     if (!permitted || socket.readyState !== socket.OPEN) return;

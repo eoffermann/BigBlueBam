@@ -31,7 +31,7 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
   // GET /segments
   fastify.get(
     '/segments',
-    { preHandler: [requireAuth, fastify.requireCan('blast.segment.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blast.segment.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       const result = await segmentService.listSegments({
@@ -63,7 +63,7 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
   // GET /segments/:id
   fastify.get<{ Params: { id: string } }>(
     '/segments/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blast.segment.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blast.segment.get')] },
     async (request, reply) => {
       const segment = await segmentService.getSegment(
         request.params.id,
@@ -101,7 +101,7 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
   // POST /segments/:id/count
   fastify.post<{ Params: { id: string } }>(
     '/segments/:id/count',
-    { preHandler: [requireAuth, fastify.requireCan('blast.segment_count.create')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.segment_count.create')] },
     async (request, reply) => {
       const result = await segmentService.recalculateSegmentCount(
         request.params.id,
@@ -114,7 +114,7 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
   // GET /segments/:id/preview
   fastify.get<{ Params: { id: string } }>(
     '/segments/:id/preview',
-    { preHandler: [requireAuth, fastify.requireCan('blast.segment_preview.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blast.segment_preview.get')] },
     async (request, reply) => {
       const result = await segmentService.previewSegmentContacts(
         request.params.id,
@@ -128,7 +128,7 @@ export default async function segmentRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/segments/:id/evaluate',
     // Evaluates without saving: 'read' API keys may call it.
-    { preHandler: [requireAuth, fastify.requireCan('blast.segment_evaluate.create')], config: { readScopeAllowed: true } },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blast.segment_evaluate.create')], config: { readScopeAllowed: true } },
     async (request, reply) => {
       const result = await segmentService.evaluateSegmentRecipients(
         request.params.id,

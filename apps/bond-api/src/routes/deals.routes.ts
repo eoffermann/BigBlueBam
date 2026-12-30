@@ -80,7 +80,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals — List deals
   fastify.get(
     '/deals',
-    { preHandler: [requireAuth, fastify.requireCan('bond.deal.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.deal.list')] },
     async (request, reply) => {
       const query = listQuerySchema.parse(request.query);
       // "Own only" visibility (lib/own-only.ts): below admin, a caller sees
@@ -122,7 +122,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals/:id — Get deal detail
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bond.deal.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.deal.get')] },
     async (request, reply) => {
       const deal = await dealService.getDeal(
         request.params.id,
@@ -295,7 +295,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals/:id/contacts — List deal contacts
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/contacts',
-    { preHandler: [requireAuth, fastify.requireCan('bond.deal_contact.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.deal_contact.get')] },
     async (request, reply) => {
       const contacts = await dealService.listDealContacts(
         request.params.id,
@@ -344,7 +344,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals/:id/stage-history — Stage transition history
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/stage-history',
-    { preHandler: [requireAuth, fastify.requireCan('bond.deal_stage_history.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.deal_stage_history.get')] },
     async (request, reply) => {
       const history = await dealService.getDealStageHistory(
         request.params.id,
@@ -358,7 +358,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // GET /deals/:id/activities — Activity timeline for a deal
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/activities',
-    { preHandler: [requireAuth, fastify.requireCan('bond.deal_activity.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.deal_activity.get')] },
     async (request, reply) => {
       // Same owner check as GET /deals/:id: 404 when the caller may not see
       // the deal (getDeal throws notFound).
@@ -380,7 +380,7 @@ export default async function dealRoutes(fastify: FastifyInstance) {
   // fails, that section returns an empty array.
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/related',
-    { preHandler: [requireAuth, fastify.requireCan('bond.deal_related.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.deal_related.get')] },
     async (request, reply) => {
       const dealId = request.params.id;
       const orgId = request.user!.org_id;

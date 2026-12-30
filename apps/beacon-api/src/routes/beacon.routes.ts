@@ -1,3 +1,4 @@
+import { requireOrgRole } from '@bigbluebam/permissions';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { staleWriteSchema, isStaleWrite, staleWriteError } from '@bigbluebam/shared';
@@ -69,7 +70,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
     '/entries/upsert',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('beacon.entry_upsert.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('beacon.entry_upsert.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const body = upsertEntrySchema.parse(request.body);
@@ -117,7 +118,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
     '/beacons',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('beacon.beacon.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('beacon.beacon.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const data = createBeaconSchema.parse(request.body);
@@ -147,7 +148,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
   // GET /beacons/stats — Org-wide beacon statistics
   fastify.get(
     '/beacons/stats',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon_stat.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.beacon_stat.list')] },
     async (request, reply) => {
       const stats = await beaconService.getStats(request.user!.org_id);
       return reply.send({ data: stats });
@@ -157,7 +158,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
   // GET /beacons — List beacons with filters
   fastify.get(
     '/beacons',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon.list')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.beacon.list')] },
     async (request, reply) => {
       const query = listBeaconsQuerySchema.parse(request.query);
       const filters: beaconService.ListBeaconsFilters = {
@@ -198,6 +199,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
       // reusing it keeps the auth rules in sync.
       preHandler: [
         requireAuth,
+        requireOrgRole('viewer'),
         fastify.requireCan('beacon.beacon_by_slug.get'),
         async (request, _reply) => {
           (request.params as { id?: string }).id = (request.params as { slug: string }).slug;
@@ -213,7 +215,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
   // GET /beacons/:id — Get a single beacon by UUID or slug
   fastify.get<{ Params: { id: string } }>(
     '/beacons/:id',
-    { preHandler: [requireAuth, fastify.requireCan('beacon.beacon.get'), requireBeaconReadAccess()] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('beacon.beacon.get'), requireBeaconReadAccess()] },
     async (request, reply) => {
       // beacon already loaded and attached by middleware
       return reply.send({ data: (request as any).beacon });
@@ -409,7 +411,7 @@ export default async function beaconRoutes(fastify: FastifyInstance) {
 
   fastify.post<{ Params: { id: string } }>(
     '/beacons/:id/challenge',
-    { preHandler: [requireAuth, requireBeaconReadAccess(), fastify.requireCan('beacon.beacon_challenge.create'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireBeaconReadAccess(), fastify.requireCan('beacon.beacon_challenge.create'), requireScope('read_write')] },
     async (request, reply) => {
       const data = challengeSchema.parse(request.body ?? {});
       const beacon = await transitionBeacon(

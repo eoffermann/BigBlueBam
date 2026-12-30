@@ -1530,7 +1530,8 @@ export async function preflightAccess(
   // (visibility-read-permission.ts), as a request would need.
   const readPermission = ENTITY_READ_PERMISSION[entityType];
   if (result.allowed && readPermission && result.entity_org_id && !asker.is_superuser) {
-    if (!(await askerHoldsReadPermission(asker.id, result.entity_org_id, readPermission))) {
+    const role = asker.org_roles.get(result.entity_org_id);
+    if (!(await askerHoldsReadPermission(asker.id, result.entity_org_id, role, readPermission))) {
       return { allowed: false, reason: 'role_lacks_read_permission', entity_org_id: result.entity_org_id };
     }
   }

@@ -331,15 +331,19 @@ export default async function websocketHandler(fastify: FastifyInstance) {
     const userRole = identity.role;
     const isSuperuser = identity.isSuperuser;
 
-    // The role must hold the board read permission, as GET /boards/:id
-    // requires (requireCan('board.board.get')), before it may join any
-    // board on this socket. Refused: 4003.
+    // Same gate as GET /boards/:id, before it may join any board on this
+    // socket: an org viewer or higher in every enforcement mode
+    // (requireOrgRole('viewer')), and the board read permission
+    // (requireCan('board.board.get')). Refused: 4003.
     const permitted = await socketPermitted(socket, resolverConfig(), {
       user_id: userId,
       org_id: orgId,
       permission_id: 'board.board.get',
       route_path: '/ws',
       source: 'board-api',
+      min_role: 'viewer',
+      role: userRole,
+      is_superuser: isSuperuser,
     });
     if (!permitted || socket.readyState !== socket.OPEN) return;
 
