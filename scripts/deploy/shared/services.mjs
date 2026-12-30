@@ -38,7 +38,7 @@ export const APP_SERVICES = [
         'SESSION_SECRET',
         'INTERNAL_HELPDESK_SECRET',
       ],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL', 'PUBLIC_URL',
         'INTERNAL_SERVICE_SECRET',
         'BOOTSTRAP_TOKEN',
@@ -67,7 +67,7 @@ export const APP_SERVICES = [
     public_paths: ['/helpdesk/api/', '/helpdesk/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'INTERNAL_HELPDESK_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL', 'HELPDESK_URL',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
         'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM',
@@ -86,7 +86,7 @@ export const APP_SERVICES = [
     public_paths: ['/banter/api/', '/banter/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_BUCKET', 'S3_REGION',
@@ -109,7 +109,7 @@ export const APP_SERVICES = [
     public_paths: ['/beacon/api/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'QDRANT_URL', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         // Optional Qdrant auth (apps/beacon-api/src/lib/qdrant.ts:10) — needed
@@ -132,7 +132,7 @@ export const APP_SERVICES = [
     public_paths: ['/brief/api/', '/brief/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS',
         // brief-api reads QDRANT_URL for semantic search (document.routes.ts:175)
         // + optional QDRANT_API_KEY for managed Qdrant — both were missing.
@@ -168,7 +168,7 @@ export const APP_SERVICES = [
     public_paths: ['/bearing/api/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
     },
   },
   {
@@ -183,7 +183,7 @@ export const APP_SERVICES = [
     public_paths: ['/board/api/', '/board/ws'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'LIVEKIT_URL',
@@ -203,7 +203,7 @@ export const APP_SERVICES = [
     public_paths: ['/bond/api/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
     },
   },
   {
@@ -218,7 +218,7 @@ export const APP_SERVICES = [
     public_paths: ['/blast/api/', '/t/', '/unsub/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL', 'BOND_API_INTERNAL_URL', 'TRACKING_BASE_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         // No SMTP here: blast-api sends no email itself — the worker does
@@ -254,7 +254,7 @@ export const APP_SERVICES = [
     public_paths: ['/book/api/', '/meet/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL', 'PUBLIC_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
@@ -277,7 +277,7 @@ export const APP_SERVICES = [
     public_paths: ['/blank/api/', '/forms/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'PUBLIC_FORM_RATE_LIMIT', 'PUBLIC_FORM_RATE_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'PUBLIC_FORM_RATE_LIMIT', 'PUBLIC_FORM_RATE_WINDOW_MS', 'PUBLIC_URL'],
     },
   },
   {
@@ -292,7 +292,7 @@ export const APP_SERVICES = [
     public_paths: ['/bill/api/', '/invoice/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL', 'PUBLIC_URL'],
-      optional: ['CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET'],
+      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET'],
     },
   },
   {
@@ -459,7 +459,7 @@ export const APP_SERVICES = [
     public_paths: [],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL'],
-      optional: [
+      optional: ['BOLT_API_INTERNAL_URL', 
         'WORKER_CONCURRENCY', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
         // The worker's bolt-execute job POSTs to mcp-server's internal
