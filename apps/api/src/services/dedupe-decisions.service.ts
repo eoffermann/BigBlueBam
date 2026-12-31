@@ -2,7 +2,12 @@ import { and, desc, eq, getTableColumns, gte, inArray, lte, or, sql } from 'driz
 import { db } from '../db/index.js';
 import { dedupeDecisions } from '../db/schema/dedupe-decisions.js';
 import { users } from '../db/schema/users.js';
-import { SUPPORTED_ENTITY_TYPES, preflightAccessMany, preflightKey } from './visibility.service.js';
+import {
+  type AskerVisibility,
+  type VisibilityItem,
+  SUPPORTED_ENTITY_TYPES,
+  loadAskerVisibility,
+} from './visibility.service.js';
 
 /**
  * Cross-app dedupe-decision service (Wave 5 AGENTIC_TODO §7).
@@ -239,6 +244,27 @@ function isSupportedEntityType(t: string): boolean {
   return (SUPPORTED_ENTITY_TYPES as readonly string[]).includes(t);
 }
 
+function entityKey(entityType: string, entityId: string): string {
+  return `${entityType}:${entityId}`;
+}
+
+/**
+ * The entityKey()s among `items` the view allows. Each distinct
+ * (type, id) is sent to checkMany once.
+ */
+async function visibleKeys(view: AskerVisibility, items: VisibilityItem[]): Promise<Set<string>> {
+  const distinct = new Map<string, VisibilityItem>();
+  for (const it of items) distinct.set(entityKey(it.entity_type, it.entity_id), it);
+  if (distinct.size === 0) return new Set();
+  const unique = [...distinct.values()];
+  const results = await view.checkMany(unique);
+  const out = new Set<string>();
+  unique.forEach((it, i) => {
+    if (results[i]?.allowed === true) out.add(entityKey(it.entity_type, it.entity_id));
+  });
+  return out;
+}
+
 /**
  * Pending pairs the caller may see, newest first, keyset-paginated on
  * (decided_at, id). A pair is visible when the caller can see BOTH
@@ -283,6 +309,10 @@ export async function listPending(input: ListPendingInput): Promise<ListPendingR
   let after = input.cursor ? decodePendingCursor(input.cursor) : null;
   if (input.cursor && !after) throw new Error('invalid dedupe pending cursor');
 
+  // The caller's can_access view of the org, loaded once per request.
+  const view = await loadAskerVisibility(input.asker_user_id, input.org_id);
+  if (!view) return { data: [], next_cursor: null };
+
   const visible: DedupeDecisionRow[] = [];
   let lastExamined: PendingCursor | null = null;
   let exhausted = false;
@@ -305,15 +335,14 @@ export async function listPending(input: ListPendingInput): Promise<ListPendingR
       .limit(scanPageSize);
     if (rows.length < scanPageSize) exhausted = true;
 
-    const access = await preflightAccessMany(
-      input.asker_user_id,
+    const allowed = await visibleKeys(
+      view,
       rows
         .filter((r) => isSupportedEntityType(r.entity_type))
         .flatMap((r) => [
           { entity_type: r.entity_type, entity_id: r.id_a },
           { entity_type: r.entity_type, entity_id: r.id_b },
         ]),
-      { scopeOrgId: input.org_id },
     );
 
     let consumed = 0;
@@ -321,8 +350,8 @@ export async function listPending(input: ListPendingInput): Promise<ListPendingR
       consumed++;
       lastExamined = { t: row.decided_at_key, id: row.id };
       const ok = isSupportedEntityType(row.entity_type)
-        ? access.get(preflightKey(row.entity_type, row.id_a))?.allowed === true &&
-          access.get(preflightKey(row.entity_type, row.id_b))?.allowed === true
+        ? allowed.has(entityKey(row.entity_type, row.id_a)) &&
+          allowed.has(entityKey(row.entity_type, row.id_b))
         : input.asker_is_org_admin;
       if (ok) visible.push(rowToDto(row));
       if (visible.length >= limit) break;

@@ -11,17 +11,26 @@
 // so a beacon entry owned two half-lives ago contributes 1/4 as much as
 // one touched today.
 //
-// Evidence preflight:
-//   The raw aggregation computes scores AND collects up to N evidence
-//   entities per source. Before returning, each evidence row is passed
-//   through preflightAccess(asker_user_id) and dropped if not allowed;
-//   the score is preserved (the evidence contributed to the number, even
-//   if we do not expose it to this asker).
+// Visibility (scores AND evidence):
+//   A row counts toward a score, or appears as evidence, only when BOTH the
+//   caller and the asker can see it. Naming an asker can only narrow the
+//   answer, never widen it past what the caller could read itself (the
+//   same shape as search_everything: the caller's own reads, filtered by
+//   can_access for the asker).
+//   - Bam tasks: the SQL keeps tasks in projects the caller is a member of
+//     AND the asker is a member of (project_memberships, whatever the org
+//     role); a SuperUser's side reads the whole org. Same rule as
+//     task-phrase-count.service.ts.
+//   - Beacon, Brief, Bond: every matched row goes through the can_access
+//     decision for the caller and for the asker (visibility.service.ts
+//     loadAskerVisibility, the same rule preflightAccess applies).
+//   A caller or asker who cannot act in the org gets no experts.
 //
 // Scope:
 //   - Caller's active_org_id bounds every query.
-//   - Caller MUST pass asker_user_id (typically the caller's own id, but
-//     agents running on behalf of a human pass the human's id).
+//   - caller_user_id is the authenticated caller; asker_user_id is the
+//     caller's own id or, for anyone acting for someone (an agent, a Bolt
+//     rule acting for an event's actor), that person's id.
 // ---------------------------------------------------------------------------
 
 import { sql } from 'drizzle-orm';
@@ -33,7 +42,11 @@ import {
   bondDealsStub,
   bondContactsStub,
 } from '../db/schema/peer-app-stubs/index.js';
-import { preflightAccess } from './visibility.service.js';
+import {
+  loadAskerVisibility,
+  type AskerVisibility,
+  type VisibilityItem,
+} from './visibility.service.js';
 
 export type ExpertiseSourceKind = 'beacon' | 'bam' | 'brief' | 'bond';
 
@@ -82,8 +95,13 @@ export interface ExpertiseResult {
   experts: ExpertiseExpert[];
 }
 
+export const MIN_TOPIC_LENGTH = 3;
+
 export interface ExpertiseQuery {
   topic_query: string;
+  /** The authenticated caller. Rows it cannot see never count. */
+  caller_user_id: string;
+  /** Whose view also bounds the answer; equal to caller_user_id when asking for oneself. */
   asker_user_id: string;
   org_id: string;
   signal_weights?: ExpertiseWeights;
@@ -127,11 +145,13 @@ export function decayFactor(
 
 function resolveWeights(w: ExpertiseWeights | undefined): Required<ExpertiseWeights> {
   if (!w) return DEFAULT_WEIGHTS;
+  const pick = (v: number | undefined, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback;
   return {
-    beacon: Number.isFinite(w.beacon) ? Math.max(0, w.beacon!) : DEFAULT_WEIGHTS.beacon,
-    bam: Number.isFinite(w.bam) ? Math.max(0, w.bam!) : DEFAULT_WEIGHTS.bam,
-    brief: Number.isFinite(w.brief) ? Math.max(0, w.brief!) : DEFAULT_WEIGHTS.brief,
-    bond: Number.isFinite(w.bond) ? Math.max(0, w.bond!) : DEFAULT_WEIGHTS.bond,
+    beacon: pick(w.beacon, DEFAULT_WEIGHTS.beacon),
+    bam: pick(w.bam, DEFAULT_WEIGHTS.bam),
+    brief: pick(w.brief, DEFAULT_WEIGHTS.brief),
+    bond: pick(w.bond, DEFAULT_WEIGHTS.bond),
   };
 }
 
@@ -241,12 +261,29 @@ interface BamTaskRow {
 async function fetchBamTaskSignals(
   topic: string,
   orgId: string,
+  /**
+   * Only projects EVERY one of these users is a member of. Pass the caller
+   * and the asker, leaving out a SuperUser (who reads the whole org); an
+   * empty list reads the whole org.
+   */
+  memberUserIds: string[],
 ): Promise<BamTaskRow[]> {
+  const membershipFilter = sql.join(
+    [...new Set(memberUserIds)].map(
+      (userId) => sql`AND EXISTS (
+            SELECT 1 FROM project_memberships pm
+             WHERE pm.project_id = t.project_id
+               AND pm.user_id = ${userId}::uuid
+          )`,
+    ),
+    sql` `,
+  );
   const rows = (await db.execute(sql`
     SELECT t.id, t.title, t.assignee_id, t.updated_at
       FROM tasks t
       JOIN projects p ON p.id = t.project_id
      WHERE p.org_id = ${orgId}::uuid
+       ${membershipFilter}
        AND t.assignee_id IS NOT NULL
        AND (
              to_tsvector('english', coalesce(t.title, '')) @@ plainto_tsquery('english', ${topic})
@@ -392,14 +429,59 @@ function contactUrl(id: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Visibility filter
+// ---------------------------------------------------------------------------
+
+function itemKey(item: VisibilityItem): string {
+  return `${item.entity_type}:${item.entity_id}`;
+}
+
+/**
+ * The items every view can see, as itemKey()s. One checkMany per view; a
+ * denied or failed check drops the item.
+ */
+async function visibleToAll(
+  views: AskerVisibility[],
+  items: VisibilityItem[],
+): Promise<Set<string>> {
+  if (items.length === 0) return new Set();
+  const decisions = await Promise.all(views.map((v) => v.checkMany(items)));
+  const out = new Set<string>();
+  items.forEach((item, i) => {
+    if (decisions.every((d) => d[i]?.allowed === true)) out.add(itemKey(item));
+  });
+  return out;
+}
+
+function beaconItem(r: BeaconRow): VisibilityItem {
+  return { entity_type: 'beacon.entry', entity_id: r.id };
+}
+function briefItem(r: BriefRow): VisibilityItem {
+  return { entity_type: 'brief.document', entity_id: r.id };
+}
+function bondItem(r: BondRow): VisibilityItem {
+  return { entity_type: r.kind === 'deal' ? 'bond.deal' : 'bond.contact', entity_id: r.id };
+}
+
+function settledRows<T>(fetched: PromiseSettledResult<T[]>): T[] {
+  return fetched.status === 'fulfilled' ? fetched.value : [];
+}
+
+// ---------------------------------------------------------------------------
 // Main entry point
 // ---------------------------------------------------------------------------
 
 export async function expertiseForTopic(
   q: ExpertiseQuery,
 ): Promise<ExpertiseResult> {
-  if (!q.topic_query || q.topic_query.trim().length === 0) {
-    throw new ExpertiseError('INVALID_TOPIC', 'topic_query must be non-empty');
+  if (!q.topic_query || q.topic_query.trim().length < MIN_TOPIC_LENGTH) {
+    throw new ExpertiseError(
+      'INVALID_TOPIC',
+      `topic_query must be at least ${MIN_TOPIC_LENGTH} characters`,
+    );
+  }
+  if (!q.caller_user_id) {
+    throw new ExpertiseError('CALLER_REQUIRED', 'caller_user_id is required');
   }
   if (!q.asker_user_id) {
     throw new ExpertiseError('ASKER_REQUIRED', 'asker_user_id is required');
@@ -416,36 +498,66 @@ export async function expertiseForTopic(
   const limit = clampLimit(q.limit);
   const now = q.now ?? new Date();
 
+  // The caller's and the asker's views of this org. If either cannot act
+  // here, nothing is visible to both.
+  const viewerIds = [...new Set([q.caller_user_id, q.asker_user_id])];
+  const views = await Promise.all(viewerIds.map((id) => loadAskerVisibility(id, q.org_id)));
+  if (views.some((v) => v === null)) {
+    return { topic: q.topic_query, experts: [] };
+  }
+  const liveViews = views as AskerVisibility[];
+
   // Fetch all four sources in parallel. Failures degrade gracefully: a
   // source that throws contributes no signals, but the aggregate still
   // returns. (Logged via the caller.)
-  const [beacon, bam, brief, bond] = await Promise.allSettled([
+  const [beaconFetch, bam, briefFetch, bondFetch] = await Promise.allSettled([
     fetchBeaconSignals(q.topic_query, q.org_id),
-    fetchBamTaskSignals(q.topic_query, q.org_id),
+    fetchBamTaskSignals(
+      q.topic_query,
+      q.org_id,
+      liveViews.filter((v) => !v.is_superuser).map((v) => v.asker_user_id),
+    ),
     fetchBriefSignals(q.topic_query, q.org_id),
     fetchBondSignals(q.topic_query, q.org_id),
   ]);
 
+  // Keep only the Beacon, Brief and Bond rows every view can see, before
+  // any of them is scored.
+  const beaconRows = settledRows(beaconFetch);
+  const briefRows = settledRows(briefFetch);
+  const bondRows = settledRows(bondFetch);
+  let visible: Set<string>;
+  try {
+    visible = await visibleToAll(liveViews, [
+      ...beaconRows.map(beaconItem),
+      ...briefRows.map(briefItem),
+      ...bondRows.map(bondItem),
+    ]);
+  } catch {
+    visible = new Set();
+  }
+  const beacon = beaconRows.filter((r) => visible.has(itemKey(beaconItem(r))));
+  const brief = briefRows.filter((r) => visible.has(itemKey(briefItem(r))));
+  const bond = bondRows.filter((r) => visible.has(itemKey(bondItem(r))));
+
   const acc = new Map<string, AccEntry>();
 
-  if (beacon.status === 'fulfilled') {
-    for (const row of beacon.value) {
-      addSignal(
-        acc,
-        row.owned_by,
-        'beacon',
-        weights.beacon,
-        {
-          entity_type: 'beacon.entry',
-          entity_id: row.id,
-          title: row.title,
-          url: beaconUrl(row.id),
-        },
-        row.updated_at,
-        now,
-        halfLifeDays,
-      );
-    }
+  for (const row of beacon) {
+    addSignal(
+      acc,
+      row.owned_by,
+      'beacon',
+      weights.beacon,
+      {
+        entity_type: 'beacon.entry',
+        entity_id: row.id,
+        title: row.title,
+        url: beaconUrl(row.id),
+      },
+      row.updated_at,
+      now,
+      halfLifeDays,
+    );
   }
 
   if (bam.status === 'fulfilled') {
@@ -468,41 +580,37 @@ export async function expertiseForTopic(
     }
   }
 
-  if (brief.status === 'fulfilled') {
-    for (const row of brief.value) {
-      addSignal(
-        acc,
-        row.created_by,
-        'brief',
-        weights.brief,
-        {
-          entity_type: 'brief.document',
-          entity_id: row.id,
-          title: row.title,
-          url: briefUrl(row.id),
-        },
-        row.updated_at,
-        now,
-        halfLifeDays,
-      );
-    }
+  for (const row of brief) {
+    addSignal(
+      acc,
+      row.created_by,
+      'brief',
+      weights.brief,
+      {
+        entity_type: 'brief.document',
+        entity_id: row.id,
+        title: row.title,
+        url: briefUrl(row.id),
+      },
+      row.updated_at,
+      now,
+      halfLifeDays,
+    );
   }
 
-  if (bond.status === 'fulfilled') {
-    for (const row of bond.value) {
-      const entity_type = row.kind === 'deal' ? 'bond.deal' : 'bond.contact';
-      const url = row.kind === 'deal' ? dealUrl(row.id) : contactUrl(row.id);
-      addSignal(
-        acc,
-        row.owner_id,
-        'bond',
-        weights.bond,
-        { entity_type, entity_id: row.id, title: row.title, url },
-        row.updated_at,
-        now,
-        halfLifeDays,
-      );
-    }
+  for (const row of bond) {
+    const { entity_type } = bondItem(row);
+    const url = row.kind === 'deal' ? dealUrl(row.id) : contactUrl(row.id);
+    addSignal(
+      acc,
+      row.owner_id,
+      'bond',
+      weights.bond,
+      { entity_type, entity_id: row.id, title: row.title, url },
+      row.updated_at,
+      now,
+      halfLifeDays,
+    );
   }
 
   // Pick the top-N users by score.
@@ -522,43 +630,24 @@ export async function expertiseForTopic(
     .where(sql`${users.id} = ANY(${sql.param(userIds)}::uuid[])`);
   const userMeta = new Map(userRows.map((u) => [u.id, u]));
 
-  // Preflight evidence per expert. Strip entities the asker cannot see;
-  // score is preserved because the evidence counted toward it.
+  // Every scored row is one both the caller and the asker can see, so the
+  // evidence is the most recent of those rows.
   const experts: ExpertiseExpert[] = [];
   for (const entry of ranked) {
     const meta = userMeta.get(entry.user_id);
     if (!meta) continue;
     const signals: ExpertiseSignal[] = [];
     for (const [source, bucket] of entry.perSource) {
-      // Sort evidence by recency and trim to MAX_EVIDENCE_PER_SOURCE BEFORE
-      // preflighting, so we do not waste preflight checks on long tails.
-      const sorted = [...bucket.evidence].sort(
-        (a, b) => b.eventAt.getTime() - a.eventAt.getTime(),
-      );
-      const candidates = sorted.slice(0, MAX_EVIDENCE_PER_SOURCE);
-      const visible: ExpertiseEvidence[] = [];
-      for (const ev of candidates) {
-        try {
-          const flight = await preflightAccess(
-            q.asker_user_id,
-            ev.entity_type,
-            ev.entity_id,
-            { scopeOrgId: q.org_id },
-          );
-          if (flight.allowed) {
-            visible.push({
-              entity_type: ev.entity_type,
-              entity_id: ev.entity_id,
-              title: ev.title,
-              url: ev.url,
-            });
-          }
-        } catch {
-          // Preflight failure -> drop this evidence row. Score is already
-          // counted; we just do not expose it.
-        }
-      }
-      signals.push({ source, weight: bucket.weight, evidence: visible });
+      const evidence: ExpertiseEvidence[] = [...bucket.evidence]
+        .sort((a, b) => b.eventAt.getTime() - a.eventAt.getTime())
+        .slice(0, MAX_EVIDENCE_PER_SOURCE)
+        .map((ev) => ({
+          entity_type: ev.entity_type,
+          entity_id: ev.entity_id,
+          title: ev.title,
+          url: ev.url,
+        }));
+      signals.push({ source, weight: bucket.weight, evidence });
     }
     experts.push({
       user_id: entry.user_id,

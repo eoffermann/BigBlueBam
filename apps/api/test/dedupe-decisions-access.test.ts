@@ -59,10 +59,10 @@ vi.mock('../src/plugins/auth.js', () => ({
   // Like the real requireScope: a signed-in session (no API key) passes.
   requireScope: () => async () => undefined,
 }));
+const { loadViewMock } = vi.hoisted(() => ({ loadViewMock: vi.fn() }));
 vi.mock('../src/services/visibility.service.js', () => ({
   SUPPORTED_ENTITY_TYPES: ['bond.contact', 'helpdesk.ticket'],
-  preflightKey: (t: string, id: string) => `${t}:${id}`,
-  preflightAccessMany: preflightMock,
+  loadAskerVisibility: loadViewMock,
 }));
 
 import dedupeDecisionsRoutes from '../src/routes/dedupe-decisions.routes.js';
@@ -108,17 +108,18 @@ function row(entity_type: string, id_a: string, id_b: string) {
 
 /** Visibility: every SEEN_* id is allowed, everything else is not. */
 function seenOnly() {
-  preflightMock.mockImplementation(
-    async (_asker: string, entities: Array<{ entity_type: string; entity_id: string }>) =>
-      new Map(
-        entities.map((e) => [
-          `${e.entity_type}:${e.entity_id}`,
-          e.entity_id.startsWith('10000000')
-            ? { allowed: true, reason: 'ok' }
-            : { allowed: false, reason: 'not_project_member' },
-        ]),
-      ),
+  preflightMock.mockImplementation(async (entities: Array<{ entity_type: string; entity_id: string }>) =>
+    entities.map((e) =>
+      e.entity_id.startsWith('10000000')
+        ? { allowed: true, reason: 'ok' }
+        : { allowed: false, reason: 'not_project_member' },
+    ),
   );
+  loadViewMock.mockImplementation(async (asker: string) => ({
+    asker_user_id: asker,
+    is_superuser: false,
+    checkMany: preflightMock,
+  }));
 }
 
 const body = { entity_type: 'bond.contact', id_a: SEEN_1, id_b: SEEN_2, decision: 'duplicate' };
@@ -194,11 +195,14 @@ describe('pending pairs are limited to entities the caller can see', () => {
     expect(json.next_cursor).toBeNull();
     // One batch per scan page, as the caller, scoped to the active org; the
     // unchecked type is never sent to the visibility service.
+    expect(loadViewMock).toHaveBeenCalledTimes(1);
+    expect(loadViewMock).toHaveBeenCalledWith(CALLER, ORG);
     expect(preflightMock).toHaveBeenCalledTimes(1);
-    const [asker, entities, opts] = preflightMock.mock.calls[0]!;
-    expect(asker).toBe(CALLER);
-    expect(opts).toEqual({ scopeOrgId: ORG });
+    const [entities] = preflightMock.mock.calls[0]!;
     expect(entities.some((e: { entity_type: string }) => e.entity_type === 'other.record')).toBe(false);
+    // Each (type, id) once: SEEN_1 appears in two pairs.
+    const keys = entities.map((e: { entity_type: string; entity_id: string }) => `${e.entity_type}:${e.entity_id}`);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   it('a member filtering on an entity type the visibility service cannot check gets nothing', async () => {
