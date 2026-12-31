@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { eq, asc, inArray } from 'drizzle-orm';
+import { and, eq, asc, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { labels } from '../db/schema/labels.js';
@@ -46,10 +46,18 @@ export default async function labelRoutes(fastify: FastifyInstance) {
         const rows = await db.select({ id: projects.id }).from(projects);
         projectIds = rows.map((r) => r.id);
       } else if (request.user!.role === 'guest') {
+        // A Guest's project memberships can span orgs; only the active
+        // org's projects count here, like the member branch below.
         const rows = await db
           .select({ project_id: projectMemberships.project_id })
           .from(projectMemberships)
-          .where(eq(projectMemberships.user_id, request.user!.id));
+          .innerJoin(projects, eq(projects.id, projectMemberships.project_id))
+          .where(
+            and(
+              eq(projectMemberships.user_id, request.user!.id),
+              eq(projects.org_id, request.user!.org_id),
+            ),
+          );
         projectIds = rows.map((r) => r.project_id);
       } else {
         const rows = await db
