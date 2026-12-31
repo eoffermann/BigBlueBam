@@ -237,6 +237,87 @@ describe('dedupe decision routes are for members and above', () => {
   });
 });
 
+describe('who may record a decision', () => {
+  const HUMAN = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
+  /** A human decision already stored for (a, b). */
+  function priorHumanRow(entity_type: string, a: string, b: string) {
+    const [id_a, id_b] = a < b ? [a, b] : [b, a];
+    return { ...row(entity_type, id_a, id_b), decided_by: HUMAN, reason: 'checked by hand' };
+  }
+  const post = (payload: Record<string, unknown>) =>
+    app.inject({ method: 'POST', url: '/v1/dedupe-decisions', payload });
+  const selects = () => calls.filter((c) => c.kind === 'select').length;
+  const writes = () => calls.filter((c) => c.kind === 'insert' || c.kind === 'update').length;
+
+  it('a member who cannot see one of the entities gets 404, and the pair is never read', async () => {
+    as('member');
+    // Kind lookup, then the existing row a successful write would update.
+    selectQueue.push([{ kind: 'human' }], [priorHumanRow('bond.contact', SEEN_1, HIDDEN_1)]);
+    const res = await post({ ...body, id_b: HIDDEN_1 });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('NOT_FOUND');
+    expect(selects()).toBe(1); // the kind lookup only, no existing-row probe
+    expect(writes()).toBe(0);
+    expect(loadViewMock).toHaveBeenCalledWith(CALLER, ORG);
+  });
+
+  it('an agent who cannot see an entity gets 404 and no prior_decision', async () => {
+    as('member');
+    selectQueue.push(
+      [{ kind: 'agent' }],
+      [priorHumanRow('bond.contact', SEEN_1, HIDDEN_1)],
+      [{ kind: 'human' }],
+    );
+    const res = await post({ ...body, id_b: HIDDEN_1 });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().prior_decision).toBeUndefined();
+    expect(res.body).not.toContain('checked by hand');
+    expect(selects()).toBe(1);
+  });
+
+  it('an agent who can see both entities still gets the human prior_decision', async () => {
+    as('member');
+    selectQueue.push([{ kind: 'agent' }], [priorHumanRow('bond.contact', SEEN_1, SEEN_2)], [{ kind: 'human' }]);
+    const res = await post(body);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().prior_decision.reason).toBe('checked by hand');
+  });
+
+  it('a caller the visibility service does not know gets 404', async () => {
+    as('member');
+    loadViewMock.mockResolvedValueOnce(null);
+    selectQueue.push([{ kind: 'human' }], []);
+    inserted.rows = [row('bond.contact', SEEN_1, SEEN_2)];
+    const res = await post(body);
+    expect(res.statusCode).toBe(404);
+    expect(writes()).toBe(0);
+  });
+
+  it('a human member cannot record a decision for an entity type the visibility service cannot check', async () => {
+    as('member');
+    selectQueue.push([{ kind: 'human' }], []);
+    inserted.rows = [row('other.record', OTHER_1, OTHER_2)];
+    const res = await post({ ...body, entity_type: 'other.record', id_a: OTHER_1, id_b: OTHER_2 });
+    expect(res.statusCode).toBe(403);
+    expect(selects()).toBe(1);
+    expect(writes()).toBe(0);
+    expect(loadViewMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an org admin', 'admin', 'human'],
+    ['an agent account', 'member', 'agent'],
+    ['a service account', 'member', 'service'],
+  ])('%s can record a decision for an entity type the visibility service cannot check', async (_l, role, kind) => {
+    as(role);
+    selectQueue.push([{ kind }], []);
+    inserted.rows = [row('other.record', OTHER_1, OTHER_2)];
+    const res = await post({ ...body, entity_type: 'other.record', id_a: OTHER_1, id_b: OTHER_2 });
+    expect(res.statusCode).toBe(201);
+    expect(writes()).toBe(1);
+  });
+});
+
 describe('pending pairs are limited to entities the caller can see', () => {
   const seenPair = () => row('bond.contact', SEEN_1, SEEN_2);
   const halfHiddenPair = () => row('bond.contact', SEEN_3, HIDDEN_1);

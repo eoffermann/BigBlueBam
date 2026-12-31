@@ -183,7 +183,7 @@ export function registerDedupeTools(
   registerTool(server, {
     name: 'dedupe_record_decision',
     description:
-      "Record a dedupe decision for an entity pair. Org members and above only (agents call it through their service account). The tool canonicalizes the pair order before writing, so passing (A, B) and (B, A) collide on the same row. decision is one of 'duplicate' | 'not_duplicate' | 'needs_review'. When an agent tries to overwrite a decision that a human previously recorded, the tool returns isError with code HUMAN_DECISION_EXISTS and includes the prior_decision so the caller can surface the human verdict. Humans and service accounts may always write. resurface_after is optional; when set, dedupe_list_pending will resurface the pair once the timestamp has passed.",
+      "Record a dedupe decision for an entity pair. Org members and above only (agents call it through their service account). The caller must be able to see both entities (otherwise the call fails as not found); for entity types the visibility check does not cover, only org admins and agent or service accounts may write. The tool canonicalizes the pair order before writing, so passing (A, B) and (B, A) collide on the same row. decision is one of 'duplicate' | 'not_duplicate' | 'needs_review'. When an agent tries to overwrite a decision that a human previously recorded, the tool returns isError with code HUMAN_DECISION_EXISTS and includes the prior_decision so the caller can surface the human verdict. Humans and service accounts may always write. resurface_after is optional; when set, dedupe_list_pending will resurface the pair once the timestamp has passed.",
     input: {
       entity_type: z
         .string()

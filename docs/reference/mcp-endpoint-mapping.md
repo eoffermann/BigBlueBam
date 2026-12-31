@@ -1861,7 +1861,7 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | REST endpoint | MCP tool | Description | UI call site |
 |---|---|---|---|
 | `GET /v1/dedupe-decisions/pending` | `dedupe_list_pending` | List pending / due-for-resurface dedupe pairs (members and above; only pairs whose two entities the caller can see, unchecked entity types for org admins only; cursor-paginated) | — |
-| `POST /v1/dedupe-decisions` | `dedupe_record_decision` | Record a canonicalized dedupe decision (members and above) | — |
+| `POST /v1/dedupe-decisions` | `dedupe_record_decision` | Record a canonicalized dedupe decision (members and above who can see both entities, else 404; unchecked entity types for org admins and agent or service accounts only) | — |
 | `POST /v1/expertise/for-topic` | `expertise_for_topic` | Rank org experts for a topic from what both the caller and the asker can see | — |
 | `bond-api GET /contacts/:id/duplicates` | `bond_find_duplicates` | Likely duplicate contacts (bond-api, not Bam api) | — |
 | `helpdesk-api GET /helpdesk/agents/tickets/:id/similar` | `helpdesk_find_similar_tickets` | Similar tickets (helpdesk-api, not Bam api) | — |

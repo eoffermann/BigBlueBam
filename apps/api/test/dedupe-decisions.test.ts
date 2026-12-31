@@ -34,6 +34,17 @@ vi.mock('../src/db/index.js', () => ({
   connection: { end: vi.fn() },
 }));
 
+// The writer can see every entity here; who may write is covered by
+// dedupe-decisions-access.test.ts.
+vi.mock('../src/services/visibility.service.js', () => ({
+  SUPPORTED_ENTITY_TYPES: ['bond.contact', 'helpdesk.ticket'],
+  loadAskerVisibility: vi.fn(async (asker: string) => ({
+    asker_user_id: asker,
+    is_superuser: false,
+    checkMany: async (items: unknown[]) => items.map(() => ({ allowed: true, reason: 'ok' })),
+  })),
+}));
+
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const HUMAN_USER = '22222222-2222-2222-2222-222222222222';
 const AGENT_USER = '33333333-3333-3333-3333-333333333333';
@@ -91,6 +102,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: HUMAN_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       id_a: ENTITY_A,
       id_b: ENTITY_A,
@@ -115,6 +127,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: HUMAN_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       // Pass the larger uuid first so the service must sort.
       id_a: idB,
@@ -141,6 +154,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: AGENT_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       id_a: ENTITY_A,
       id_b: ENTITY_B,
@@ -167,6 +181,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: AGENT_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       id_a: ENTITY_A,
       id_b: ENTITY_B,
@@ -188,6 +203,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: HUMAN_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       id_a: ENTITY_A,
       id_b: ENTITY_B,

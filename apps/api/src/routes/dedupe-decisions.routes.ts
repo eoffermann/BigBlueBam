@@ -21,6 +21,9 @@ import {
  * service accounts, which hold the member role. The pending list returns
  * only pairs whose two entities the caller can see (visibility.service),
  * and pairs of entity types that service cannot check only to org admins.
+ * A write needs the writer to see both entities (404 otherwise, so the
+ * route is no oracle); for types that service cannot check, the writer
+ * must be an org admin or an agent or service account (403 otherwise).
  *
  * The MCP tools dedupe_record_decision and dedupe_list_pending wrap
  * these endpoints. Service callers may also hit them directly for
@@ -82,6 +85,7 @@ export default async function dedupeDecisionsRoutes(fastify: FastifyInstance) {
       const result = await recordDecision({
         org_id: request.user!.active_org_id,
         actor_user_id: request.user!.id,
+        actor_is_org_admin: hasOrgRole(request.user, 'admin'),
         entity_type,
         id_a,
         id_b,

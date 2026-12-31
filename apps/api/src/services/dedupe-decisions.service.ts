@@ -54,6 +54,8 @@ export interface DedupeDecisionRow {
 export interface RecordDecisionInput {
   org_id: string;
   actor_user_id: string;
+  /** Org admin, owner or SuperUser in org_id. */
+  actor_is_org_admin: boolean;
   entity_type: string;
   id_a: string;
   id_b: string;
@@ -67,8 +69,8 @@ export type RecordDecisionResult =
   | { ok: true; data: DedupeDecisionRow; created: boolean }
   | {
       ok: false;
-      code: 'ORDERED_PAIR_EQUAL' | 'HUMAN_DECISION_EXISTS';
-      status: 400 | 409;
+      code: 'ORDERED_PAIR_EQUAL' | 'HUMAN_DECISION_EXISTS' | 'NOT_FOUND' | 'FORBIDDEN';
+      status: 400 | 403 | 404 | 409;
       message: string;
       prior_decision?: DedupeDecisionRow;
     };
@@ -115,6 +117,34 @@ export async function recordDecision(input: RecordDecisionInput): Promise<Record
 
   const [idA, idB] = canonicalPair(input.id_a, input.id_b);
   const actorKind = await loadActorKind(input.actor_user_id);
+
+  // Who may write, decided before anything about the pair is read, so a
+  // refused writer learns nothing about prior decisions. The prior_decision
+  // an agent can get back below is for this same pair, so it has passed the
+  // same rule.
+  if (isSupportedEntityType(input.entity_type)) {
+    // The writer must see both entities in the active org. Refusals look
+    // like a missing entity (404), so the route is no visibility oracle.
+    const view = await loadAskerVisibility(input.actor_user_id, input.org_id);
+    const seen = view
+      ? await visibleKeys(view, [
+          { entity_type: input.entity_type, entity_id: idA },
+          { entity_type: input.entity_type, entity_id: idB },
+        ])
+      : new Set<string>();
+    if (!seen.has(entityKey(input.entity_type, idA)) || !seen.has(entityKey(input.entity_type, idB))) {
+      return { ok: false, code: 'NOT_FOUND', status: 404, message: 'Entity not found' };
+    }
+  } else if (!input.actor_is_org_admin && actorKind !== 'agent' && actorKind !== 'service') {
+    // No visibility rule exists for this type: org admins and agent or
+    // service accounts only.
+    return {
+      ok: false,
+      code: 'FORBIDDEN',
+      status: 403,
+      message: 'Only org admins and agent or service accounts can record decisions for this entity type',
+    };
+  }
 
   // Probe for an existing row in the canonical ordering.
   const [existing] = await db
