@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -500,6 +501,7 @@ export default async function automationRoutes(fastify: FastifyInstance) {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
       preHandler: [
         requireAuth,
+        requireOrgRole('member'),
         fastify.requireCan('bolt.automation.get'),
         fastify.requireCan('bolt.automation_test.create'),
         requireAutomationAccess(),

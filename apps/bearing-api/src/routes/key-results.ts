@@ -217,7 +217,7 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
     '/goals/:id/key-results',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireGoalAccess(), fastify.requireCan('bearing.goal_key_result.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), requireGoalAccess(), fastify.requireCan('bearing.goal_key_result.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const goalId = (request as any).goal.id;
@@ -435,7 +435,7 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
     '/key-results/:id/value',
     {
       config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.key_result_value.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('bearing.key_result_value.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const { value } = setValueSchema.parse(request.body);
@@ -529,7 +529,7 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
     '/key-results/:id/links',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.key_result_link.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('bearing.key_result_link.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const data = addLinkSchema.parse(request.body);
@@ -595,7 +595,7 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
   // DELETE /key-results/:id/links/:linkId — Remove link
   fastify.delete<{ Params: { id: string; linkId: string } }>(
     '/key-results/:id/links/:linkId',
-    { preHandler: [requireAuth, shadowOnly('bearing.key_result_link.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('bearing.key_result_link.delete'), requireScope('read_write')] },
     async (request, reply) => {
       await krService.removeLink(request.params.linkId, request.user!.org_id);
       return reply.status(204).send();

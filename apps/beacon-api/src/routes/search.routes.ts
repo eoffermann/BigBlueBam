@@ -198,7 +198,7 @@ export default async function searchRoutes(fastify: FastifyInstance) {
   // DELETE /search/saved/:id — Delete a saved query
   fastify.delete<{ Params: { id: string } }>(
     '/search/saved/:id',
-    { preHandler: [requireAuth, shadowOnly('beacon.search_saved.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('beacon.search_saved.delete'), requireScope('read_write')] },
     async (request, reply) => {
       await savedQueryService.deleteQuery(request.params.id, request.user!.id, request.user!.org_id);
       return reply.send({ data: { deleted: true } });

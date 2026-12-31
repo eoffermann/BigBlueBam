@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as dashboardService from '../services/dashboard.service.js';
@@ -56,7 +57,7 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
     '/dashboards',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')],
     },
     async (request, reply) => {
       const body = createDashboardSchema.parse(request.body);
@@ -86,7 +87,7 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
   // PATCH /dashboards/:id — Update dashboard
   fastify.patch<{ Params: { id: string } }>(
     '/dashboards/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateDashboardSchema.parse(request.body);
       const dashboard = await dashboardService.updateDashboard(
@@ -103,7 +104,7 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
   // DELETE /dashboards/:id — Delete dashboard
   fastify.delete<{ Params: { id: string } }>(
     '/dashboards/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       await dashboardService.deleteDashboard(
         request.params.id,
@@ -118,7 +119,7 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
   // POST /dashboards/:id/duplicate — Clone dashboard
   fastify.post<{ Params: { id: string } }>(
     '/dashboards/:id/duplicate',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const dashboard = await dashboardService.duplicateDashboard(
         request.params.id,
