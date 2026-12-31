@@ -14,8 +14,12 @@
 //
 // Scoping:
 //   - Caller's active_org_id is ALWAYS applied. Cross-org counts leak nothing.
-//   - Optional project_ids[] filter narrows further; every id is verified to
-//     live in the caller's org before being used in the IN clause.
+//   - Project membership: Bam reads need a project_memberships row, whatever
+//     the caller's org role. memberUserId limits the count to projects that
+//     user is a member of (a guest's invited projects). Only SuperUsers pass
+//     memberUserId: null, which counts the whole org.
+//   - Optional project_ids[] filter narrows further; the route keeps only
+//     ids in the caller's org that the caller may read.
 //   - Optional label_ids[] filter applies `tasks.labels && $labels` (gin op).
 //
 // Safety:
@@ -36,6 +40,11 @@ export interface TaskPhraseCountOptions {
   until?: Date;
   /** Caller's active org. Always required to prevent cross-org leaks. */
   orgId: string;
+  /**
+   * Count only projects this user is a member of. Required: pass the
+   * caller's id, or null for a SuperUser (whole org).
+   */
+  memberUserId: string | null;
   /** Optional project-id allowlist. Every id must be in the caller's org. */
   projectIds?: string[];
   /** Optional label-id filter: tasks with ANY of these labels match. */
@@ -92,6 +101,9 @@ export async function countTasksByPhrase(
   if (!opts.orgId) {
     throw new TaskPhraseCountError('ORG_REQUIRED', 'orgId is required');
   }
+  if (opts.memberUserId === undefined || opts.memberUserId === '') {
+    throw new TaskPhraseCountError('MEMBER_REQUIRED', 'memberUserId is required (null only for SuperUsers)');
+  }
   if (!(opts.since instanceof Date) || Number.isNaN(opts.since.getTime())) {
     throw new TaskPhraseCountError('INVALID_SINCE', 'window.since must be a valid date');
   }
@@ -122,6 +134,14 @@ export async function countTasksByPhrase(
     ? sql`AND tasks.project_id = ANY(${sql.param(opts.projectIds)}::uuid[])`
     : sql``;
 
+  const membershipFilter = opts.memberUserId !== null
+    ? sql`AND EXISTS (
+          SELECT 1 FROM project_memberships pm
+           WHERE pm.project_id = tasks.project_id
+             AND pm.user_id = ${opts.memberUserId}::uuid
+        )`
+    : sql``;
+
   const labelFilter = opts.labelIds && opts.labelIds.length > 0
     ? sql`AND tasks.labels && ${sql.param(opts.labelIds)}::uuid[]`
     : sql``;
@@ -137,6 +157,7 @@ export async function countTasksByPhrase(
          AND ${matchExpr}
          AND tasks.created_at >= ${opts.since.toISOString()}::timestamptz
          AND tasks.created_at < ${until.toISOString()}::timestamptz
+         ${membershipFilter}
          ${projectIdFilter}
          ${labelFilter}
        GROUP BY bucket_start

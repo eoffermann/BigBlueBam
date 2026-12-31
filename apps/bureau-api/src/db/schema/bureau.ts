@@ -29,6 +29,7 @@ import {
   index,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
 import { organizations, users } from '@bigbluebam/db-stubs';
 
@@ -176,6 +177,10 @@ export const bureauBookings = pgTable(
   (t) => [
     index('bureau_bookings_room_window_idx').on(t.room_id, t.starts_at, t.ends_at),
     index('bureau_bookings_organizer_idx').on(t.organizer_id),
+    // One active booking per Book event in an org (migration 0422).
+    uniqueIndex('bureau_bookings_active_book_event_uidx')
+      .on(t.org_id, t.book_event_id)
+      .where(sql`cancelled_at IS NULL AND book_event_id IS NOT NULL`),
   ],
 );
 

@@ -53,8 +53,14 @@ jobs:
       - name: Check permission grants
         run: pnpm check:permission-grants && pnpm test:permission-grants
 
+      - name: Check read-only MCP tools grant what their REST routes grant
+        run: pnpm check:mcp-tool-grants
+
       - name: Check every satellite read route enforces a permission or org role
         run: pnpm check:read-gates
+
+      - name: Check the public nginx serves no internal service-to-service route
+        run: pnpm check:internal-exposure
 
       - name: Check every internal address the code reads gets a Railway value on deploy
         run: pnpm check:internal-urls

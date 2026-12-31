@@ -11,7 +11,15 @@ import { notFound, badRequest, forbidden } from '../lib/utils.js';
 import { eventUrl } from '../lib/urls.js';
 import { eventVisibleCondition } from '../lib/calendar-visibility.js';
 import { buildSurfaceHuddleRoomName } from '@bigbluebam/shared';
-import { getCalendarForEvents, mayEditEvent, type CalendarEditor } from './calendar.service.js';
+import {
+  BUREAU_CALENDAR_REFUSAL,
+  BUREAU_ORGANIZER_REFUSAL,
+  getCalendarForEvents,
+  isBureauCalendar,
+  mayChangeEventFields,
+  mayEditEvent,
+  type CalendarEditor,
+} from './calendar.service.js';
 
 /**
  * Canonical LiveKit room for a Book-native event (D-4). Matches the v2
@@ -172,6 +180,7 @@ function visibleEventCondition(id: string, orgId: string, viewerId: string) {
  * Loads an event the caller is about to change or cancel. One the caller
  * cannot see is not found (getEvent); one they can see but may not edit
  * (calendar.service.ts mayEditEvent) is refused. Call before writing.
+ * Returns the event and its calendar (null when the row is missing).
  */
 async function getEventForEdit(id: string, orgId: string, editor: CalendarEditor) {
   const event = await getEvent(id, orgId, editor.id);
@@ -186,9 +195,29 @@ async function getEventForEdit(id: string, orgId: string, editor: CalendarEditor
     .limit(1);
 
   if (!mayEditEvent(event, calendar ?? null, editor)) {
-    throw forbidden('Only the event creator, the calendar owner or an org admin or owner can change this event');
+    throw forbidden(
+      calendar && isBureauCalendar(calendar)
+        ? BUREAU_CALENDAR_REFUSAL
+        : 'Only the event creator, the calendar owner or an org admin or owner can change this event',
+    );
   }
-  return event;
+  return { event, calendar: calendar ?? null };
+}
+
+/** The input fields whose value differs from the stored event's. */
+function changedEventFields(existing: Record<string, unknown>, input: UpdateEventInput): string[] {
+  const dateFields = new Set(['start_at', 'end_at', 'recurrence_end_at']);
+  return Object.entries(input)
+    .filter(([field, value]) => {
+      if (value === undefined) return false;
+      const stored = existing[field];
+      if (dateFields.has(field)) {
+        const before = stored instanceof Date || typeof stored === 'string' ? new Date(stored).getTime() : null;
+        return before !== new Date(value as string).getTime();
+      }
+      return (value ?? null) !== (stored ?? null);
+    })
+    .map(([field]) => field);
 }
 
 /**
@@ -310,6 +339,9 @@ export async function createEvent(
  * `canManageAnyCalendar` is the caller's standing as an org admin or owner,
  * as for createEvent. The caller must be allowed to edit the event
  * (getEventForEdit), and, when moving it, to add events to the new calendar.
+ * On the bureau calendar a non-admin (the booking's organizer) may change
+ * only its descriptive fields (calendar.service.ts mayChangeEventFields);
+ * a field sent with its stored value is not a change.
  */
 export async function updateEvent(
   id: string,
@@ -319,7 +351,11 @@ export async function updateEvent(
   canManageAnyCalendar = false,
 ) {
   const editor: CalendarEditor = { id: viewerId, canManageAny: canManageAnyCalendar };
-  const existing = await getEventForEdit(id, orgId, editor);
+  const { event: existing, calendar } = await getEventForEdit(id, orgId, editor);
+
+  if (!mayChangeEventFields(calendar, editor, changedEventFields(existing, input))) {
+    throw forbidden(BUREAU_ORGANIZER_REFUSAL);
+  }
 
   // Moving the event puts it on another calendar: the same check as createEvent.
   if (input.calendar_id !== undefined && input.calendar_id !== existing.calendar_id) {

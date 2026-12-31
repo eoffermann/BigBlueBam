@@ -7,6 +7,8 @@ import {
   useDeleteCalendar,
   type Calendar,
 } from '@/hooks/use-calendars';
+import { isBureauCalendar, mayWriteBureauCalendar } from '@/lib/event-calendars';
+import { useAuthStore } from '@/stores/auth.store';
 
 interface CalendarsPageProps {
   onNavigate?: (path: string) => void;
@@ -27,14 +29,22 @@ function CalendarRow({ calendar }: { calendar: Calendar }) {
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState(calendar.name);
   const [color, setColor] = useState(calendar.color);
+  const user = useAuthStore((s) => s.user);
+  // The bureau calendar of room bookings is managed by org admins and
+  // owners only (book-api calendar.service.ts mayManageCalendar).
+  const mayChange = !isBureauCalendar(calendar) || mayWriteBureauCalendar(user);
 
   const updateMutation = useUpdateCalendar(calendar.id);
   const deleteMutation = useDeleteCalendar();
 
   const handleSave = async () => {
     if (!name.trim()) return;
-    await updateMutation.mutateAsync({ name: name.trim(), color });
-    setIsEditing(false);
+    try {
+      await updateMutation.mutateAsync({ name: name.trim(), color });
+      setIsEditing(false);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to save calendar');
+    }
   };
 
   const handleCancel = () => {
@@ -130,7 +140,7 @@ function CalendarRow({ calendar }: { calendar: Calendar }) {
               <X className="h-4 w-4" />
             </button>
           </>
-        ) : (
+        ) : mayChange ? (
           <>
             <button
               onClick={() => setIsEditing(true)}
@@ -149,7 +159,7 @@ function CalendarRow({ calendar }: { calendar: Calendar }) {
               </button>
             )}
           </>
-        )}
+        ) : null}
       </div>
     </div>
   );

@@ -9,6 +9,8 @@ import {
   type SyncResult,
 } from '@/hooks/use-connections';
 import { useCalendars } from '@/hooks/use-calendars';
+import { calendarsForEventPicker } from '@/lib/event-calendars';
+import { useAuthStore } from '@/stores/auth.store';
 
 interface ConnectionsPageProps {
   onNavigate?: (path: string) => void;
@@ -41,6 +43,7 @@ function statusBadge(c: Connection) {
 export function ConnectionsPage({ onNavigate: _onNavigate }: ConnectionsPageProps) {
   const { data: connectionsData, isLoading } = useConnections();
   const { data: calendarsData } = useCalendars();
+  const user = useAuthStore((s) => s.user);
   const createIcs = useCreateIcsConnection();
   const syncConnection = useSyncConnection();
   const deleteConnection = useDeleteConnection();
@@ -53,6 +56,9 @@ export function ConnectionsPage({ onNavigate: _onNavigate }: ConnectionsPageProp
 
   const connections = connectionsData?.data ?? [];
   const calendars = calendarsData?.data ?? [];
+  // A feed's target excludes the bureau calendar for anyone who may not
+  // write to it; names of existing targets still come from every calendar.
+  const targetCalendars = calendarsForEventPicker(calendars, user);
 
   const calendarName = (id: string | null) =>
     calendars.find((c) => c.id === id)?.name ?? (id ? 'Unknown calendar' : 'Auto-selected');
@@ -141,7 +147,7 @@ export function ConnectionsPage({ onNavigate: _onNavigate }: ConnectionsPageProp
             className="flex-1 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm"
           >
             <option value="">Auto-select calendar</option>
-            {calendars.map((c) => (
+            {targetCalendars.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>

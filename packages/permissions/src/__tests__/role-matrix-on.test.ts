@@ -51,12 +51,49 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bam.project_github_integration.update': 'AADDD',
     'bam.llm_provider_resolve.list': 'AAADD',
     'bam.llm_provider.create': 'AADDD',
-    'bam.task_comment.create': 'AAAAA',
+    // Task comments use the 'comment' project level, which lets guests in and
+    // refuses org viewers (apps/api/src/middleware/authorize.ts); 0423.
+    'bam.task_comment.create': 'AAADA',
+    'bam.comment.create': 'AAADA',
     'bam.comment_reaction.create': 'AAAAA',
-    'bam.comment.update': 'AAAAA',
+    'bam.comment.update': 'AAADA',
+    'bam.comment.delete': 'AAADA',
+    // requireOrgAdmin routes: GET /org/members/:userId and GET /v1/guests (0423).
+    'bam.org_member.get': 'AADDD',
+    'bam.guest.list': 'AADDD',
     'bam.system_setting.update': 'DDDDD',
     'bam.user.delete': 'DDDDD',
     'bam.superuser_backup.create': 'DDDDD',
+    // Read-only MCP tool ids, aligned with the REST routes they call (0423).
+    'bam.count_by_phrase.task': 'AAAAD',
+    'bam.report.burndown': 'AAAAD',
+    'bam.report.cumulative_flow': 'AAAAD',
+    'bam.report.cycle_time': 'AAAAD',
+    'bam.report.status_distribution': 'AAAAD',
+    'bam.report.time_tracking': 'AAAAD',
+    'bam.report.velocity': 'AAAAD',
+    'bam.report.workload': 'AAAAD',
+    'bam.sprint.report': 'AAAAD',
+    // Bam resolver tools; their routes check the guest's project membership.
+    'bam.epics.list': 'AAAAA',
+    'bam.labels.list': 'AAAAA',
+    'bam.phases.list': 'AAAAA',
+    'bam.sprint.list': 'AAAAA',
+    'bam.states.list': 'AAAAA',
+    'bam.task_by_human_id.get': 'AAAAA',
+    // bam_list_member_projects stays admin and above: its route runs requireOrgAdmin.
+    'bam.member_projects.list': 'AADDD',
+    // The route id for the same read: requireOrgAdmin refuses Viewers (0423).
+    'bam.org_member_project.get': 'AADDD',
+  },
+  platform: {
+    // list_members: GET /org/members and GET /projects/:id/members let Members and Viewers in.
+    'platform.org.list_members': 'AAAAD',
+  },
+  shared: {
+    // Not widened to Viewers: pending pairs carry free-text reasons about
+    // entities the caller may not be able to see.
+    'shared.dedupe.list_pending': 'AAADD',
   },
   banter: {
     'banter.channel_message.create': 'AAADD',
@@ -70,7 +107,8 @@ const MATRIX: Record<string, Record<string, string>> = {
   bay: {
     'bay.asset.create': 'AAADD',
     'bay.asset.list': 'AAAAD',
-    'bay.version_annotation.create': 'AAAAD',
+    // POST /versions/:id/annotations runs requireOrgRole('member') (0423).
+    'bay.version_annotation.create': 'AAADD',
     'bay.version_decision.update': 'AAADD',
     'bay.review_link.create': 'AAADD',
   },
@@ -78,6 +116,12 @@ const MATRIX: Record<string, Record<string, string>> = {
     'beacon.beacon.create': 'AAADD',
     'beacon.beacon.get': 'AAAAD',
     'beacon.beacon_comment.create': 'AAAAD',
+    // Read-only MCP tool ids (beacon_policy_resolve, beacon_suggest, beacon_versions).
+    'beacon.resolve.policy': 'AAAAD',
+    'beacon.self.suggest': 'AAAAD',
+    'beacon.self.versions': 'AAAAD',
+    // beacon_query_save: POST /search/saved runs requireOrgRole('member') (0423).
+    'beacon.save.query': 'AAADD',
   },
   bearing: {
     'bearing.goal.create': 'AAADD',
@@ -95,6 +139,10 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bearing.delete.period': 'AADDD',
     'bearing.activate.period': 'AADDD',
     'bearing.complete.period': 'AADDD',
+    // Read-only MCP tool ids (bearing_at_risk, bearing_goals, bearing_periods).
+    'bearing.risk.at': 'AAAAD',
+    'bearing.self.goals': 'AAAAD',
+    'bearing.self.periods': 'AAAAD',
   },
   bench: {
     'bench.dashboard.create': 'AAADD',
@@ -121,6 +169,8 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bill.payment.delete': 'AADDD',
     'bill.expense_reimburse.create': 'AADDD',
     'bill.recurring_invoice_generate_now.create': 'AAADD',
+    // Read-only MCP tool id (bill_resolve_rate).
+    'bill.rate.resolve': 'AAAAD',
   },
   bin: {
     'bin.asset.create': 'AAADD',
@@ -136,6 +186,12 @@ const MATRIX: Record<string, Record<string, string>> = {
   blast: {
     'blast.campaign.create': 'AAADD',
     'blast.campaign.get': 'AAAAD',
+    // Read-only MCP tool id (blast_check_unsubscribed).
+    'blast.unsubscribed.check': 'AAAAD',
+    // blast_evaluate_segment, blast_preview_template: the routes run
+    // requireOrgRole('member') (0423).
+    'blast.segment.evaluate': 'AAADD',
+    'blast.template.preview': 'AAADD',
   },
   blip: {
     'blip.entry.read': 'AAAAD',
@@ -169,6 +225,11 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bolt.detail.execution': 'AAADD',
     'bolt.self.executions': 'AAADD',
     'bolt.trace.event': 'AAADD',
+    // The event and action catalogs are not run history: GET /events,
+    // GET /events/:source and GET /actions let Viewers in (bolt_events,
+    // bolt_actions).
+    'bolt.self.events': 'AAAAD',
+    'bolt.self.actions': 'AAAAD',
   },
   bond: {
     'bond.deal.create': 'AAADD',
@@ -182,6 +243,8 @@ const MATRIX: Record<string, Record<string, string>> = {
     'brief.document.create': 'AAADD',
     'brief.document.get': 'AAAAD',
     'brief.comment.update': 'AAAAD',
+    // Read-only MCP tool id (brief_versions).
+    'brief.self.versions': 'AAAAD',
   },
 };
 
@@ -256,6 +319,9 @@ for (const [appName, cases] of Object.entries(MATRIX)) {
 // The grants migration after the back-fill delta. Its statements are applied
 // to in-memory copies of the tables they touch by applyGrantStatements.
 const LATE_GRANTS = '0421_permissions_grants_match_admin_and_run_history_rules.sql';
+// The grants migration that aligns read-only MCP tool ids with their routes.
+const MCP_TOOL_GRANTS = '0423_permissions_read_only_mcp_tools_match_their_routes.sql';
+const LATE_GRANT_FILES = [LATE_GRANTS, MCP_TOOL_GRANTS];
 
 interface SimRow {
   user: string;
@@ -351,7 +417,7 @@ function applyGrantStatements(sqlText: string, db: SimDb, split: (t: string) => 
 
 interface ModelModule {
   GROUP_IDS: Record<Role, string>;
-  replayMigrations: (root: string, opts?: { exclude?: string[] }) => { state: ModelState };
+  replayMigrations: (root: string, opts?: { exclude?: string[]; before?: string }) => { state: ModelState };
   detachedSnapshotIds: (text: string) => { insert: Set<string>; update: Set<string> };
   splitSql: (text: string) => string[];
 }
@@ -371,14 +437,16 @@ describe('enforcement on: detached memberships', () => {
   // resolves only from account_permissions rows. Their snapshot is what the
   // group held when they detached (modelled as the defaults before the
   // back-fill delta), plus what the delta writes for detached users, plus
-  // what the later grants migration (0421) writes to their snapshot rows.
+  // what the later grants migrations (0421, 0423) write to their snapshot
+  // rows, applied in order against the group defaults as each finds them.
   const DELTA = '0411_permissions_seed_actions_delta_023.sql';
   let snapshots: Record<Role, Map<string, boolean>>;
+  let simulatedDefaults: Map<string, boolean>;
 
   beforeAll(async () => {
     const model = await loadModel();
-    const before = model.replayMigrations(repoRoot, { exclude: [DELTA, LATE_GRANTS] }).state;
-    const mid = model.replayMigrations(repoRoot, { exclude: [LATE_GRANTS] }).state;
+    const before = model.replayMigrations(repoRoot, { exclude: [DELTA, ...LATE_GRANT_FILES] }).state;
+    const mid = model.replayMigrations(repoRoot, { exclude: LATE_GRANT_FILES }).state;
     const { insert, update } = model.detachedSnapshotIds(await readMigration(DELTA));
     snapshots = {} as Record<Role, Map<string, boolean>>;
     for (const role of ROLES) {
@@ -392,8 +460,12 @@ describe('enforcement on: detached memberships', () => {
       snapshots[role] = snap;
     }
 
-    // 0421 against the post-migration group defaults.
-    const db: SimDb = { pgd: new Map(groupDefaults), baseline: new Map(), account: [] };
+    // 0421 then 0423, starting from the group defaults before either ran.
+    const pgd = new Map<string, boolean>();
+    for (const role of ROLES) {
+      for (const [id, granted] of mid.defaults[role]) pgd.set(`${groupIds[role]}:${id}`, granted);
+    }
+    const db: SimDb = { pgd, baseline: new Map(), account: [] };
     for (const role of ROLES) {
       for (const [permission_id, granted] of snapshots[role]) {
         db.account.push({
@@ -406,10 +478,16 @@ describe('enforcement on: detached memberships', () => {
         });
       }
     }
-    applyGrantStatements(await readMigration(LATE_GRANTS), db, model.splitSql);
+    for (const file of LATE_GRANT_FILES) applyGrantStatements(await readMigration(file), db, model.splitSql);
+    simulatedDefaults = db.pgd;
     for (const role of ROLES) {
       for (const row of db.account) if (row.group === groupIds[role]) snapshots[role].set(row.permission_id, row.granted);
     }
+  });
+
+  it('the simulated late grants leave the group defaults the full replay gives', () => {
+    expect(simulatedDefaults.size).toBe(groupDefaults.size);
+    for (const [key, granted] of groupDefaults) expect(simulatedDefaults.get(key), key).toBe(granted);
   });
 
   function detachedStatus(role: Role, id: string): 'A' | 'D' {
@@ -431,13 +509,21 @@ describe('enforcement on: detached memberships', () => {
     'bam.priority.create': 'AADDD',
     'bam.org.update': 'AADDD',
     'bam.phase.delete': 'AAADD',
-    'bam.task_comment.create': 'AAAAA',
+    'bam.task_comment.create': 'AAADA',
+    'bam.guest.list': 'AADDD',
+    'bay.version_annotation.create': 'AAADD',
     'bill.payment.delete': 'AADDD',
     'blip.key.create': 'AADDD',
     'bench.report.create': 'AADDD',
     'bearing.create.period': 'AADDD',
     'bolt.execution.list': 'AAADD',
     'bolt.events.recent': 'AAADD',
+    'bearing.self.periods': 'AAAAD',
+    'bam.report.burndown': 'AAAAD',
+    'platform.org.list_members': 'AAAAD',
+    'bam.phases.list': 'AAAAA',
+    'bam.member_projects.list': 'AADDD',
+    'bam.org_member_project.get': 'AADDD',
   };
   for (const [id, expected] of Object.entries(CASES)) {
     it(`${id} -> ${expected} for detached users`, () => {
@@ -569,6 +655,193 @@ describe('enforcement on: 0421 changes only the groups and ids it names', () => 
     expect(decide('member', OVERRIDE_ID)).toBe('allow');
     expect(decide('viewer', 'bolt.execution.list')).toBe('deny');
     expect(decide('member', 'bolt.execution.list')).toBe('allow');
+  });
+});
+
+describe('enforcement on: 0423 changes only the groups and ids it names', () => {
+  // The database as 0423 finds it: every migration before it has run, and an
+  // operator has since denied two of 0423's ids to the built-in Admin group
+  // and one Viewer-only id to the built-in Member group. Detached Admin,
+  // Member, Viewer and Guest users hold snapshot rows for every id 0423
+  // changes; the detached Viewer also holds one operator override.
+  const OPERATOR_ADMIN_DENIES = ['bam.report.burndown', 'bam.epics.list'];
+  const OPERATOR_MEMBER_DENY = 'bearing.self.periods';
+  const OVERRIDE_ID = 'bearing.self.goals';
+  const DETACHED = ['admin', 'member', 'viewer', 'guest'] as const;
+  let changes: Map<string, boolean>;
+  let pre: SimDb;
+  let post: SimDb;
+
+  const copy = (db: SimDb): SimDb => ({
+    pgd: new Map(db.pgd),
+    baseline: new Map(db.baseline),
+    account: db.account.map((r) => ({ ...r })),
+  });
+  const row = (db: SimDb, user: string, id: string) =>
+    db.account.find((r) => r.user === user && r.permission_id === id)!;
+
+  beforeAll(async () => {
+    const model = await loadModel();
+    const sqlText = await readMigration(MCP_TOOL_GRANTS);
+    changes = groupDefaultChanges(sqlText, model.splitSql);
+    const preState = model.replayMigrations(repoRoot, { before: MCP_TOOL_GRANTS }).state;
+
+    const pgd = new Map<string, boolean>();
+    for (const role of ROLES) {
+      for (const [id, granted] of preState.defaults[role]) pgd.set(`${groupIds[role]}:${id}`, granted);
+    }
+    const baseline = new Map(pgd);
+    for (const id of OPERATOR_ADMIN_DENIES) pgd.set(`${groupIds.admin}:${id}`, false);
+    pgd.set(`${groupIds.member}:${OPERATOR_MEMBER_DENY}`, false);
+
+    const ids = [...new Set([...changes.keys()].map((k) => k.slice(37)))].sort();
+    const account: SimRow[] = [];
+    for (const role of DETACHED) {
+      for (const id of ids) {
+        if (role === 'viewer' && id === OVERRIDE_ID) continue;
+        account.push({
+          user: `detached-${role}`,
+          group: groupIds[role],
+          permission_id: id,
+          granted: preState.defaults[role].get(id) ?? false,
+          is_snapshot: true,
+          detached: true,
+        });
+      }
+    }
+    account.push({
+      user: 'detached-viewer',
+      group: groupIds.viewer,
+      permission_id: OVERRIDE_ID,
+      granted: false,
+      is_snapshot: false,
+      detached: true,
+    });
+
+    pre = { pgd, baseline, account };
+    post = copy(pre);
+    applyGrantStatements(sqlText, post, model.splitSql);
+  });
+
+  it('0423 changes Viewer, Member and Guest defaults only, and denies only ids whose routes refuse the role', () => {
+    const groups = new Set([...changes.keys()].map((k) => k.slice(0, 36)));
+    expect([...groups].sort()).toEqual([groupIds.member, groupIds.viewer, groupIds.guest].sort());
+    const denies = [...changes].filter(([, v]) => v === false).map(([k]) => k);
+    expect(denies.sort()).toEqual(
+      [
+        ...[
+          'bam.comment.create',
+          'bam.comment.delete',
+          'bam.comment.update',
+          'bam.guest.list',
+          'bam.org_member.get',
+          'bam.org_member_project.get',
+          'bam.task_comment.create',
+          'bay.version_annotation.create',
+          'beacon.save.query',
+          'blast.segment.evaluate',
+          'blast.template.preview',
+        ].map((id) => `${groupIds.viewer}:${id}`),
+        `${groupIds.member}:bam.guest.list`,
+      ].sort(),
+    );
+    expect(changes.has(`${groupIds.viewer}:shared.dedupe.list_pending`)).toBe(false);
+    expect(changes.has(`${groupIds.viewer}:bearing.self.periods`)).toBe(true);
+    expect(changes.has(`${groupIds.member}:platform.org.list_members`)).toBe(true);
+    expect(changes.has(`${groupIds.guest}:bam.phases.list`)).toBe(true);
+    // Members: list_members widened, the guest list (requireOrgAdmin) tightened.
+    expect([...changes.keys()].filter((k) => k.startsWith(groupIds.member)).sort()).toEqual([
+      `${groupIds.member}:bam.guest.list`,
+      `${groupIds.member}:platform.org.list_members`,
+    ]);
+    // Guests keep task comments.
+    expect([...changes.keys()].some((k) => k.startsWith(groupIds.guest) && k.includes('comment'))).toBe(false);
+  });
+
+  it('0423 widens no write and no tool whose route refuses the role', () => {
+    const ids = [...new Set([...changes].filter(([, v]) => v === true).map(([k]) => k.slice(37)))];
+    for (const id of ids) {
+      const meta = PERMISSIONS_BY_ID.get(id);
+      expect(meta, id).toBeDefined();
+      expect(meta!.is_destructive, id).toBe(false);
+      expect(['create', 'update', 'delete'].includes(meta!.verb), id).toBe(false);
+    }
+    expect(ids).not.toContain('bam.member_projects.list');
+  });
+
+  it("a detached Viewer's, Member's and Guest's snapshot rows take the new default", () => {
+    let flipped = 0;
+    for (const [key, value] of changes) {
+      const role = (['viewer', 'member', 'guest'] as const).find((r) => key.startsWith(groupIds[r]))!;
+      const id = key.slice(37);
+      const before = row(pre, `detached-${role}`, id);
+      if (!before.is_snapshot) continue;
+      if (before.granted !== value) flipped++;
+      expect(row(post, `detached-${role}`, id).granted, `${role} ${id}`).toBe(value);
+    }
+    expect(flipped).toBeGreaterThan(20);
+  });
+
+  it("a detached Admin's snapshot rows for the same ids are untouched", () => {
+    for (const r of pre.account.filter((x) => x.user === 'detached-admin')) {
+      expect(row(post, 'detached-admin', r.permission_id).granted, r.permission_id).toBe(r.granted);
+    }
+    for (const id of OPERATOR_ADMIN_DENIES) expect(row(post, 'detached-admin', id).granted).toBe(true);
+  });
+
+  it("a detached Member's rows for ids 0423 changes only for other groups are untouched", () => {
+    const memberIds = new Set(
+      [...changes.keys()].filter((k) => k.startsWith(groupIds.member)).map((k) => k.slice(37)),
+    );
+    for (const r of pre.account.filter((x) => x.user === 'detached-member' && !memberIds.has(x.permission_id))) {
+      expect(row(post, 'detached-member', r.permission_id).granted, r.permission_id).toBe(r.granted);
+    }
+    // The operator denied this id to the Member group; the snapshot keeps what it held.
+    expect(row(post, 'detached-member', OPERATOR_MEMBER_DENY).granted).toBe(true);
+  });
+
+  it('an operator override (is_snapshot = false) is untouched', () => {
+    expect(row(post, 'detached-viewer', OVERRIDE_ID).granted).toBe(false);
+  });
+
+  it('the factory-defaults baseline follows the new defaults', () => {
+    for (const [key, value] of changes) {
+      expect(pre.baseline.get(key), key).toBeDefined();
+      expect(post.baseline.get(key), key).toBe(value);
+    }
+    for (const id of OPERATOR_ADMIN_DENIES) expect(post.baseline.get(`${groupIds.admin}:${id}`)).toBe(true);
+  });
+
+  it('the resolver gives the detached users the expected decisions', () => {
+    const decide = (role: (typeof DETACHED)[number], id: string) => {
+      const ctx = contextFor(role, {
+        memberships: [{ group_id: groupIds[role], scope_type: 'org', scope_id: ORG_ID, detached_at: '2026-01-01T00:00:00.000Z' }],
+        account_overrides: post.account
+          .filter((r) => r.user === `detached-${role}`)
+          .map((r) => ({
+            scope_type: 'org' as const,
+            scope_id: ORG_ID,
+            permission_id: r.permission_id,
+            granted: r.granted,
+            is_snapshot: r.is_snapshot,
+          })),
+      });
+      return resolve(ctx, id, { org_id: ORG_ID, project_id: null }).decision;
+    };
+    expect(decide('viewer', 'bearing.self.periods')).toBe('allow');
+    expect(decide('viewer', 'bam.report.burndown')).toBe('allow');
+    expect(decide('viewer', OVERRIDE_ID)).toBe('deny');
+    expect(decide('member', 'platform.org.list_members')).toBe('allow');
+    expect(decide('guest', 'bam.phases.list')).toBe('allow');
+    expect(decide('guest', 'bearing.self.periods')).toBe('deny');
+    expect(decide('admin', 'bam.report.burndown')).toBe('allow');
+    expect(decide('viewer', 'bam.org_member_project.get')).toBe('deny');
+    expect(decide('admin', 'bam.org_member_project.get')).toBe('allow');
+    expect(decide('viewer', 'bam.task_comment.create')).toBe('deny');
+    expect(decide('guest', 'bam.task_comment.create')).toBe('allow');
+    expect(decide('member', 'bam.task_comment.create')).toBe('allow');
+    expect(decide('member', 'bam.guest.list')).toBe('deny');
+    expect(decide('admin', 'bam.guest.list')).toBe('allow');
   });
 });
 

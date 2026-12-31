@@ -2,7 +2,9 @@ import { useState, useEffect, useMemo } from 'react';
 import { ArrowLeft, Save, Loader2 } from 'lucide-react';
 import { useEvent, useCreateEvent, useUpdateEvent } from '@/hooks/use-events';
 import { useCalendars } from '@/hooks/use-calendars';
+import { calendarsForEventPicker } from '@/lib/event-calendars';
 import { cn } from '@/lib/utils';
+import { useAuthStore } from '@/stores/auth.store';
 
 interface EventFormPageProps {
   eventId?: string;
@@ -55,8 +57,14 @@ export function EventFormPage({ eventId, onNavigate }: EventFormPageProps) {
   const createEvent = useCreateEvent();
   const updateEvent = useUpdateEvent(eventId ?? '');
 
-  const calendars = calData?.data ?? [];
+  const user = useAuthStore((s) => s.user);
   const event = eventData?.data;
+  // The bureau calendar of room bookings is offered only to org admins and
+  // owners, or when the event being edited is already on it.
+  const calendars = useMemo(
+    () => calendarsForEventPicker(calData?.data ?? [], user, event?.calendar_id),
+    [calData, user, event?.calendar_id],
+  );
 
   // Form state
   const [title, setTitle] = useState('');
@@ -113,24 +121,36 @@ export function EventFormPage({ eventId, onNavigate }: EventFormPageProps) {
     e.preventDefault();
     if (!canSubmit) return;
 
+    // Editing, a time the user left alone is not sent: the inputs hold whole
+    // minutes, so sending it back would round away stored seconds (a room
+    // booking made through Bureau's API can carry them, and book-api refuses
+    // its organizer any time change) or move it across a repeated DST hour.
+    const unchanged = (value: string, stored: string | undefined) =>
+      isEdit && stored !== undefined && value === toLocalDatetimeString(stored);
     const payload = {
       calendar_id: calendarId,
       title: title.trim(),
       description: description.trim() || undefined,
-      start_at: new Date(startAt).toISOString(),
-      end_at: new Date(endAt).toISOString(),
+      ...(unchanged(startAt, event?.start_at) ? {} : { start_at: new Date(startAt).toISOString() }),
+      ...(unchanged(endAt, event?.end_at) ? {} : { end_at: new Date(endAt).toISOString() }),
       all_day: allDay,
       location: location.trim() || undefined,
       visibility,
       ...(recurrence ? { recurrence_rule: recurrence } : {}),
     };
 
-    if (isEdit) {
-      await updateEvent.mutateAsync(payload as any);
-      onNavigate(`/events/${eventId}`);
-    } else {
-      await createEvent.mutateAsync(payload as any);
-      onNavigate('/');
+    // A refusal (for example a room booking's time, which only Bureau
+    // changes) is shown by the error banner below from the mutation state.
+    try {
+      if (isEdit) {
+        await updateEvent.mutateAsync(payload as any);
+        onNavigate(`/events/${eventId}`);
+      } else {
+        await createEvent.mutateAsync(payload as any);
+        onNavigate('/');
+      }
+    } catch {
+      // Shown by the error banner.
     }
   };
 

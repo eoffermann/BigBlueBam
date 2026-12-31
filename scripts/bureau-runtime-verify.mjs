@@ -24,8 +24,17 @@
  *   TEST_PASSWORD       password for bureau-test-* users
  *   INTERNAL_SECRET     INTERNAL_SERVICE_SECRET for the can-join-room check
  *                       (skips test 4 when unset)
+ *   BUREAU_INTERNAL_URL bureau-api's own address for the internal
+ *                       can-join-room route (e.g. http://localhost:4015 when
+ *                       the port is published). When unset, the check runs
+ *                       curl inside the bureau-api container with
+ *                       `docker compose exec` (from a worktree, set
+ *                       COMPOSE_PROJECT_NAME to the running stack's project).
+ *                       The public nginx answers 404 for
+ *                       /bureau/api/v1/internal/*, so HOST cannot reach it.
  */
 
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as resolvePath } from 'node:path';
@@ -38,6 +47,38 @@ const HOST = process.env.HOST ?? 'http://localhost';
 const WS_HOST = HOST.replace(/^http/, 'ws');
 const PASSWORD = process.env.TEST_PASSWORD ?? 'BureauTest-2026!';
 const INTERNAL_SECRET = process.env.INTERNAL_SECRET ?? '';
+const BUREAU_INTERNAL_URL = (process.env.BUREAU_INTERNAL_URL ?? '').replace(/\/+$/, '');
+
+/**
+ * GET an internal bureau-api route with the internal secret, straight to the
+ * service (never through the public nginx, which denies /v1/internal/*).
+ * Returns { status, json }.
+ */
+async function bureauInternalGet(path) {
+  const header = `X-Internal-Service-Secret: ${INTERNAL_SECRET}`;
+  if (BUREAU_INTERNAL_URL) {
+    const res = await fetch(`${BUREAU_INTERNAL_URL}${path}`, {
+      headers: { 'X-Internal-Service-Secret': INTERNAL_SECRET },
+    });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  }
+  // The header goes in on stdin (curl -H @-) so the secret is not on a
+  // command line. The last output line is the status code.
+  const out = execFileSync(
+    'docker',
+    ['compose', 'exec', '-T', 'bureau-api', 'curl', '-s', '-H', '@-', '-w', '\n%{http_code}', `http://localhost:4015${path}`],
+    { input: `${header}\n`, encoding: 'utf8', cwd: resolvePath(__dirname, '..'), timeout: 30_000 },
+  );
+  const nl = out.lastIndexOf('\n');
+  const status = Number(out.slice(nl + 1).trim());
+  let json = null;
+  try {
+    json = JSON.parse(out.slice(0, nl));
+  } catch {
+    // leave null; the caller reports status and body
+  }
+  return { status, json };
+}
 
 const USERS = {
   a: 'bureau-test-a@example.com',
@@ -312,11 +353,10 @@ async function testLockedDoor(sessB, sessC) {
 
     // Internal can-join-room must also deny while locked.
     if (INTERNAL_SECRET) {
-      const cj = await fetch(
-        `${HOST}/bureau/api/v1/internal/can-join-room/${ROOM_LOCK}/${sessC.userId}`,
-        { headers: { 'X-Internal-Service-Secret': INTERNAL_SECRET } },
+      const { status: cjStatus, json: cjJson } = await bureauInternalGet(
+        `/v1/internal/can-join-room/${ROOM_LOCK}/${sessC.userId}`,
       );
-      const cjJson = await cj.json().catch(() => null);
+      const cj = { status: cjStatus };
       if (cj.status === 200 && cjJson?.data?.allowed === false)
         pass('internal can-join-room denies while locked', `reason=${cjJson.data.reason}`);
       else failTest('internal can-join-room denies while locked', `status=${cj.status} ${JSON.stringify(cjJson)}`);
@@ -367,11 +407,10 @@ async function testKnockRoomContinuousAudio(sessB) {
   // door-state hash via a member set_door? Members can't. So: this test
   // relies on the fixture Test Knock Room having been flipped to
   // privacy_default='knock' in the DB before this script runs.)
-  const cj = await fetch(
-    `${HOST}/bureau/api/v1/internal/can-join-room/${ROOM_KNOCK}/${sessB.userId}`,
-    { headers: { 'X-Internal-Service-Secret': INTERNAL_SECRET } },
+  const { status: cjStatus, json: cjJson } = await bureauInternalGet(
+    `/v1/internal/can-join-room/${ROOM_KNOCK}/${sessB.userId}`,
   );
-  const cjJson = await cj.json().catch(() => null);
+  const cj = { status: cjStatus };
   if (cj.status === 200 && cjJson?.data?.allowed === true) {
     pass('knock-privacy room: can-join-room allows org member', JSON.stringify(cjJson.data));
   } else {
