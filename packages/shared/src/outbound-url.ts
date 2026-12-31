@@ -49,6 +49,17 @@
  * link titles, Slack import file downloads) pass no purpose, so no operator
  * setting ever widens them. Only operators can set these variables; no
  * request field can.
+ *
+ * KEEP IN STEP: the voice agent (Python, so it cannot import this file)
+ * carries a port of isBlockedAddress and hostnameRefusal in
+ * apps/voice-agent/src/recording_source.py. A change to the address or
+ * hostname rules here must be made there too. What is checked
+ * automatically: both isBlockedAddress implementations are run over the
+ * generated corpus test/fixtures/outbound-address-corpus.json (regenerate
+ * it with scripts/gen-outbound-address-corpus.mjs after an intended
+ * change), and the Python test diffs its copy of the isBlockedAddress
+ * tables in test/outbound-url.test.ts. hostnameRefusal has no shared
+ * corpus; its port is checked only by the Python test's own cases.
  */
 
 import { lookup as dnsLookupCb, type LookupAddress } from 'node:dns';

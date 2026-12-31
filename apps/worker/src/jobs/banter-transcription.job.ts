@@ -24,14 +24,24 @@ export async function processBanterTranscriptionJob(
 
   const voiceAgentUrl = process.env.VOICE_AGENT_URL || 'http://voice-agent:4003';
 
+  // The voice agent refuses /transcribe without the shared internal secret
+  // (apps/voice-agent/src/internal_auth.py): 401 without it, 503 when the
+  // voice agent has none configured. Fail the job clearly instead of
+  // sending a request that can only be refused.
+  const internalSecret = process.env.INTERNAL_SERVICE_SECRET ?? '';
+  if (!internalSecret) {
+    throw new Error('INTERNAL_SERVICE_SECRET is not set; the voice agent refuses /transcribe without it');
+  }
+
   // Build callback URL so the voice-agent can post results back,
   // but we also poll synchronously as a fallback.
   const callbackUrl = `${process.env.BANTER_API_INTERNAL_URL || 'http://banter-api:4002'}/v1/internal/transcription-callback`;
 
-  // Request transcription from the voice-agent
+  // Request transcription from the voice-agent. It downloads recording_url
+  // only from its configured storage endpoint (S3_ENDPOINT).
   const response = await fetch(`${voiceAgentUrl}/transcribe`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Internal-Secret': internalSecret },
     body: JSON.stringify({
       call_id,
       recording_url,

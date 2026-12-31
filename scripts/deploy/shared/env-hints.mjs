@@ -73,7 +73,7 @@ export const ENV_HINTS = {
   INTERNAL_SERVICE_SECRET: {
     kind: 'secret',
     value: '<generate>',
-    note: 'openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars.',
+    note: 'openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, every voice-agent route but /health, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars.',
   },
   BOOTSTRAP_TOKEN: {
     kind: 'secret',
@@ -359,6 +359,11 @@ export const ENV_HINTS = {
     kind: 'note',
     value: '',
     note: 'Comma-separated exact URL prefixes (path ending in /) of calendar feeds on the private network; read by book-api',
+  },
+  RECORDING_DOWNLOAD_DEADLINE_SECONDS: {
+    kind: 'note',
+    value: '',
+    note: 'Whole-download deadline in seconds for a call recording fetched by the voice agent from S3_ENDPOINT (unset = 600); read by voice-agent',
   },
 
   // ── Migrations ────────────────────────────────────────────────────

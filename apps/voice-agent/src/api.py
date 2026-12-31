@@ -14,14 +14,25 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from .callback_auth import banter_callback_headers
+from .callback_auth import banter_callback_headers, is_banter_callback_url
+from .internal_auth import InternalSecretMiddleware
 from .pipeline import AgentPipeline, PipelineConfig
+from .recording_source import RecordingUrlRefused, check_recording_url, fetch_recording
 from .registry import AgentRegistry
 
 logger = logging.getLogger("voice-agent")
 logging.basicConfig(level=logging.INFO)
 
-app = FastAPI(title="Banter Voice Agent", version="0.5.0")
+# The interactive docs routes are off: every route but /health takes the
+# internal secret (internal_auth.py), and nothing here is for browsers.
+app = FastAPI(
+    title="Banter Voice Agent",
+    version="0.5.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+app.add_middleware(InternalSecretMiddleware)
 
 # ── State ───────────────────────────────────────────────────────
 # Two layers:
@@ -404,10 +415,22 @@ def list_agents():
 async def transcribe(data: TranscribeRequest):
     """Queue an offline transcription of a recorded call.
 
-    This endpoint is used by the banter-api (or worker) to request
-    post-call STT transcription. The actual transcription runs async
-    and results are posted back via callback_url or stored directly.
+    This endpoint is used by the worker's banter-transcription job to
+    request post-call STT transcription (with X-Internal-Secret, checked by
+    InternalSecretMiddleware). The actual transcription runs async and
+    results are posted back via callback_url. recording_url is downloaded
+    only from the configured storage endpoint (recording_source.py).
     """
+    try:
+        check_recording_url(data.recording_url)
+    except RecordingUrlRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if data.callback_url is not None and not is_banter_callback_url(data.callback_url):
+        raise HTTPException(
+            status_code=400,
+            detail="callback_url must be on BANTER_API_INTERNAL_URL (same scheme, host and port)",
+        )
+
     pipeline_cfg = _build_pipeline_config(await _resolve_provider_config(data.org_id))
 
     if not pipeline_cfg.stt_ready:
@@ -438,11 +461,9 @@ async def _run_offline_transcription(
     logger.info("Starting offline transcription for call %s", call_id)
 
     try:
-        # Download the recording
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.get(recording_url)
-            resp.raise_for_status()
-            audio_data = resp.content
+        # Download the recording, from the storage endpoint only, dialing a
+        # checked address and never following a redirect.
+        audio_data = await asyncio.to_thread(fetch_recording, recording_url)
 
         # Run STT (uses the same provider config as live pipeline)
         from .stt import transcribe_audio

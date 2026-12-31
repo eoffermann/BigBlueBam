@@ -8,6 +8,7 @@ import { requireAuth, requireScope } from '../plugins/auth.js';
 import { broadcastToOrg } from '../services/realtime.js';
 import { logAudit } from '../services/audit.js';
 import { invalidateBanterSettingsCache } from '../services/settings-cache.js';
+import { voiceAgentHeaders } from '../lib/voice-agent-headers.js';
 import { checkOutboundUrl, safeFetch, WEB_PORTS_ONLY } from '@bigbluebam/shared/outbound-url';
 
 // ── Schemas ──────────────────────────────────────────────────────
@@ -404,10 +405,10 @@ export default async function adminRoutes(fastify: FastifyInstance) {
       const hasVoiceChanges = changedFields.some((f) => voiceFields.includes(f));
 
       if (hasVoiceChanges && settings) {
-        const voiceAgentUrl = process.env.VOICE_AGENT_URL ?? 'http://voice-agent:8000';
+        const voiceAgentUrl = process.env.VOICE_AGENT_URL ?? 'http://voice-agent:4003';
         fetch(`${voiceAgentUrl}/config`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: voiceAgentHeaders(),
           body: JSON.stringify({
             // D-5: org-scoped so multi-tenant deploys don't share one config.
             org_id: user.org_id,
@@ -693,7 +694,7 @@ export default async function adminRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const voiceAgentUrl = process.env.VOICE_AGENT_URL ?? 'http://voice-agent:8000';
+      const voiceAgentUrl = process.env.VOICE_AGENT_URL ?? 'http://voice-agent:4003';
 
       try {
         const payload = {
@@ -709,7 +710,7 @@ export default async function adminRoutes(fastify: FastifyInstance) {
 
         const res = await fetch(`${voiceAgentUrl}/config`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: voiceAgentHeaders(),
           body: JSON.stringify(payload),
           signal: AbortSignal.timeout(5000),
         });

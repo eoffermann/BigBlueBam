@@ -21,6 +21,7 @@
  */
 
 import { env } from '../env.js';
+import { voiceAgentHeaders } from '../lib/voice-agent-headers.js';
 
 export interface SpawnAgentOptions {
   /**
@@ -55,8 +56,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
     headers: {
-      'Content-Type': 'application/json',
       ...init?.headers,
+      ...voiceAgentHeaders(),
     },
   });
 
