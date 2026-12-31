@@ -95,7 +95,7 @@ The canonical MCP endpoint for an MCP client is the `/mcp/` path on the public i
 | `https://DOMAIN/mcp/health` | `/health` | Liveness probe. Returns `{"status":"ok","server":"BigBlueBam MCP","version":"..."}`. No auth. |
 | `https://DOMAIN/mcp/sse` | `/sse` | SSE transport connection (only active when `MCP_TRANSPORT=sse`; the default is `streamable-http` and this route returns 404). |
 | `https://DOMAIN/mcp/messages` | `/messages` | SSE transport POST endpoint for client→server messages (only active when `MCP_TRANSPORT=sse`). |
-| `https://DOMAIN/mcp/tools/call` | `/tools/call` | Internal shared-secret direct-invocation route for service-to-service callers (bolt-api, worker, api). Not for external MCP clients — use `/mcp/` for that. |
+| _(not served; nginx answers 404)_ | `/tools/call` | Internal shared-secret direct-invocation route. The worker's Bolt executor calls it on the internal network through `MCP_INTERNAL_URL`; the public nginx returns 404 for `/mcp/tools/call`. External MCP clients use `/mcp/`. |
 
 Configured in `infra/nginx/nginx-with-site.conf` (docker-compose) and `infra/nginx/nginx.conf` (baked-in fallback); the Railway flavor `infra/nginx/nginx.railway.conf` is auto-generated from the former. The routing matches `apps/mcp-server/src/server.ts`.
 
