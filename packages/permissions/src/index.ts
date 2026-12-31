@@ -134,6 +134,24 @@ function sendCheckUnavailable(
   });
 }
 
+/** Options for fastify.checkPermission. */
+export interface CheckPermissionOptions {
+  /**
+   * Lowest org role allowed (the floor the matching HTTP route puts next to
+   * requireCan with requireOrgRole). A caller below it (request.user.role;
+   * SuperUsers always pass) is denied in every mode, before the resolver is
+   * asked, so a guest is refused even while enforcement is 'off' or 'warn'.
+   */
+  min_role?: OrgRole;
+}
+
+/** True when the request's user is below `opts.min_role`. */
+function belowMinRole(request: FastifyRequest, opts: CheckPermissionOptions | undefined): boolean {
+  if (!opts?.min_role) return false;
+  const user = (request as unknown as { user?: { role?: string | null; is_superuser?: boolean | null } | null }).user;
+  return !hasOrgRole(user ?? null, opts.min_role);
+}
+
 /** Route method and path for telemetry, without query strings. */
 function routeOf(request: FastifyRequest): { method: string; path: string | null } {
   const url = (request.routeOptions as unknown as { url?: string } | undefined)?.url;
@@ -152,7 +170,11 @@ export const permissionsPlugin = fp<PermissionsPluginOptions>(
           // no-op
         };
       });
-      fastify.decorate('checkPermission', async (): Promise<PermissionCheck> => 'allow');
+      fastify.decorate(
+        'checkPermission',
+        async (request: FastifyRequest, _permissionId: string, check?: CheckPermissionOptions): Promise<PermissionCheck> =>
+          belowMinRole(request, check) ? 'deny' : 'allow',
+      );
       fastify.decorate('canResolve', async () => true);
       return;
     }
@@ -161,7 +183,8 @@ export const permissionsPlugin = fp<PermissionsPluginOptions>(
     // for callers that cannot reply.
     fastify.decorate(
       'checkPermission',
-      async (request: FastifyRequest, permissionId: string): Promise<PermissionCheck> => {
+      async (request: FastifyRequest, permissionId: string, check?: CheckPermissionOptions): Promise<PermissionCheck> => {
+        if (belowMinRole(request, check)) return 'deny';
         let ctx: PermissionContext | null;
         let result: ResolveResult | null = null;
         try {
@@ -312,8 +335,15 @@ declare module 'fastify' {
     requireCan(
       permissionId: string,
     ): (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
-    /** Decide a check the way requireCan does, without replying. */
-    checkPermission(request: FastifyRequest, permissionId: string): Promise<PermissionCheck>;
+    /**
+     * Decide a check the way requireCan does, without replying. With
+     * min_role, a caller below that org role is denied in every mode.
+     */
+    checkPermission(
+      request: FastifyRequest,
+      permissionId: string,
+      options?: CheckPermissionOptions,
+    ): Promise<PermissionCheck>;
     canResolve(
       request: FastifyRequest,
       permissionId: string,
@@ -627,7 +657,11 @@ export const httpPermissionsPlugin = fp<HttpPermissionsPluginOptions>(
           // no-op
         };
       });
-      fastify.decorate('checkPermission', async (): Promise<PermissionCheck> => 'allow');
+      fastify.decorate(
+        'checkPermission',
+        async (request: FastifyRequest, _permissionId: string, check?: CheckPermissionOptions): Promise<PermissionCheck> =>
+          belowMinRole(request, check) ? 'deny' : 'allow',
+      );
       fastify.decorate('canResolve', async () => true);
       return;
     }
@@ -709,7 +743,11 @@ export const httpPermissionsPlugin = fp<HttpPermissionsPluginOptions>(
       return outcome.decision === 'deny' ? 'deny' : 'allow';
     };
 
-    fastify.decorate('checkPermission', decide);
+    fastify.decorate(
+      'checkPermission',
+      async (request: FastifyRequest, permissionId: string, check?: CheckPermissionOptions): Promise<PermissionCheck> =>
+        belowMinRole(request, check) ? 'deny' : decide(request, permissionId),
+    );
 
     fastify.decorate(
       'requireCan',
