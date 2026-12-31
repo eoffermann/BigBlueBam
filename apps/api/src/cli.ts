@@ -52,6 +52,10 @@ const BUILTIN_GROUP_IDS: Record<string, string> = {
 const helpdeskAgentApiKeys = pgTable('helpdesk_agent_api_keys', {
   id: uuid('id').primaryKey().defaultRandom(),
   bbb_user_id: uuid('bbb_user_id').notNull(),
+  // The one org the key was issued for (migration 0429). Nullable only for
+  // pre-0429 keys the backfill could not bind; create-helpdesk-agent-key
+  // always sets it.
+  org_id: uuid('org_id'),
   name: varchar('name', { length: 255 }).notNull(),
   key_hash: text('key_hash').notNull(),
   key_prefix: varchar('key_prefix', { length: 8 }).notNull(),
@@ -96,7 +100,7 @@ Commands:
                              (--all-projects also adds it to every project in the org)
   add-service-account-to-projects  Add a service account to projects in its org
                              (--all-projects, or --project-id <uuid>[,<uuid>...])
-  create-helpdesk-agent-key  Issue a per-agent helpdesk API key (HB-28 + HB-49)
+  create-helpdesk-agent-key  Issue a per-agent helpdesk API key for one org (--org-slug or --org-id)
   revoke-api-key     Revoke a Bam API key by its key_prefix (hard delete)
   revoke-helpdesk-agent-key  Revoke a helpdesk agent API key by its key_prefix (soft by default)
   list-orgs          List all organizations (id, slug, name) — helper for other commands
@@ -151,10 +155,10 @@ Examples:
   cli add-service-account-to-projects --email svc+triage-agent-acme@system.local --all-projects
 
   # Mint a per-agent helpdesk API key for a Bam employee (printed ONCE).
-  # The key makes a member a helpdesk agent in EVERY org where they are a
-  # member (not viewer or guest): keys are not tied to one org.
+  # --org-slug (or --org-id) is required: the key makes a member a helpdesk
+  # agent of that one org (not viewer or guest) and works in no other org.
   cli create-helpdesk-agent-key --email agent@co.com --name "agent-mbp" \\
-      --expires-days 365
+      --org-slug acme --expires-days 365
 
   # Revoke a Bam API key by its prefix (user's token is destroyed)
   cli revoke-api-key --prefix bbam_abc
@@ -707,10 +711,31 @@ async function addServiceAccountToProjectsCli(flags: Record<string, string>) {
   }
 }
 
+const HELPDESK_KEY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function createHelpdeskAgentKey(flags: Record<string, string>) {
   requireFlags(flags, ['email', 'name']);
   const { email, name } = flags;
   const expiresDaysStr = flags['expires-days'];
+  const orgSlug = flags['org-slug'];
+  const orgIdFlag = flags['org-id'];
+
+  // A helpdesk agent key is issued for exactly one org
+  // (helpdesk_agent_api_keys.org_id, migration 0429): it makes its holder a
+  // helpdesk agent of that org only, and requests made with it act there.
+  if (!orgSlug && !orgIdFlag) {
+    console.error('Error: provide either --org-slug or --org-id (a helpdesk agent key is issued for one org)');
+    process.exit(1);
+  }
+  if (orgSlug && orgIdFlag) {
+    console.error('Error: provide only one of --org-slug or --org-id, not both');
+    process.exit(1);
+  }
+  if (orgIdFlag && !HELPDESK_KEY_UUID_RE.test(orgIdFlag)) {
+    console.error(`Error: --org-id must be an organization id (a UUID), got "${orgIdFlag}"`);
+    console.error('Hint: run `cli list-orgs` to see ids, or pass --org-slug instead');
+    process.exit(1);
+  }
 
   const { db, client } = getDb();
   try {
@@ -718,6 +743,34 @@ async function createHelpdeskAgentKey(flags: Record<string, string>) {
     if (!user) {
       console.error(`Error: no Bam user found with email ${email}`);
       console.error('Hint: helpdesk agent keys are tied to Bam employee accounts. Create the user with `cli create-user` first.');
+      process.exit(1);
+    }
+
+    const [org] = orgIdFlag
+      ? await db.select().from(organizations).where(eq(organizations.id, orgIdFlag)).limit(1)
+      : await db.select().from(organizations).where(eq(organizations.slug, orgSlug ?? '')).limit(1);
+    if (!org || org.deleted_at) {
+      console.error(
+        `Error: organization not found (${orgIdFlag ? `id=${orgIdFlag}` : `slug=${orgSlug}`})`,
+      );
+      console.error('Hint: run `cli list-orgs` to see available organizations');
+      process.exit(1);
+    }
+
+    const [membership] = await db
+      .select({ id: organizationMemberships.id })
+      .from(organizationMemberships)
+      .where(
+        and(
+          eq(organizationMemberships.user_id, user.id),
+          eq(organizationMemberships.org_id, org.id),
+        ),
+      )
+      .limit(1);
+    if (!membership) {
+      console.error(
+        `Error: user ${user.email} is not a member of org "${org.slug}", so no helpdesk agent key can be issued for it`,
+      );
       process.exit(1);
     }
 
@@ -741,6 +794,7 @@ async function createHelpdeskAgentKey(flags: Record<string, string>) {
       .insert(helpdeskAgentApiKeys)
       .values({
         bbb_user_id: user.id,
+        org_id: org.id,
         name: name!,
         key_hash: keyHash,
         key_prefix: prefix,
@@ -752,6 +806,7 @@ async function createHelpdeskAgentKey(flags: Record<string, string>) {
     console.log(`  Key ID:    ${key!.id}`);
     console.log(`  Name:      ${key!.name}`);
     console.log(`  Agent:     ${user.email}`);
+    console.log(`  Org:       ${org.slug} (${org.id})`);
     if (expiresAt) console.log(`  Expires:   ${expiresAt.toISOString()}`);
     console.log('');
     console.log('  ── Store this token NOW — it will not be shown again ──');
@@ -760,9 +815,9 @@ async function createHelpdeskAgentKey(flags: Record<string, string>) {
     console.log(`  Use in requests as:  X-Agent-Key: ${fullToken}`);
     console.log('');
     console.log(
-      `  Scope: ${user.email} is now a helpdesk agent in every org where they are an owner, admin or member`,
+      `  Scope: ${user.email} is a helpdesk agent of "${org.slug}" only, while they are an owner, admin or member there`,
     );
-    console.log('  (viewers and guests are never agents). Keys are not tied to one org.');
+    console.log('  (viewers and guests are never agents). The key works in no other org; issue one per org.');
   } finally {
     await client.end();
   }
@@ -829,6 +884,7 @@ async function revokeHelpdeskAgentKey(flags: Record<string, string>) {
         id: helpdeskAgentApiKeys.id,
         name: helpdeskAgentApiKeys.name,
         bbb_user_id: helpdeskAgentApiKeys.bbb_user_id,
+        org_id: helpdeskAgentApiKeys.org_id,
         revoked_at: helpdeskAgentApiKeys.revoked_at,
         display_name: users.display_name,
         user_email: users.email,
@@ -872,6 +928,7 @@ async function revokeHelpdeskAgentKey(flags: Record<string, string>) {
     console.log(`  Key ID:       ${target.id}`);
     console.log(`  Name:         ${target.name}`);
     console.log(`  Bam user ID:  ${target.bbb_user_id}`);
+    console.log(`  Org ID:       ${target.org_id ?? '(none: pre-0429 key, worked in no org)'}`);
     console.log(`  Agent:        ${target.display_name ?? '(deleted user)'} <${target.user_email ?? '?'}>`);
   } finally {
     await client.end();

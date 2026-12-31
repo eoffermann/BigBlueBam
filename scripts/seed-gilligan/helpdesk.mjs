@@ -111,6 +111,9 @@ function mintAgentKey() {
       SKIPPER_EMAIL,
       '--name',
       'gilligan-seed-agent',
+      // A helpdesk agent key is issued for one org (migration 0429).
+      '--org-slug',
+      ORG_SLUG,
     ],
     { cwd: '/app', encoding: 'utf8' },
   );

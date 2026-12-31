@@ -7,15 +7,17 @@
  *     every fact rather than trusting the forwarded headers.
  *   - direct X-Agent-Key calls (routes/agent.routes.ts requireAgentAuth and
  *     lib/agent-auth.ts requireAgentAuth, used by routes/dedupe.routes.ts).
- *     A valid key proves who the caller is; the rule then decides whether
- *     they may work the queue of the org the request acts in
- *     (resolveAgentKeyOrgId).
+ *     A valid key proves who the caller is and names the one org it was
+ *     issued for; the request acts in that org only, and the rule then
+ *     decides whether they may work its queue (authorizeAgentKeyOrg).
  *
  * Org role comes from account_group_memberships -> permission_groups
  * .legacy_role, the same source the Bam API and lib/helpdesk-admin-auth.ts
- * use. Memberships in soft-deleted orgs do not count. A live agent key is a
- * helpdesk_agent_api_keys row that is not revoked and not expired, the same
- * tests lib/agent-auth.ts applies when it verifies a key.
+ * use. Memberships in soft-deleted orgs do not count. A live agent key for
+ * an org is a helpdesk_agent_api_keys row whose org_id is that org
+ * (migration 0429) and that is not revoked and not expired, the same tests
+ * lib/agent-auth.ts applies when it verifies a key. A key with no org
+ * counts in no org.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
@@ -26,7 +28,22 @@ import {
   type HelpdeskAgentFacts,
 } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
-import { resolveBamSessionIdentity, resolveKeyUserOrgId } from './bam-session.js';
+import { getRequestedOrgId } from './bam-session.js';
+
+/** A helpdesk agent key that verified (lib/agent-auth.ts verifyAgentApiKey). */
+export interface VerifiedAgentKey {
+  keyId: string;
+  /** The Bam user who holds the key. */
+  userId: string;
+  /** The org the key was issued for; null for a pre-0429 key with no org. */
+  orgId: string | null;
+}
+
+export const AGENT_KEY_NO_ORG_MESSAGE =
+  'This helpdesk agent key was not issued for an organization and works in none. Ask a platform operator to issue a new key for your organization.';
+
+export const AGENT_KEY_OTHER_ORG_MESSAGE =
+  'This helpdesk agent key was issued for a different organization. Use a key issued for the organization you are working in.';
 
 function firstRow(result: unknown): Record<string, unknown> | undefined {
   if (Array.isArray(result)) return result[0] as Record<string, unknown> | undefined;
@@ -50,6 +67,7 @@ export async function loadHelpdeskAgentFacts(
                EXISTS (
                  SELECT 1 FROM helpdesk_agent_api_keys k
                  WHERE k.bbb_user_id = u.id
+                   AND k.org_id = ${orgId}
                    AND (k.revoked_at IS NULL OR k.revoked_at > now())
                    AND (k.expires_at IS NULL OR k.expires_at > now())
                ) AS has_agent_key
@@ -76,49 +94,47 @@ export async function loadHelpdeskAgentFacts(
 }
 
 /**
- * The org a direct X-Agent-Key request acts in. A Bam session cookie whose
- * user is the key's user refines it (X-Org-Id, then the session's active
- * org, then the default membership; lib/bam-session.ts). Otherwise it is
- * the key user's default membership, then their first (users.org_id, the
- * home org, is never used as a membership). Returns null when no source
- * yields an org. Throws OrgMembershipError (a 403) when X-Org-Id names an
- * org the key user does not belong to.
+ * The org a direct X-Agent-Key request acts in, and whether it may go on.
+ * The org is the one the key was issued for (helpdesk_agent_api_keys
+ * .org_id); a Bam session cookie or a default membership never moves the
+ * request to another org. Sends the refusal and returns null when:
+ *   - the key has no org (403 AGENT_KEY_NO_ORG): it works in no org;
+ *   - X-Org-Id names another org (403 FORBIDDEN): a key for org A is
+ *     refused in org B even when its user belongs to B;
+ *   - the key's user is not a helpdesk agent of the key's org (403
+ *     FORBIDDEN; ensureAgentKeyUserIsHelpdeskAgent).
+ * Returns the org otherwise.
  */
-export async function resolveAgentKeyOrgId(
+export async function authorizeAgentKeyOrg(
   request: FastifyRequest,
-  keyUserId: string,
+  reply: FastifyReply,
+  key: VerifiedAgentKey,
 ): Promise<string | null> {
-  const identity = await resolveBamSessionIdentity(request, keyUserId);
-  if (identity?.orgId) return identity.orgId;
-  return resolveKeyUserOrgId(keyUserId);
+  const refuse = (code: string, message: string) => {
+    reply.status(403).send({ error: { code, message, details: [], request_id: request.id } });
+    return null;
+  };
+  if (!key.orgId) return refuse('AGENT_KEY_NO_ORG', AGENT_KEY_NO_ORG_MESSAGE);
+  const requested = getRequestedOrgId(request);
+  if (requested && requested !== key.orgId) return refuse('FORBIDDEN', AGENT_KEY_OTHER_ORG_MESSAGE);
+  if (!(await ensureAgentKeyUserIsHelpdeskAgent(request, reply, key.userId, key.orgId))) return null;
+  return key.orgId;
 }
 
 /**
  * Applies the helpdesk agent rule to the user behind a verified X-Agent-Key
  * in the org the request acts in. Sends the refusal and returns false when
- * the request may not go on: 403 ORG_CONTEXT_REQUIRED when there is no org,
- * 403 FORBIDDEN when the user is not a helpdesk agent there (a viewer or
- * guest, someone with no membership in it, an inactive user). Returns true
- * when the caller is a helpdesk agent of orgId.
+ * the user is not a helpdesk agent there (403 FORBIDDEN: a viewer or guest,
+ * someone with no membership in it, an inactive user, a member whose key is
+ * for another org). Returns true when the caller is a helpdesk agent of
+ * orgId.
  */
 export async function ensureAgentKeyUserIsHelpdeskAgent(
   request: FastifyRequest,
   reply: FastifyReply,
   keyUserId: string,
-  orgId: string | null,
+  orgId: string,
 ): Promise<boolean> {
-  if (!orgId) {
-    reply.status(403).send({
-      error: {
-        code: 'ORG_CONTEXT_REQUIRED',
-        message:
-          'Organization context is required. Authenticate with a Bam session cookie or use an agent key linked to a user with an org.',
-        details: [],
-        request_id: request.id,
-      },
-    });
-    return false;
-  }
   const facts = await loadHelpdeskAgentFacts(keyUserId, orgId);
   if (!facts || !isHelpdeskAgent(facts)) {
     reply.status(403).send({

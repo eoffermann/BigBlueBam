@@ -8,7 +8,7 @@
  * which applies it again to every proxied call. This module only supplies
  * the facts for the caller's active org from request.user (role, SuperUser)
  * and, when the rule needs it, whether the caller holds a live helpdesk
- * agent key.
+ * agent key issued for that org.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sql, type SQL } from 'drizzle-orm';
@@ -26,27 +26,30 @@ function firstRow(result: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * SQL boolean: `userId` (a parameter value or a column reference) holds at
- * least one helpdesk agent key that is not revoked and not expired (the
- * same tests helpdesk-api applies when it verifies a key). The one place
- * the Bam API encodes key liveness; raw-SQL gates (activity-unified) embed
- * it.
+ * SQL boolean: `userId` holds at least one helpdesk agent key issued for org
+ * `orgId` (each a parameter value or a column reference) that is not
+ * revoked and not expired (the same tests helpdesk-api applies when it
+ * verifies a key). A key is issued for one org
+ * (helpdesk_agent_api_keys.org_id, migration 0429) and counts only there; a
+ * key with no org matches no org. The one place the Bam API encodes key
+ * liveness; raw-SQL gates (activity-unified) embed it.
  */
-export function liveHelpdeskAgentKeySql(userId: SQL | string): SQL {
+export function liveHelpdeskAgentKeySql(userId: SQL | string, orgId: SQL | string): SQL {
   return sql`EXISTS (
           SELECT 1 FROM helpdesk_agent_api_keys k
           WHERE k.bbb_user_id = ${userId}
+            AND k.org_id = ${orgId}
             AND (k.revoked_at IS NULL OR k.revoked_at > now())
             AND (k.expires_at IS NULL OR k.expires_at > now())
         )`;
 }
 
 /**
- * True when the user holds at least one helpdesk agent key that is not
- * revoked and not expired.
+ * True when the user holds at least one helpdesk agent key for `orgId`
+ * that is not revoked and not expired.
  */
-export async function userHoldsActiveHelpdeskAgentKey(userId: string): Promise<boolean> {
-  const result = await db.execute(sql`SELECT ${liveHelpdeskAgentKeySql(userId)} AS has_agent_key`);
+export async function userHoldsActiveHelpdeskAgentKey(userId: string, orgId: string): Promise<boolean> {
+  const result = await db.execute(sql`SELECT ${liveHelpdeskAgentKeySql(userId, orgId)} AS has_agent_key`);
   return firstRow(result)?.has_agent_key === true;
 }
 
@@ -79,7 +82,9 @@ export async function requireHelpdeskAgent(request: FastifyRequest, reply: Fasti
   } else if (isHelpdeskAgent({ ...base, hasActiveAgentKey: false })) {
     allowed = true;
   } else {
-    allowed = await userHoldsActiveHelpdeskAgentKey(user.id);
+    // A member needs a key issued for this org: a key for another org they
+    // belong to does not count here.
+    allowed = await userHoldsActiveHelpdeskAgentKey(user.id, user.org_id);
   }
 
   if (!allowed) {

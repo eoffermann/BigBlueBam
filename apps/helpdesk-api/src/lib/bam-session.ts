@@ -3,11 +3,13 @@
  * routes that accept one alongside their own agent auth. Helpdesk customer
  * sessions (`helpdesk_session=`) are a separate model and do not come here.
  *
- * The cookie only refines the identity the agent key already proved: it is
- * used when its user IS the key's user (resolveBamSessionIdentity's
- * keyUserId), and ignored otherwise. Either way the org is one the key user
- * is a member of, in the same order as apps/api, banter-api and the
- * satellite services (#518):
+ * The cookie only refines the identity the agent key already proved (the
+ * author name on agent replies): it is used when its user IS the key's user
+ * (resolveBamSessionIdentity's keyUserId), and ignored otherwise. It never
+ * picks the org an agent-key request acts in: that is always the org the
+ * key was issued for (lib/helpdesk-agent-access.ts authorizeAgentKeyOrg).
+ * The org it reports is one the key user is a member of, in the same order
+ * as apps/api, banter-api and the satellite services (#518):
  *   1. X-Org-Id, if the user is a member of it (OrgMembershipError, a 403,
  *      if not)
  *   2. sessions.active_org_id (set by Bam's /auth/switch-org), if the user
@@ -134,16 +136,3 @@ export async function resolveBamSessionIdentity(
   return { userId: session.user_id, displayName: session.display_name ?? null, orgId };
 }
 
-/**
- * The org for a key user with no usable session cookie: the default
- * membership, then the first. Null when the user has no membership or the
- * lookup fails.
- */
-export async function resolveKeyUserOrgId(userId: string): Promise<string | null> {
-  try {
-    const memberships = await membershipsOf(userId);
-    return chooseOrg({ requestedOrgId: undefined, sessionActiveOrgId: null, memberships });
-  } catch {
-    return null;
-  }
-}

@@ -191,9 +191,9 @@ describe('X-Agent-Key calls follow the helpdesk agent rule of the acting org', (
       state.memberships = [];
       const res = await app.inject({ method: 'GET', url: r.url, headers: keyOnly });
       expect(res.statusCode).toBe(403);
-      // users.org_id is never used as the acting org, so there is no org to
-      // act in at all.
-      expect(res.json().error.code).toBe('ORG_CONTEXT_REQUIRED');
+      // The request acts in the key's org (HOME_ORG); users.org_id is not a
+      // membership, so the key user is no helpdesk agent there.
+      expect(res.json().error.code).toBe('FORBIDDEN');
       expect(nothingRead()).toBe(true);
     });
 

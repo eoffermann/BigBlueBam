@@ -214,7 +214,7 @@ Support agents work tickets through the agent REST surface under `/helpdesk/api/
 
 Inside Bam, the task drawer's **Helpdesk** tab and the helpdesk queue page read and answer tickets for you. Only helpdesk agents of your organization can use them: org owners and admins, members who have been issued a helpdesk agent key, and SuperUsers. Viewers and guests cannot, and a member without an agent key sees "Only helpdesk agents can work support tickets."
 
-Helpdesk agent keys are issued by whoever runs your BigBlueBam server, with the `create-helpdesk-agent-key` command on the server. Org owners and admins cannot issue them from inside the product. If you are a member who needs the Helpdesk tab, ask your platform operator for a key, or ask an org owner to make you an admin. A key is not tied to one organization: it makes you a helpdesk agent in every organization where you are a member.
+Helpdesk agent keys are issued by whoever runs your BigBlueBam server, with the `create-helpdesk-agent-key` command on the server. Org owners and admins cannot issue them from inside the product. If you are a member who needs the Helpdesk tab, ask your platform operator for a key, or ask an org owner to make you an admin. A key is issued for one organization: it makes you a helpdesk agent of that organization only, and it is refused in any other. If you work the queues of several organizations, ask for one key per organization.
 
 What agents can do on the agent surface:
 

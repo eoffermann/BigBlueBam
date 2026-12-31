@@ -25,12 +25,21 @@ vi.mock('../src/db/index.js', async () => {
   return { db: m.db, connection: { end: vi.fn() } };
 });
 
-// Agent keys: the token text names the Bam user that owns it.
+// Agent keys: the token text names the Bam user that owns it and the org
+// the key was issued for (helpdesk_agent_api_keys.org_id).
 vi.mock('../src/lib/agent-auth.js', () => ({
   verifyAgentApiKey: vi.fn(async (_req: unknown, token: string | undefined) => {
-    const map: Record<string, string> = {
-      'hdag_owner_of_b_key': 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1',
-      'hdag_member_of_a_key': 'a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2',
+    const map: Record<string, { keyId: string; userId: string; orgId: string | null }> = {
+      'hdag_owner_of_b_key': {
+        keyId: 'key-owner-b',
+        userId: 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1',
+        orgId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      },
+      'hdag_member_of_a_key': {
+        keyId: 'key-member-a',
+        userId: 'a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2',
+        orgId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      },
     };
     return token ? map[token] ?? null : null;
   }),
