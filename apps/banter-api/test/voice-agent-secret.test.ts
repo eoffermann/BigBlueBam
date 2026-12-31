@@ -40,7 +40,11 @@ const h = vi.hoisted(() => {
   return {
     row,
     user: null as Record<string, unknown> | null,
-    mockDb: { select: vi.fn(() => chain(() => [row])) },
+    mockDb: {
+      select: vi.fn(() => chain(() => [row])),
+      update: vi.fn(() => chain(() => [row])),
+      insert: vi.fn(() => chain(() => [row])),
+    },
   };
 });
 
@@ -121,6 +125,25 @@ describe('banter-api sends the internal secret to the voice agent', () => {
     const calls = voiceAgentCalls();
     expect(calls.map(([url]) => url)).toEqual(['http://voice-agent:4003/config']);
     expect(calls[0]?.[1].get('x-internal-secret')).toBe(SECRET);
+  });
+
+  it('PATCH /v1/admin/settings with a voice field pushes to /config with X-Internal-Secret', async () => {
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/v1/admin/settings',
+      payload: { stt_provider: 'deepgram' },
+    });
+    expect(res.statusCode).toBe(200);
+    const calls = voiceAgentCalls();
+    expect(calls.map(([url]) => url)).toEqual(['http://voice-agent:4003/config']);
+    expect(calls[0]?.[1].get('x-internal-secret')).toBe(SECRET);
+    expect(calls[0]?.[1].get('content-type')).toBe('application/json');
+  });
+
+  it('PATCH /v1/admin/settings without a voice field does not call the voice agent', async () => {
+    const res = await app.inject({ method: 'PATCH', url: '/v1/admin/settings', payload: { allow_dm: true } });
+    expect(res.statusCode).toBe(200);
+    expect(voiceAgentCalls()).toEqual([]);
   });
 
   it('the voice-agent client sends X-Internal-Secret on spawn, despawn and list', async () => {

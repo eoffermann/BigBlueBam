@@ -1,6 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   checkOutboundUrl,
   isBlockedAddress,
@@ -24,9 +26,26 @@ afterEach(() => {
   for (const v of EXEMPTION_VARS) delete process.env[v];
 });
 
-// KEEP IN STEP: apps/voice-agent/tests/test_recording_source.py mirrors both
-// tables below (BLOCKED_ADDRESSES / PUBLIC_ADDRESSES) for the voice agent's
-// Python port of these rules. Change both together.
+// KEEP IN STEP: the voice agent has a Python port of these rules
+// (apps/voice-agent/src/recording_source.py). Two checks keep the two
+// implementations in step:
+//   - test_recording_source.py diffs its copy of the two tables below
+//     (BLOCKED_ADDRESSES / PUBLIC_ADDRESSES) against this file's text;
+//   - both implementations are run over the generated corpus in
+//     fixtures/outbound-address-corpus.json (scripts/gen-outbound-address-corpus.mjs),
+//     here and in test_recording_source.py, so a behaviour change on either
+//     side fails a test, not only a table edit.
+describe('isBlockedAddress agrees with the shared address corpus', () => {
+  it('gives the recorded answer for every corpus entry', () => {
+    const corpus = JSON.parse(
+      readFileSync(fileURLToPath(new URL('./fixtures/outbound-address-corpus.json', import.meta.url)), 'utf8'),
+    ) as Array<{ address: string; blocked: boolean }>;
+    expect(corpus.length).toBeGreaterThan(500);
+    const mismatches = corpus.filter((e) => isBlockedAddress(e.address) !== e.blocked);
+    expect(mismatches).toEqual([]);
+  });
+});
+
 describe('isBlockedAddress', () => {
   it.each([
     '0.0.0.0',

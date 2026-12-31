@@ -6,8 +6,12 @@ in the voice agent (FastAPI, LiveKit, the STT/LLM pipeline) is imported and
 no model is loaded. The HTTP layer is replaced by fakes; nothing here opens
 a network connection.
 
-KEEP IN STEP: the address table below mirrors the isBlockedAddress table in
-packages/shared/test/outbound-url.test.ts. Change both together.
+KEEP IN STEP: the address tables below mirror the isBlockedAddress tables
+in packages/shared/test/outbound-url.test.ts (a test diffs them against
+that file's text), and is_blocked_address is run over the generated corpus
+packages/shared/test/fixtures/outbound-address-corpus.json, whose answers
+come from the TypeScript implementation (the TypeScript tests check the
+same file). Change both implementations together.
 
 Run from the repo root:
     python -m unittest discover -s apps/voice-agent/tests -v
@@ -15,6 +19,7 @@ Run from the repo root:
 
 import importlib.util
 import io
+import json
 import pathlib
 import re
 import unittest
@@ -121,12 +126,21 @@ def _ts_address_tables():
     """The two it.each tables of describe('isBlockedAddress') in the shared
     guard's tests, read as text (nothing is executed)."""
     source = _TS_GUARD_TEST.read_text(encoding="utf-8")
-    block = source.split("describe('isBlockedAddress'", 1)[1].split("describe('checkOutboundUrl'", 1)[0]
+    block = source.split("describe('isBlockedAddress', ", 1)[1].split("describe('checkOutboundUrl'", 1)[0]
     tables = re.findall(r"it\.each\(\[(.*?)\]\)\('(refuses|allows public address) ", block, re.S)
     return {kind: re.findall(r"'([^']*)'", body) for body, kind in tables}
 
 
+_CORPUS = _TS_GUARD_TEST.parent / "fixtures" / "outbound-address-corpus.json"
+
+
 class AddressRuleTest(unittest.TestCase):
+    def test_agrees_with_the_typescript_guard_on_the_shared_corpus(self):
+        corpus = json.loads(_CORPUS.read_text(encoding="utf-8"))
+        self.assertGreater(len(corpus), 500)
+        mismatches = [e for e in corpus if rs.is_blocked_address(e["address"]) != e["blocked"]]
+        self.assertEqual(mismatches, [])
+
     def test_tables_match_the_shared_guard_tests(self):
         tables = _ts_address_tables()
         self.assertEqual(BLOCKED_ADDRESSES, tables["refuses"])
@@ -177,6 +191,34 @@ class AllowedRecordingHostsTest(unittest.TestCase):
         ]:
             http, _ = self.refused(url)
             self.assertEqual(http.requests, [], url)
+
+    def test_host_that_only_ends_with_the_storage_host_is_refused(self):
+        for url in [
+            "http://evilminio:9000/x",
+            "http://xminio:9000/bigbluebam-uploads/x.ogg",
+            "http://evil-minio:9000/x",
+            "http://evil.minio:9000/x",
+        ]:
+            http, _ = self.refused(url)
+            self.assertEqual(http.requests, [], url)
+        env = {"S3_ENDPOINT": "https://s3.example.com"}
+        for url in ["https://evils3.example.com/x", "https://bucket.evil-s3.example.com/x", "https://xs3.example.com/x"]:
+            http, _ = self.refused(url, env=env, resolver=resolver_for("93.184.216.34"))
+            self.assertEqual(http.requests, [], url)
+
+    def test_non_ascii_is_refused(self):
+        for url in [
+            "http://minio:9000/bigbluebam-uploads/caf\u00e9.ogg",
+            "http://m\u0131nio:9000/x",
+            "http://minio:9000/x?sig=\u00ff",
+            "http://minio\uff0e:9000/x",
+            "http://minio:9000/x\u200b",
+            "http://minio:\u0669\u0660\u0660\u0660/x",
+        ]:
+            http, _ = self.refused(url)
+            self.assertEqual(http.requests, [], ascii(url))
+        with self.assertRaises(rs.RecordingUrlRefused):
+            rs.check_recording_url("http://minio:9000/caf\u00e9.ogg", ENV)
 
     def test_scheme_or_port_mismatch_is_refused(self):
         for url in ["https://minio:9000/x", "http://minio:9001/x", "http://minio/x", "ftp://minio:9000/x"]:
@@ -268,6 +310,81 @@ class AllowedRecordingHostsTest(unittest.TestCase):
             rs.fetch_recording(PRESIGNED, ENV, resolver=resolver_for("172.18.0.5"), opener=http, max_bytes=10)
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def slow_http(clock, chunks, seconds_per_read):
+    """An HTTP layer whose every read takes seconds_per_read on the fake clock."""
+    state = {"timeouts": [], "opened_with": None, "closed": 0}
+    pending = list(chunks)
+
+    def opener(target, addresses, timeout):
+        state["opened_with"] = timeout
+
+        def read(n):
+            clock.now += seconds_per_read
+            return pending.pop(0) if pending else b""
+
+        def close():
+            state["closed"] += 1
+
+        return rs.RecordingResponse(
+            status=200, headers={}, read=read, close=close, set_timeout=state["timeouts"].append
+        )
+
+    return opener, state
+
+
+class DownloadDeadlineTest(unittest.TestCase):
+    def test_a_slow_body_is_cut_off_at_the_deadline(self):
+        clock = FakeClock()
+        opener, state = slow_http(clock, [b"a"] * 100, seconds_per_read=4)
+        with self.assertRaises(rs.RecordingFetchError) as ctx:
+            rs.fetch_recording(
+                PRESIGNED, ENV, resolver=resolver_for("172.18.0.5"), opener=opener, deadline=10, clock=clock
+            )
+        self.assertIn("longer than 10", str(ctx.exception))
+        self.assertLessEqual(clock.now - 1000.0, 12)
+        self.assertEqual(state["closed"], 1)
+
+    def test_socket_timeout_shrinks_to_the_time_left(self):
+        clock = FakeClock()
+        opener, state = slow_http(clock, [b"a", b"b"], seconds_per_read=3)
+        body = rs.fetch_recording(
+            PRESIGNED, ENV, resolver=resolver_for("172.18.0.5"), opener=opener, deadline=20, clock=clock, timeout=120
+        )
+        self.assertEqual(body, b"ab")
+        self.assertEqual(state["opened_with"], 20)
+        self.assertEqual(state["timeouts"], [20, 17, 14])
+
+    def test_a_fast_body_within_the_deadline_passes(self):
+        clock = FakeClock()
+        opener, _ = slow_http(clock, [b"x" * 10] * 3, seconds_per_read=1)
+        body = rs.fetch_recording(
+            PRESIGNED, ENV, resolver=resolver_for("172.18.0.5"), opener=opener, deadline=600, clock=clock
+        )
+        self.assertEqual(len(body), 30)
+
+    def test_deadline_comes_from_the_environment(self):
+        f = rs.download_deadline_seconds
+        self.assertEqual(f({}), 600.0)
+        self.assertEqual(f({"RECORDING_DOWNLOAD_DEADLINE_SECONDS": "90"}), 90.0)
+        self.assertEqual(f({"RECORDING_DOWNLOAD_DEADLINE_SECONDS": " 2.5 "}), 2.5)
+        for bad in ["", "0", "-5", "soon", "nan", "inf"]:
+            self.assertEqual(f({"RECORDING_DOWNLOAD_DEADLINE_SECONDS": bad}), 600.0, bad)
+        clock = FakeClock()
+        opener, _ = slow_http(clock, [b"a"] * 100, seconds_per_read=2)
+        env = dict(ENV, RECORDING_DOWNLOAD_DEADLINE_SECONDS="5")
+        with self.assertRaises(rs.RecordingFetchError):
+            rs.fetch_recording(PRESIGNED, env, resolver=resolver_for("172.18.0.5"), opener=opener, clock=clock)
+        self.assertLessEqual(clock.now - 1000.0, 6)
+
+
 class _FakeSocket:
     """Socket stand-in for http.client: captures what is sent, replays a
     canned response."""
@@ -325,6 +442,48 @@ class PinnedConnectionTest(unittest.TestCase):
         )
         self.assertEqual(dialed, [("172.18.0.5", 9000)])
         self.assertEqual(resp.status, 302)
+
+    def test_https_dials_the_vetted_address_and_verifies_the_storage_host(self):
+        env = {"S3_ENDPOINT": "https://s3.example.com"}
+        url = "https://s3.example.com/bigbluebam-uploads/recordings/call-1.ogg?X-Amz-Signature=abc123"
+        dialed = []
+        wrapped = []
+        raw = _FakeSocket(b"")
+        tls = _FakeSocket(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\naudio")
+
+        def create_connection(address, timeout=None, *args, **kwargs):
+            dialed.append(address)
+            return raw
+
+        def wrap_socket(context, sock, *args, server_hostname=None, **kwargs):
+            wrapped.append(
+                {
+                    "sock": sock,
+                    "server_hostname": server_hostname,
+                    "check_hostname": context.check_hostname,
+                    "verify_mode": context.verify_mode,
+                }
+            )
+            return tls
+
+        with mock.patch.object(rs.socket, "create_connection", create_connection):
+            with mock.patch.object(rs.ssl.SSLContext, "wrap_socket", wrap_socket):
+                with mock.patch.object(rs.socket, "getaddrinfo", side_effect=AssertionError("re-resolved")):
+                    target = rs.check_recording_url(url, env)
+                    addresses = rs.vetted_addresses(target, resolver_for("93.184.216.34"))
+                    resp = rs._default_opener(target, addresses, 5.0)
+                    body = resp.read(1024)
+                    resp.close()
+
+        self.assertEqual(dialed, [("93.184.216.34", 443)])
+        self.assertEqual(len(wrapped), 1)
+        self.assertIs(wrapped[0]["sock"], raw)
+        self.assertEqual(wrapped[0]["server_hostname"], "s3.example.com")
+        self.assertTrue(wrapped[0]["check_hostname"])
+        self.assertEqual(wrapped[0]["verify_mode"], rs.ssl.CERT_REQUIRED)
+        self.assertEqual(raw.sent, b"")
+        self.assertIn(b"\r\nHost: s3.example.com\r\n", tls.sent)
+        self.assertEqual((resp.status, body), (200, b"audio"))
 
 
 if __name__ == "__main__":

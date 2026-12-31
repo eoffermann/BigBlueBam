@@ -7,8 +7,8 @@ http://minio:9000). The allowed recording hosts are exactly that endpoint:
 
   - http or https, the same scheme, host and port as S3_ENDPOINT (a
     presigned URL for that endpoint is accepted; its query string is kept);
-  - no user name or password in the URL, no backslashes, whitespace or
-    control characters;
+  - no user name or password in the URL, no backslashes, whitespace,
+    control characters or non-ASCII characters;
   - S3_ENDPOINT not set (or not a usable http(s) URL): every URL is refused.
 
 The host name is resolved once, the answers are checked, and the socket
@@ -22,14 +22,19 @@ name, `localhost`, or an IP literal) is exempt, because that exact host is
 the operator's own choice.
 
 Redirects are never followed: any 3xx answer is refused. The body is read
-with a size cap. Standard library only, so it can be tested without
-loading the voice pipeline.
+with a size cap, and the whole download has a deadline
+(RECORDING_DOWNLOAD_DEADLINE_SECONDS, default 600). Standard library only,
+so it can be tested without loading the voice pipeline.
 
 KEEP IN STEP: is_blocked_address and hostname_refusal port the rules of
-isBlockedAddress and hostnameRefusal in packages/shared/src/outbound-url.ts,
-and tests/test_recording_source.py mirrors the address table in
-packages/shared/test/outbound-url.test.ts. A change to either side must be
-made on both.
+isBlockedAddress and hostnameRefusal in packages/shared/src/outbound-url.ts.
+A change to either side must be made on both. What is checked
+automatically: tests/test_recording_source.py runs is_blocked_address over
+the generated corpus packages/shared/test/fixtures/outbound-address-corpus.json
+(the TypeScript tests run isBlockedAddress over the same file), and diffs
+its copy of the isBlockedAddress tables against
+packages/shared/test/outbound-url.test.ts. hostname_refusal has no shared
+corpus; only this module's own tests cover it.
 """
 
 import http.client
@@ -37,11 +42,13 @@ import ipaddress
 import os
 import socket
 import ssl
+import time
 from dataclasses import dataclass
 from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
+DEFAULT_DEADLINE_SECONDS = 600.0
 DEFAULT_MAX_BYTES = 512 * 1024 * 1024
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _READ_CHUNK = 1024 * 1024
@@ -191,7 +198,10 @@ Origin = Tuple[str, str, int]
 
 
 def _has_unsafe_chars(url: str) -> bool:
-    return any(c == "\\" or c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in url)
+    """Backslashes, whitespace, control characters and anything outside
+    printable ASCII (a presigned storage URL is plain ASCII; international
+    host names and raw non-ASCII paths are refused rather than normalized)."""
+    return any(c == "\\" or c.isspace() or not (0x21 <= ord(c) <= 0x7E) for c in url)
 
 
 def _origin(url: str) -> Optional[Origin]:
@@ -207,7 +217,7 @@ def _origin(url: str) -> Optional[Origin]:
         host = normalize_host(parts.hostname or "")
         if not host:
             return None
-        port = parts.port or _DEFAULT_PORTS[scheme]
+        port = parts.port if parts.port is not None else _DEFAULT_PORTS[scheme]
     except ValueError:
         return None
     return (scheme, host, port)
@@ -315,28 +325,38 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
     def __init__(self, host, port, addresses, timeout):
         super().__init__(host, port, timeout=timeout)
         self._vetted = list(addresses)
+        self.pinned_sock = None
 
     def connect(self):
         self.sock = _dial(self._vetted, self.port, self.timeout)
+        self.pinned_sock = self.sock
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     def __init__(self, host, port, addresses, timeout):
+        # create_default_context: certificate and host name checks on
+        # (CERT_REQUIRED, check_hostname=True) against the system CA store.
         self._tls = ssl.create_default_context()
         super().__init__(host, port, timeout=timeout, context=self._tls)
         self._vetted = list(addresses)
+        self.pinned_sock = None
 
     def connect(self):
         raw = _dial(self._vetted, self.port, self.timeout)
         self.sock = self._tls.wrap_socket(raw, server_hostname=self.host)
+        self.pinned_sock = self.sock
 
 
 @dataclass
 class RecordingResponse:
     status: int
     headers: Mapping[str, str]
+    # Returns at most n bytes from a single read of the connection, so one
+    # call is bounded by the socket timeout.
     read: Callable[[int], bytes]
     close: Callable[[], None]
+    # Sets the socket timeout for the following reads (None: not supported).
+    set_timeout: Optional[Callable[[float], None]] = None
 
 
 Opener = Callable[[RecordingTarget, Sequence[str], float], RecordingResponse]
@@ -359,12 +379,34 @@ def _default_opener(target: RecordingTarget, addresses: Sequence[str], timeout: 
         resp.close()
         conn.close()
 
+    def set_timeout(seconds: float):
+        if conn.pinned_sock is not None:
+            conn.pinned_sock.settimeout(seconds)
+
     return RecordingResponse(
         status=resp.status,
         headers={k.lower(): v for k, v in resp.getheaders()},
-        read=resp.read,
+        read=resp.read1,
         close=close,
+        set_timeout=set_timeout,
     )
+
+
+DEADLINE_ENV = "RECORDING_DOWNLOAD_DEADLINE_SECONDS"
+
+
+def download_deadline_seconds(environ: Optional[Mapping[str, str]] = None) -> float:
+    """Whole-download deadline: RECORDING_DOWNLOAD_DEADLINE_SECONDS when it
+    is a positive number, otherwise DEFAULT_DEADLINE_SECONDS (10 minutes)."""
+    env = os.environ if environ is None else environ
+    raw = (env.get(DEADLINE_ENV) or "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_DEADLINE_SECONDS
+    if not (value > 0) or value == float("inf"):
+        return DEFAULT_DEADLINE_SECONDS
+    return value
 
 
 def fetch_recording(
@@ -375,16 +417,31 @@ def fetch_recording(
     opener: Optional[Opener] = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_bytes: int = DEFAULT_MAX_BYTES,
+    deadline: Optional[float] = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> bytes:
     """Download a recording from the storage endpoint and return its bytes.
+
+    `timeout` bounds each socket operation; `deadline` (seconds, default
+    from download_deadline_seconds) bounds the whole download, so a body
+    that trickles in slowly is cut off too.
 
     Raises RecordingUrlRefused when the URL (or a redirect) leaves the
     allowed recording hosts, RecordingFetchError for any other failure.
     Blocking: run it with asyncio.to_thread from async code.
     """
+    limit = download_deadline_seconds(environ) if deadline is None else deadline
+    ends_at = clock() + limit
+
+    def remaining() -> float:
+        left = ends_at - clock()
+        if left <= 0:
+            raise RecordingFetchError("Recording download took longer than %g seconds" % limit)
+        return left
+
     target = check_recording_url(url, environ)
     addresses = vetted_addresses(target, resolver)
-    resp = (opener or _default_opener)(target, addresses, timeout)
+    resp = (opener or _default_opener)(target, addresses, min(timeout, remaining()))
     try:
         if 300 <= resp.status < 400:
             raise RecordingUrlRefused(
@@ -398,6 +455,9 @@ def fetch_recording(
         chunks = []
         total = 0
         while True:
+            left = remaining()
+            if resp.set_timeout is not None:
+                resp.set_timeout(min(timeout, left))
             chunk = resp.read(_READ_CHUNK)
             if not chunk:
                 break
@@ -405,6 +465,7 @@ def fetch_recording(
             if total > max_bytes:
                 raise RecordingFetchError("Recording is larger than %d bytes" % max_bytes)
             chunks.append(chunk)
+        remaining()
         return b"".join(chunks)
     finally:
         resp.close()

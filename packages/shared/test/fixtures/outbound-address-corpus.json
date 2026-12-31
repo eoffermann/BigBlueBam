@@ -1,0 +1,2342 @@
+[
+  {
+    "address": "8.8.8.8",
+    "blocked": false
+  },
+  {
+    "address": "1.1.1.1",
+    "blocked": false
+  },
+  {
+    "address": "93.184.216.34",
+    "blocked": false
+  },
+  {
+    "address": "100.100.100.200",
+    "blocked": true
+  },
+  {
+    "address": "169.254.169.254",
+    "blocked": true
+  },
+  {
+    "address": "0.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "0.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "0.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "1.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "9.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "10.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "10.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "10.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "11.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "100.63.255.255",
+    "blocked": false
+  },
+  {
+    "address": "100.64.0.0",
+    "blocked": true
+  },
+  {
+    "address": "100.64.0.1",
+    "blocked": true
+  },
+  {
+    "address": "100.127.255.255",
+    "blocked": true
+  },
+  {
+    "address": "100.128.0.0",
+    "blocked": false
+  },
+  {
+    "address": "126.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "127.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "127.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "127.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "128.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "169.253.255.255",
+    "blocked": false
+  },
+  {
+    "address": "169.254.0.0",
+    "blocked": true
+  },
+  {
+    "address": "169.254.0.1",
+    "blocked": true
+  },
+  {
+    "address": "169.254.255.255",
+    "blocked": true
+  },
+  {
+    "address": "169.255.0.0",
+    "blocked": false
+  },
+  {
+    "address": "172.15.255.255",
+    "blocked": false
+  },
+  {
+    "address": "172.16.0.0",
+    "blocked": true
+  },
+  {
+    "address": "172.16.0.1",
+    "blocked": true
+  },
+  {
+    "address": "172.31.255.255",
+    "blocked": true
+  },
+  {
+    "address": "172.32.0.0",
+    "blocked": false
+  },
+  {
+    "address": "191.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "192.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "192.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "192.0.0.255",
+    "blocked": true
+  },
+  {
+    "address": "192.0.1.0",
+    "blocked": false
+  },
+  {
+    "address": "192.0.1.255",
+    "blocked": false
+  },
+  {
+    "address": "192.0.2.0",
+    "blocked": true
+  },
+  {
+    "address": "192.0.2.1",
+    "blocked": true
+  },
+  {
+    "address": "192.0.2.255",
+    "blocked": true
+  },
+  {
+    "address": "192.0.3.0",
+    "blocked": false
+  },
+  {
+    "address": "192.88.98.255",
+    "blocked": false
+  },
+  {
+    "address": "192.88.99.0",
+    "blocked": true
+  },
+  {
+    "address": "192.88.99.1",
+    "blocked": true
+  },
+  {
+    "address": "192.88.99.255",
+    "blocked": true
+  },
+  {
+    "address": "192.88.100.0",
+    "blocked": false
+  },
+  {
+    "address": "192.167.255.255",
+    "blocked": false
+  },
+  {
+    "address": "192.168.0.0",
+    "blocked": true
+  },
+  {
+    "address": "192.168.0.1",
+    "blocked": true
+  },
+  {
+    "address": "192.168.255.255",
+    "blocked": true
+  },
+  {
+    "address": "192.169.0.0",
+    "blocked": false
+  },
+  {
+    "address": "198.17.255.255",
+    "blocked": false
+  },
+  {
+    "address": "198.18.0.0",
+    "blocked": true
+  },
+  {
+    "address": "198.18.0.1",
+    "blocked": true
+  },
+  {
+    "address": "198.19.255.255",
+    "blocked": true
+  },
+  {
+    "address": "198.20.0.0",
+    "blocked": false
+  },
+  {
+    "address": "198.51.99.255",
+    "blocked": false
+  },
+  {
+    "address": "198.51.100.0",
+    "blocked": true
+  },
+  {
+    "address": "198.51.100.1",
+    "blocked": true
+  },
+  {
+    "address": "198.51.100.255",
+    "blocked": true
+  },
+  {
+    "address": "198.51.101.0",
+    "blocked": false
+  },
+  {
+    "address": "203.0.112.255",
+    "blocked": false
+  },
+  {
+    "address": "203.0.113.0",
+    "blocked": true
+  },
+  {
+    "address": "203.0.113.1",
+    "blocked": true
+  },
+  {
+    "address": "203.0.113.255",
+    "blocked": true
+  },
+  {
+    "address": "203.0.114.0",
+    "blocked": false
+  },
+  {
+    "address": "223.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "224.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "224.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "239.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "240.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "240.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "255.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:8.8.8.8",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:808:808",
+    "blocked": false
+  },
+  {
+    "address": "::8.8.8.8",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:8.8.8.8",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::808:808",
+    "blocked": false
+  },
+  {
+    "address": "2002:808:808::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:1.1.1.1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:101:101",
+    "blocked": false
+  },
+  {
+    "address": "::1.1.1.1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:1.1.1.1",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::101:101",
+    "blocked": false
+  },
+  {
+    "address": "2002:101:101::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:93.184.216.34",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:5db8:d822",
+    "blocked": false
+  },
+  {
+    "address": "::93.184.216.34",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:93.184.216.34",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::5db8:d822",
+    "blocked": false
+  },
+  {
+    "address": "2002:5db8:d822::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:100.100.100.200",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:6464:64c8",
+    "blocked": true
+  },
+  {
+    "address": "::100.100.100.200",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:100.100.100.200",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::6464:64c8",
+    "blocked": true
+  },
+  {
+    "address": "2002:6464:64c8::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:169.254.169.254",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:a9fe:a9fe",
+    "blocked": true
+  },
+  {
+    "address": "::169.254.169.254",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:169.254.169.254",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::a9fe:a9fe",
+    "blocked": true
+  },
+  {
+    "address": "2002:a9fe:a9fe::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:0",
+    "blocked": true
+  },
+  {
+    "address": "::0.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:0.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::0:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:0:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:1",
+    "blocked": true
+  },
+  {
+    "address": "::0.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:0.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::0:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:0:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:ff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::0.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:0.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::ff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:ff:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:1.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:100:0",
+    "blocked": false
+  },
+  {
+    "address": "::1.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:1.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::100:0",
+    "blocked": false
+  },
+  {
+    "address": "2002:100:0::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:9.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:9ff:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::9.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:9.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::9ff:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:9ff:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:10.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:a00:0",
+    "blocked": true
+  },
+  {
+    "address": "::10.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:10.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::a00:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:a00:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:10.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:a00:1",
+    "blocked": true
+  },
+  {
+    "address": "::10.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:10.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::a00:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:a00:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:10.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:aff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::10.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:10.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::aff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:aff:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:11.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:b00:0",
+    "blocked": false
+  },
+  {
+    "address": "::11.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:11.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::b00:0",
+    "blocked": false
+  },
+  {
+    "address": "2002:b00:0::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:100.63.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:643f:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::100.63.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:100.63.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::643f:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:643f:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:100.64.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:6440:0",
+    "blocked": true
+  },
+  {
+    "address": "::100.64.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:100.64.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::6440:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:6440:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:100.64.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:6440:1",
+    "blocked": true
+  },
+  {
+    "address": "::100.64.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:100.64.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::6440:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:6440:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:100.127.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:647f:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::100.127.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:100.127.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::647f:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:647f:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:100.128.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:6480:0",
+    "blocked": false
+  },
+  {
+    "address": "::100.128.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:100.128.0.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::6480:0",
+    "blocked": false
+  },
+  {
+    "address": "2002:6480:0::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:126.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:7eff:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::126.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:126.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::7eff:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:7eff:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:127.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:7f00:0",
+    "blocked": true
+  },
+  {
+    "address": "::127.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:127.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::7f00:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:7f00:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:127.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:7f00:1",
+    "blocked": true
+  },
+  {
+    "address": "::127.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:127.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::7f00:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:7f00:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:127.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:7fff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::127.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:127.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::7fff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:7fff:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:128.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:8000:0",
+    "blocked": false
+  },
+  {
+    "address": "::128.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:128.0.0.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::8000:0",
+    "blocked": false
+  },
+  {
+    "address": "2002:8000:0::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:169.253.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:a9fd:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::169.253.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:169.253.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::a9fd:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:a9fd:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:169.254.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:a9fe:0",
+    "blocked": true
+  },
+  {
+    "address": "::169.254.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:169.254.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::a9fe:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:a9fe:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:169.254.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:a9fe:1",
+    "blocked": true
+  },
+  {
+    "address": "::169.254.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:169.254.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::a9fe:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:a9fe:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:169.254.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:a9fe:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::169.254.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:169.254.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::a9fe:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:a9fe:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:169.255.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:a9ff:0",
+    "blocked": false
+  },
+  {
+    "address": "::169.255.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:169.255.0.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::a9ff:0",
+    "blocked": false
+  },
+  {
+    "address": "2002:a9ff:0::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:172.15.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:ac0f:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::172.15.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:172.15.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::ac0f:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:ac0f:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:172.16.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:ac10:0",
+    "blocked": true
+  },
+  {
+    "address": "::172.16.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:172.16.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::ac10:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:ac10:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:172.16.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:ac10:1",
+    "blocked": true
+  },
+  {
+    "address": "::172.16.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:172.16.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::ac10:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:ac10:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:172.31.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:ac1f:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::172.31.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:172.31.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::ac1f:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:ac1f:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:172.32.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:ac20:0",
+    "blocked": false
+  },
+  {
+    "address": "::172.32.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:172.32.0.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::ac20:0",
+    "blocked": false
+  },
+  {
+    "address": "2002:ac20:0::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:191.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:bfff:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::191.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:191.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::bfff:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:bfff:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:192.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c000:0",
+    "blocked": true
+  },
+  {
+    "address": "::192.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c000:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:c000:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c000:1",
+    "blocked": true
+  },
+  {
+    "address": "::192.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c000:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:c000:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.0.0.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c000:ff",
+    "blocked": true
+  },
+  {
+    "address": "::192.0.0.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.0.0.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c000:ff",
+    "blocked": true
+  },
+  {
+    "address": "2002:c000:ff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.0.1.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c000:100",
+    "blocked": false
+  },
+  {
+    "address": "::192.0.1.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:192.0.1.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c000:100",
+    "blocked": false
+  },
+  {
+    "address": "2002:c000:100::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:192.0.1.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c000:1ff",
+    "blocked": false
+  },
+  {
+    "address": "::192.0.1.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:192.0.1.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c000:1ff",
+    "blocked": false
+  },
+  {
+    "address": "2002:c000:1ff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:192.0.2.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c000:200",
+    "blocked": true
+  },
+  {
+    "address": "::192.0.2.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.0.2.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c000:200",
+    "blocked": true
+  },
+  {
+    "address": "2002:c000:200::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.0.2.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c000:201",
+    "blocked": true
+  },
+  {
+    "address": "::192.0.2.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.0.2.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c000:201",
+    "blocked": true
+  },
+  {
+    "address": "2002:c000:201::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.0.2.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c000:2ff",
+    "blocked": true
+  },
+  {
+    "address": "::192.0.2.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.0.2.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c000:2ff",
+    "blocked": true
+  },
+  {
+    "address": "2002:c000:2ff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.0.3.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c000:300",
+    "blocked": false
+  },
+  {
+    "address": "::192.0.3.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:192.0.3.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c000:300",
+    "blocked": false
+  },
+  {
+    "address": "2002:c000:300::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:192.88.98.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c058:62ff",
+    "blocked": false
+  },
+  {
+    "address": "::192.88.98.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:192.88.98.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c058:62ff",
+    "blocked": false
+  },
+  {
+    "address": "2002:c058:62ff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:192.88.99.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c058:6300",
+    "blocked": true
+  },
+  {
+    "address": "::192.88.99.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.88.99.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c058:6300",
+    "blocked": true
+  },
+  {
+    "address": "2002:c058:6300::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.88.99.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c058:6301",
+    "blocked": true
+  },
+  {
+    "address": "::192.88.99.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.88.99.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c058:6301",
+    "blocked": true
+  },
+  {
+    "address": "2002:c058:6301::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.88.99.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c058:63ff",
+    "blocked": true
+  },
+  {
+    "address": "::192.88.99.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.88.99.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c058:63ff",
+    "blocked": true
+  },
+  {
+    "address": "2002:c058:63ff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.88.100.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c058:6400",
+    "blocked": false
+  },
+  {
+    "address": "::192.88.100.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:192.88.100.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c058:6400",
+    "blocked": false
+  },
+  {
+    "address": "2002:c058:6400::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:192.167.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c0a7:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::192.167.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:192.167.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c0a7:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:c0a7:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:192.168.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c0a8:0",
+    "blocked": true
+  },
+  {
+    "address": "::192.168.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.168.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c0a8:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:c0a8:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.168.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c0a8:1",
+    "blocked": true
+  },
+  {
+    "address": "::192.168.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.168.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c0a8:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:c0a8:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.168.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c0a8:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::192.168.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:192.168.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c0a8:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:c0a8:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:192.169.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c0a9:0",
+    "blocked": false
+  },
+  {
+    "address": "::192.169.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:192.169.0.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c0a9:0",
+    "blocked": false
+  },
+  {
+    "address": "2002:c0a9:0::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:198.17.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c611:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::198.17.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:198.17.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c611:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:c611:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:198.18.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c612:0",
+    "blocked": true
+  },
+  {
+    "address": "::198.18.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:198.18.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c612:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:c612:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:198.18.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c612:1",
+    "blocked": true
+  },
+  {
+    "address": "::198.18.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:198.18.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c612:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:c612:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:198.19.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c613:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::198.19.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:198.19.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c613:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:c613:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:198.20.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c614:0",
+    "blocked": false
+  },
+  {
+    "address": "::198.20.0.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:198.20.0.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c614:0",
+    "blocked": false
+  },
+  {
+    "address": "2002:c614:0::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:198.51.99.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c633:63ff",
+    "blocked": false
+  },
+  {
+    "address": "::198.51.99.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:198.51.99.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c633:63ff",
+    "blocked": false
+  },
+  {
+    "address": "2002:c633:63ff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:198.51.100.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c633:6400",
+    "blocked": true
+  },
+  {
+    "address": "::198.51.100.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:198.51.100.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c633:6400",
+    "blocked": true
+  },
+  {
+    "address": "2002:c633:6400::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:198.51.100.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c633:6401",
+    "blocked": true
+  },
+  {
+    "address": "::198.51.100.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:198.51.100.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c633:6401",
+    "blocked": true
+  },
+  {
+    "address": "2002:c633:6401::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:198.51.100.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:c633:64ff",
+    "blocked": true
+  },
+  {
+    "address": "::198.51.100.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:198.51.100.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::c633:64ff",
+    "blocked": true
+  },
+  {
+    "address": "2002:c633:64ff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:198.51.101.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:c633:6500",
+    "blocked": false
+  },
+  {
+    "address": "::198.51.101.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:198.51.101.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::c633:6500",
+    "blocked": false
+  },
+  {
+    "address": "2002:c633:6500::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:203.0.112.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:cb00:70ff",
+    "blocked": false
+  },
+  {
+    "address": "::203.0.112.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:203.0.112.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::cb00:70ff",
+    "blocked": false
+  },
+  {
+    "address": "2002:cb00:70ff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:203.0.113.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:cb00:7100",
+    "blocked": true
+  },
+  {
+    "address": "::203.0.113.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:203.0.113.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::cb00:7100",
+    "blocked": true
+  },
+  {
+    "address": "2002:cb00:7100::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:203.0.113.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:cb00:7101",
+    "blocked": true
+  },
+  {
+    "address": "::203.0.113.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:203.0.113.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::cb00:7101",
+    "blocked": true
+  },
+  {
+    "address": "2002:cb00:7101::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:203.0.113.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:cb00:71ff",
+    "blocked": true
+  },
+  {
+    "address": "::203.0.113.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:203.0.113.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::cb00:71ff",
+    "blocked": true
+  },
+  {
+    "address": "2002:cb00:71ff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:203.0.114.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:cb00:7200",
+    "blocked": false
+  },
+  {
+    "address": "::203.0.114.0",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:203.0.114.0",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::cb00:7200",
+    "blocked": false
+  },
+  {
+    "address": "2002:cb00:7200::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:223.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:dfff:ffff",
+    "blocked": false
+  },
+  {
+    "address": "::223.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:0:223.255.255.255",
+    "blocked": false
+  },
+  {
+    "address": "64:ff9b::dfff:ffff",
+    "blocked": false
+  },
+  {
+    "address": "2002:dfff:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "::ffff:224.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:e000:0",
+    "blocked": true
+  },
+  {
+    "address": "::224.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:224.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::e000:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:e000:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:224.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:e000:1",
+    "blocked": true
+  },
+  {
+    "address": "::224.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:224.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::e000:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:e000:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:239.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:efff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::239.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:239.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::efff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:efff:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:240.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:f000:0",
+    "blocked": true
+  },
+  {
+    "address": "::240.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:240.0.0.0",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::f000:0",
+    "blocked": true
+  },
+  {
+    "address": "2002:f000:0::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:240.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:f000:1",
+    "blocked": true
+  },
+  {
+    "address": "::240.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:240.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::f000:1",
+    "blocked": true
+  },
+  {
+    "address": "2002:f000:1::1",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:255.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:ffff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "::255.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "::ffff:0:255.255.255.255",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::ffff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2002:ffff:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "::",
+    "blocked": true
+  },
+  {
+    "address": "::1",
+    "blocked": true
+  },
+  {
+    "address": "::2",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b::",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b:1::",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b:1::1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9b:2::1",
+    "blocked": true
+  },
+  {
+    "address": "64:ff9a::1",
+    "blocked": false
+  },
+  {
+    "address": "100::",
+    "blocked": true
+  },
+  {
+    "address": "100::1",
+    "blocked": true
+  },
+  {
+    "address": "100:0:0:1::1",
+    "blocked": false
+  },
+  {
+    "address": "101::1",
+    "blocked": false
+  },
+  {
+    "address": "ff::1",
+    "blocked": false
+  },
+  {
+    "address": "2001::",
+    "blocked": true
+  },
+  {
+    "address": "2001::1",
+    "blocked": true
+  },
+  {
+    "address": "2001:1ff:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "2001:200::1",
+    "blocked": false
+  },
+  {
+    "address": "2001:db7:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "2001:db8::1",
+    "blocked": true
+  },
+  {
+    "address": "2001:db8:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "2001:db9::1",
+    "blocked": false
+  },
+  {
+    "address": "2001:4860:4860::8888",
+    "blocked": false
+  },
+  {
+    "address": "2002::",
+    "blocked": true
+  },
+  {
+    "address": "2003::1",
+    "blocked": false
+  },
+  {
+    "address": "fbff:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "fc00::",
+    "blocked": true
+  },
+  {
+    "address": "fc00::1",
+    "blocked": true
+  },
+  {
+    "address": "fd00::1",
+    "blocked": true
+  },
+  {
+    "address": "fdff:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "fe00::1",
+    "blocked": false
+  },
+  {
+    "address": "fe7f:ffff::1",
+    "blocked": false
+  },
+  {
+    "address": "fe80::",
+    "blocked": true
+  },
+  {
+    "address": "fe80::1",
+    "blocked": true
+  },
+  {
+    "address": "febf:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "fec0::1",
+    "blocked": true
+  },
+  {
+    "address": "feff:ffff::1",
+    "blocked": true
+  },
+  {
+    "address": "ff00::",
+    "blocked": true
+  },
+  {
+    "address": "ff02::1",
+    "blocked": true
+  },
+  {
+    "address": "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    "blocked": true
+  },
+  {
+    "address": "2606:4700::1111",
+    "blocked": false
+  },
+  {
+    "address": "[::1]",
+    "blocked": true
+  },
+  {
+    "address": "[2606:4700::1111]",
+    "blocked": false
+  },
+  {
+    "address": "fe80::1%eth0",
+    "blocked": true
+  },
+  {
+    "address": "::1%lo",
+    "blocked": true
+  },
+  {
+    "address": "not-an-ip",
+    "blocked": true
+  },
+  {
+    "address": "",
+    "blocked": true
+  },
+  {
+    "address": "localhost",
+    "blocked": true
+  },
+  {
+    "address": "1.2.3",
+    "blocked": true
+  },
+  {
+    "address": "1.2.3.4.5",
+    "blocked": true
+  },
+  {
+    "address": "256.0.0.1",
+    "blocked": true
+  },
+  {
+    "address": "1.2.3.4%eth0",
+    "blocked": true
+  },
+  {
+    "address": ":::1",
+    "blocked": true
+  },
+  {
+    "address": "12345::1",
+    "blocked": true
+  }
+]

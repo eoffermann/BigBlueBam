@@ -360,6 +360,11 @@ export const ENV_HINTS = {
     value: '',
     note: 'Comma-separated exact URL prefixes (path ending in /) of calendar feeds on the private network; read by book-api',
   },
+  RECORDING_DOWNLOAD_DEADLINE_SECONDS: {
+    kind: 'note',
+    value: '',
+    note: 'Whole-download deadline in seconds for a call recording fetched by the voice agent from S3_ENDPOINT (unset = 600); read by voice-agent',
+  },
 
   // ── Migrations ────────────────────────────────────────────────────
   MIGRATIONS_DIR: { kind: 'literal', value: '/app/migrations' },

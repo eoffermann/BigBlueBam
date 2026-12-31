@@ -553,6 +553,7 @@ with **R**, optional with `o`.
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, every voice-agent route but /health, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `BANTER_API_INTERNAL_URL` | computed | `http://banter-api.railway.internal:8080` |  |
 | o | `S3_ENDPOINT` | computed | `http://minio.railway.internal:9000` |  |
+| o | `RECORDING_DOWNLOAD_DEADLINE_SECONDS` | note | `` | Whole-download deadline in seconds for a call recording fetched by the voice agent from S3_ENDPOINT (unset = 600); read by voice-agent |
 
 ### site
 

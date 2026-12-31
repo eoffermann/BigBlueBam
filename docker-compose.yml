@@ -1351,8 +1351,10 @@ services:
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       BANTER_API_INTERNAL_URL: http://banter-api:4002
       # /transcribe downloads recording_url only from this storage endpoint
-      # (same scheme, host and port; src/recording_source.py).
+      # (same scheme, host and port; src/recording_source.py), within this
+      # many seconds for the whole download.
       S3_ENDPOINT: http://minio:9000
+      RECORDING_DOWNLOAD_DEADLINE_SECONDS: ${RECORDING_DOWNLOAD_DEADLINE_SECONDS:-600}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:4003/health"]
       interval: 15s

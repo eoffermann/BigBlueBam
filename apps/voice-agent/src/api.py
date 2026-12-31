@@ -14,7 +14,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from .callback_auth import banter_callback_headers
+from .callback_auth import banter_callback_headers, is_banter_callback_url
 from .internal_auth import InternalSecretMiddleware
 from .pipeline import AgentPipeline, PipelineConfig
 from .recording_source import RecordingUrlRefused, check_recording_url, fetch_recording
@@ -425,6 +425,11 @@ async def transcribe(data: TranscribeRequest):
         check_recording_url(data.recording_url)
     except RecordingUrlRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if data.callback_url is not None and not is_banter_callback_url(data.callback_url):
+        raise HTTPException(
+            status_code=400,
+            detail="callback_url must be on BANTER_API_INTERNAL_URL (same scheme, host and port)",
+        )
 
     pipeline_cfg = _build_pipeline_config(await _resolve_provider_config(data.org_id))
 

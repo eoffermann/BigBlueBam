@@ -157,6 +157,25 @@ class ApiWiringTest(unittest.TestCase):
         ]
         self.assertEqual(len(installed), 1)
 
+    def test_transcribe_checks_both_urls_before_queueing(self):
+        fn = next(
+            n for n in ast.walk(self.tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "transcribe"
+        )
+
+        def first_line(name):
+            lines = [
+                c.lineno
+                for c in self._calls(fn)
+                if (isinstance(c.func, ast.Name) and c.func.id == name)
+                or (isinstance(c.func, ast.Attribute) and c.func.attr == name)
+            ]
+            self.assertTrue(lines, name)
+            return min(lines)
+
+        queued = first_line("create_task")
+        self.assertLess(first_line("check_recording_url"), queued)
+        self.assertLess(first_line("is_banter_callback_url"), queued)
+
     def test_recording_download_goes_through_recording_source(self):
         fn = next(
             n

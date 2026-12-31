@@ -535,7 +535,12 @@ export const APP_SERVICES = [
       // BANTER_API_INTERNAL_URL (src/callback_auth.py).
       // S3_ENDPOINT: /transcribe downloads recording_url only from this
       // storage endpoint (src/recording_source.py); unset refuses them all.
-      optional: ['INTERNAL_SERVICE_SECRET', 'BANTER_API_INTERNAL_URL', 'S3_ENDPOINT'],
+      // RECORDING_DOWNLOAD_DEADLINE_SECONDS bounds that download (default 600).
+      // BANTER_API_INTERNAL_URL is also the only accepted callback_url origin.
+      optional: [
+        'INTERNAL_SERVICE_SECRET', 'BANTER_API_INTERNAL_URL', 'S3_ENDPOINT',
+        'RECORDING_DOWNLOAD_DEADLINE_SECONDS',
+      ],
     },
   },
   {
