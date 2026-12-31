@@ -511,15 +511,22 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
       // this is what keeps the calendar in step. A failure is logged and
       // the Bureau change stands: it is saved, the room's lifecycle jobs
       // already follow it, and calendar drift is recoverable (an admin can
-      // correct the Book event; the next Bureau edit sends it again).
-      const bookChange = {
-        ...(parsed.data.title !== undefined ? { title: updated?.title } : {}),
-        ...(parsed.data.starts_at !== undefined ? { startsAt: updated?.starts_at.toISOString() } : {}),
-        ...(parsed.data.ends_at !== undefined ? { endsAt: updated?.ends_at.toISOString() } : {}),
-      };
-      if (updated?.book_event_id && Object.keys(bookChange).length > 0) {
+      // correct the Book event; the next Bureau title or window edit sends it
+      // again). The booking's whole saved title and window go every time,
+      // not just the fields this PATCH named: Book judges a lone start or end
+      // against the window it has stored, which may have drifted from
+      // Bureau's, and a later edit repairs a change Book missed.
+      const calendarChanged =
+        parsed.data.title !== undefined ||
+        parsed.data.starts_at !== undefined ||
+        parsed.data.ends_at !== undefined;
+      if (updated?.book_event_id && calendarChanged) {
         try {
-          await updateBookEvent(updated.book_event_id, updated.org_id, bookChange);
+          await updateBookEvent(updated.book_event_id, updated.org_id, {
+            title: updated.title,
+            startsAt: updated.starts_at.toISOString(),
+            endsAt: updated.ends_at.toISOString(),
+          });
         } catch (err) {
           const kind = err instanceof BookClientError ? err.kind : 'unknown';
           const status =

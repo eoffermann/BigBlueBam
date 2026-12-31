@@ -120,16 +120,48 @@ describe('booking PATCH and the Book event', () => {
         url: `http://book-api:4012/v1/internal/events/${EVENT}`,
         method: 'PATCH',
         secret: 'x'.repeat(40),
-        body: { org_id: ORG, starts_at: '2027-01-05T16:00:00.000Z', ends_at: '2027-01-05T17:30:00.000Z' },
+        body: {
+          org_id: ORG,
+          title: 'Rescue planning',
+          starts_at: '2027-01-05T16:00:00.000Z',
+          ends_at: '2027-01-05T17:30:00.000Z',
+        },
       },
     ]);
   });
 
-  it('sends only the title for a title change', async () => {
+  it("sends the booking's whole saved window when only its start changes", async () => {
+    // Book judges a lone starts_at against the end it has stored. When that
+    // end has drifted from Bureau's (an earlier update that did not reach
+    // Book, or an admin's change in Book), a start-only update would be
+    // refused or would leave Book with a window Bureau never had.
+    h.updated = { ...h.updated, ends_at: new Date('2027-01-05T19:00:00.000Z') };
+    h.existing = { ...h.existing, ends_at: new Date('2027-01-05T19:00:00.000Z') };
+    const res = await patch({ starts_at: '2027-01-05T18:00:00.000Z' });
+
+    expect(res.statusCode).toBe(200);
+    expect(bookCalls().map((c) => c.body)).toEqual([
+      {
+        org_id: ORG,
+        title: 'Rescue planning',
+        starts_at: '2027-01-05T18:00:00.000Z',
+        ends_at: '2027-01-05T19:00:00.000Z',
+      },
+    ]);
+  });
+
+  it('sends the saved window with a title change, so a reschedule Book missed is repaired', async () => {
     const res = await patch({ title: 'Signal fire drill' });
 
     expect(res.statusCode).toBe(200);
-    expect(bookCalls().map((c) => c.body)).toEqual([{ org_id: ORG, title: 'Signal fire drill' }]);
+    expect(bookCalls().map((c) => c.body)).toEqual([
+      {
+        org_id: ORG,
+        title: 'Signal fire drill',
+        starts_at: '2027-01-05T14:00:00.000Z',
+        ends_at: '2027-01-05T15:00:00.000Z',
+      },
+    ]);
   });
 
   it('sends nothing to Book for an access-only change', async () => {
