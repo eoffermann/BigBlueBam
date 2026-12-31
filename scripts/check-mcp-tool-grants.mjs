@@ -18,8 +18,10 @@
 //   1. under-grant: a read-only tool (every mapped route id is a catalog read,
 //      the handler issues only GETs, the tool id is not destructive) whose id
 //      denies a role that every mapped route id allows;
-//   2. over-grant: a tool whose id grants a role that any mapped route id
-//      denies;
+//   2. over-grant: a tool whose id grants a role that any route id it reaches
+//      denies, counting both the mapped route ids and the route ids the
+//      handler scan found (so a stricter route missing from the surface map
+//      still fails);
 //   3. write grant: a tool that writes (its handler issues a non-GET request,
 //      its id is destructive, or a segment of its id is a write verb such as
 //      create, update, delete, move or assign) whose id is granted to Viewer
@@ -37,7 +39,15 @@
 //
 // It also warns, without failing, about tools whose scanned calls reach
 // route ids the surface map does not list for them, and about calls the scan
-// could not resolve to a route (a variable path, or a helper function).
+// could not resolve to a route (a variable path, or a client the scan does
+// not know).
+//
+// Known limit of the scan: it reads only the code inside each tool's own
+// registerTool(...) block. Calls made through helper functions defined
+// elsewhere in the file (composite views, resolvers, fetchWithTimeout
+// wrappers and the like) are not seen, so for those tools the over-grant and
+// write checks fall back to the mapped route ids and the tool id itself. The
+// tools whose block shows no HTTP call at all are listed as a warning.
 //
 // Usage: node scripts/check-mcp-tool-grants.mjs [--exclude <migration.sql>]... [--quiet]
 //   --exclude  replay without the named migration (shows what it fixes)
@@ -81,7 +91,17 @@ export const OVER_GRANT_ALLOWLIST = Object.freeze({
       "DELETE /search/saved/:id gates beacon.search_saved.delete with shadowOnly and deletes only the caller's own " +
       'saved queries, so the route lets Viewers in, as the tool id does',
   },
+  bench_summarize_dashboard: {
+    roles: ['viewer'],
+    reason: `found by the handler scan, POST /widgets/:id/query (bench.widget_query.create): ${NOT_ENFORCED}`,
+  },
   can_access: { roles: ['viewer', 'guest'], reason: `POST /v1/visibility/can_access: ${SHADOW_ONLY}` },
+  search_everything: {
+    roles: ['viewer', 'guest'],
+    reason:
+      'found by the handler scan, POST /v1/visibility/can_access (bam.visibility_can_access.create) filters results: ' +
+      'the route gates the id with shadowOnly and lets the role in, as the tool id (0156/0158 self-care) does',
+  },
   expertise_for_topic: { roles: ['viewer'], reason: `POST /v1/expertise/for-topic: ${SHADOW_ONLY}` },
 });
 
@@ -104,14 +124,16 @@ export const WRITE_GRANT_ALLOWLIST = grouped([
       'Viewers comment, react and annotate (role model in scripts/build-permission-grants-delta.mjs: ' +
       '"viewer: reads, plus comments, reactions and personal read-state")',
     tools: [
-      'bay_annotation_create', 'beacon_comment_add', 'beacon_comment_delete', 'beacon_comment_edit',
+      'beacon_comment_add', 'beacon_comment_delete', 'beacon_comment_edit',
       'bin_data_comment_create', 'brief_comment_add', 'brief_comment_delete', 'brief_comment_edit',
       'brief_comment_react', 'brief_comment_unreact', 'banter_react',
     ],
   },
   {
-    roles: ['viewer', 'guest'],
-    reason: 'task comments: Viewers comment, and Guests comment on tasks in projects they were invited to (0156 guest set)',
+    roles: ['guest'],
+    reason:
+      "task comments: Guests comment on tasks in projects they were invited to (0156 guest set; the route's 'comment' " +
+      'project level lets the guest org role in and refuses org viewers)',
     tools: ['add_comment'],
   },
   {
@@ -232,6 +254,7 @@ export function evaluateMcpToolGrants({
   const writes = [];
   const unmappedCalls = [];
   const unresolvedCalls = [];
+  const noCallsSeen = [];
   let checked = 0;
   for (const [tool, id] of [...toolToPermission].sort()) {
     const p = catalog.get(id);
@@ -245,6 +268,9 @@ export function evaluateMcpToolGrants({
       const extra = [...new Set(scanned.calls.map((c) => c.id))].filter((r) => !mapped.has(r)).sort();
       if (extra.length) unmappedCalls.push({ tool, ids: extra });
       if (scanned.unresolved.length) unresolvedCalls.push({ tool, calls: scanned.unresolved });
+      if (scanned.methods.size === 0 && scanned.calls.length === 0 && scanned.unresolved.length === 0) {
+        noCallsSeen.push(tool);
+      }
     }
 
     // 1. under-grant on read-only tools.
@@ -263,8 +289,11 @@ export function evaluateMcpToolGrants({
       }
     }
 
-    // 2. over-grant against any mapped route id.
-    const enforceable = rest.filter((r) => {
+    // 2. over-grant against any mapped route id or any route id the handler
+    //    scan found, so a handler calling a stricter route the surface map
+    //    does not list still fails.
+    const reached = [...new Set([...rest, ...(scanned ? scanned.calls.map((c) => c.id) : [])])];
+    const enforceable = reached.filter((r) => {
       const meta = catalog.get(r);
       return !(meta && isPlatformLevel(meta));
     });
@@ -292,6 +321,7 @@ export function evaluateMcpToolGrants({
     write: applyAllowlist(writes, allowlists.write ?? WRITE_GRANT_ALLOWLIST),
     unmappedCalls,
     unresolvedCalls,
+    noCallsSeen,
   };
 }
 
@@ -353,6 +383,11 @@ if (isMain) {
   if (!quiet) for (const u of result.unmappedCalls) console.log(`    ${u.tool}: ${u.ids.join(', ')}`);
   console.log(`  warning: ${result.unresolvedCalls.length} tools have calls the scan could not resolve to a route`);
   if (!quiet) for (const u of result.unresolvedCalls) console.log(`    ${u.tool}: ${u.calls.join(' | ')}`);
+  console.log(
+    `  warning: ${result.noCallsSeen.length} tools show no HTTP call in their own block (they call through helpers ` +
+      'defined elsewhere, or make none); the over-grant and write checks see only their mapped ids',
+  );
+  if (!quiet) for (const t of result.noCallsSeen) console.log(`    ${t}`);
 
   const errors = errorLines(result);
   if (errors.length) {

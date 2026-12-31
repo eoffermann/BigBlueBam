@@ -51,9 +51,16 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bam.project_github_integration.update': 'AADDD',
     'bam.llm_provider_resolve.list': 'AAADD',
     'bam.llm_provider.create': 'AADDD',
-    'bam.task_comment.create': 'AAAAA',
+    // Task comments use the 'comment' project level, which lets guests in and
+    // refuses org viewers (apps/api/src/middleware/authorize.ts); 0423.
+    'bam.task_comment.create': 'AAADA',
+    'bam.comment.create': 'AAADA',
     'bam.comment_reaction.create': 'AAAAA',
-    'bam.comment.update': 'AAAAA',
+    'bam.comment.update': 'AAADA',
+    'bam.comment.delete': 'AAADA',
+    // requireOrgAdmin routes: GET /org/members/:userId and GET /v1/guests (0423).
+    'bam.org_member.get': 'AADDD',
+    'bam.guest.list': 'AADDD',
     'bam.system_setting.update': 'DDDDD',
     'bam.user.delete': 'DDDDD',
     'bam.superuser_backup.create': 'DDDDD',
@@ -100,7 +107,8 @@ const MATRIX: Record<string, Record<string, string>> = {
   bay: {
     'bay.asset.create': 'AAADD',
     'bay.asset.list': 'AAAAD',
-    'bay.version_annotation.create': 'AAAAD',
+    // POST /versions/:id/annotations runs requireOrgRole('member') (0423).
+    'bay.version_annotation.create': 'AAADD',
     'bay.version_decision.update': 'AAADD',
     'bay.review_link.create': 'AAADD',
   },
@@ -501,7 +509,9 @@ describe('enforcement on: detached memberships', () => {
     'bam.priority.create': 'AADDD',
     'bam.org.update': 'AADDD',
     'bam.phase.delete': 'AAADD',
-    'bam.task_comment.create': 'AAAAA',
+    'bam.task_comment.create': 'AAADA',
+    'bam.guest.list': 'AADDD',
+    'bay.version_annotation.create': 'AAADD',
     'bill.payment.delete': 'AADDD',
     'blip.key.create': 'AADDD',
     'bench.report.create': 'AADDD',
@@ -713,23 +723,39 @@ describe('enforcement on: 0423 changes only the groups and ids it names', () => 
     applyGrantStatements(sqlText, post, model.splitSql);
   });
 
-  it('0423 grants Viewer, Member and Guest defaults only, and denies only the four Viewer ids whose routes refuse Viewers', () => {
+  it('0423 changes Viewer, Member and Guest defaults only, and denies only ids whose routes refuse the role', () => {
     const groups = new Set([...changes.keys()].map((k) => k.slice(0, 36)));
     expect([...groups].sort()).toEqual([groupIds.member, groupIds.viewer, groupIds.guest].sort());
     const denies = [...changes].filter(([, v]) => v === false).map(([k]) => k);
     expect(denies.sort()).toEqual(
-      ['bam.org_member_project.get', 'beacon.save.query', 'blast.segment.evaluate', 'blast.template.preview'].map(
-        (id) => `${groupIds.viewer}:${id}`,
-      ),
+      [
+        ...[
+          'bam.comment.create',
+          'bam.comment.delete',
+          'bam.comment.update',
+          'bam.guest.list',
+          'bam.org_member.get',
+          'bam.org_member_project.get',
+          'bam.task_comment.create',
+          'bay.version_annotation.create',
+          'beacon.save.query',
+          'blast.segment.evaluate',
+          'blast.template.preview',
+        ].map((id) => `${groupIds.viewer}:${id}`),
+        `${groupIds.member}:bam.guest.list`,
+      ].sort(),
     );
     expect(changes.has(`${groupIds.viewer}:shared.dedupe.list_pending`)).toBe(false);
     expect(changes.has(`${groupIds.viewer}:bearing.self.periods`)).toBe(true);
     expect(changes.has(`${groupIds.member}:platform.org.list_members`)).toBe(true);
     expect(changes.has(`${groupIds.guest}:bam.phases.list`)).toBe(true);
-    // Only list_members changes for Members.
-    expect([...changes.keys()].filter((k) => k.startsWith(groupIds.member))).toEqual([
+    // Members: list_members widened, the guest list (requireOrgAdmin) tightened.
+    expect([...changes.keys()].filter((k) => k.startsWith(groupIds.member)).sort()).toEqual([
+      `${groupIds.member}:bam.guest.list`,
       `${groupIds.member}:platform.org.list_members`,
     ]);
+    // Guests keep task comments.
+    expect([...changes.keys()].some((k) => k.startsWith(groupIds.guest) && k.includes('comment'))).toBe(false);
   });
 
   it('0423 widens no write and no tool whose route refuses the role', () => {
@@ -811,6 +837,11 @@ describe('enforcement on: 0423 changes only the groups and ids it names', () => 
     expect(decide('admin', 'bam.report.burndown')).toBe('allow');
     expect(decide('viewer', 'bam.org_member_project.get')).toBe('deny');
     expect(decide('admin', 'bam.org_member_project.get')).toBe('allow');
+    expect(decide('viewer', 'bam.task_comment.create')).toBe('deny');
+    expect(decide('guest', 'bam.task_comment.create')).toBe('allow');
+    expect(decide('member', 'bam.task_comment.create')).toBe('allow');
+    expect(decide('member', 'bam.guest.list')).toBe('deny');
+    expect(decide('admin', 'bam.guest.list')).toBe('allow');
   });
 });
 

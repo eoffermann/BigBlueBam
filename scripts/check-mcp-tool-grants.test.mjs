@@ -59,7 +59,13 @@ test(`without ${FIX} the check fails on what it fixes, in both directions`, () =
     assert.ok(over.has(key), `expected an over-grant finding for ${key}`);
   }
   const write = keys(result.write);
-  for (const key of ['beacon_query_save:viewer', 'blast_evaluate_segment:viewer', 'blast_preview_template:viewer']) {
+  for (const key of [
+    'beacon_query_save:viewer',
+    'blast_evaluate_segment:viewer',
+    'blast_preview_template:viewer',
+    'add_comment:viewer',
+    'bay_annotation_create:viewer',
+  ]) {
     assert.ok(write.has(key), `expected a write-grant finding for ${key}`);
   }
 });
@@ -212,6 +218,44 @@ test('over-grant: a tool granted a role one of its route ids denies is a finding
     allowlists: NONE,
   });
   assert.deepEqual(r.over.findings, [{ tool: 'x_find', id: 'x.tool.find', role: 'viewer', rest: ['x.route_other.list'] }]);
+});
+
+test('over-grant: a stricter route the handler calls counts even when the surface map does not list it', () => {
+  const { catalog, defaults } = fixture();
+  defaults.viewer.set('x.route_other.list', false);
+  const r = evaluateMcpToolGrants({
+    toolToPermission: new Map([['x_find', 'x.tool.find']]),
+    toolToRest: new Map([['x_find', ['x.route.list']]]),
+    toolCalls: new Map([['x_find', calls(['GET'], ['x.route.list', 'x.route_other.list'])]]),
+    catalog,
+    defaults,
+    allowlists: NONE,
+  });
+  assert.deepEqual(r.over.findings, [{ tool: 'x_find', id: 'x.tool.find', role: 'viewer', rest: ['x.route_other.list'] }]);
+  assert.deepEqual(r.unmappedCalls, [{ tool: 'x_find', ids: ['x.route_other.list'] }]);
+});
+
+test('over-grant on the real tree sees routes only the handler scan finds', () => {
+  const over = { ...OVER_GRANT_ALLOWLIST };
+  delete over.search_everything;
+  delete over.bench_summarize_dashboard;
+  const result = checkMcpToolGrants(ROOT, { allowlists: { over } });
+  const found = result.over.findings.map((f) => `${f.tool}:${f.role}:${f.rest.join(',')}`).sort();
+  assert.deepEqual(found, [
+    'bench_summarize_dashboard:viewer:bench.widget_query.create',
+    'search_everything:guest:bam.visibility_can_access.create',
+    'search_everything:viewer:bam.visibility_can_access.create',
+  ]);
+  // Neither route id is in the surface map for these tools.
+  const rest = loadToolRestIds(ROOT);
+  assert.ok(!(rest.get('search_everything') ?? []).includes('bam.visibility_can_access.create'));
+  assert.ok(!(rest.get('bench_summarize_dashboard') ?? []).includes('bench.widget_query.create'));
+});
+
+test('tools whose block shows no HTTP call are listed', () => {
+  const result = checkMcpToolGrants(ROOT);
+  assert.ok(result.noCallsSeen.includes('account_view'), 'account_view calls through helpers');
+  assert.ok(!result.noCallsSeen.includes('move_task'));
 });
 
 test('over-grant: a SuperUser-only route id does not count', () => {
