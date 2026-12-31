@@ -16,7 +16,10 @@
 
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
+import { inArray } from 'drizzle-orm';
 import { env } from '../env.js';
+import { db } from '../db/index.js';
+import { users } from '../db/schema/users.js';
 import type { NotificationJobData } from '@bigbluebam/shared';
 
 export type { NotificationJobData };
@@ -49,6 +52,64 @@ export interface NotificationPayload {
    * skipped when there is no actor.
    */
   actor_user_id?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Task assignment: which channels to use
+// ---------------------------------------------------------------------------
+
+export interface AssignmentNotificationFacts {
+  /** The assignee's users.notification_prefs (the Settings Notifications tab). */
+  assigneePrefs: Record<string, unknown> | null | undefined;
+  /** users.kind of whoever made the assignment ('human' | 'agent' | 'service'). */
+  actorKind: string | null | undefined;
+  /** The assignment came from an import run (CSV, Trello, Jira, GitHub). */
+  viaImport: boolean;
+}
+
+export interface AssignmentNotificationPlan {
+  channels: NotificationChannel[];
+  /** Write the in-app (bell) notification row. */
+  bell: boolean;
+}
+
+/**
+ * Decide how to tell a user they were assigned a task.
+ *
+ *   - The "Task assigned to me" preference (notification_prefs.assigned,
+ *     on unless set to false, as the Settings page reads it) turns off the
+ *     email, the Banter DM and the bell row together.
+ *   - The Banter DM is sent as the actor, so it is skipped when the actor is
+ *     an agent or a service account (a DM that looks like it came from a
+ *     person would mislead) and for import runs (one DM per imported row).
+ *     The email and the bell row still go out.
+ */
+export function planAssignmentNotification(facts: AssignmentNotificationFacts): AssignmentNotificationPlan {
+  if (facts.assigneePrefs?.assigned === false) return { channels: [], bell: false };
+  const channels: NotificationChannel[] = ['email'];
+  const automated = facts.actorKind === 'agent' || facts.actorKind === 'service';
+  if (!facts.viaImport && !automated) channels.push('banter_dm');
+  return { channels, bell: true };
+}
+
+/** Load the assignee's notification prefs and the actor's kind (one query). */
+export async function loadAssignmentNotificationFacts(
+  assigneeId: string,
+  actorId: string | null | undefined,
+): Promise<Pick<AssignmentNotificationFacts, 'assigneePrefs' | 'actorKind'>> {
+  const ids = actorId ? [assigneeId, actorId] : [assigneeId];
+  const rows = await db
+    .select({ id: users.id, kind: users.kind, notification_prefs: users.notification_prefs })
+    .from(users)
+    .where(inArray(users.id, ids))
+    .limit(2);
+  const list = Array.isArray(rows) ? rows : [];
+  const assignee = list.find((r) => r.id === assigneeId);
+  const actor = actorId ? list.find((r) => r.id === actorId) : undefined;
+  return {
+    assigneePrefs: (assignee?.notification_prefs as Record<string, unknown> | null | undefined) ?? null,
+    actorKind: actor?.kind ?? null,
+  };
 }
 
 /** Banter's /v1/internal/dm caps content at 4000 characters. */

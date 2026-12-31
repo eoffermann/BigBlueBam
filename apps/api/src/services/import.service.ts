@@ -1167,7 +1167,8 @@ async function applyUpdateToTask(
   // update match for reporting parity with preview.
   if (Object.keys(patch).length === 0) return;
 
-  await updateTask(taskId, patch, actorId);
+  // An import run is not a person assigning work: no Banter DM per row.
+  await updateTask(taskId, patch, actorId, undefined, undefined, { viaImport: true });
 }
 
 /** Load a task's stored custom_fields JSONB (for merge-on-update). */
