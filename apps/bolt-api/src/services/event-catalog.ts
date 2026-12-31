@@ -397,6 +397,8 @@ const bamEvents: EventDefinition[] = [
     payload_schema: [
       { name: 'epic.id', type: 'uuid', description: 'Epic ID' },
       { name: 'epic.name', type: 'string', description: 'Epic name' },
+      { name: 'epic.project_id', type: 'uuid', description: 'Project the epic belongs to' },
+      { name: 'project.id', type: 'uuid', description: 'Project ID' },
       { name: 'changed_fields', type: 'string', description: 'Comma-separated list of fields that changed' },
       { name: 'actor.id', type: 'uuid?', description: 'User who updated the epic' },
       { name: 'actor.name', type: 'string?', description: 'Actor display name' },
@@ -409,6 +411,8 @@ const bamEvents: EventDefinition[] = [
     payload_schema: [
       { name: 'epic.id', type: 'uuid', description: 'Epic ID' },
       { name: 'epic.name', type: 'string', description: 'Epic name' },
+      { name: 'epic.project_id', type: 'uuid', description: 'Project the epic belongs to' },
+      { name: 'project.id', type: 'uuid', description: 'Project ID' },
       { name: 'old_status', type: 'string', description: 'Previous epic status' },
       { name: 'new_status', type: 'string', description: 'New epic status' },
       { name: 'actor.id', type: 'uuid?', description: 'User who changed the status' },
@@ -974,6 +978,10 @@ const scheduleEvents: EventDefinition[] = [
     description: 'Fired on a cron schedule. Use cron_expression to define timing.',
     payload_schema: [
       { name: 'fired_at', type: 'datetime', description: 'Timestamp when the cron fired' },
+      { name: 'schedule_id', type: 'uuid', description: 'Schedule that fired' },
+      { name: 'automation_id', type: 'uuid', description: 'Automation whose schedule fired' },
+      { name: 'cron_expression', type: 'string', description: 'Cron expression of the schedule' },
+      { name: 'cron_timezone', type: 'string?', description: 'Time zone of the schedule' },
       { name: 'automation.id', type: 'uuid', description: 'Automation ID' },
       { name: 'automation.name', type: 'string', description: 'Automation name' },
     ],

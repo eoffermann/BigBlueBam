@@ -34,7 +34,8 @@ delegates to `POST /v1/visibility/can_access` on the Bam API. Response:
               "private_document_no_collaborator" | "bond_restricted_role_not_owner" |
               "beacon_private_not_owner" | "beacon_project_not_member" |
               "blueprint_private_no_collaborator" | "bin_private_not_owner" |
-              "book_event_not_visible" | "role_lacks_read_permission" |
+              "book_event_not_visible" | "bench_private_not_owner" |
+              "helpdesk_agent_required" | "role_lacks_read_permission" |
               "unsupported_entity_type",
     "entity_org_id": "<uuid, when resolvable>"
   }
@@ -112,6 +113,8 @@ returns `allowed: false, reason: 'unsupported_entity_type'` (with a
 | `bay.asset`          | `bay_assets`            | same org; project member or org admin/owner when `project_id` is set; and the role holds `bay.asset.get` and is viewer or higher |
 | `blip.tracked_app`   | `blip_tracked_apps`     | same org, and the role holds `blip.app.read`                                       |
 | `blip.saved_view`    | `blip_saved_views`      | inherits parent tracked app's org, and the role holds `blip.view.read`             |
+| `bench.dashboard`    | `bench_dashboards`      | the Bench dashboard rule (`@bigbluebam/shared` `bench-dashboard-visibility.ts`, the one bench-api uses): same org; a Private dashboard only to its creator, org owners and admins, and SuperUsers (`bench_private_not_owner` otherwise); Project and Organization dashboards to everyone in the org |
+| `helpdesk.user`      | `helpdesk_users`        | a customer account: in its org only (a legacy row with no org is `not_found`), and only to helpdesk agents there (owner, admin, SuperUser, or a member with a live helpdesk agent key); `helpdesk_agent_required` otherwise |
 
 The 11 rows from `banter.channel` to `bolt.rule` landed with the Banter Feed entity-type registration
 (`docs/plans/banter-feed-design-document.md` §16), extending the original
