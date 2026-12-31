@@ -39,6 +39,7 @@ const listQuerySchema = z.object({
   project_id: z.string().uuid().optional(),
   date_from: z.string().optional(),
   date_to: z.string().optional(),
+  bond_deal_id: z.string().uuid().optional(),
 });
 
 const createLineItemSchema = z.object({

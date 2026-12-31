@@ -677,6 +677,9 @@ services:
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
       - SESSION_SECRET=${SESSION_SECRET}
       - BBB_API_INTERNAL_URL=http://api:4000
+      # A deal's Related panel reads Bill invoices and Book events as the caller.
+      - BILL_API_INTERNAL_URL=http://bill-api:4014
+      - BOOK_API_INTERNAL_URL=http://book-api:4012
       - NODE_ENV=production
       - PORT=4009
       - HOST=0.0.0.0

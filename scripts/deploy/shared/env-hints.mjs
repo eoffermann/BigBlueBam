@@ -246,6 +246,7 @@ export const ENV_HINTS = {
   HELPDESK_API_INTERNAL_URL: { kind: 'computed', value: internal('helpdesk-api') },
   BANTER_API_INTERNAL_URL: { kind: 'computed', value: internal('banter-api') },
   BOOK_API_INTERNAL_URL: { kind: 'computed', value: internal('book-api') },
+  BILL_API_INTERNAL_URL: { kind: 'computed', value: internal('bill-api') },
   BLUEPRINT_API_INTERNAL_URL: { kind: 'computed', value: `${internal('blueprint-api')}/v1` },
   BLIP_API_URL: { kind: 'computed', value: `${internal('blip-api')}/v1` },
   VOICE_AGENT_URL: { kind: 'computed', value: internal('voice-agent') },

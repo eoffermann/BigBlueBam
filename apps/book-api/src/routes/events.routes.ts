@@ -56,6 +56,8 @@ const listQuerySchema = z.object({
   start_after: z.string().datetime().optional(),
   start_before: z.string().datetime().optional(),
   status: z.string().optional(),
+  linked_entity_type: z.enum(['bam_task', 'bond_deal', 'helpdesk_ticket']).optional(),
+  linked_entity_id: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
@@ -75,6 +77,8 @@ export default async function eventRoutes(fastify: FastifyInstance) {
         start_after: query.start_after,
         start_before: query.start_before,
         status: query.status,
+        linked_entity_type: query.linked_entity_type,
+        linked_entity_id: query.linked_entity_id,
         limit: query.limit,
         offset: query.offset,
       });

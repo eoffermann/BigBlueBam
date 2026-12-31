@@ -6,6 +6,7 @@ import * as dealService from '../services/deal.service.js';
 import * as contactService from '../services/contact.service.js';
 import { broadcastToPipeline } from '../lib/broadcast.js';
 import { assertMayAssignOwner, ownOnlyOwnerId } from '../lib/own-only.js';
+import { fetchDealRelated } from '../lib/deal-related.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -374,10 +375,11 @@ export default async function dealRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // GET /deals/:id/related — Cross-product links for a deal
-  // Aggregates related records from Bill (invoices), Book (events), and
-  // Bam (tasks). Each source is best-effort: if an internal service call
-  // fails, that section returns an empty array.
+  // GET /deals/:id/related: cross-product links for a deal.
+  // Lists the Bill invoices and Book events linked to the deal, read from
+  // those apps' own list routes as the caller (lib/deal-related.ts), so
+  // each app's org scoping and visibility apply. Each source is
+  // best-effort: if a lookup fails, that section is an empty array.
   fastify.get<{ Params: { id: string } }>(
     '/deals/:id/related',
     { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bond.deal_related.get')] },
@@ -401,71 +403,18 @@ export default async function dealRoutes(fastify: FastifyInstance) {
       }
 
       const { env } = await import('../env.js');
-      const cookieHeader = request.headers.cookie ?? '';
-      const internalHeaders: Record<string, string> = {
-        cookie: cookieHeader,
-      };
-      if (env.INTERNAL_SERVICE_SECRET) {
-        internalHeaders['x-internal-secret'] = env.INTERNAL_SERVICE_SECRET;
-      }
+      const auth = request.headers.authorization;
+      const related = await fetchDealRelated(
+        dealId,
+        {
+          orgId,
+          cookie: request.headers.cookie,
+          authorization: typeof auth === 'string' ? auth : undefined,
+        },
+        { billApiUrl: env.BILL_API_INTERNAL_URL, bookApiUrl: env.BOOK_API_INTERNAL_URL },
+      );
 
-      // Fetch related invoices from Bill API
-      const invoicesPromise = (async () => {
-        try {
-          const url = `${env.BBB_API_INTERNAL_URL}/internal/bill/invoices?bond_deal_id=${dealId}`;
-          const res = await fetch(url, {
-            headers: internalHeaders,
-            signal: AbortSignal.timeout(5000),
-          });
-          if (!res.ok) return [];
-          const body = (await res.json()) as { data?: unknown[] };
-          return body.data ?? [];
-        } catch {
-          return [];
-        }
-      })();
-
-      // Fetch related Book events via internal query
-      const eventsPromise = (async () => {
-        try {
-          const url = `${env.BBB_API_INTERNAL_URL}/internal/book/events?linked_entity_type=bond_deal&linked_entity_id=${dealId}`;
-          const res = await fetch(url, {
-            headers: internalHeaders,
-            signal: AbortSignal.timeout(5000),
-          });
-          if (!res.ok) return [];
-          const body = (await res.json()) as { data?: unknown[] };
-          return body.data ?? [];
-        } catch {
-          return [];
-        }
-      })();
-
-      // Fetch related Bam tasks (custom_fields->>'bond_deal_id' = dealId)
-      const tasksPromise = (async () => {
-        try {
-          const url = `${env.BBB_API_INTERNAL_URL}/internal/bond/tasks?bond_deal_id=${dealId}`;
-          const res = await fetch(url, {
-            headers: internalHeaders,
-            signal: AbortSignal.timeout(5000),
-          });
-          if (!res.ok) return [];
-          const body = (await res.json()) as { data?: unknown[] };
-          return body.data ?? [];
-        } catch {
-          return [];
-        }
-      })();
-
-      const [invoices, events, tasks] = await Promise.all([
-        invoicesPromise,
-        eventsPromise,
-        tasksPromise,
-      ]);
-
-      return reply.send({
-        data: { invoices, events, tasks },
-      });
+      return reply.send({ data: related });
     },
   );
 }

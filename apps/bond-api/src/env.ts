@@ -21,6 +21,10 @@ const envSchema = z.object({
   // Internal service URLs
   MCP_INTERNAL_URL: z.string().default('http://mcp-server:3001'),
   BBB_API_INTERNAL_URL: z.string().default('http://api:4000'),
+  // A deal's "Related" panel reads linked invoices and events from Bill's
+  // and Book's own list routes, as the caller (lib/deal-related.ts).
+  BILL_API_INTERNAL_URL: z.string().default('http://bill-api:4014'),
+  BOOK_API_INTERNAL_URL: z.string().default('http://book-api:4012'),
 
   COOKIE_DOMAIN: z.string().optional(),
   COOKIE_SECURE: z.coerce.boolean().default(false),

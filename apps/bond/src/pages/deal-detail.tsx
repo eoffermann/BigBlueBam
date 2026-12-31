@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, DollarSign, Calendar, Clock, Building2, Trophy, XCircle, Edit2, Trash2, MoreHorizontal, FileText, CalendarDays, CheckSquare, Link2 } from 'lucide-react';
+import { ArrowLeft, DollarSign, Calendar, Clock, Building2, Trophy, XCircle, Edit2, Trash2, MoreHorizontal, FileText, CalendarDays, Link2 } from 'lucide-react';
 import { Button } from '@/components/common/button';
 import { Badge } from '@/components/common/badge';
 import { Avatar } from '@/components/common/avatar';
@@ -255,15 +255,15 @@ export function DealDetailPage({ dealId, onNavigate }: DealDetailPageProps) {
               </h3>
               <div className="space-y-2">
                 {(relatedData.data.invoices ?? []).map((inv) => (
-                  <button
+                  <a
                     key={inv.id}
-                    onClick={() => onNavigate(`/invoices/${inv.id}`)}
+                    href={`/bill/invoices/${inv.id}`}
                     className="flex items-center gap-2 w-full text-left rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors"
                   >
                     <FileText className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
                     <span className="truncate text-zinc-700 dark:text-zinc-300">#{inv.number}</span>
                     <span className="ml-auto text-xs text-zinc-400">{inv.status}</span>
-                  </button>
+                  </a>
                 ))}
                 {(relatedData.data.events ?? []).map((ev) => (
                   <a
@@ -278,20 +278,8 @@ export function DealDetailPage({ dealId, onNavigate }: DealDetailPageProps) {
                     </span>
                   </a>
                 ))}
-                {(relatedData.data.tasks ?? []).map((task) => (
-                  <a
-                    key={task.id}
-                    href={`/b3/tasks/ref/${task.human_id}`}
-                    className="flex items-center gap-2 w-full text-left rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors"
-                  >
-                    <CheckSquare className="h-3.5 w-3.5 text-primary-500 shrink-0" />
-                    <span className="text-xs font-mono text-zinc-400 shrink-0">{task.human_id}</span>
-                    <span className="truncate text-zinc-700 dark:text-zinc-300">{task.title}</span>
-                  </a>
-                ))}
                 {(relatedData.data.invoices ?? []).length === 0 &&
-                  (relatedData.data.events ?? []).length === 0 &&
-                  (relatedData.data.tasks ?? []).length === 0 && (
+                  (relatedData.data.events ?? []).length === 0 && (
                     <p className="text-xs text-zinc-400 px-2">No related items</p>
                   )}
               </div>

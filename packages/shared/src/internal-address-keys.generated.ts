@@ -94,7 +94,9 @@ export const INTERNAL_ADDRESS_KEYS: Readonly<Record<string, readonly string[]>> 
   'bolt-api': ['BBB_API_INTERNAL_URL', 'CORS_ORIGIN', 'INTERNAL_SERVICE_SECRET'],
   'bond-api': [
     'BBB_API_INTERNAL_URL',
+    'BILL_API_INTERNAL_URL',
     'BOLT_API_INTERNAL_URL',
+    'BOOK_API_INTERNAL_URL',
     'CORS_ORIGIN',
     'INTERNAL_SERVICE_SECRET',
     'PUBLIC_URL',
