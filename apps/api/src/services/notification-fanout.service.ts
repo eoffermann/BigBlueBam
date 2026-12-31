@@ -42,6 +42,61 @@ export interface NotificationPayload {
   org_id: string;
   /** Who triggered the notification. */
   actor_name?: string;
+  /**
+   * The user id of who triggered the notification. The Banter DM is sent
+   * as this user (banter's /v1/internal/dm posts as a real org member, the
+   * same way Bureau's leave-a-note does), so the banter_dm channel is
+   * skipped when there is no actor.
+   */
+  actor_user_id?: string;
+}
+
+/** Banter's /v1/internal/dm caps content at 4000 characters. */
+const BANTER_DM_MAX_CONTENT = 4000;
+
+export interface BanterDmRequest {
+  url: string;
+  headers: Record<string, string>;
+  body: {
+    org_id: string;
+    from_user_id: string;
+    to_user_id: string;
+    content: string;
+    source: string;
+  };
+}
+
+/**
+ * Build the request for banter-api's POST /v1/internal/dm, or return the
+ * reason it can't be sent. Banter authenticates the call with the
+ * X-Internal-Secret header against INTERNAL_SERVICE_SECRET.
+ */
+export function buildBanterDmRequest(
+  payload: NotificationPayload,
+): BanterDmRequest | { skip: string } {
+  const secret = env.INTERNAL_SERVICE_SECRET;
+  if (!secret) return { skip: 'INTERNAL_SERVICE_SECRET is not configured' };
+  if (!payload.actor_user_id) return { skip: 'No actor to send the DM as' };
+  if (payload.actor_user_id === payload.recipient_user_id) {
+    return { skip: 'Actor and recipient are the same user' };
+  }
+
+  const banterBaseUrl = process.env.BANTER_API_URL ?? 'http://banter-api:4002';
+  const content = `**${payload.subject}**\n\n${payload.body}${payload.url ? `\n\n[View](${payload.url})` : ''}`;
+  return {
+    url: `${banterBaseUrl}/v1/internal/dm`,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Internal-Secret': secret,
+    },
+    body: {
+      org_id: payload.org_id,
+      from_user_id: payload.actor_user_id,
+      to_user_id: payload.recipient_user_id,
+      content: content.slice(0, BANTER_DM_MAX_CONTENT),
+      source: 'bam-notification',
+    },
+  };
 }
 
 export interface FanoutResult {
@@ -116,23 +171,18 @@ async function dispatchEmail(payload: NotificationPayload): Promise<FanoutResult
 }
 
 async function dispatchBanterDm(payload: NotificationPayload): Promise<FanoutResult> {
+  const request = buildBanterDmRequest(payload);
+  if ('skip' in request) {
+    return { channel: 'banter_dm', status: 'skipped', error: request.skip };
+  }
   try {
     // Internal HTTP call to banter-api. In production this resolves to
     // the compose service name. Falls back gracefully if banter-api is
     // not reachable (fire-and-forget pattern).
-    const banterBaseUrl = process.env.BANTER_API_URL ?? 'http://banter-api:4002';
-    const res = await fetch(`${banterBaseUrl}/v1/internal/dm`, {
+    const res = await fetch(request.url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Internal service token; banter-api trusts it for server-to-server calls.
-        'X-Internal-Token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
-      },
-      body: JSON.stringify({
-        recipient_user_id: payload.recipient_user_id,
-        message: `**${payload.subject}**\n\n${payload.body}${payload.url ? `\n\n[View](${payload.url})` : ''}`,
-        org_id: payload.org_id,
-      }),
+      headers: request.headers,
+      body: JSON.stringify(request.body),
       signal: AbortSignal.timeout(5000),
     });
 
