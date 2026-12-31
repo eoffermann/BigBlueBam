@@ -53,6 +53,9 @@ jobs:
       - name: Check permission grants
         run: pnpm check:permission-grants && pnpm test:permission-grants
 
+      - name: Check read-only MCP tools grant what their REST routes grant
+        run: pnpm check:mcp-tool-grants
+
       - name: Check every satellite read route enforces a permission or org role
         run: pnpm check:read-gates
 
