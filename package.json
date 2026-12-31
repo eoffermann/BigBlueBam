@@ -35,6 +35,7 @@
     "check:bolt-catalog": "node scripts/check-bolt-catalog.mjs",
     "check:internal-urls": "node scripts/check-internal-urls.mjs && node --test scripts/check-internal-urls.test.mjs",
     "check:internal-urls:live": "node scripts/check-internal-urls.mjs --live",
+    "check:internal-exposure": "node scripts/check-internal-route-exposure.mjs && node --test scripts/check-internal-route-exposure.test.mjs",
     "gen:internal-urls": "node scripts/check-internal-urls.mjs --write",
     "check:permission-catalog": "node scripts/check-permission-catalog.mjs",
     "check:permission-grants": "node scripts/check-permission-grants.mjs",
