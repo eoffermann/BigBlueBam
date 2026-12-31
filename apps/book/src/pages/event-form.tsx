@@ -121,12 +121,18 @@ export function EventFormPage({ eventId, onNavigate }: EventFormPageProps) {
     e.preventDefault();
     if (!canSubmit) return;
 
+    // Editing, a time the user left alone is not sent: the inputs hold whole
+    // minutes, so sending it back would round away stored seconds (a room
+    // booking made through Bureau's API can carry them, and book-api refuses
+    // its organizer any time change) or move it across a repeated DST hour.
+    const unchanged = (value: string, stored: string | undefined) =>
+      isEdit && stored !== undefined && value === toLocalDatetimeString(stored);
     const payload = {
       calendar_id: calendarId,
       title: title.trim(),
       description: description.trim() || undefined,
-      start_at: new Date(startAt).toISOString(),
-      end_at: new Date(endAt).toISOString(),
+      ...(unchanged(startAt, event?.start_at) ? {} : { start_at: new Date(startAt).toISOString() }),
+      ...(unchanged(endAt, event?.end_at) ? {} : { end_at: new Date(endAt).toISOString() }),
       all_day: allDay,
       location: location.trim() || undefined,
       visibility,
