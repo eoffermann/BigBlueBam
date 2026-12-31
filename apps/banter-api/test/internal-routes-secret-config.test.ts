@@ -82,4 +82,15 @@ describe('Banter internal routes and the internal service secret', () => {
     expect(postActivityFeedMessage).toHaveBeenCalledTimes(1);
     await app.close();
   });
+
+  it('answers 401, not 500, for a header with the right character count but a different byte count', async () => {
+    // Node decodes header bytes 0x80-0xFF as latin1, so one such byte is
+    // one character in the string but two bytes once re-encoded as UTF-8.
+    mockEnv.INTERNAL_SERVICE_SECRET = SECRET;
+    const app = await buildApp();
+    const res = await postFeed(app, { 'x-internal-secret': 's'.repeat(31) + '\u00e9' });
+    expect(res.statusCode).toBe(401);
+    expect(postActivityFeedMessage).not.toHaveBeenCalled();
+    await app.close();
+  });
 });

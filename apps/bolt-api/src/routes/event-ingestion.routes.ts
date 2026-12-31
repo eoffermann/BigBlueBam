@@ -58,6 +58,20 @@ const ingestEventSchema = z.object({
 // Internal auth middleware
 // ---------------------------------------------------------------------------
 
+// Compares UTF-8 bytes, not string length: Node decodes header bytes
+// 0x80-0xFF as latin1, so a header can match the secret's character count
+// while its UTF-8 encoding is longer, and timingSafeEqual throws on unequal
+// buffer lengths.
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return timingSafeEqual(bufA, bufB);
+}
+
 async function requireInternalSecret(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -79,12 +93,7 @@ async function requireInternalSecret(
 
   const providedSecret = request.headers['x-internal-secret'] as string | undefined;
 
-  const secretsMatch =
-    providedSecret &&
-    providedSecret.length === configuredSecret.length &&
-    timingSafeEqual(Buffer.from(providedSecret), Buffer.from(configuredSecret));
-
-  if (!secretsMatch) {
+  if (!providedSecret || !timingSafeStringEqual(providedSecret, configuredSecret)) {
     return reply.status(401).send({
       error: {
         code: 'UNAUTHORIZED',
