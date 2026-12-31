@@ -711,6 +711,8 @@ async function addServiceAccountToProjectsCli(flags: Record<string, string>) {
   }
 }
 
+const HELPDESK_KEY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function createHelpdeskAgentKey(flags: Record<string, string>) {
   requireFlags(flags, ['email', 'name']);
   const { email, name } = flags;
@@ -723,6 +725,15 @@ async function createHelpdeskAgentKey(flags: Record<string, string>) {
   // helpdesk agent of that org only, and requests made with it act there.
   if (!orgSlug && !orgIdFlag) {
     console.error('Error: provide either --org-slug or --org-id (a helpdesk agent key is issued for one org)');
+    process.exit(1);
+  }
+  if (orgSlug && orgIdFlag) {
+    console.error('Error: provide only one of --org-slug or --org-id, not both');
+    process.exit(1);
+  }
+  if (orgIdFlag && !HELPDESK_KEY_UUID_RE.test(orgIdFlag)) {
+    console.error(`Error: --org-id must be an organization id (a UUID), got "${orgIdFlag}"`);
+    console.error('Hint: run `cli list-orgs` to see ids, or pass --org-slug instead');
     process.exit(1);
   }
 

@@ -42,6 +42,7 @@ import { loadAskerVisibility, preflightAccess } from '../src/services/visibility
 import { queryByEntity } from '../src/services/activity-unified.service.js';
 import { requireHelpdeskAgent, userHoldsActiveHelpdeskAgentKey } from '../src/middleware/require-helpdesk-agent.js';
 import { revokeOrgMembership } from '../src/services/role-resolver.js';
+import { softDeleteUser } from '../src/services/user-deletion.service.js';
 
 const url = process.env.DATABASE_URL;
 let client: ReturnType<typeof postgres> | null = null;
@@ -203,6 +204,59 @@ describe.skipIf(!reachable)('helpdesk agent key counts only in its org (api, rea
         reason: 'ok',
         entity_org_id: s.orgA,
       });
+    });
+  });
+
+  it("an unscoped visibility check counts the key in the ticket's org, not the asker's home org", async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      // users.org_id (the home org) of the agent is org A, the key's org; the
+      // ticket is in org B. With no scope the asker sees both orgs, and the
+      // key is still checked against the ticket's org.
+      expect(await preflightAccess(s.agent, 'helpdesk.ticket', s.ticketB)).toEqual({
+        allowed: false,
+        reason: 'not_project_member',
+        entity_org_id: s.orgB,
+      });
+      expect(await preflightAccess(s.agent, 'helpdesk.ticket', s.ticketA)).toEqual({
+        allowed: true,
+        reason: 'ok',
+        entity_org_id: s.orgA,
+      });
+    });
+  });
+
+  it('removing the holder from the org revokes the key there and nowhere else', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      // A second key of the same user, for org B, is not touched by the
+      // removal from org A.
+      await s.addKey(s.agent, s.orgB);
+      await revokeOrgMembership(s.agent, s.orgA, tx as never);
+      const rows = (await tx.execute(sql`
+        select org_id, revoked_at is not null as revoked
+          from helpdesk_agent_api_keys where bbb_user_id = ${s.agent} order by revoked`)) as unknown as Array<{
+        org_id: string;
+        revoked: boolean;
+      }>;
+      expect(rows).toEqual([
+        { org_id: s.orgB, revoked: false },
+        { org_id: s.orgA, revoked: true },
+      ]);
+      expect(await userHoldsActiveHelpdeskAgentKey(s.agent, s.orgB)).toBe(true);
+    });
+  });
+
+  it('deleting the account revokes every helpdesk agent key it holds', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      await s.addKey(s.agent, s.orgB);
+      const actor = await s.makeUser('actor');
+      await softDeleteUser({ targetUserId: s.agent, actorUserId: actor, actorIsSuperuser: true });
+      const rows = (await tx.execute(sql`
+        select count(*)::int as live from helpdesk_agent_api_keys
+         where bbb_user_id = ${s.agent} and revoked_at is null`)) as unknown as Array<{ live: number }>;
+      expect(rows[0]?.live).toBe(0);
     });
   });
 

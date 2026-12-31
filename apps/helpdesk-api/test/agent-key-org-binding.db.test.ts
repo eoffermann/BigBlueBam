@@ -334,6 +334,42 @@ describe.skipIf(!reachable)('helpdesk agent key bound to its org (helpdesk-api)'
     });
   });
 
+  it("an admin key with no X-Org-Slug acts in the key's org, not the user's default org", async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      // An admin of both orgs whose default membership is B; their key is for A.
+      const admin2 = await makeUser(tx, s.orgB, 'admin2', s.t);
+      await joinOrg(tx, admin2, s.orgA, 'admin', false);
+      await joinOrg(tx, admin2, s.orgB, 'admin', true);
+      const key = await makeKey(tx, admin2, s.orgA);
+
+      const req = fakeRequest({ headers: { 'x-agent-key': key } });
+      const reply = fakeReply();
+      await requireHelpdeskAdmin(req, reply as unknown as FastifyReply);
+      expect(reply.statusCode).toBeNull();
+      expect(req.helpdeskAdmin?.orgId).toBe(s.orgA);
+    });
+  });
+
+  it('an admin key with no org administers no org', async () => {
+    await inTx(async (tx) => {
+      await tx`alter table helpdesk_agent_api_keys alter column org_id drop not null`;
+      const s = await seed(tx);
+      const unboundAdmin = await makeUser(tx, s.orgA, 'unbound-admin', s.t);
+      await joinOrg(tx, unboundAdmin, s.orgA, 'admin', true);
+      const key = await makeKey(tx, unboundAdmin, null);
+
+      for (const tenantOrgId of [null, s.orgA]) {
+        const req = fakeRequest({ headers: { 'x-agent-key': key }, tenantOrgId });
+        const reply = fakeReply();
+        await requireHelpdeskAdmin(req, reply as unknown as FastifyReply);
+        expect(reply.statusCode).toBe(403);
+        expect((reply.body as { error: { code: string } }).error.code).toBe('AGENT_KEY_NO_ORG');
+        expect(req.helpdeskAdmin).toBeUndefined();
+      }
+    });
+  });
+
   it('a key with no org works in no org', async () => {
     await inTx(async (tx) => {
       // A database where the 0429 backfill left unbound keys keeps org_id

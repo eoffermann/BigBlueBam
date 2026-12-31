@@ -28,6 +28,7 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { projects } from '../db/schema/projects.js';
 import { users } from '../db/schema/users.js';
 import { invalidatePermissionsAfterWrite } from './permissions.service.js';
+import { revokeHelpdeskAgentKeys } from './helpdesk-agent-keys.js';
 
 // Fixed UUIDs of the five built-in permission groups (seeded by migration
 // 0146). Used to translate a legacy role string into a group_id when
@@ -325,6 +326,9 @@ export async function revokeOrgMembership(
   `);
 
   await tx.delete(apiKeys).where(and(eq(apiKeys.user_id, userId), eq(apiKeys.org_id, orgId)));
+  // The helpdesk agent keys issued for this org stop designating them a
+  // helpdesk agent, and stay revoked if they are added back.
+  await revokeHelpdeskAgentKeys(tx, { userId, orgId });
 
   const remaining = await tx
     .select({
