@@ -11,9 +11,10 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 //     (calendar.service.ts mayEditEvent): the event's creator, the
 //     calendar's owner, an org admin or owner, or any member on a shared
 //     team or project calendar. On the bureau calendar of room bookings
-//     only the creator (the organizer) or an org admin or owner may, and
-//     only an org admin or owner may add events to it. An attendee who is
-//     none of these may still RSVP.
+//     only the creator (the organizer) or an org admin or owner may, the
+//     organizer only its title, description and location (cancelling stays
+//     open to them), and only an org admin or owner may add events to it.
+//     An attendee who is none of these may still RSVP.
 
 const { mockSelect, mockInsert, mockUpdate } = vi.hoisted(() => ({
   mockSelect: vi.fn(),
@@ -314,14 +315,17 @@ describe("availability counts the user's events in the orgs the user belongs to"
 describe('event writes need the edit rule', () => {
   /**
    * getEvent reads the event, then its attendees; the edit check then reads
-   * the event's calendar. Any later select (an RSVP's attendee row) gets
+   * the event's calendar, answered with only the fields that select names,
+   * as a database would. Any later select (an RSVP's attendee row) gets
    * `rest`.
    */
-  function selectsFor(ev: unknown, cal: unknown[], rest: unknown[] = []) {
+  function selectsFor(ev: unknown, cal: Array<Record<string, unknown>>, rest: unknown[] = []) {
     mockSelect
       .mockImplementationOnce(() => chain([ev]))
       .mockImplementationOnce(() => chain([]))
-      .mockImplementationOnce(() => chain(cal))
+      .mockImplementationOnce((fields?: Record<string, unknown>) =>
+        chain(fields ? cal.map((r) => Object.fromEntries(Object.keys(fields).map((k) => [k, r[k]]))) : cal),
+      )
       .mockImplementation(() => chain(rest));
   }
 
@@ -501,6 +505,53 @@ describe('event writes need the edit rule', () => {
         .mockImplementation(() => chain([]));
       await svc.createEvent(newEvent, ORG_A, CALLER);
       expect(mockInsert).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses the organizer changing a booking's start time, and lets them change its title while resending its stored times", async () => {
+      const svc = await import('../src/services/event.service.js');
+      const ev = event({ created_by: CALLER });
+
+      selectsFor(ev, bureau());
+      await expect(
+        svc.updateEvent(EVENT, ORG_A, CALLER, { start_at: '2027-01-05T13:00:00Z' }),
+      ).rejects.toMatchObject(refusal);
+      expect(mockUpdate).not.toHaveBeenCalled();
+
+      selectsFor(ev, bureau());
+      await svc.updateEvent(EVENT, ORG_A, CALLER, {
+        title: 'Design review',
+        start_at: '2027-01-05T14:00:00.000Z',
+        end_at: '2027-01-05T15:00:00.000Z',
+      });
+      expect(mockUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses the organizer setting a cancelled booking back to confirmed, and lets an org admin change its time', async () => {
+      const svc = await import('../src/services/event.service.js');
+
+      selectsFor(event({ created_by: CALLER, status: 'cancelled' }), bureau());
+      await expect(svc.updateEvent(EVENT, ORG_A, CALLER, { status: 'confirmed' })).rejects.toMatchObject(refusal);
+      expect(mockUpdate).not.toHaveBeenCalled();
+
+      selectsFor(event({ created_by: OTHER }), bureau());
+      await svc.updateEvent(
+        EVENT,
+        ORG_A,
+        CALLER,
+        { start_at: '2027-01-05T13:00:00Z', end_at: '2027-01-05T14:00:00Z' },
+        true,
+      );
+      expect(mockUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets the organizer cancel a booking and change a team-calendar event's time", async () => {
+      const svc = await import('../src/services/event.service.js');
+
+      selectsFor(event({ created_by: CALLER }), bureau());
+      await svc.deleteEvent(EVENT, ORG_A, CALLER);
+      selectsFor(event({ created_by: CALLER }), [calendar({ owner_user_id: OTHER, calendar_type: 'team' })]);
+      await svc.updateEvent(EVENT, ORG_A, CALLER, { start_at: '2027-01-05T13:00:00Z' });
+      expect(mockUpdate).toHaveBeenCalledTimes(2);
     });
   });
 });

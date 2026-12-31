@@ -1,4 +1,4 @@
-import { eq, and, desc } from 'drizzle-orm';
+import { eq, and, desc, ne } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bookCalendars } from '../db/schema/index.js';
 import { notFound, badRequest, forbidden } from '../lib/utils.js';
@@ -96,6 +96,32 @@ export function mayEditEvent(
 }
 
 /**
+ * The fields a room booking's organizer may change in Book. Bureau holds the
+ * booking's times and state, and a change made here never reaches it, so on
+ * the bureau calendar an editor who is not an org admin or owner (that is,
+ * the organizer, the only other editor mayEditEvent lets through) may change
+ * only these descriptive fields. Cancelling (deleteEvent) stays open to them.
+ */
+export const BUREAU_ORGANIZER_FIELDS: readonly string[] = ['title', 'description', 'location'];
+
+export const BUREAU_ORGANIZER_REFUSAL =
+  "Room bookings are managed in Bureau. Change the booking's time there; here you can change its title, description and location.";
+
+/**
+ * Whether an editor who passed mayEditEvent may change these fields of the
+ * event (`changed`: the fields whose new value differs from the stored one).
+ * Only the bureau calendar limits them, and only for a non-admin.
+ */
+export function mayChangeEventFields(
+  calendar: CalendarVisibilityFields | null,
+  editor: CalendarEditor,
+  changed: readonly string[],
+): boolean {
+  if (!calendar || !isBureauCalendar(calendar) || editor.canManageAny) return true;
+  return changed.every((field) => BUREAU_ORGANIZER_FIELDS.includes(field));
+}
+
+/**
  * Loads a calendar an event is about to be put on. A calendar that is not
  * in the caller's org is reported as not found; one the caller may not add
  * events to is refused. Call before writing anything.
@@ -159,9 +185,31 @@ export async function listCalendars(filters: CalendarFilters) {
     .orderBy(desc(bookCalendars.created_at));
 
   // Auto-provision a default personal calendar on first read so users are
-  // never stranded without a calendar to attach events to. Idempotent:
-  // subsequent calls find the row and skip creation.
-  if (rows.length === 0) {
+  // never stranded without a calendar to attach events to. The test is
+  // whether the user owns a calendar they may add events to: the shared
+  // bureau calendar is visible to everyone, and owning its row (by booking
+  // a room first) grants nothing (isBureauCalendar), so neither counts.
+  // Idempotent: subsequent calls find the row and skip creation.
+  const ownsCalendar = (list: Array<{ owner_user_id: string | null; calendar_type: string }>) =>
+    list.some((r) => r.owner_user_id === filters.user_id && !isBureauCalendar(r));
+  let hasOwnCalendar = ownsCalendar(rows);
+  if (!hasOwnCalendar && filters.calendar_type) {
+    // The rows above are one type only; look at every type the user owns.
+    const owned = await db
+      .select({ owner_user_id: bookCalendars.owner_user_id, calendar_type: bookCalendars.calendar_type })
+      .from(bookCalendars)
+      .where(
+        and(
+          eq(bookCalendars.organization_id, filters.organization_id),
+          eq(bookCalendars.owner_user_id, filters.user_id),
+          ne(bookCalendars.calendar_type, 'bureau'),
+        ),
+      )
+      .limit(1);
+    hasOwnCalendar = ownsCalendar(owned);
+  }
+
+  if (!hasOwnCalendar) {
     const [created] = await db
       .insert(bookCalendars)
       .values({
@@ -175,8 +223,10 @@ export async function listCalendars(filters: CalendarFilters) {
       })
       .returning();
 
-    if (created) {
-      rows.push(created);
+    // Newest first, as the query orders them; left out of a list filtered to
+    // another type.
+    if (created && (!filters.calendar_type || filters.calendar_type === created.calendar_type)) {
+      rows.unshift(created);
     }
   }
 

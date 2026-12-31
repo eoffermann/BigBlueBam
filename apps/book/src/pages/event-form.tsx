@@ -133,12 +133,18 @@ export function EventFormPage({ eventId, onNavigate }: EventFormPageProps) {
       ...(recurrence ? { recurrence_rule: recurrence } : {}),
     };
 
-    if (isEdit) {
-      await updateEvent.mutateAsync(payload as any);
-      onNavigate(`/events/${eventId}`);
-    } else {
-      await createEvent.mutateAsync(payload as any);
-      onNavigate('/');
+    // A refusal (for example a room booking's time, which only Bureau
+    // changes) is shown by the error banner below from the mutation state.
+    try {
+      if (isEdit) {
+        await updateEvent.mutateAsync(payload as any);
+        onNavigate(`/events/${eventId}`);
+      } else {
+        await createEvent.mutateAsync(payload as any);
+        onNavigate('/');
+      }
+    } catch {
+      // Shown by the error banner.
     }
   };
 
