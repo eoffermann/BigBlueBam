@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { membershipOrgRole } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import {
   users,
@@ -11,8 +12,9 @@ import {
  * A user's current standing in an org, for work that runs without a request
  * on the user's behalf (an iCal feed served by token, a scheduled calendar
  * sync). The role comes from the same membership and permission-group rows
- * the auth plugin reads, with the same default ('member' when no group
- * carries a legacy role), so the role checks here agree with requireOrgRole.
+ * the auth plugin reads, resolved the same way (membershipOrgRole: 'member'
+ * for a custom group, 'guest' with no org-scope group row), so the role
+ * checks here agree with requireOrgRole.
  */
 export interface MemberStanding {
   role: string;
@@ -30,6 +32,7 @@ export async function memberStanding(userId: string, orgId: string): Promise<Mem
       is_active: users.is_active,
       is_superuser: users.is_superuser,
       membership_id: organizationMemberships.id,
+      group_id: accountGroupMemberships.group_id,
       role: permissionGroups.legacy_role,
     })
     .from(users)
@@ -50,7 +53,8 @@ export async function memberStanding(userId: string, orgId: string): Promise<Mem
     .limit(1);
 
   if (!row || row.is_active === false) return null;
-  if (row.is_superuser === true) return { role: row.role ?? 'member', is_superuser: true };
+  const role = membershipOrgRole(row.group_id != null, row.role);
+  if (row.is_superuser === true) return { role, is_superuser: true };
   if (!row.membership_id) return null;
-  return { role: row.role ?? 'member', is_superuser: false };
+  return { role, is_superuser: false };
 }

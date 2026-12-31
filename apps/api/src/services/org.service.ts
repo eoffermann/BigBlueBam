@@ -14,7 +14,7 @@ import { apiKeys } from '../db/schema/api-keys.js';
 import { activityLog } from '../db/schema/activity-log.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
 import { orgMemberInvitations } from '../db/schema/org-member-invitations.js';
-import { resolveUserOrgRole, revokeOrgMembership, setUserOrgRole } from './role-resolver.js';
+import { resolveMembershipRole, resolveUserOrgRole, revokeOrgMembership, setUserOrgRole } from './role-resolver.js';
 import { invalidatePermissionsForUser, invalidatePermissionsForUsers } from './permissions.service.js';
 import { generatePassword } from './password-generator.service.js';
 import { refreshPermissionContext } from './permission-context-refresh.js';
@@ -588,8 +588,10 @@ async function roleForAcceptedInvitation(
       ),
     )
     .limit(1);
+  // An inviter whose membership has no org-scope group row is a guest
+  // (fail closed), as the auth plugins read it; a custom group is 'member'.
   const inviterRole = membership
-    ? ((await resolveUserOrgRole(inv.invited_by, inv.org_id, tx)) ?? 'member')
+    ? ((await resolveMembershipRole(inv.invited_by, inv.org_id, tx)) ?? 'guest')
     : 'member';
   return {
     role: lowerRole(inv.role, inviterRole),

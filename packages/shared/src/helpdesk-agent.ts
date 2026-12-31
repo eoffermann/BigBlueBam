@@ -29,17 +29,19 @@
  * Binding a key to one org needs an org_id column on that table (a
  * migration) and an org argument on the CLI; until then, issue a key only
  * to someone trusted with the queues of all their orgs.
- * Viewers and guests are never helpdesk agents, key or not. A membership
- * whose role comes from a custom permission group (no built-in role) counts
- * as `member`, the same way the Bam API resolves it. Any other role string
- * is refused.
+ * Viewers and guests are never helpdesk agents, key or not. The org role is
+ * the membership's role as membershipOrgRole (org-role.ts) resolves it: a
+ * custom permission group (no built-in role) counts as `member`, and a
+ * membership with no org-scope group row counts as `guest`. A null role
+ * (the caller could not resolve one) also counts as `guest`. Any other role
+ * string is refused.
  */
 export interface HelpdeskAgentFacts {
   /** Platform SuperUser. */
   isSuperuser: boolean;
   /** Has a membership in the org (in an org that is not deleted). */
   isMember: boolean;
-  /** Built-in role in the org (owner/admin/member/viewer/guest), or null. */
+  /** The membership's org role (membershipOrgRole), or null when unknown. */
   orgRole: string | null;
   /** Holds at least one unrevoked, unexpired helpdesk agent key. */
   hasActiveAgentKey: boolean;
@@ -50,7 +52,7 @@ export const HELPDESK_AGENT_ADMIN_ROLES: ReadonlySet<string> = new Set(['owner',
 export function isHelpdeskAgent(facts: HelpdeskAgentFacts): boolean {
   if (facts.isSuperuser) return true;
   if (!facts.isMember) return false;
-  const role = facts.orgRole ?? 'member';
+  const role = facts.orgRole ?? 'guest';
   if (HELPDESK_AGENT_ADMIN_ROLES.has(role)) return true;
   if (role === 'member') return facts.hasActiveAgentKey;
   return false;
