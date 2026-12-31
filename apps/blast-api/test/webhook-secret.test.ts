@@ -76,7 +76,14 @@ describe('Blast provider webhooks and BLAST_WEBHOOK_SECRET', () => {
       for (const headers of [{}, { 'x-webhook-secret': SECRET }]) {
         const res = await post(app, path, headers);
         expect(res.statusCode).toBe(503);
-        expect(res.json().error.code).toBe('BLAST_WEBHOOK_UNCONFIGURED');
+        expect(res.json()).toEqual({
+          error: {
+            code: 'BLAST_WEBHOOK_UNCONFIGURED',
+            message: expect.any(String),
+            details: [],
+            request_id: expect.any(String),
+          },
+        });
       }
     }
     expect(processBounce).not.toHaveBeenCalled();
@@ -105,12 +112,35 @@ describe('Blast provider webhooks and BLAST_WEBHOOK_SECRET', () => {
       for (const headers of [{ 'x-webhook-secret': 'x'.repeat(32) }, { 'x-webhook-secret': 'short' }, {}]) {
         const res = await post(app, path, headers);
         expect(res.statusCode).toBe(401);
-        expect(res.json().error.code).toBe('WEBHOOK_AUTH_FAILED');
+        expect(res.json()).toEqual({
+          error: {
+            code: 'WEBHOOK_AUTH_FAILED',
+            message: expect.any(String),
+            details: [],
+            request_id: expect.any(String),
+          },
+        });
       }
     }
     expect(processBounce).not.toHaveBeenCalled();
     expect(processComplaint).not.toHaveBeenCalled();
     expect(timingSafeEqualSpy.fn).toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('set: a secret with the same character count but a longer UTF-8 encoding gets 401', async () => {
+    mockEnv.BLAST_WEBHOOK_SECRET = SECRET;
+    const app = await buildApp();
+    // Same number of characters as SECRET, one byte longer in UTF-8.
+    const sameCharsMoreBytes = 'w'.repeat(SECRET.length - 1) + '\u00e9';
+    expect(sameCharsMoreBytes.length).toBe(SECRET.length);
+    for (const path of ['bounce', 'complaint'] as const) {
+      const res = await post(app, path, { 'x-webhook-secret': sameCharsMoreBytes });
+      expect(res.statusCode).toBe(401);
+      expect(res.json().error.code).toBe('WEBHOOK_AUTH_FAILED');
+    }
+    expect(processBounce).not.toHaveBeenCalled();
+    expect(processComplaint).not.toHaveBeenCalled();
     await app.close();
   });
 });

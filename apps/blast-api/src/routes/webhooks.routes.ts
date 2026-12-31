@@ -62,6 +62,8 @@ async function validateWebhookSecret(
       error: {
         code: 'WEBHOOK_AUTH_FAILED',
         message: 'Invalid or missing X-Webhook-Secret header.',
+        details: [],
+        request_id: request.id,
       },
     });
   }
