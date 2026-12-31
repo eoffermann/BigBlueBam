@@ -6,7 +6,8 @@ import {
   BearingProgressMode,
 } from '@bigbluebam/shared';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { requireGoalAccess } from '../middleware/authorize.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
+import { requireGoalAccess, requireKeyResultGoalAccess } from '../middleware/authorize.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import * as krService from '../services/key-result.service.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -322,7 +323,13 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
     '/key-results/:id',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bearing.key_result.update'), requireScope('read_write')],
+      preHandler: [
+        requireAuth,
+        requireOrgRole('member'),
+        requireKeyResultGoalAccess(),
+        fastify.requireCan('bearing.key_result.update'),
+        requireScope('read_write'),
+      ],
     },
     async (request, reply) => {
       const { id } = request.params;
@@ -347,7 +354,13 @@ export default async function keyResultRoutes(fastify: FastifyInstance) {
     '/key-results/:id',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bearing.key_result.delete'), requireScope('read_write')],
+      preHandler: [
+        requireAuth,
+        requireOrgRole('member'),
+        requireKeyResultGoalAccess(),
+        fastify.requireCan('bearing.key_result.delete'),
+        requireScope('read_write'),
+      ],
     },
     async (request, reply) => {
       // Capture the KR snapshot before deletion so we can enrich the

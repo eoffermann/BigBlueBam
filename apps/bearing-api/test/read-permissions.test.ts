@@ -63,6 +63,7 @@ vi.mock('../src/middleware/authorize.js', () => ({
     };
   },
   requireGoalEditAccess: () => async () => {},
+  requireKeyResultGoalAccess: () => async () => {},
 }));
 vi.mock('../src/services/goal.service.js', () => ({
   listGoals: svc.listGoals,
