@@ -74,6 +74,26 @@ const patchBody = z.object({
 
 const DEFAULT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
+type BookingRow = typeof bureauBookings.$inferSelect;
+
+/** The index that allows one active booking per Book event in an org. */
+const ACTIVE_ANCHOR_INDEX = 'bureau_bookings_active_book_event_uidx';
+
+/**
+ * True when `err` is a Postgres unique_violation (23505) on the active
+ * anchor index. postgres-js puts the code and constraint_name on the
+ * error itself; a wrapped error carries them on `cause`.
+ */
+function isActiveAnchorViolation(err: unknown): boolean {
+  for (let e = err as Record<string, unknown> | null | undefined, depth = 0; e && depth < 3; depth++) {
+    if (e.code === '23505') {
+      return (e.constraint_name ?? e.constraint) === ACTIVE_ANCHOR_INDEX;
+    }
+    e = e.cause as Record<string, unknown> | null | undefined;
+  }
+  return false;
+}
+
 export default async function bookingsRoutes(fastify: FastifyInstance) {
   // GET /v1/rooms/:id/bookings — list reservations in a window
   fastify.get(
@@ -213,14 +233,15 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
       // valid, only the calendar mirror is missing and can be backfilled
       // later.
       let bookEventId = parsed.data.book_event_id ?? null;
+      const suppliedAnchor = bookEventId !== null;
+      const invalidAnchor = () =>
+        badRequest(
+          request,
+          reply,
+          'book_event_id is not an available Bureau booking event in this organization',
+          [{ field: 'book_event_id', issue: 'not_a_bureau_event' }],
+        );
       if (bookEventId) {
-        const invalidAnchor = () =>
-          badRequest(
-            request,
-            reply,
-            'book_event_id is not an available Bureau booking event in this organization',
-            [{ field: 'book_event_id', issue: 'not_a_bureau_event' }],
-          );
         let bookEvent: Awaited<ReturnType<typeof getBookEvent>>;
         try {
           bookEvent = await getBookEvent(bookEventId, user.org_id);
@@ -286,31 +307,44 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
         }
       }
 
-      const [created] = await db
-        .insert(bureauBookings)
-        .values({
-          org_id: user.org_id,
-          room_id: room.id,
-          book_event_id: bookEventId,
-          organizer_id: user.id,
-          title: parsed.data.title,
-          starts_at: startsAt,
-          ends_at: endsAt,
-          access: parsed.data.access,
-        })
-        .returning({
-          id: bureauBookings.id,
-          org_id: bureauBookings.org_id,
-          room_id: bureauBookings.room_id,
-          book_event_id: bureauBookings.book_event_id,
-          organizer_id: bureauBookings.organizer_id,
-          title: bureauBookings.title,
-          starts_at: bureauBookings.starts_at,
-          ends_at: bureauBookings.ends_at,
-          access: bureauBookings.access,
-          created_at: bureauBookings.created_at,
-          cancelled_at: bureauBookings.cancelled_at,
-        });
+      // The anchored check above has no lock, so two concurrent creates
+      // with the same supplied id can both pass it. The partial unique
+      // index bureau_bookings_active_book_event_uidx (migration 0422)
+      // refuses the second insert; report that as the same 400 the check
+      // returns. Ids Bureau mints itself (a new Book event, or a random
+      // UUID when Book is down) are fresh, so only a supplied id can
+      // collide, and any other failure is rethrown.
+      let created: BookingRow | undefined;
+      try {
+        [created] = await db
+          .insert(bureauBookings)
+          .values({
+            org_id: user.org_id,
+            room_id: room.id,
+            book_event_id: bookEventId,
+            organizer_id: user.id,
+            title: parsed.data.title,
+            starts_at: startsAt,
+            ends_at: endsAt,
+            access: parsed.data.access,
+          })
+          .returning({
+            id: bureauBookings.id,
+            org_id: bureauBookings.org_id,
+            room_id: bureauBookings.room_id,
+            book_event_id: bureauBookings.book_event_id,
+            organizer_id: bureauBookings.organizer_id,
+            title: bureauBookings.title,
+            starts_at: bureauBookings.starts_at,
+            ends_at: bureauBookings.ends_at,
+            access: bureauBookings.access,
+            created_at: bureauBookings.created_at,
+            cancelled_at: bureauBookings.cancelled_at,
+          });
+      } catch (err) {
+        if (suppliedAnchor && isActiveAnchorViolation(err)) return invalidAnchor();
+        throw err;
+      }
 
       if (created) {
         // Schedule the activate + release delayed jobs. Fire-and-forget:
