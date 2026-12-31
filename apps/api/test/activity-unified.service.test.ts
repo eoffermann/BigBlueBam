@@ -109,11 +109,14 @@ describe('activity-unified.service internals', () => {
       expect(text).not.toMatch(/\bom\.role\b/);
     });
 
-    it('decides org admin from the org-scope group membership for both project checks', () => {
+    it('decides org admin from the org-scope group membership for Bam and helpdesk rows', () => {
       expect(text.match(/pg\.legacy_role IN \('owner', 'admin'\)/g)).toHaveLength(2);
-      expect(text.match(/agm\.scope_type = 'org'/g)).toHaveLength(2);
       expect(text).toContain('om.org_id = p.org_id');
-      expect(text).toContain('om.org_id = p2.org_id');
+      // Helpdesk: the ticket's org must be the active org.
+      expect(text).toContain('(CASE WHEN t.project_id IS NOT NULL THEN p2.org_id ELSE hu.org_id END) = $');
+      // Key holders count only as members, never as viewers or guests.
+      expect(text).toContain("pg.legacy_role IN ('viewer', 'guest')");
+      expect(text).toContain('helpdesk_agent_api_keys');
     });
   });
 });

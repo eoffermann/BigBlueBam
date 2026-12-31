@@ -1,5 +1,12 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
+import { liveHelpdeskAgentKeySql } from '../middleware/require-helpdesk-agent.js';
+import {
+  ticketFromSql,
+  ticketOrgSql,
+  ticketParticipantSql,
+  ticketProjectMemberSql,
+} from './helpdesk-ticket-access.js';
 
 /**
  * Unified activity-log query service (AGENTIC_TODO §5, Wave 3).
@@ -29,11 +36,12 @@ import { db } from '../db/index.js';
  *     accepts this trade-off — activity rows expose less data than the
  *     underlying entity and the org match keeps cross-tenant leaks out.)
  *
- *   - source_app='helpdesk': look up the ticket's project, and require
- *     project membership OR org-admin/owner on that project's org. If the
- *     ticket has no project_id we fall back to "any authed user in the
- *     caller's active org" (same posture as visibility.service.ts for
- *     helpdesk.ticket).
+ *   - source_app='helpdesk': the rule in helpdesk-ticket-access.ts, the
+ *     same one visibility.service.ts applies to helpdesk.ticket. The
+ *     ticket's org (its project's org, else its requester's org) must be
+ *     the caller's active org and the caller a member there; then helpdesk
+ *     agents (owner, admin, member with a live agent key),
+ *     participants and, for a linked ticket, project members see it.
  *
  * The WHERE below is intentionally ugly; it is a single query and lets
  * Postgres plan the whole thing at once. It is NOT evaluated against every
@@ -131,8 +139,8 @@ export interface UnifiedActivityQueryByActor {
  * in 0159; see role-resolver.ts); the membership row must exist too, as in
  * visibility.service.ts loadAsker.
  */
-function callerIsOrgAdmin(callerId: string, orgColumn: string) {
-  const org = sql.raw(orgColumn);
+function callerIsOrgAdmin(caller: UnifiedActivityCallerCtx, orgColumn: string | SQL) {
+  const org = typeof orgColumn === 'string' ? sql.raw(orgColumn) : orgColumn;
   return sql`EXISTS (
                    SELECT 1 FROM organization_memberships om
                      JOIN account_group_memberships agm
@@ -140,10 +148,38 @@ function callerIsOrgAdmin(callerId: string, orgColumn: string) {
                       AND agm.scope_type = 'org'
                       AND agm.scope_id = om.org_id
                      JOIN permission_groups pg ON pg.id = agm.group_id
-                    WHERE om.user_id = ${callerId}
+                    WHERE om.user_id = ${caller.user_id}
                       AND om.org_id = ${org}
                       AND pg.legacy_role IN ('owner', 'admin')
                  )`;
+}
+
+/** The caller holds a membership in the active org. */
+function callerInActiveOrg(caller: UnifiedActivityCallerCtx) {
+  return sql`EXISTS (
+                   SELECT 1 FROM organization_memberships om
+                    WHERE om.user_id = ${caller.user_id}
+                      AND om.org_id = ${caller.active_org_id}
+                 )`;
+}
+
+/**
+ * A member of the active org who holds a live helpdesk agent key: a
+ * helpdesk agent by key (packages/shared isHelpdeskAgent). Viewers and
+ * guests never count; a membership with no built-in role counts as member.
+ */
+function callerIsKeyHoldingMember(caller: UnifiedActivityCallerCtx) {
+  return sql`(
+                 NOT EXISTS (
+                   SELECT 1 FROM account_group_memberships agm
+                     JOIN permission_groups pg ON pg.id = agm.group_id
+                    WHERE agm.user_id = ${caller.user_id}
+                      AND agm.scope_type = 'org'
+                      AND agm.scope_id = ${caller.active_org_id}
+                      AND pg.legacy_role IN ('viewer', 'guest')
+                 )
+                 AND ${liveHelpdeskAgentKeySql(caller.user_id)}
+               )`;
 }
 
 function visibilityGate(caller: UnifiedActivityCallerCtx) {
@@ -159,7 +195,7 @@ function visibilityGate(caller: UnifiedActivityCallerCtx) {
          WHERE p.id = v.project_id
            AND p.org_id = ${callerOrg}
            AND (
-                 ${callerIsOrgAdmin(callerId, 'p.org_id')}
+                 ${callerIsOrgAdmin(caller, 'p.org_id')}
               OR EXISTS (
                    SELECT 1 FROM project_memberships pm
                     WHERE pm.project_id = p.id
@@ -175,33 +211,17 @@ function visibilityGate(caller: UnifiedActivityCallerCtx) {
     OR (
       v.source_app = 'helpdesk'
       AND EXISTS (
-        SELECT 1 FROM tickets t
+        -- The rule is helpdesk-ticket-access.ts, shared with
+        -- visibility.service.ts preflightHelpdeskTicket.
+        SELECT 1 FROM ${ticketFromSql('p2', 'hu')}
          WHERE t.id = v.entity_id
+           AND ${ticketOrgSql('p2', 'hu')} = ${callerOrg}
+           AND ${callerInActiveOrg(caller)}
            AND (
-                 (
-                   t.project_id IS NULL
-                   AND EXISTS (
-                     SELECT 1 FROM organization_memberships om
-                      WHERE om.user_id = ${callerId}
-                        AND om.org_id = ${callerOrg}
-                   )
-                 )
-              OR (
-                   t.project_id IS NOT NULL
-                   AND EXISTS (
-                     SELECT 1 FROM projects p2
-                      WHERE p2.id = t.project_id
-                        AND p2.org_id = ${callerOrg}
-                        AND (
-                              ${callerIsOrgAdmin(callerId, 'p2.org_id')}
-                           OR EXISTS (
-                                SELECT 1 FROM project_memberships pm
-                                 WHERE pm.project_id = p2.id
-                                   AND pm.user_id = ${callerId}
-                              )
-                        )
-                   )
-                 )
+                 ${callerIsOrgAdmin(caller, sql`${callerOrg}`)}
+              OR ${ticketParticipantSql(callerId)}
+              OR ${ticketProjectMemberSql(callerId)}
+              OR ${callerIsKeyHoldingMember(caller)}
            )
       )
     )

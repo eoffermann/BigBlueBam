@@ -247,28 +247,67 @@ describe('visibility.service preflightAccess', () => {
   });
 
   describe('helpdesk.ticket', () => {
-    it('allows any authenticated caller when ticket has no project_id', async () => {
+    // The ticket lookup is one raw query (helpdesk-ticket-access.ts): the
+    // ticket's project, its org (project's org, else the requester's), and
+    // whether the asker is a participant or a member of its project. The
+    // agent-key lookup, when the rule needs it, is a second execute.
+    function pushTicket(row: {
+      project_id: string | null;
+      org_id: string | null;
+      is_participant?: boolean;
+      is_project_member?: boolean;
+    }) {
+      mockDb.execute.mockResolvedValueOnce([
+        { is_participant: false, is_project_member: false, ...row },
+      ]);
+    }
+    const keyLookups = () => mockDb.execute.mock.calls.length - 1;
+
+    it('denies a plain member an unlinked ticket of their org, as not_found', async () => {
       mockAsker(ORG_A, 'member');
-      pushSelect([{ id: ENTITY_ID, project_id: null }]); // inbound ticket
+      pushTicket({ project_id: null, org_id: ORG_A });
       const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
-      expect(result.allowed).toBe(true);
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
+    });
+
+    it('denies an unlinked ticket of another org even to an owner, as not_found', async () => {
+      mockAsker(ORG_A, 'owner');
+      pushTicket({ project_id: null, org_id: ORG_B });
+      const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
+    });
+
+    it('denies a ticket whose org cannot be told, as not_found', async () => {
+      mockAsker(ORG_A, 'owner');
+      pushTicket({ project_id: null, org_id: null });
+      const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
+    });
+
+    it('allows a participant of an unlinked ticket, labelled with the ticket org', async () => {
+      mockAsker(ORG_A, 'member');
+      pushTicket({ project_id: null, org_id: ORG_A, is_participant: true });
+      const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
+      expect(result).toEqual({ allowed: true, reason: 'ok', entity_org_id: ORG_A });
     });
 
     it('denies not_project_member when ticket has a project and asker is not a member', async () => {
       mockAsker(ORG_A, 'member');
-      pushSelect([{ id: ENTITY_ID, project_id: PROJECT_ID }]);
-      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]); // project lookup
-      pushSelect([]); // membership missing
+      pushTicket({ project_id: PROJECT_ID, org_id: ORG_A });
       const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
-      expect(result.allowed).toBe(false);
-      expect(result.reason).toBe('not_project_member');
+      expect(result).toEqual({ allowed: false, reason: 'not_project_member', entity_org_id: ORG_A });
+    });
+
+    it('allows a project member of a linked ticket', async () => {
+      mockAsker(ORG_A, 'viewer');
+      pushTicket({ project_id: PROJECT_ID, org_id: ORG_A, is_project_member: true });
+      const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
+      expect(result).toEqual({ allowed: true, reason: 'ok', entity_org_id: ORG_A });
     });
 
     it('allows a member holding a live helpdesk agent key outside the project', async () => {
       mockAsker(ORG_A, 'member');
-      pushSelect([{ id: ENTITY_ID, project_id: PROJECT_ID }]);
-      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
-      pushSelect([]); // not a project member
+      pushTicket({ project_id: PROJECT_ID, org_id: ORG_A });
       mockDb.execute.mockResolvedValueOnce([{ has_agent_key: true }]);
       const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
       expect(result).toEqual({ allowed: true, reason: 'ok', entity_org_id: ORG_A });
@@ -276,29 +315,32 @@ describe('visibility.service preflightAccess', () => {
 
     it('allows an org owner outside the project without a key lookup', async () => {
       mockAsker(ORG_A, 'owner');
-      pushSelect([{ id: ENTITY_ID, project_id: PROJECT_ID }]);
-      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
+      pushTicket({ project_id: PROJECT_ID, org_id: ORG_A });
       const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
       expect(result).toEqual({ allowed: true, reason: 'ok', entity_org_id: ORG_A });
-      expect(mockDb.execute).not.toHaveBeenCalled();
+      expect(keyLookups()).toBe(0);
     });
 
     it('does not look up a key for a viewer outside the project', async () => {
       mockAsker(ORG_A, 'viewer');
-      pushSelect([{ id: ENTITY_ID, project_id: PROJECT_ID }]);
-      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
-      pushSelect([]);
+      pushTicket({ project_id: PROJECT_ID, org_id: ORG_A });
       const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
       expect(result.reason).toBe('not_project_member');
-      expect(mockDb.execute).not.toHaveBeenCalled();
+      expect(keyLookups()).toBe(0);
     });
 
     it('returns not_found when ticket does not exist', async () => {
       mockAsker(ORG_A, 'member');
-      pushSelect([]);
+      mockDb.execute.mockResolvedValueOnce([]);
       const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
-      expect(result.allowed).toBe(false);
-      expect(result.reason).toBe('not_found');
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
+    });
+
+    it('returns not_found for an id that is not a uuid, without a query', async () => {
+      mockAsker(ORG_A, 'owner');
+      const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', 'not-a-uuid');
+      expect(result).toEqual({ allowed: false, reason: 'not_found' });
+      expect(mockDb.execute).not.toHaveBeenCalled();
     });
   });
 
