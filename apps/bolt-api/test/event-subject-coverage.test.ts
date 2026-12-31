@@ -217,6 +217,28 @@ describe('default deny at runtime', () => {
     expect(await refused.userCanSeeEvent(uuid())).toBe(false);
   });
 
+  it('refuses an org-level event whose gate names a viewer floor but no permission, rather than drop the floor', async () => {
+    const { ORG_LEVEL_EVENTS, createEventVisibilityChecker } = await import('../src/services/event-visibility.js');
+    const table = ORG_LEVEL_EVENTS as Record<string, unknown>;
+    const key = 'bureau:status.changed';
+    const original = table[key];
+    // A shape the OrgReadGate type rejects, forced in at runtime.
+    table[key] = { reason: 'floor only', gate: { permission: null, viewerFloor: true } };
+    try {
+      const fetchImpl = allowAll();
+      const checker = createEventVisibilityChecker({
+        orgId: ORG,
+        event: { source: 'bureau', eventType: 'status.changed', payload: {} },
+        logger,
+        fetchImpl,
+      });
+      expect(await checker.userCanSeeEvent(uuid())).toBe(false);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      table[key] = original;
+    }
+  });
+
   it('delivers an org-level event whose REST read checks membership only on membership', async () => {
     const { createEventVisibilityChecker } = await import('../src/services/event-visibility.js');
     const fetchImpl = vi.fn(async (_url: string, init?: { body?: string }) => {

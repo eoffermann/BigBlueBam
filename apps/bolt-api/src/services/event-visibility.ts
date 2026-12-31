@@ -399,10 +399,12 @@ export const COVERED_IDS: Readonly<Record<string, Readonly<Record<string, string
  * checked after an entity's own rule (visibility-read-permission.ts). A null
  * permission means the REST read checks org membership only.
  */
-export interface OrgReadGate {
-  permission: string | null;
-  viewerFloor: boolean;
-}
+export type OrgReadGate =
+  | { permission: string; viewerFloor: boolean }
+  // A floor needs a permission to travel with: the api checks the floor as
+  // part of the gate, so a floor with no permission is refused (see
+  // extractEventSubjects) rather than dropped.
+  | { permission: null; viewerFloor: false };
 
 export interface OrgLevelEvent {
   /** Why the event is checked against the org, and what is checked. */
@@ -652,9 +654,15 @@ export function extractEventSubjects(event: VisibilityEventInput): ExtractedSubj
     : null;
   const def = getEventDefinition(event.source, event.eventType);
   const hasUnmappedIds = def ? unmappedIdFields(def).length > 0 : false;
+  // A gate that names a viewer floor but no permission cannot be checked
+  // (the api checks the floor as part of a permission gate). Refuse the
+  // event rather than check membership alone.
+  const gateWithoutPermission =
+    orgLevel !== null && orgLevel.gate.permission === null && orgLevel.gate.viewerFloor !== false;
   const complete =
     !hasUnmappedIds &&
     !uncheckableSubject &&
+    !gateWithoutPermission &&
     (orgLevel !== null || participants !== null || subjects.length > 0);
 
   return {

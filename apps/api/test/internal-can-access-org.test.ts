@@ -29,6 +29,15 @@ vi.mock('../src/services/visibility.service.js', () => ({
   askerPassesOrgReadGate,
   preflightAccess,
 }));
+// The real service, for the membership test below, reads through the table
+// mock instead of a database.
+vi.mock('../src/db/index.js', async () => {
+  const m = await import('./helpers/table-mock-db.js');
+  return { db: m.mockDb, connection: { end: vi.fn() } };
+});
+vi.mock('../src/services/permissions.service.js', () => ({
+  loadPermissionContextForUser: vi.fn(),
+}));
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const OTHER_ORG = '22222222-2222-4222-8222-222222222222';
@@ -94,6 +103,28 @@ describe("entity_type 'org.read_gate'", () => {
       expect((await ask(app, body)).json().allowed).toBe(false);
     }
     expect(askerPassesOrgReadGate).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('refuses a non-member a gate with no viewer floor (bearing.period.list)', async () => {
+    // The real askerPassesOrgReadGate: with no floor and permissions not
+    // enforced, org membership is the only thing that refuses USER.
+    const real = await vi.importActual<typeof import('../src/services/visibility.service.js')>(
+      '../src/services/visibility.service.js',
+    );
+    const { resetMockDb, setRows } = await import('./helpers/table-mock-db.js');
+    resetMockDb();
+    setRows('users', [{ id: USER, org_id: OTHER_ORG, is_superuser: false, kind: 'human', created_by: null }]);
+    setRows('organization_memberships', []);
+    setRows('account_group_memberships', []);
+    askerPassesOrgReadGate.mockImplementation(real.askerPassesOrgReadGate);
+    const app = await buildApp();
+    const res = await ask(app, gated({ permission: 'bearing.period.list', viewer_floor: false }));
+    expect(res.json()).toEqual({ allowed: false, reason: 'role_lacks_read_permission' });
+    expect(askerPassesOrgReadGate).toHaveBeenCalledWith(USER, ORG, {
+      permission: 'bearing.period.list',
+      viewerFloor: false,
+    });
     await app.close();
   });
 });
