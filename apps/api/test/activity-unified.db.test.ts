@@ -12,7 +12,18 @@ import { sql, type SQL } from 'drizzle-orm';
 // (organization_memberships.role was dropped in 0159), so an org admin with
 // no project membership sees project activity, and a plain member does not.
 
-const holder = vi.hoisted(() => ({ tx: null as null | { execute: (q: SQL) => Promise<unknown> } }));
+const holder = vi.hoisted(() => ({
+  tx: null as null | { execute: (q: SQL) => Promise<unknown> },
+  user: null as null | Record<string, unknown>,
+}));
+
+vi.mock('../src/plugins/auth.js', () => ({
+  requireAuth: async (request: { user?: unknown }) => {
+    request.user = holder.user;
+  },
+  requireScope: () => async () => {},
+}));
+vi.mock('../src/middleware/dual-read.js', () => ({ shadowOnly: () => async () => {} }));
 
 vi.mock('../src/env.js', () => ({
   env: { NODE_ENV: 'test', DATABASE_URL: 'postgres://unused', SESSION_SECRET: 'a'.repeat(32) },
@@ -27,7 +38,9 @@ vi.mock('../src/db/index.js', () => ({
   connection: { end: async () => undefined },
 }));
 
+import Fastify from 'fastify';
 import { queryByActor, queryByEntity } from '../src/services/activity-unified.service.js';
+import activityUnifiedRoutes from '../src/routes/activity-unified.routes.js';
 
 const url = process.env.DATABASE_URL;
 let client: ReturnType<typeof postgres> | null = null;
@@ -117,7 +130,38 @@ async function seed(tx: Tx) {
   );
   await tx.execute(sql`
     insert into ticket_activity_log (ticket_id, actor_type, action) values (${ticket}, 'system', 'ticket.created')`);
-  return { org, admin, owner, member, projectMember, project, ticket };
+
+  // An admin of another org (B) who is only a plain member of this one.
+  const orgB = await one(tx, sql`insert into organizations (name, slug) values (${`ActB ${tag}`}, ${`actb-${tag}`}) returning id`);
+  const crossAdmin = await makeUser('cross-admin', 'member');
+  await tx.execute(sql`insert into organization_memberships (user_id, org_id) values (${crossAdmin}, ${orgB})`);
+  await tx.execute(sql`
+    insert into account_group_memberships (user_id, group_id, scope_type, scope_id)
+    values (${crossAdmin}, ${GROUP.admin}, 'org', ${orgB})`);
+
+  // A SuperUser with no membership in this org.
+  const superuser = await one(
+    tx,
+    sql`insert into users (org_id, email, display_name, is_superuser)
+        values (${orgB}, ${`su-${tag}@example.com`}, 'SU', true) returning id`,
+  );
+  return { org, orgB, admin, owner, member, projectMember, project, ticket, crossAdmin, superuser };
+}
+
+async function viaRoute(user: Record<string, unknown>, url: string) {
+  holder.user = user;
+  const app = Fastify({ logger: false });
+  app.decorateRequest('user', null);
+  await app.register(activityUnifiedRoutes);
+  await app.ready();
+  try {
+    const res = await app.inject({ method: 'GET', url });
+    expect(res.statusCode).toBe(200);
+    return res.json().data as Array<{ action: string }>;
+  } finally {
+    await app.close();
+    holder.user = null;
+  }
 }
 
 describe.skipIf(!reachable)('unified activity visibility gate (real Postgres)', () => {
@@ -184,6 +228,41 @@ describe.skipIf(!reachable)('unified activity visibility gate (real Postgres)', 
         actor_id: s.projectMember,
       });
       expect(member.data).toHaveLength(0);
+    });
+  });
+
+  it('does not treat an admin of another org as an admin here', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      const bam = await queryByEntity({
+        caller: { user_id: s.crossAdmin, active_org_id: s.org },
+        entity_type: 'bam.project',
+        entity_id: s.project,
+      });
+      expect(bam.data).toHaveLength(0);
+      const ticket = await queryByEntity({
+        caller: { user_id: s.crossAdmin, active_org_id: s.org },
+        entity_type: 'helpdesk.ticket',
+        entity_id: s.ticket,
+      });
+      expect(ticket.data).toHaveLength(0);
+    });
+  });
+
+  it('treats a SuperUser viewing the org as its owner, through the route', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      const su = { id: s.superuser, org_id: s.org, active_org_id: s.org, role: 'owner', is_superuser: true };
+      const bam = await viaRoute(su, `/v1/activity/unified?entity_type=bam.project&entity_id=${s.project}`);
+      expect(bam.map((r) => r.action)).toEqual(['project.updated']);
+      const ticket = await viaRoute(su, `/v1/activity/unified?entity_type=helpdesk.ticket&entity_id=${s.ticket}`);
+      expect(ticket.map((r) => r.action)).toEqual(['ticket.created']);
+      // The same user without the SuperUser flag sees nothing.
+      const plain = await viaRoute(
+        { ...su, is_superuser: false },
+        `/v1/activity/unified?entity_type=bam.project&entity_id=${s.project}`,
+      );
+      expect(plain).toHaveLength(0);
     });
   });
 });

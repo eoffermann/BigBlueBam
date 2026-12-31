@@ -40,7 +40,7 @@ import {
  *     same one visibility.service.ts applies to helpdesk.ticket. The
  *     ticket's org (its project's org, else its requester's org) must be
  *     the caller's active org and the caller a member there; then helpdesk
- *     agents (owner, admin, member with a live agent key),
+ *     agents (owner, admin, SuperUser, member with a live agent key),
  *     participants and, for a linked ticket, project members see it.
  *
  * The WHERE below is intentionally ugly; it is a single query and lets
@@ -77,6 +77,8 @@ export interface UnifiedActivityPage {
 export interface UnifiedActivityCallerCtx {
   user_id: string;
   active_org_id: string;
+  /** Platform SuperUser: counts as an owner of the active org. */
+  is_superuser?: boolean;
 }
 
 /**
@@ -138,8 +140,14 @@ export interface UnifiedActivityQueryByActor {
  * permission_groups.legacy_role (organization_memberships.role was dropped
  * in 0159; see role-resolver.ts); the membership row must exist too, as in
  * visibility.service.ts loadAsker.
+ *
+ * A SuperUser counts as an owner of the org being viewed, with or without
+ * a membership, as loadAsker treats a SuperUser scoped to an org. Every use
+ * below is already limited to rows in the caller's active org, so for a
+ * SuperUser this is simply TRUE.
  */
 function callerIsOrgAdmin(caller: UnifiedActivityCallerCtx, orgColumn: string | SQL) {
+  if (caller.is_superuser) return sql`TRUE`;
   const org = typeof orgColumn === 'string' ? sql.raw(orgColumn) : orgColumn;
   return sql`EXISTS (
                    SELECT 1 FROM organization_memberships om
@@ -154,8 +162,9 @@ function callerIsOrgAdmin(caller: UnifiedActivityCallerCtx, orgColumn: string | 
                  )`;
 }
 
-/** The caller holds a membership in the active org. */
+/** The caller holds a membership in the active org (a SuperUser always counts). */
 function callerInActiveOrg(caller: UnifiedActivityCallerCtx) {
+  if (caller.is_superuser) return sql`TRUE`;
   return sql`EXISTS (
                    SELECT 1 FROM organization_memberships om
                     WHERE om.user_id = ${caller.user_id}
