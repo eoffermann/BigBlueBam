@@ -5,9 +5,11 @@
 //   - expertise_for_topic
 //
 // Delegates to POST /v1/expertise/for-topic on the Bam api, which composes
-// signals across Beacon, Brief, Bond, and Bam. Evidence is pre-filtered
-// server-side via can_access for the asker, so an agent can safely surface
-// the returned evidence in a shared channel without leaking private records.
+// signals across Beacon, Brief, Bond, and Bam. Scores and evidence are
+// built server-side only from what the asker can see, so an agent can
+// surface the answer to that asker without leaking private records.
+// asker_user_id passes through unchanged: the api lets only agents,
+// service accounts and SuperUsers name someone other than the caller.
 //
 // Default weights (applied server-side when omitted):
 //   beacon=3.0, brief=2.0, bond=2.0, bam_activity=1.0
@@ -61,7 +63,7 @@ export function registerExpertiseTools(server: McpServer, api: ApiClient): void 
   registerTool(server, {
     name: 'expertise_for_topic',
     description:
-      "Rank the top subject-matter experts for a natural-language topic. Aggregates signals across Beacon ownership (default weight 3.0), Brief authorship (2.0), Bond coverage on deals and contacts (2.0), and Bam task activity (1.0). Each evidence event is dampened by an exponential time decay with a configurable half-life (default 90 days) so recent work dominates. Evidence is preflighted through can_access for the supplied asker_user_id and stripped when the asker cannot see it; scores are preserved. Returns { topic, experts: [{ user_id, name, email, score, signals: [{ source, weight, evidence[] }] }] }.",
+      "Rank the top subject-matter experts for a natural-language topic. Aggregates signals across Beacon ownership (default weight 3.0), Brief authorship (2.0), Bond coverage on deals and contacts (2.0), and Bam task activity (1.0). Each evidence event is dampened by an exponential time decay with a configurable half-life (default 90 days) so recent work dominates. Scores and evidence are built only from what the asker can see: Bam tasks in the asker's projects (a SuperUser asker reads the whole org), and Beacon, Brief and Bond items that pass can_access for the asker; anything hidden from the asker adds nothing to any score. The asker is the caller unless asker_user_id names someone else, which only agents, service accounts and SuperUsers may do (a human caller naming another user gets 403). Returns { topic, experts: [{ user_id, name, email, score, signals: [{ source, weight, evidence[] }] }] }.",
     input: {
       topic_query: z.string().min(1).max(500).describe('Topic phrase'),
       asker_user_id: z
@@ -69,7 +71,7 @@ export function registerExpertiseTools(server: McpServer, api: ApiClient): void 
         .uuid()
         .optional()
         .describe(
-          "User id whose visibility should gate evidence. Defaults to the caller. Must be in the caller's active org.",
+          "User whose visibility bounds the answer. Omit to ask as the caller. Agents, service accounts and SuperUsers acting for someone pass that person's id; a human caller may pass only their own id. Must be in the caller's active org.",
         ),
       signal_weights: z
         .object({

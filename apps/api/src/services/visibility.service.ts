@@ -8,7 +8,11 @@ import { tasks } from '../db/schema/tasks.js';
 import { sprints } from '../db/schema/sprints.js';
 import { projectMemberships } from '../db/schema/project-memberships.js';
 import { resolveUserOrgRoles } from './role-resolver.js';
-import { ENTITY_READ_GATE, askerPassesReadGate } from './visibility-read-permission.js';
+import {
+  ENTITY_READ_GATE,
+  askerPassesReadGate,
+  type EntityReadGate,
+} from './visibility-read-permission.js';
 import { serviceAccountCreatorAllows } from './service-account-standing.js';
 import { evaluateBinAssetAccess, isBookEventVisibleTo } from '@bigbluebam/shared';
 import {
@@ -206,8 +210,8 @@ async function loadAsker(
     .from(users)
     .where(eq(users.id, askerUserId))
     .limit(1);
-  if (rows.length === 0) return null;
-  const row = rows[0]!;
+  const row = rows[0];
+  if (!row) return null;
   // A service account whose creator is no longer a member or above in the
   // org it acts in is treated as unknown, so it sees nothing
   // (service-account-standing.ts). Unscoped checks use the home org.
@@ -1579,15 +1583,23 @@ export async function askerIsOrgAdmin(askerUserId: string, orgId: string): Promi
   return asker.is_superuser || isOrgAdmin(roleIn(asker, orgId));
 }
 
-export async function preflightAccess(
-  askerUserId: string,
+type ReadGateCheck = (
+  orgId: string,
+  role: string | undefined,
+  gate: EntityReadGate,
+) => Promise<boolean>;
+
+/**
+ * The whole can_access decision for one entity, given a loaded asker. Both
+ * preflightAccess and loadAskerVisibility go through here, so a batch check
+ * can never answer differently from a single one.
+ */
+async function decideForAsker(
+  asker: AskerContext,
   entityType: string,
   entityId: string,
-  opts: PreflightOptions = {},
+  passesReadGate: ReadGateCheck,
 ): Promise<PreflightResult> {
-  const asker = await loadAsker(askerUserId, opts);
-  if (!asker) return { allowed: false, reason: 'not_found' };
-
   const result = await preflightEntity(asker, entityType, entityId);
   // The entity's visibility rule allows it; the asker must also pass the gate
   // the entity's REST read route enforces (visibility-read-permission.ts),
@@ -1596,11 +1608,95 @@ export async function preflightAccess(
   if (result.allowed && gate && !asker.is_superuser) {
     const orgId = result.entity_org_id ?? asker.label_org_id;
     const role = asker.org_roles.get(orgId);
-    if (!(await askerPassesReadGate(asker.id, orgId, role, gate))) {
+    if (!(await passesReadGate(orgId, role, gate))) {
       return { allowed: false, reason: 'role_lacks_read_permission', entity_org_id: orgId };
     }
   }
   return result;
+}
+
+export async function preflightAccess(
+  askerUserId: string,
+  entityType: string,
+  entityId: string,
+  opts: PreflightOptions = {},
+): Promise<PreflightResult> {
+  const asker = await loadAsker(askerUserId, opts);
+  if (!asker) return { allowed: false, reason: 'not_found' };
+  return decideForAsker(asker, entityType, entityId, (orgId, role, gate) =>
+    askerPassesReadGate(asker.id, orgId, role, gate),
+  );
+}
+
+export interface VisibilityItem {
+  entity_type: string;
+  entity_id: string;
+}
+
+/**
+ * One asker's can_access view of one org, loaded once and reused for many
+ * entities. Aggregators that build an answer from many rows (expertise,
+ * for one) use it to keep every row the asker cannot see out of the answer,
+ * with the same decision preflightAccess gives for each row.
+ */
+export interface AskerVisibility {
+  asker_user_id: string;
+  /**
+   * SuperUsers read Bam projects org-wide without a project membership
+   * (the rule task-phrase-count.service.ts and the Bam routes apply).
+   */
+  is_superuser: boolean;
+  /** preflightAccess for each item, in input order. A failed check is a denial. */
+  checkMany(items: ReadonlyArray<VisibilityItem>): Promise<PreflightResult[]>;
+}
+
+const CHECK_MANY_CONCURRENCY = 16;
+
+/**
+ * Load `askerUserId`'s visibility in `orgId`. Null when the asker cannot act
+ * in that org (no membership and not a SuperUser, or a service account whose
+ * creator lost standing there): such an asker sees nothing.
+ */
+export async function loadAskerVisibility(
+  askerUserId: string,
+  orgId: string,
+): Promise<AskerVisibility | null> {
+  const asker = await loadAsker(askerUserId, { scopeOrgId: orgId });
+  if (!asker || !inOrg(asker, orgId)) return null;
+
+  // The read gate depends only on (org, role, gate), so resolve each once.
+  const gateCache = new Map<string, Promise<boolean>>();
+  const passesReadGate: ReadGateCheck = (gateOrgId, role, gate) => {
+    const key = `${gateOrgId}|${role ?? ''}|${gate.permission}|${gate.viewerFloor}`;
+    let pending = gateCache.get(key);
+    if (!pending) {
+      pending = askerPassesReadGate(asker.id, gateOrgId, role, gate);
+      gateCache.set(key, pending);
+    }
+    return pending;
+  };
+
+  return {
+    asker_user_id: asker.id,
+    is_superuser: asker.is_superuser,
+    async checkMany(items) {
+      const out: PreflightResult[] = new Array(items.length);
+      for (let i = 0; i < items.length; i += CHECK_MANY_CONCURRENCY) {
+        const slice = items.slice(i, i + CHECK_MANY_CONCURRENCY);
+        const results = await Promise.all(
+          slice.map((it) =>
+            decideForAsker(asker, it.entity_type, it.entity_id, passesReadGate).catch(
+              (): PreflightResult => ({ allowed: false, reason: 'not_found' }),
+            ),
+          ),
+        );
+        results.forEach((r, j) => {
+          out[i + j] = r;
+        });
+      }
+      return out;
+    },
+  };
 }
 
 async function preflightEntity(

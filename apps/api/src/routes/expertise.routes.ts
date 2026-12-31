@@ -11,8 +11,13 @@
 //   }
 //   -> 200 { data: { topic, experts[] } }
 //
-// asker_user_id MUST resolve to a user in the caller's active_org_id;
-// otherwise 404 (cross-org existence probing is rejected identically to
+// Scores and evidence come only from what the asker can see (see
+// expertise.service.ts).
+//
+// asker_user_id other than the caller: only agents, service accounts and
+// SuperUsers may set it (asker-delegation.ts); a human caller gets 403. It
+// MUST resolve to a user in the caller's active_org_id; otherwise 404
+// (cross-org existence probing is rejected identically to
 // activity-unified.routes.ts::by-actor).
 //
 // The `signal_weights.bam_activity` wire name matches the §8 schema in
@@ -23,6 +28,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope, type AuthUser } from '../plugins/auth.js';
 import { isOrgMember } from '../services/org-membership.js';
+import { mayNameAnotherAsker } from '../services/asker-delegation.js';
 import { shadowOnly } from '../middleware/dual-read.js';
 import { expertiseForTopic, ExpertiseError } from '../services/expertise.service.js';
 
@@ -67,6 +73,22 @@ export default async function expertiseRoutes(fastify: FastifyInstance) {
       const body = parsed.data;
       const caller = request.user as AuthUser;
       const askerId = body.asker_user_id ?? caller.id;
+
+      // Only agents, service accounts and SuperUsers may name someone else
+      // as the asker (asker-delegation.ts); a human's answer is always
+      // their own view. Checked before the membership lookup, so a refused
+      // caller learns nothing about the id they named.
+      if (askerId !== caller.id && !mayNameAnotherAsker(caller)) {
+        return reply.status(403).send({
+          error: {
+            code: 'FORBIDDEN',
+            message:
+              'asker_user_id may name another user only for agents, service accounts and SuperUsers; omit it to ask as yourself',
+            details: [{ field: 'asker_user_id', issue: 'must be the caller' }],
+            request_id: request.id,
+          },
+        });
+      }
 
       // If the caller supplied a different asker, verify it's a member of
       // the caller's active org (by membership; users.org_id is only the
