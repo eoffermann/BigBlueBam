@@ -3,6 +3,14 @@
 /**
  * migrate-org-memberships.js
  *
+ * RETIRED. Nothing runs this script: no package.json script, workflow,
+ * deploy step or doc calls it, and every supported write path now creates a
+ * membership together with its org-scope account_group_memberships row. It
+ * writes no group row, and a membership without one resolves to the guest
+ * role in every service (membershipOrgRole in @bigbluebam/shared), so any
+ * membership it adds must be given a role afterwards (the People page,
+ * /b3/people). Kept for history only.
+ *
  * Backfills the organization_memberships table from users.org_id.
  * Each user gets one row with is_default=true for their current org_id.
  *
@@ -38,6 +46,9 @@ if (!DATABASE_URL) {
 const sql = postgres(DATABASE_URL, { max: 5 });
 
 async function migrate() {
+  console.warn(
+    'NOTE: this script is retired (see its header). Memberships it adds get no org-scope group row and resolve to the guest role until one is assigned.',
+  );
   console.log(
     `Starting organization_memberships migration${DRY_RUN ? ' (DRY RUN — no writes)' : ''}...`,
   );

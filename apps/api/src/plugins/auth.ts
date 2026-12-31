@@ -192,11 +192,12 @@ async function resolveOrgContext(
 
   const memberships: OrgMembership[] = rows.map((r) => ({
     org_id: r.org_id,
-    // A membership without a group row is treated as 'member' by default.
-    // The Wave A backfill (migration 0148) ensured every existing
-    // membership had a matching group row, so this fallback is only hit
-    // when a row is created outside the supported write paths.
-    role: rolesByOrg.get(r.org_id) ?? 'member',
+    // A membership without a group row is a guest (fail closed); a custom
+    // group already resolved to 'member' in rolesByOrg. The Wave A backfill
+    // (migration 0148) ensured every existing membership had a matching
+    // group row, so this fallback is only hit when a row is created outside
+    // the supported write paths.
+    role: rolesByOrg.get(r.org_id) ?? 'guest',
     is_default: r.is_default,
   }));
 

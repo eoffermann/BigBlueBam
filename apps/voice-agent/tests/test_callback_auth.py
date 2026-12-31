@@ -66,5 +66,50 @@ class BanterCallbackHeadersTest(unittest.TestCase):
         self.assertEqual(self.headers(CALLBACK, {"BANTER_API_INTERNAL_URL": BASE}), {})
 
 
+class BanterCallbackUrlTest(unittest.TestCase):
+    """POST /transcribe accepts only callback URLs on BANTER_API_INTERNAL_URL."""
+
+    def allowed(self, url, env=ENV):
+        return callback_auth.is_banter_callback_url(url, env)
+
+    def test_banter_callback_is_allowed(self):
+        self.assertTrue(self.allowed(CALLBACK))
+        self.assertTrue(self.allowed(CALLBACK, {}))
+        self.assertTrue(self.allowed("http://BANTER-API:4002/v1/internal/transcription-callback"))
+
+    def test_any_other_destination_is_refused(self):
+        for url in [
+            "http://api:4000/v1/internal/anything",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5:4002/v1/internal/transcription-callback",
+            "https://banter-api:4002/v1/internal/transcription-callback",
+            "http://banter-api:4003/v1/internal/transcription-callback",
+            "http://banter-api/v1/internal/transcription-callback",
+            "http://evilbanter-api:4002/x",
+            "http://banter-api.evil.example:4002/x",
+            "https://example.com/hook",
+        ]:
+            self.assertFalse(self.allowed(url), url)
+
+    def test_userinfo_and_odd_characters_are_refused(self):
+        for url in [
+            "http://user:pw@banter-api:4002/x",
+            "http://banter-api:4002@evil.example/x",
+            "http://evil.example\\@banter-api:4002/x",
+            "http://banter-api:4002/x y",
+            "http://banter-api:4002/\nx",
+            "http://banter-api:4002/caf\u00e9",
+            "http://b\u0430nter-api:4002/x",
+            "",
+            "not a url",
+        ]:
+            self.assertFalse(self.allowed(url), ascii(url))
+
+    def test_follows_the_configured_banter_address(self):
+        env = {"BANTER_API_INTERNAL_URL": "http://banter-api.railway.internal:8080"}
+        self.assertTrue(self.allowed("http://banter-api.railway.internal:8080/v1/internal/transcription-callback", env))
+        self.assertFalse(self.allowed(CALLBACK, env))
+
+
 if __name__ == "__main__":
     unittest.main()

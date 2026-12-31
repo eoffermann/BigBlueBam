@@ -100,8 +100,8 @@ async function seed(tx: Tx) {
   };
   const addKey = async (userId: string, revoked: boolean) => {
     await tx.execute(sql`
-      insert into helpdesk_agent_api_keys (bbb_user_id, name, key_hash, key_prefix, revoked_at)
-      values (${userId}, 'agent key', ${`hash-${tag}-${userId}`}, 'hdag_', ${revoked ? sql`now() - interval '1 day'` : null})`);
+      insert into helpdesk_agent_api_keys (bbb_user_id, org_id, name, key_hash, key_prefix, revoked_at)
+      values (${userId}, ${org}, 'agent key', ${`hash-${tag}-${userId}`}, 'hdag_', ${revoked ? sql`now() - interval '1 day'` : null})`);
   };
   const owner = await makeUser('owner', 'owner');
   const keyHolder = await makeUser('agent', 'member');
@@ -114,8 +114,8 @@ async function seed(tx: Tx) {
   // A key whose expires_at has passed (not revoked).
   const expiredKeyHolder = await makeUser('lapsed-agent', 'member');
   await tx.execute(sql`
-    insert into helpdesk_agent_api_keys (bbb_user_id, name, key_hash, key_prefix, expires_at)
-    values (${expiredKeyHolder}, 'agent key', ${`hash-${tag}-${expiredKeyHolder}`}, 'hdag_', now() - interval '1 hour')`);
+    insert into helpdesk_agent_api_keys (bbb_user_id, org_id, name, key_hash, key_prefix, expires_at)
+    values (${expiredKeyHolder}, ${org}, 'agent key', ${`hash-${tag}-${expiredKeyHolder}`}, 'hdag_', now() - interval '1 hour')`);
   // A Viewer who is a member of the ticket's project.
   const viewerProjectMember = await makeUser('viewer-pm', 'viewer');
   const projectMember = await makeUser('pm', 'member');

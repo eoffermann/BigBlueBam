@@ -21,6 +21,7 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { isOrgMember } from '@bigbluebam/db-stubs';
 import { checkPermission } from '@bigbluebam/permissions';
+import { membershipOrgRole } from '@bigbluebam/shared';
 import { db } from '../db/index.js';
 import { resolverConfig } from '../plugins/permissions.js';
 import {
@@ -150,7 +151,6 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       // summon was planned is refused.
       if (!(await isOrgMember(db, user.id, body.org_id))) return deny('not_org_member');
 
-      let role = 'member';
       const [roleRow] = await db
         .select({ legacy_role: permissionGroups.legacy_role })
         .from(accountGroupMemberships)
@@ -166,7 +166,9 @@ export default async function internalRoutes(fastify: FastifyInstance) {
           ),
         )
         .limit(1);
-      if (roleRow?.legacy_role) role = roleRow.legacy_role;
+      // As the auth plugin reads it: a custom group is member, no org-scope
+      // group row is guest.
+      const role = membershipOrgRole(roleRow !== undefined, roleRow?.legacy_role);
 
       // The gate GET /documents/:id enforces, or the summon would land on a
       // 403: an org viewer or higher in every enforcement mode

@@ -115,10 +115,14 @@ export default async function assetRoutes(fastify: FastifyInstance) {
 
   // Every read below enforces its catalog read id, so the role defaults
   // decide who reads Bin (the built-in Guest role holds none of them).
-  // Visibility (private / project assets) is applied on top, in the service.
+  // requireCan refuses only when BBB_PERMISSIONS_ENFORCE is 'on', so each
+  // route also carries an org-role floor that holds in every mode: 'viewer'
+  // on reads, 'member' on writes (the lowest built-in role the defaults
+  // grant each id). Visibility (private / project assets) is applied on
+  // top, in the service.
 
   // GET /assets — list assets (optionally by folder/project)
-  fastify.get('/assets', { preHandler: [requireAuth, fastify.requireCan('bin.asset.list')] }, async (request, reply) => {
+  fastify.get('/assets', { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.asset.list')] }, async (request, reply) => {
     const q = request.query as Record<string, string>;
     const assets = await assetService.listAssets(viewer(request), {
       folder_id: q.folder_id === 'root' ? null : q.folder_id,
@@ -130,7 +134,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   });
 
   // GET /tags — distinct tags across the org's non-archived assets
-  fastify.get('/tags', { preHandler: [requireAuth, fastify.requireCan('bin.tag.list')] }, async (request, reply) => {
+  fastify.get('/tags', { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.tag.list')] }, async (request, reply) => {
     const tags = await assetService.listTags(viewer(request));
     return reply.send({ data: tags });
   });
@@ -138,7 +142,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // POST /assets — create an asset (metadata only; upload follows)
   fastify.post(
     '/assets',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.asset.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.asset.create')] },
     async (request, reply) => {
       const body = createAssetSchema.parse(request.body);
       try {
@@ -153,7 +157,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /assets/:id — get a single asset
   fastify.get<{ Params: { id: string } }>(
     '/assets/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bin.asset.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.asset.get')] },
     async (request, reply) => {
       try {
         const asset = await assetService.getAsset(request.params.id, viewer(request));
@@ -167,7 +171,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // PATCH /assets/:id — update an asset's name/folder/tags
   fastify.patch<{ Params: { id: string } }>(
     '/assets/:id',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.asset.update')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.asset.update')] },
     async (request, reply) => {
       const body = updateAssetSchema.parse(request.body ?? {});
       try {
@@ -182,7 +186,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // POST /assets/:id/archive — soft-delete an asset
   fastify.post<{ Params: { id: string } }>(
     '/assets/:id/archive',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.asset.archive')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.asset.archive')] },
     async (request, reply) => {
       try {
         const asset = await assetService.archiveAsset(request.params.id, viewer(request));
@@ -199,7 +203,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // is always downloadable.
   fastify.get<{ Params: { id: string } }>(
     '/assets/:id/download',
-    { preHandler: [requireAuth, fastify.requireCan('bin.asset_download.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.asset_download.get')] },
     async (request, reply) => {
       try {
         const opts = await buildServeOpts(request);
@@ -271,7 +275,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   });
   fastify.post<{ Params: { id: string } }>(
     '/assets/:id/scan-override',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('admin')] },
     async (request, reply) => {
       if (!callerCanOverride(request.user)) {
         return reply.status(403).send({
@@ -307,7 +311,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // finalizes in one call.
   fastify.post<{ Params: { id: string } }>(
     '/assets/:id/upload',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.asset_version.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.asset_version.create')] },
     async (request, reply) => {
       const file = await request.file();
       if (!file) {
@@ -347,7 +351,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // else download; always nosniff plus a sandboxing CSP.
   fastify.get<{ Params: { id: string }; Querystring: { variant?: string } }>(
     '/assets/:id/raw',
-    { preHandler: [requireAuth, fastify.requireCan('bin.asset_raw.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.asset_raw.get')] },
     async (request, reply) => {
       try {
         // ?variant=proxy|poster serves the worker-derived web-friendly
@@ -414,7 +418,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /assets/:id/versions — list versions for an asset
   fastify.get<{ Params: { id: string } }>(
     '/assets/:id/versions',
-    { preHandler: [requireAuth, fastify.requireCan('bin.asset_version.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.asset_version.get')] },
     async (request, reply) => {
       try {
         const versions = await assetService.listVersions(request.params.id, viewer(request));
@@ -428,7 +432,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // POST /assets/:id/versions — reserve a version + return a presigned PUT
   fastify.post<{ Params: { id: string } }>(
     '/assets/:id/versions',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.asset_version.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.asset_version.create')] },
     async (request, reply) => {
       const body = presignVersionSchema.parse(request.body ?? {});
       try {
@@ -447,7 +451,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // GET /versions/:id — get a single version
   fastify.get<{ Params: { id: string } }>(
     '/versions/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bin.version.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.version.get')] },
     async (request, reply) => {
       try {
         const version = await assetService.getVersion(request.params.id, viewer(request));
@@ -461,7 +465,7 @@ export default async function assetRoutes(fastify: FastifyInstance) {
   // POST /versions/:id/complete — finalize an uploaded version
   fastify.post<{ Params: { id: string } }>(
     '/versions/:id/complete',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.version_complete.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.version_complete.create')] },
     async (request, reply) => {
       try {
         const result = await assetService.completeVersion(request.params.id, viewer(request));

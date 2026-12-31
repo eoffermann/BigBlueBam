@@ -53,6 +53,7 @@ import {
   permissionGroups,
 } from '../db/schema/permissions.js';
 import { resolveUserOrgRoles } from './role-resolver.js';
+import { revokeHelpdeskAgentKeys } from './helpdesk-agent-keys.js';
 import { outranksInEveryOrg } from './role-rank.js';
 
 export class CannotDeleteSelfError extends Error {
@@ -288,6 +289,9 @@ export async function softDeleteUser(opts: {
     // plugin would reject any presented key anyway once is_active flips
     // to false above, but dropping the rows keeps the table clean.
     await tx.delete(apiKeys).where(eq(apiKeys.user_id, targetUserId));
+    // Helpdesk agent keys go with the memberships below, so a reactivated
+    // account is not a helpdesk agent again until a new key is issued.
+    await revokeHelpdeskAgentKeys(tx, { userId: targetUserId });
 
     // 3. Memberships gone — target is no longer in any org or project.
     await tx

@@ -13,7 +13,8 @@
  *   - Within that org it is visible to:
  *       * helpdesk agents of the org (packages/shared helpdesk-agent.ts:
  *         owner, admin, SuperUser, or a member holding a live helpdesk
- *         agent key);
+ *         agent key issued for that org; a key for another org does not
+ *         count; require-helpdesk-agent.ts liveHelpdeskAgentKeySql);
  *       * participants of role member or above in the org: a Bam user who
  *         has posted on the ticket as an agent (ticket_messages author_type
  *         'agent'), or the assignee of the Bam task the ticket is linked to
@@ -45,19 +46,21 @@ export function ticketFromSql(p = 'p', hu = 'hu'): SQL {
 }
 
 /**
- * SQL boolean: `userId`'s role in org `orgSql` is not Viewer or Guest. A
- * membership with no built-in role (a custom group, or no group row) counts
- * as member, as role-resolver.ts and isHelpdeskAgent read it. Callers check
- * the org membership itself separately.
+ * SQL boolean: `userId`'s role in org `orgSql` is member or above, read as
+ * membershipOrgRole (@bigbluebam/shared) reads it: the user has an org-scope
+ * group row whose group is a custom group (no built-in role, counts as
+ * member) or a built-in group other than Viewer and Guest. No group row at
+ * all counts as guest, so it is false. Callers check the org membership
+ * itself separately.
  */
 export function notViewerOrGuestSql(userId: string, orgSql: SQL): SQL {
-  return sql`NOT EXISTS (
+  return sql`EXISTS (
       SELECT 1 FROM account_group_memberships fagm
         JOIN permission_groups fpg ON fpg.id = fagm.group_id
        WHERE fagm.user_id = ${userId}
          AND fagm.scope_type = 'org'
          AND fagm.scope_id = ${orgSql}
-         AND fpg.legacy_role IN ('viewer', 'guest')
+         AND (fpg.legacy_role IS NULL OR fpg.legacy_role NOT IN ('viewer', 'guest'))
     )`;
 }
 

@@ -1716,7 +1716,9 @@ the upstream registers, so external path = `/helpdesk/api/` + the part after `/h
 > **Who an agent key lets in.** A valid `X-Agent-Key` identifies its Bam user; that user must also be a
 > helpdesk agent of the org the request acts in (owner/admin, or member holding a key; never viewer or
 > guest), the same rule the Bam `/internal/helpdesk/*` proxy applies (`packages/shared/src/helpdesk-agent.ts`).
-> Keys are not tied to one org: a key makes a member an agent in every org where they are a member.
+> A key is issued for one org (`helpdesk_agent_api_keys.org_id`, migration 0429): it makes a member an agent of that
+> org only, requests made with it act in that org, and naming another org with `X-Org-Id` is refused with 403. A key
+> with no org (pre-0429, user in several orgs) works in no org.
 
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
@@ -1913,7 +1915,7 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 | `revoke-api-key` | Revoke an API key by prefix | `DELETE /org/members/:userId/api-keys/:keyId` · `DELETE /auth/api-keys/:id` | — | People → Access · Settings | **No MCP tool** |
 | `create-service-account` | Mint locked `bbam_svc_` service account + key (`--all-projects` also joins every project in the org) | `POST /auth/service-accounts` | none | Settings | **No MCP tool** |
 | `add-service-account-to-projects` | Add a service account to projects in its org as a project member (all, or listed ids); idempotent | `POST /projects/:id/members` (one project at a time, project admin) | none | Project → Members | **No MCP tool**; CLI is the only bulk path |
-| `create-helpdesk-agent-key` | Mint a per-agent helpdesk API key (`hdag_`); makes a member a helpdesk agent in every org where they are a member (keys carry no org) | — | — | — | **CLI-only** (helpdesk routes only *verify* keys; no mint endpoint/tool/UI, so org owners/admins cannot issue one) |
+| `create-helpdesk-agent-key` | Mint a per-agent helpdesk API key (`hdag_`) for one org (`--org-slug` or `--org-id`, required); makes a member a helpdesk agent of that org only | — | — | — | **CLI-only** (helpdesk routes only *verify* keys; no mint endpoint/tool/UI, so org owners/admins cannot issue one) |
 | `revoke-helpdesk-agent-key` | Revoke a helpdesk agent key by prefix | — | — | — | **CLI-only** |
 | `list-orgs` | List all orgs (id / slug / name) | `GET /v1/platform/orgs` | `platform_list_orgs` | SuperUser → Orgs | Fully covered on all surfaces |
 | `reset-password` | Reset a user's password by email (does not confirm the email address) | `POST /org/members/:userId/reset-password` | `bam_admin_reset_password` | People → Access | Fully covered on all surfaces |

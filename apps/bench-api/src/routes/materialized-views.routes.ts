@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth } from '../plugins/auth.js';
 import * as mvService from '../services/materialized-view.service.js';
 
@@ -14,7 +15,9 @@ import * as mvService from '../services/materialized-view.service.js';
  * POST /v1/materialized-views/:viewName/refresh
  *   Manually triggers a refresh. Same underlying service as the worker
  *   scheduler uses. Admin role required since REFRESH MATERIALIZED VIEW
- *   can be expensive and should not be spammable by every member.
+ *   can be expensive and should not be spammable by every member
+ *   (requireOrgRole('admin'), which holds in every enforcement mode; the
+ *   worker refreshes the views on its own schedule).
  */
 export default async function materializedViewsRoutes(fastify: FastifyInstance) {
   fastify.get(
@@ -28,7 +31,7 @@ export default async function materializedViewsRoutes(fastify: FastifyInstance) 
 
   fastify.post<{ Params: { viewName: string } }>(
     '/materialized-views/:viewName/refresh',
-    { preHandler: [requireAuth, fastify.requireCan('bench.materialized_view_refresh.create')] },
+    { preHandler: [requireAuth, requireOrgRole('admin'), fastify.requireCan('bench.materialized_view_refresh.create')] },
     async (request, reply) => {
       const { viewName } = request.params;
       const result = await mvService.refreshView(viewName);

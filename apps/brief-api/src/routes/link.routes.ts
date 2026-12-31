@@ -100,7 +100,7 @@ export default async function linkRoutes(fastify: FastifyInstance) {
   // DELETE /links/:linkId — Delete a link
   fastify.delete<{ Params: { linkId: string } }>(
     '/links/:linkId',
-    { preHandler: [requireAuth, shadowOnly('brief.link.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('brief.link.delete'), requireScope('read_write')] },
     async (request, reply) => {
       // We need a document_id context — get it from query param
       const query = z.object({ document_id: z.string().uuid() }).parse(request.query);

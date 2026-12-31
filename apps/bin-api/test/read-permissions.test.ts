@@ -6,15 +6,22 @@ import { httpPermissionsPlugin } from '@bigbluebam/permissions';
 // Every Bin read route enforces the read permission the catalog defines for
 // it (bin.asset.list, bin.folder.get, bin.data.get, ...), so the role
 // defaults decide who reads Bin, exactly as they do for writes. The built-in
-// Guest role holds none of the Bin read grants; Viewer holds them all. The
-// permissions plugin runs in 'on' mode against a resolver stub that answers
-// the way the built-in defaults do.
+// Guest role holds none of the Bin read grants; Viewer holds them all.
+//
+// requireCan refuses only when BBB_PERMISSIONS_ENFORCE is 'on', so every
+// route also carries an org-role floor that holds in every mode: 'viewer'
+// on reads (and on posting a data comment, which viewers hold by default),
+// 'member' on the other writes, 'admin' on the scan override and policy.
+// The suite runs in 'on' and in 'warn' (the compose default). The resolver
+// stub denies the guest and an owner whose role was given no Bin grant
+// ('unpermitted'), and allows everyone else.
 
 const ORG = '41414141-4141-4141-8141-414141414141';
 const CALLER = '42424242-4242-4242-8242-424242424242';
 const ASSET = '43434343-4343-4343-8343-434343434343';
 const FOLDER = '44444444-4444-4444-8444-444444444444';
 const VERSION = '45454545-4545-4545-8545-454545454545';
+const COMMENT = '46464646-4646-4646-8646-464646464646';
 
 const { svc } = vi.hoisted(() => {
   const asset = {
@@ -42,6 +49,7 @@ const { svc } = vi.hoisted(() => {
       getFolder: vi.fn(async () => ({ id: 'f' })),
       readData: vi.fn(async () => ({ rows: [] })),
       listComments: vi.fn(async () => []),
+      createComment: vi.fn(async () => ({ id: 'c' })),
       getScanOverview: vi.fn(async () => ({ pending: 0 })),
     },
   };
@@ -101,6 +109,7 @@ vi.mock('../src/services/data.service.js', () => {
     UnsupportedFormatError,
     readData: svc.readData,
     listComments: svc.listComments,
+    createComment: svc.createComment,
   };
 });
 vi.mock('../src/services/scan.service.js', () => ({
@@ -131,13 +140,17 @@ import dataRoutes from '../src/routes/data.routes.js';
 import scanRoutes from '../src/routes/scan.routes.js';
 import wsRoutes from '../src/routes/ws.routes.js';
 
-let currentRole = 'guest';
+type Caller = 'guest' | 'viewer' | 'member' | 'unpermitted';
+const ROLE_OF: Record<Caller, string> = { guest: 'guest', viewer: 'viewer', member: 'member', unpermitted: 'owner' };
+
+let current: Caller = 'guest';
 const checked: string[] = [];
 
 // The built-in defaults for every Bin read id: Owner, Admin, Member and
-// Viewer allowed; Guest denied.
-function decisionFor(role: string): 'allow' | 'deny' {
-  return role === 'guest' ? 'deny' : 'allow';
+// Viewer allowed; Guest denied. 'unpermitted' is an owner whose role was
+// given no Bin grant.
+function decisionFor(caller: Caller): 'allow' | 'deny' {
+  return caller === 'guest' || caller === 'unpermitted' ? 'deny' : 'allow';
 }
 
 const reads: Array<{ url: string; permission: string; fn: ReturnType<typeof vi.fn> }> = [
@@ -155,7 +168,33 @@ const reads: Array<{ url: string; permission: string; fn: ReturnType<typeof vi.f
   { url: '/scan/overview', permission: 'bin.asset.list', fn: svc.getScanOverview },
 ];
 
-describe('Bin read routes enforce the read permission', () => {
+// Every Bin write and its org-role floor.
+const writes: Array<{ method: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; url: string; floor: string }> = [
+  { method: 'POST', url: '/assets', floor: 'member' },
+  { method: 'PATCH', url: `/assets/${ASSET}`, floor: 'member' },
+  { method: 'POST', url: `/assets/${ASSET}/archive`, floor: 'member' },
+  { method: 'DELETE', url: `/assets/${ASSET}`, floor: 'member' },
+  { method: 'POST', url: '/assets/bulk-delete', floor: 'member' },
+  { method: 'POST', url: `/assets/${ASSET}/scan-override`, floor: 'admin' },
+  { method: 'POST', url: `/assets/${ASSET}/upload`, floor: 'member' },
+  { method: 'POST', url: `/assets/${ASSET}/versions`, floor: 'member' },
+  { method: 'POST', url: `/versions/${VERSION}/complete`, floor: 'member' },
+  { method: 'POST', url: '/folders', floor: 'member' },
+  { method: 'PATCH', url: `/folders/${FOLDER}`, floor: 'member' },
+  { method: 'DELETE', url: `/folders/${FOLDER}`, floor: 'member' },
+  { method: 'POST', url: `/data/${ASSET}/session`, floor: 'member' },
+  { method: 'PATCH', url: `/data/${ASSET}/rows`, floor: 'member' },
+  { method: 'POST', url: `/data/${ASSET}/rows`, floor: 'member' },
+  { method: 'PATCH', url: `/data/${ASSET}/tree`, floor: 'member' },
+  { method: 'POST', url: `/data/${ASSET}/array`, floor: 'member' },
+  { method: 'POST', url: `/data/${ASSET}/comments`, floor: 'viewer' },
+  { method: 'POST', url: `/data/${ASSET}/comments/${COMMENT}/resolve`, floor: 'member' },
+  { method: 'PUT', url: '/scan/policy', floor: 'admin' },
+];
+
+type ErrBody = { error?: { code?: string; details?: Array<{ required_role?: string; permission_id?: string }> } };
+
+describe.each(['on', 'warn'] as const)('Bin routes hold their gate (BBB_PERMISSIONS_ENFORCE=%s)', (mode) => {
   let app: FastifyInstance;
   const realFetch = globalThis.fetch;
 
@@ -163,7 +202,7 @@ describe('Bin read routes enforce the read permission', () => {
     globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { permission_id: string };
       checked.push(body.permission_id);
-      return new Response(JSON.stringify({ data: { decision: decisionFor(currentRole) } }), {
+      return new Response(JSON.stringify({ data: { decision: decisionFor(current) } }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -183,14 +222,14 @@ describe('Bin read routes enforce the read permission', () => {
         id: CALLER,
         org_id: ORG,
         active_org_id: ORG,
-        role: currentRole,
+        role: ROLE_OF[current],
         is_superuser: false,
         display_name: 'Caller',
         api_key_scope: null,
       };
     });
     await app.register(httpPermissionsPlugin, {
-      mode: 'on',
+      mode,
       apiInternalUrl: 'http://api:4000',
       internalSecret: 'x'.repeat(32),
       getCaller: (r) => ({
@@ -216,17 +255,30 @@ describe('Bin read routes enforce the read permission', () => {
   });
 
   for (const r of reads) {
-    it(`the guest role is denied GET ${r.url} (${r.permission})`, async () => {
-      currentRole = 'guest';
+    it(`the guest role is refused GET ${r.url} by the viewer floor`, async () => {
+      current = 'guest';
       const res = await app.inject({ method: 'GET', url: r.url });
       expect(res.statusCode).toBe(403);
-      expect(res.json().error.code).toBe('PERMISSION_DENIED');
-      expect(checked).toContain(r.permission);
+      const err = (res.json() as ErrBody).error;
+      expect(err?.code).toBe('FORBIDDEN');
+      expect(err?.details?.[0]?.required_role).toBe('viewer');
       expect(r.fn).not.toHaveBeenCalled();
     });
 
+    if (mode === 'on') {
+      it(`an owner without the grant is refused GET ${r.url} by ${r.permission}`, async () => {
+        current = 'unpermitted';
+        const res = await app.inject({ method: 'GET', url: r.url });
+        expect(res.statusCode).toBe(403);
+        const err = (res.json() as ErrBody).error;
+        expect(err?.code).toBe('PERMISSION_DENIED');
+        expect(checked).toContain(r.permission);
+        expect(r.fn).not.toHaveBeenCalled();
+      });
+    }
+
     it(`the viewer role reads GET ${r.url}`, async () => {
-      currentRole = 'viewer';
+      current = 'viewer';
       const res = await app.inject({ method: 'GET', url: r.url });
       expect(res.statusCode).toBe(200);
       expect(checked).toContain(r.permission);
@@ -234,8 +286,36 @@ describe('Bin read routes enforce the read permission', () => {
     });
   }
 
-  async function openSocket(role: string) {
-    currentRole = role;
+  it('a role below each write floor is refused with 403 and the floor it needs', async () => {
+    const failures: string[] = [];
+    for (const w of writes) {
+      const below: Caller[] = w.floor === 'viewer' ? ['guest'] : w.floor === 'member' ? ['guest', 'viewer'] : ['guest', 'viewer', 'member'];
+      for (const caller of below) {
+        current = caller;
+        const res = await app.inject({ method: w.method, url: w.url, payload: {} });
+        let err: ErrBody['error'];
+        try {
+          err = (res.json() as ErrBody).error;
+        } catch {
+          err = undefined;
+        }
+        if (res.statusCode !== 403 || err?.code !== 'FORBIDDEN' || err?.details?.[0]?.required_role !== w.floor) {
+          failures.push(`${w.method} ${w.url} as ${caller}: ${res.statusCode} ${err?.code ?? ''} ${err?.details?.[0]?.required_role ?? ''}`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('a viewer posts a data comment (viewers hold bin.data_comment.create by default)', async () => {
+    current = 'viewer';
+    const res = await app.inject({ method: 'POST', url: `/data/${ASSET}/comments`, payload: { shape: 'record', anchor: { row: 0 }, body: 'hello' } });
+    expect(res.statusCode).toBe(201);
+    expect(svc.createComment).toHaveBeenCalled();
+  });
+
+  async function openSocket(caller: Caller) {
+    current = caller;
     const frames: Array<Record<string, unknown>> = [];
     let closeCode: number | null = null;
     const ws = await app.injectWS('/ws', {}, {
@@ -258,10 +338,20 @@ describe('Bin read routes enforce the read permission', () => {
   it('the guest role is refused the live data socket with close code 4003', async () => {
     const { frames, closeCode } = await openSocket('guest');
     expect(closeCode).toBe(4003);
-    expect(checked).toContain('bin.data.get');
+    // The viewer floor refuses before the resolver is asked.
+    expect(checked).not.toContain('bin.data.get');
     expect(frames.some((f) => f.type === 'subscribed')).toBe(false);
     expect(svc.getAsset).not.toHaveBeenCalled();
   });
+
+  if (mode === 'on') {
+    it('an owner without bin.data.get is refused the live data socket with close code 4003', async () => {
+      const { frames, closeCode } = await openSocket('unpermitted');
+      expect(closeCode).toBe(4003);
+      expect(checked).toContain('bin.data.get');
+      expect(frames.some((f) => f.type === 'subscribed')).toBe(false);
+    });
+  }
 
   it('the viewer role subscribes to the live data socket', async () => {
     const { frames, closeCode } = await openSocket('viewer');

@@ -121,22 +121,23 @@ async function seed(tx: Tx) {
     }
     return id;
   };
-  const addKey = async (userId: string) => {
+  // A helpdesk agent key is issued for one org (migration 0429).
+  const addKey = async (userId: string, orgId: string) => {
     await tx.execute(sql`
-      insert into helpdesk_agent_api_keys (bbb_user_id, name, key_hash, key_prefix)
-      values (${userId}, 'agent key', ${`hash-${tag}-${userId}`}, 'hdag_')`);
+      insert into helpdesk_agent_api_keys (bbb_user_id, org_id, name, key_hash, key_prefix)
+      values (${userId}, ${orgId}, 'agent key', ${`hash-${tag}-${userId}`}, 'hdag_')`);
   };
 
   const ownerB = await makeUser([[orgB, 'owner']]);
   const keyMemberB = await makeUser([[orgB, 'member']]);
-  await addKey(keyMemberB);
+  await addKey(keyMemberB, orgB);
   const plainMemberB = await makeUser([[orgB, 'member']]);
   const viewerB = await makeUser([[orgB, 'viewer']]);
   const participantB = await makeUser([[orgB, 'member']]);
   const assigneeB = await makeUser([[orgB, 'member']]);
   const memberA = await makeUser([[orgA, 'member']]);
   const ownerA = await makeUser([[orgA, 'owner']]);
-  await addKey(ownerA);
+  await addKey(ownerA, orgA);
   // Owner in B and a member of A, so org-A callers can name them as actor.
   const agentBoth = await makeUser([[orgB, 'owner'], [orgA, 'member']]);
 
@@ -379,6 +380,40 @@ describe.skipIf(!reachable)('helpdesk ticket with no project (real Postgres)', (
         await app.close();
         holder.user = null;
       }
+    });
+  });
+
+  // The participant floor reads the org role as membershipOrgRole does: a
+  // membership with no org-scope group row is a guest, a custom group (no
+  // built-in role) is a member.
+  it('denies a participant whose membership has no group row, and allows one in a custom group', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      const tag = Math.random().toString(36).slice(2, 10);
+      const participant = async (label: string) => {
+        const id = await one(
+          tx,
+          sql`insert into users (org_id, email, display_name) values (${s.orgB}, ${`${label}-${tag}@example.com`}, ${label}) returning id`,
+        );
+        await tx.execute(sql`insert into organization_memberships (user_id, org_id) values (${id}, ${s.orgB})`);
+        await tx.execute(sql`
+          insert into ticket_messages (ticket_id, author_type, author_id, author_name, body)
+          values (${s.ticketB2}, 'agent', ${id}, ${label}, 'Reply')`);
+        return id;
+      };
+      const noRow = await participant('norow');
+      const custom = await participant('custom');
+      const group = await one(
+        tx,
+        sql`insert into permission_groups (name, scope_type, scope_id, is_builtin, legacy_role)
+            values (${`Custom ${tag}`}, 'org', ${s.orgB}, false, null) returning id`,
+      );
+      await tx.execute(sql`
+        insert into account_group_memberships (user_id, group_id, scope_type, scope_id)
+        values (${custom}, ${group}, 'org', ${s.orgB})`);
+
+      expect(await both(noRow, s.orgB, s.ticketB2)).toEqual({ allowed: false, reason: 'not_found' });
+      expect(await both(custom, s.orgB, s.ticketB2)).toEqual({ allowed: true, reason: 'ok', entity_org_id: s.orgB });
     });
   });
 });

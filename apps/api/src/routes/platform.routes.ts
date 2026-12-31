@@ -19,6 +19,7 @@ import {
   resolveUserOrgRole,
 } from '../services/role-resolver.js';
 import { invalidatePermissionsForUser } from '../services/permissions.service.js';
+import { revokeHelpdeskAgentKeys } from '../services/helpdesk-agent-keys.js';
 import { seedDefaultPriorities } from '../services/priorities.service.js';
 import { requireAuth } from '../plugins/auth.js';
 import { requirePlatformSuperuser } from '../middleware/require-platform-superuser.js';
@@ -271,6 +272,9 @@ export default async function platformRoutes(fastify: FastifyInstance) {
 
         // API keys pinned to this org stop working with it.
         await tx.delete(apiKeys).where(eq(apiKeys.org_id, id));
+        // So do the helpdesk agent keys issued for it (a soft delete never
+        // fires the org_id foreign key's cascade).
+        await revokeHelpdeskAgentKeys(tx, { orgId: id });
 
         // Drop org memberships — members can no longer resolve or switch into
         // this org. Multi-org members keep their other memberships; single-org

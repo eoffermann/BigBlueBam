@@ -14,7 +14,12 @@ import {
   type EntityReadGate,
 } from './visibility-read-permission.js';
 import { serviceAccountCreatorAllows } from './service-account-standing.js';
-import { evaluateBinAssetAccess, isBookEventVisibleTo, isHelpdeskAgent } from '@bigbluebam/shared';
+import {
+  evaluateBinAssetAccess,
+  isBookEventVisibleTo,
+  isHelpdeskAgent,
+  mayReadDashboard,
+} from '@bigbluebam/shared';
 import { userHoldsActiveHelpdeskAgentKey } from '../middleware/require-helpdesk-agent.js';
 import {
   ticketFromSql,
@@ -50,6 +55,8 @@ import {
   bayAssetsStub,
   blipTrackedAppsStub,
   blipSavedViewsStub,
+  benchDashboardsStub,
+  helpdeskUsersStub,
 } from '../db/schema/peer-app-stubs/index.js';
 
 /**
@@ -104,7 +111,9 @@ export type VisibilityEntityType =
   | 'bay.asset'
   // Blip telemetry entity-type registration (BigBlueBam_Blip_Design_Document.md §2)
   | 'blip.tracked_app'
-  | 'blip.saved_view';
+  | 'blip.saved_view'
+  | 'bench.dashboard'
+  | 'helpdesk.user';
 
 export const SUPPORTED_ENTITY_TYPES: readonly VisibilityEntityType[] = [
   'bam.task',
@@ -134,6 +143,8 @@ export const SUPPORTED_ENTITY_TYPES: readonly VisibilityEntityType[] = [
   // Blip telemetry entity-type registration (BigBlueBam_Blip_Design_Document.md §2)
   'blip.tracked_app',
   'blip.saved_view',
+  'bench.dashboard',
+  'helpdesk.user',
 ] as const;
 
 export type PreflightReason =
@@ -154,6 +165,10 @@ export type PreflightReason =
    * personal calendar) that the asker neither created nor attends.
    */
   | 'book_event_not_visible'
+  /** Another user's Private Bench dashboard, to an asker who is not an org admin. */
+  | 'bench_private_not_owner'
+  /** A helpdesk user (customer account), to an asker who is not a helpdesk agent. */
+  | 'helpdesk_agent_required'
   /**
    * The asker fails the read gate the entity's REST route enforces
    * (visibility-read-permission.ts): below the org-viewer floor, or a role
@@ -225,7 +240,8 @@ async function loadAsker(
   if (!(await serviceAccountCreatorAllows(row, opts.scopeOrgId ?? row.org_id))) return null;
   // The asker may belong to several orgs; each entity is checked against
   // membership in its own org. Roles come from the org-scope group rows
-  // (Wave E.F); a membership without one counts as 'member'.
+  // (Wave E.F); a custom group counts as 'member', and a membership without
+  // a group row as 'guest' (fail closed), as the auth plugins read it.
   const [memberships, roles] = await Promise.all([
     db
       .select({ org_id: organizationMemberships.org_id })
@@ -238,7 +254,7 @@ async function loadAsker(
   const orgRoles = new Map<string, string>();
   for (const m of memberships) {
     if (scoped && m.org_id !== opts.scopeOrgId) continue;
-    orgRoles.set(m.org_id, roles.get(m.org_id) ?? 'member');
+    orgRoles.set(m.org_id, roles.get(m.org_id) ?? 'guest');
   }
   // A SuperUser may act in any org without a membership (the same rule as
   // the auth plugins and Brief/Board can-read) and counts as its owner.
@@ -260,7 +276,7 @@ function inOrg(asker: AskerContext, orgId: string | null | undefined): boolean {
 
 /** The asker's role in `orgId` (callers check inOrg first). */
 function roleIn(asker: AskerContext, orgId: string): string {
-  return asker.org_roles.get(orgId) ?? 'member';
+  return asker.org_roles.get(orgId) ?? 'guest';
 }
 
 function isOrgAdmin(role: string): boolean {
@@ -445,13 +461,53 @@ async function preflightHelpdeskTicket(
   if (ticket.is_participant === true || ticket.is_project_member === true) return ok;
   if (
     isHelpdeskAgent({ ...facts, hasActiveAgentKey: true }) &&
-    (await userHoldsActiveHelpdeskAgentKey(asker.id))
+    (await userHoldsActiveHelpdeskAgentKey(asker.id, orgId))
   ) {
     return ok;
   }
   return ticket.project_id
     ? { allowed: false, reason: 'not_project_member', entity_org_id: orgId }
     : { allowed: false, reason: 'not_found' };
+}
+
+// ---------------------------------------------------------------------------
+// helpdesk.user
+// ---------------------------------------------------------------------------
+//
+// A helpdesk user is a customer account (email, display name, verification
+// state). helpdesk-api shows customer accounts only to helpdesk agents
+// (upserts go through requireHelpdeskAdmin; tickets name their requester
+// only to agents and participants), so the rule is the helpdesk agent rule
+// (@bigbluebam/shared helpdesk-agent.ts) in the account's org: owner, admin,
+// SuperUser, or a member with a live helpdesk agent key. A legacy row with
+// no org is not_found.
+
+async function preflightHelpdeskUser(
+  asker: AskerContext,
+  helpdeskUserId: string,
+): Promise<PreflightResult> {
+  if (!UUID_RE.test(helpdeskUserId)) return { allowed: false, reason: 'not_found' };
+  const rows = await db
+    .select({ id: helpdeskUsersStub.id, org_id: helpdeskUsersStub.org_id })
+    .from(helpdeskUsersStub)
+    .where(eq(helpdeskUsersStub.id, helpdeskUserId))
+    .limit(1);
+  const account = rows[0];
+  if (!account || !account.org_id || !inOrg(asker, account.org_id)) {
+    return { allowed: false, reason: 'not_found' };
+  }
+  const orgId = account.org_id;
+  const facts = { isSuperuser: asker.is_superuser, isMember: true, orgRole: roleIn(asker, orgId) };
+  if (isHelpdeskAgent({ ...facts, hasActiveAgentKey: false })) {
+    return { allowed: true, reason: 'ok', entity_org_id: orgId };
+  }
+  if (
+    isHelpdeskAgent({ ...facts, hasActiveAgentKey: true }) &&
+    (await userHoldsActiveHelpdeskAgentKey(asker.id, orgId))
+  ) {
+    return { allowed: true, reason: 'ok', entity_org_id: orgId };
+  }
+  return { allowed: false, reason: 'helpdesk_agent_required', entity_org_id: orgId };
 }
 
 // ---------------------------------------------------------------------------
@@ -1563,6 +1619,43 @@ async function preflightBlipSavedView(
 }
 
 // ---------------------------------------------------------------------------
+// bench.dashboard
+// ---------------------------------------------------------------------------
+//
+// The Bench dashboard rule (@bigbluebam/shared bench-dashboard-visibility.ts,
+// the one bench-api applies to every dashboard, widget and scheduled-report
+// read): a Private dashboard is readable by its creator, org owners and
+// admins, and SuperUsers; Project and Organization dashboards by everyone
+// in the org. bench-api's dashboard reads carry no requireCan, so there is
+// no read gate after this rule.
+
+async function preflightBenchDashboard(
+  asker: AskerContext,
+  dashboardId: string,
+): Promise<PreflightResult> {
+  if (!UUID_RE.test(dashboardId)) return { allowed: false, reason: 'not_found' };
+  const rows = await db
+    .select({
+      id: benchDashboardsStub.id,
+      organization_id: benchDashboardsStub.organization_id,
+      visibility: benchDashboardsStub.visibility,
+      created_by: benchDashboardsStub.created_by,
+    })
+    .from(benchDashboardsStub)
+    .where(eq(benchDashboardsStub.id, dashboardId))
+    .limit(1);
+  const dashboard = rows[0];
+  if (!dashboard || !inOrg(asker, dashboard.organization_id)) {
+    return { allowed: false, reason: 'not_found' };
+  }
+  const orgId = dashboard.organization_id;
+  const viewer = { userId: asker.id, role: roleIn(asker, orgId), isSuperuser: asker.is_superuser };
+  return mayReadDashboard(viewer, dashboard)
+    ? { allowed: true, reason: 'ok', entity_org_id: orgId }
+    : { allowed: false, reason: 'bench_private_not_owner', entity_org_id: orgId };
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
 
@@ -1609,6 +1702,25 @@ export async function askerIsOrgAdmin(askerUserId: string, orgId: string): Promi
   const asker = await loadAsker(askerUserId, { scopeOrgId: orgId });
   if (!asker || !inOrg(asker, orgId)) return false;
   return asker.is_superuser || isOrgAdmin(roleIn(asker, orgId));
+}
+
+/**
+ * Whether `askerUserId` may act in `orgId` and passes `gate` there: the read
+ * gate an app's REST read enforces (visibility-read-permission.ts), checked
+ * the same way applyReadGate checks it after an entity's own rule. bolt-api
+ * asks this (entity_type 'org.read_gate') for events that name no entity of
+ * their own, so an event reaches only users the matching REST read serves.
+ * A SuperUser passes, as in applyReadGate.
+ */
+export async function askerPassesOrgReadGate(
+  askerUserId: string,
+  orgId: string,
+  gate: EntityReadGate,
+): Promise<boolean> {
+  const asker = await loadAsker(askerUserId, { scopeOrgId: orgId });
+  if (!asker || !inOrg(asker, orgId)) return false;
+  if (asker.is_superuser) return true;
+  return askerPassesReadGate(asker.id, orgId, asker.org_roles.get(orgId), gate);
 }
 
 type ReadGateCheck = (
@@ -1945,6 +2057,10 @@ async function preflightEntity(
       return preflightBlipTrackedApp(asker, entityId);
     case 'blip.saved_view':
       return preflightBlipSavedView(asker, entityId);
+    case 'bench.dashboard':
+      return preflightBenchDashboard(asker, entityId);
+    case 'helpdesk.user':
+      return preflightHelpdeskUser(asker, entityId);
     default:
       return { allowed: false, reason: 'unsupported_entity_type' };
   }
@@ -1985,4 +2101,6 @@ export const __test__ = {
   preflightBinFolder,
   preflightBlipTrackedApp,
   preflightBlipSavedView,
+  preflightBenchDashboard,
+  preflightHelpdeskUser,
 };

@@ -379,5 +379,65 @@ describe('agent webhook dispatcher', () => {
         expect(mockFetch.mock.calls[0]![0]).toBe(runner.webhook_url);
       });
     });
+
+    it("names the runner's service account when the circuit breaker disables it", async () => {
+      // Bolt delivers agent.webhook.disabled only to runner.agent_user_id
+      // and org admins, so the event must name that account.
+      const delivery = { ...{
+        id: '00000000-0000-0000-0000-000000000001',
+        org_id: '00000000-0000-0000-0000-0000000000aa',
+        runner_id: '00000000-0000-0000-0000-0000000000bb',
+        event_id: '00000000-0000-0000-0000-0000000000cc',
+        event_source: 'bond',
+        event_type: 'deal.rotting',
+        payload: { a: 1 },
+        status: 'pending',
+        attempt_count: 0,
+        last_attempt_at: null,
+        last_error: null,
+        response_status_code: null,
+        created_at: new Date(),
+        delivered_at: null,
+        next_retry_at: null,
+      }, target_url: 'https://example.test/hook' };
+      const runner = {
+        id: '00000000-0000-0000-0000-0000000000bb',
+        org_id: '00000000-0000-0000-0000-0000000000aa',
+        user_id: '00000000-0000-0000-0000-0000000000dd',
+        webhook_url: 'https://example.test/hook',
+        webhook_enabled: true,
+        webhook_consecutive_failures: 19,
+        webhook_last_success_at: null,
+        webhook_last_failure_at: null,
+      };
+      const tripped = [{ id: runner.id, org_id: runner.org_id, consecutive_failures: 20 }];
+      const mockDb = {
+        select: vi.fn().mockReturnValue(makeSelect([{ delivery, runner }])),
+        update: vi.fn(() => ({
+          set: () => ({
+            where: () => {
+              const done: any = Promise.resolve([]);
+              done.returning = vi.fn(async () => tripped);
+              return done;
+            },
+          }),
+        })),
+        insert: vi.fn(),
+      };
+      vi.mocked(getDb).mockReturnValue(mockDb as any);
+
+      const mockFetch = vi.fn().mockResolvedValue({ ok: false, status: 500, text: async () => 'down' });
+      await processAgentWebhookDispatchJob(createMockJob(), createMockRedis('s'), mockLogger, {
+        fetchImpl: mockFetch as any,
+      });
+
+      const call = vi.mocked(publishBoltEvent).mock.calls.find((c) => c[0] === 'agent.webhook.disabled');
+      expect(call).toBeDefined();
+      expect(call![1]).toBe('platform');
+      expect(call![2]).toMatchObject({
+        runner: { id: runner.id, agent_user_id: runner.user_id, webhook_url: runner.webhook_url },
+        runner_id: runner.id,
+      });
+    });
   });
 });

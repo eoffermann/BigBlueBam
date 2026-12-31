@@ -4,15 +4,14 @@ import cookie from '@fastify/cookie';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { createErrorHandler } from '@bigbluebam/logging';
 
-// GET /helpdesk/agents/tickets/:id/similar scopes to an org (#518). A Bam
-// session cookie refines the agent key's identity only when its user IS the
-// key's user; the org then follows the suite order (X-Org-Id member-checked,
-// else 403; sessions.active_org_id; the default membership; the first;
-// users.org_id). A cookie for anyone else is ignored and the key user's own
-// org is used. The org is resolved by the route's agent-key preHandler
-// (lib/agent-auth.ts requireAgentAuth); argon2, the database and the
-// similarity search are stubbed, and the org the search is asked to scope
-// to is what is checked.
+// GET /helpdesk/agents/tickets/:id/similar scopes to an org: for an
+// agent-key request, the org the key was issued for
+// (helpdesk_agent_api_keys.org_id, migration 0429). A Bam session cookie,
+// the default membership and users.org_id never move it, X-Org-Id naming
+// another org is refused with 403, and a key with no org works nowhere. The
+// org is resolved by the route's agent-key preHandler (lib/agent-auth.ts
+// requireAgentAuth); argon2, the database and the similarity search are
+// stubbed, and the org the search is asked to scope to is what is checked.
 
 vi.mock('../src/env.js', () => ({
   env: {
@@ -44,6 +43,8 @@ const { state, findSimilar } = vi.hoisted(() => ({
     sessionOrg: null as string | null,
     memberships: {} as Record<string, Membership[]>,
     usersOrg: {} as Record<string, string>,
+    // The org the agent key was issued for (helpdesk_agent_api_keys.org_id).
+    keyOrg: null as string | null,
   },
   findSimilar: vi.fn(async () => ({ candidates: [] })),
 }));
@@ -62,8 +63,8 @@ function paramsOf(q: unknown): unknown[] {
   return dialect.sqlToQuery(q as never).params;
 }
 
-// db.select: the agent-key candidates and the key user's users.org_id (one
-// row answers both).
+// db.select: the agent-key candidates; the row carries the key's org
+// (state.keyOrg).
 function selectChain() {
   const c: Record<string, unknown> = {
     from: () => c,
@@ -77,7 +78,7 @@ function selectChain() {
         expires_at: null,
         revoked_at: null,
         user_is_active: true,
-        org_id: state.usersOrg[KEY_USER],
+        org_id: state.keyOrg,
       },
     ],
   };
@@ -152,6 +153,7 @@ beforeEach(() => {
     [SOMEONE_ELSE]: [{ org_id: STRANGER_ORG, is_default: true }],
   };
   state.usersOrg = { [KEY_USER]: HOME_ORG, [SOMEONE_ELSE]: STRANGER_ORG };
+  state.keyOrg = HOME_ORG;
 });
 
 const withCookie = { 'x-agent-key': 'hdag_abcdefghijkl', cookie: 'session=web' };
@@ -164,42 +166,48 @@ async function similar(extra: Record<string, string> = {}, base: Record<string, 
   });
 }
 
-describe('helpdesk dedupe route: Bam session org order (#518)', () => {
-  it("scopes to the session's active org over the default membership", async () => {
+describe('helpdesk dedupe route: the org an agent-key request acts in', () => {
+  // A helpdesk agent key is issued for one org (helpdesk_agent_api_keys
+  // .org_id, migration 0429). The request acts in that org; neither the Bam
+  // session cookie nor a default membership moves it, and X-Org-Id naming
+  // any other org is refused (lib/helpdesk-agent-access.ts
+  // authorizeAgentKeyOrg).
+  it("acts in the key's org over the session's active org", async () => {
     state.sessionOrg = OTHER_ORG;
-    const res = await similar();
-    expect(res.statusCode).toBe(200);
-    expect(scopedOrg()).toBe(OTHER_ORG);
-  });
-
-  it('scopes to the default membership with no session org', async () => {
     const res = await similar();
     expect(res.statusCode).toBe(200);
     expect(scopedOrg()).toBe(HOME_ORG);
   });
 
-  it('prefers the default membership over users.org_id', async () => {
+  it("acts in the key's org with no session org", async () => {
+    const res = await similar();
+    expect(res.statusCode).toBe(200);
+    expect(scopedOrg()).toBe(HOME_ORG);
+  });
+
+  it("acts in the key's org when another membership is the default", async () => {
     state.memberships[KEY_USER] = [
       { org_id: HOME_ORG, is_default: false },
       { org_id: OTHER_ORG, is_default: true },
     ];
     const res = await similar();
     expect(res.statusCode).toBe(200);
-    expect(scopedOrg()).toBe(OTHER_ORG);
+    expect(scopedOrg()).toBe(HOME_ORG);
   });
 
-  it('falls back to the default membership when the session org is not a membership', async () => {
-    state.sessionOrg = STRANGER_ORG;
-    const res = await similar();
+  it("accepts X-Org-Id naming the key's org", async () => {
+    state.sessionOrg = OTHER_ORG;
+    const res = await similar({ 'x-org-id': HOME_ORG });
     expect(res.statusCode).toBe(200);
     expect(scopedOrg()).toBe(HOME_ORG);
   });
 
-  it("lets X-Org-Id choose one of the key user's orgs over the session org", async () => {
+  it("refuses X-Org-Id naming another of the key user's orgs", async () => {
     state.sessionOrg = HOME_ORG;
     const res = await similar({ 'x-org-id': OTHER_ORG });
-    expect(res.statusCode).toBe(200);
-    expect(scopedOrg()).toBe(OTHER_ORG);
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('FORBIDDEN');
+    expect(findSimilar).not.toHaveBeenCalled();
   });
 
   it('returns 403 for an X-Org-Id the user is not a member of', async () => {
@@ -220,8 +228,8 @@ describe('helpdesk dedupe route: Bam session org order (#518)', () => {
   it("cannot reach another user's org through X-Org-Id with their cookie", async () => {
     state.cookieUser = SOMEONE_ELSE;
     const res = await similar({ 'x-org-id': STRANGER_ORG });
-    expect(res.statusCode).toBe(200);
-    expect(scopedOrg()).toBe(HOME_ORG);
+    expect(res.statusCode).toBe(403);
+    expect(findSimilar).not.toHaveBeenCalled();
   });
 
   it('ignores the cookie of an inactive user', async () => {
@@ -232,10 +240,26 @@ describe('helpdesk dedupe route: Bam session org order (#518)', () => {
     expect(scopedOrg()).toBe(HOME_ORG);
   });
 
-  it("uses the key user's default membership over users.org_id without a cookie", async () => {
+  it("acts in the key's org over a stale users.org_id without a cookie", async () => {
     state.usersOrg[KEY_USER] = STRANGER_ORG; // stale users.org_id
     const res = await similar({}, { 'x-agent-key': 'hdag_abcdefghijkl' });
     expect(res.statusCode).toBe(200);
     expect(scopedOrg()).toBe(HOME_ORG);
+  });
+
+  it("refuses the key when its user is no longer a member of the key's org", async () => {
+    state.memberships[KEY_USER] = [{ org_id: OTHER_ORG, is_default: true }];
+    const res = await similar();
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('FORBIDDEN');
+    expect(findSimilar).not.toHaveBeenCalled();
+  });
+
+  it('refuses a key that was not issued for an org', async () => {
+    state.keyOrg = null;
+    const res = await similar();
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('AGENT_KEY_NO_ORG');
+    expect(findSimilar).not.toHaveBeenCalled();
   });
 });

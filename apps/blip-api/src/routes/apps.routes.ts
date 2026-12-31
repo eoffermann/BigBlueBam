@@ -59,7 +59,7 @@ export default async function appsRoutes(fastify: FastifyInstance) {
   );
 
   // GET /apps: list tracked apps
-  fastify.get('/apps', { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] }, async (request, reply) => {
+  fastify.get('/apps', { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.app.read')] }, async (request, reply) => {
     try {
       const apps = await appService.listApps(request.user!.active_org_id);
       return reply.send({ data: apps });
@@ -71,7 +71,7 @@ export default async function appsRoutes(fastify: FastifyInstance) {
   // GET /apps/:id: app detail
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.app.read')] },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;
@@ -173,7 +173,7 @@ export default async function appsRoutes(fastify: FastifyInstance) {
   // GET /apps/:id/types: observed report types
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/types',
-    { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.app.read')] },
     async (request, reply) => {
       try {
         const types = await appService.listReportTypes(

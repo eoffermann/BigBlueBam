@@ -47,7 +47,7 @@ const ORG_ID = '33333333-3333-3333-3333-333333333333';
 
 // Row shape returned by lib/helpdesk-agent-access.ts loadHelpdeskAgentFacts.
 function agentFacts(over: Record<string, unknown> = {}) {
-  return { is_superuser: false, is_member: true, role: 'member', has_agent_key: false, ...over };
+  return { is_superuser: false, is_member: true, role: 'member', has_group_row: true, has_agent_key: false, ...over };
 }
 
 function ticketsListChain() {
@@ -153,6 +153,20 @@ describe('Bam-proxied agent auth (internal token + acting user/org)', () => {
       expect(dbMock.select).not.toHaveBeenCalled();
     });
   }
+
+  it('a membership with no org-scope group row counts as a guest → 403 even with a key', async () => {
+    dbMock.execute.mockResolvedValueOnce([agentFacts({ role: null, has_group_row: false, has_agent_key: true })]);
+    const res = await app.inject({ method: 'GET', url: '/tickets', headers: proxyHeaders() });
+    expect(res.statusCode).toBe(403);
+    expect(dbMock.select).not.toHaveBeenCalled();
+  });
+
+  it('a custom-group membership (no built-in role) counts as a member → 200 with a key', async () => {
+    dbMock.execute.mockResolvedValueOnce([agentFacts({ role: null, has_group_row: true, has_agent_key: true })]);
+    dbMock.select.mockReturnValueOnce(ticketsListChain());
+    const res = await app.inject({ method: 'GET', url: '/tickets', headers: proxyHeaders() });
+    expect(res.statusCode).toBe(200);
+  });
 
   it('a member without a helpdesk agent key → 403', async () => {
     dbMock.execute.mockResolvedValueOnce([agentFacts({ role: 'member', has_agent_key: false })]);

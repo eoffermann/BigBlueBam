@@ -59,6 +59,9 @@ jobs:
       - name: Check every satellite read route enforces a permission or org role
         run: pnpm check:read-gates
 
+      - name: Check every permission-gated write route in the *-api apps also checks the org role
+        run: pnpm check:route-role-floors
+
       - name: Check the public nginx serves no internal service-to-service route
         run: pnpm check:internal-exposure
 

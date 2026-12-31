@@ -15,6 +15,7 @@
  */
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
+import { membershipOrgRole } from '@bigbluebam/shared';
 import { db as defaultDb } from '../db/index.js';
 import {
   accountGroupMemberships,
@@ -28,6 +29,7 @@ import { projectMemberships } from '../db/schema/project-memberships.js';
 import { projects } from '../db/schema/projects.js';
 import { users } from '../db/schema/users.js';
 import { invalidatePermissionsAfterWrite } from './permissions.service.js';
+import { revokeHelpdeskAgentKeys } from './helpdesk-agent-keys.js';
 
 // Fixed UUIDs of the five built-in permission groups (seeded by migration
 // 0146). Used to translate a legacy role string into a group_id when
@@ -80,8 +82,36 @@ export async function resolveUserOrgRole(
 }
 
 /**
- * Returns a map of org_id → legacy_role for every org a user is grouped
- * into. Used by the auth hook to build OrgMembership[].role in one query.
+ * The org role one (user, org) membership carries, as membershipOrgRole
+ * (@bigbluebam/shared) reads it: the built-in group's role, 'member' for a
+ * custom group (no built-in role), or null when the user has no org-scope
+ * group row for that org. Callers treat null as 'guest' (fail closed).
+ */
+export async function resolveMembershipRole(
+  userId: string,
+  orgId: string,
+  dbInstance: DbLike = defaultDb,
+): Promise<string | null> {
+  const [row] = await dbInstance
+    .select({ legacy_role: permissionGroups.legacy_role })
+    .from(accountGroupMemberships)
+    .innerJoin(permissionGroups, eq(permissionGroups.id, accountGroupMemberships.group_id))
+    .where(
+      and(
+        eq(accountGroupMemberships.user_id, userId),
+        eq(accountGroupMemberships.scope_type, 'org'),
+        eq(accountGroupMemberships.scope_id, orgId),
+      ),
+    )
+    .limit(1);
+  return row ? membershipOrgRole(true, row.legacy_role) : null;
+}
+
+/**
+ * Returns a map of org_id → role for every org a user has an org-scope
+ * group row in, as membershipOrgRole reads it (a custom group is 'member').
+ * An org with no group row has no entry; callers treat it as 'guest'. Used
+ * by the auth hook to build OrgMembership[].role in one query.
  */
 export async function resolveUserOrgRoles(
   userId: string,
@@ -102,7 +132,7 @@ export async function resolveUserOrgRoles(
     );
   const out = new Map<string, string>();
   for (const r of rows) {
-    if (r.scope_id && r.legacy_role) out.set(r.scope_id, r.legacy_role);
+    if (r.scope_id) out.set(r.scope_id, membershipOrgRole(true, r.legacy_role));
   }
   return out;
 }
@@ -325,6 +355,9 @@ export async function revokeOrgMembership(
   `);
 
   await tx.delete(apiKeys).where(and(eq(apiKeys.user_id, userId), eq(apiKeys.org_id, orgId)));
+  // The helpdesk agent keys issued for this org stop designating them a
+  // helpdesk agent, and stay revoked if they are added back.
+  await revokeHelpdeskAgentKeys(tx, { userId, orgId });
 
   const remaining = await tx
     .select({

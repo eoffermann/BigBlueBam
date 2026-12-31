@@ -1,0 +1,107 @@
+{
+  "description": "Write routes in *-api apps gated only by requireCan, shadowOnly or requireScope, with no org-role check, that are deliberately left for another change. check-route-role-floors.mjs fails on any such route not listed here and on any entry that no longer matches one; remove entries as their routes gain a floor (node scripts/check-route-role-floors.mjs --prune).",
+  "entries": [
+    {
+      "file": "apps/banter-api/src/routes/agent-subscriptions.routes.ts",
+      "method": "POST",
+      "path": "/v1/channels/:id/agent-subscriptions",
+      "reason": "Banter is outside this batch, as in read-gates-allowlist.json. The route is gated by channel membership (requireChannelMember), not by org role; the defaults start agent subscriptions at member, so a Banter batch adds requireOrgRole('member') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/agent-subscriptions.routes.ts",
+      "method": "DELETE",
+      "path": "/v1/agent-subscriptions/:sid",
+      "reason": "Banter is outside this batch. The service is handed the caller's user id, org and SuperUser flag to scope the disable; the defaults start banter.agent_subscription.delete at member, so a Banter batch adds requireOrgRole('member') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/bookmark.routes.ts",
+      "method": "DELETE",
+      "path": "/v1/bookmarks/by-message/:messageId",
+      "reason": "Banter is outside this batch. Removes the caller's own bookmark; the defaults start banter.bookmark_by_message.delete at member, so a Banter batch adds requireOrgRole('member') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/bookmark.routes.ts",
+      "method": "DELETE",
+      "path": "/v1/bookmarks/:id",
+      "reason": "Banter is outside this batch. Removes the caller's own bookmark; the defaults start banter.bookmark.delete at member, so a Banter batch adds requireOrgRole('member') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/channel.routes.ts",
+      "method": "POST",
+      "path": "/v1/channels/:id/join",
+      "reason": "Banter is outside this batch. Banter admits guests to the channels they are invited to, so the join rule is a Banter product decision; the defaults start banter.channel.join at member. A Banter batch decides the floor with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/channel.routes.ts",
+      "method": "POST",
+      "path": "/v1/channels/:id/leave",
+      "reason": "Banter is outside this batch. Leaving removes only the caller's own membership; the defaults start banter.channel.leave at member. A Banter batch decides whether a guest may leave a channel it was invited to, with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/dm.routes.ts",
+      "method": "POST",
+      "path": "/v1/dm",
+      "reason": "Banter is outside this batch. Whether a guest may open a DM is a Banter guest-model decision; the defaults start banter.dm.create at member. A Banter batch decides the floor with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "POST",
+      "path": "/v1/feed/seen",
+      "reason": "Banter is outside this batch. Marks the caller's own feed entries seen; the defaults start banter.feed_seen.create at viewer, so a Banter batch adds requireOrgRole('viewer') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "POST",
+      "path": "/v1/feed/:entryId/dismiss",
+      "reason": "Banter is outside this batch. Dismisses an entry in the caller's own feed; the defaults start banter.feed_dismiss.create at viewer, so a Banter batch adds requireOrgRole('viewer') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "PUT",
+      "path": "/v1/feed/subscriptions",
+      "reason": "Banter is outside this batch. Sets the caller's own feed subscriptions; the defaults start banter.feed_subscription.update at member, so a Banter batch adds requireOrgRole('member') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "DELETE",
+      "path": "/v1/feed/subscriptions/:id",
+      "reason": "Banter is outside this batch. Removes one of the caller's own feed subscriptions; the defaults start banter.feed_subscription.delete at member, so a Banter batch adds requireOrgRole('member') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/feed.routes.ts",
+      "method": "PUT",
+      "path": "/v1/channels/:id/follow",
+      "reason": "Banter is outside this batch. Sets the caller's own follow state for a channel; the defaults start banter.channel.follow at member, so a Banter batch adds requireOrgRole('member') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/file.routes.ts",
+      "method": "POST",
+      "path": "/v1/files/upload",
+      "reason": "Banter is outside this batch. Uploading in a channel follows the Banter guest model (guests post in the channels they are invited to); the defaults start banter.file_upload.create at member. A Banter batch decides the floor with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/file.routes.ts",
+      "method": "POST",
+      "path": "/v1/files/presigned-upload",
+      "reason": "Banter is outside this batch. Same rule as POST /v1/files/upload; the defaults start banter.file_presigned_upload.create at member. A Banter batch decides the floor with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/presence.routes.ts",
+      "method": "POST",
+      "path": "/v1/me/presence",
+      "reason": "Banter is outside this batch. Sets only the caller's own presence; the defaults start banter.presence.set at member. A Banter batch decides whether guests set presence, with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/reaction.routes.ts",
+      "method": "POST",
+      "path": "/v1/messages/:id/reactions",
+      "reason": "Banter is outside this batch. Reacting needs channel access, checked in the handler; the defaults start banter.message_reaction.create at viewer, so a Banter batch adds requireOrgRole('viewer') with its own tests."
+    },
+    {
+      "file": "apps/banter-api/src/routes/thread.routes.ts",
+      "method": "POST",
+      "path": "/v1/messages/:id/thread",
+      "reason": "Banter is outside this batch. Replying needs channel access, checked in the handler, and follows the Banter guest model; the defaults start banter.message_thread.create at member. A Banter batch decides the floor with its own tests."
+    }
+  ]
+}

@@ -12,22 +12,15 @@
  * duplicate) and every widget read or change (list, detail, run, refresh,
  * create, update, delete): a widget is as visible as its dashboard. A
  * dashboard or widget the caller may not read is reported as not found.
+ *
+ * The rule itself lives in @bigbluebam/shared (bench-dashboard-visibility.ts)
+ * so the platform visibility preflight (can_access 'bench.dashboard', which
+ * Bolt asks before running an automation on a bench event) decides exactly
+ * the same way.
  */
 
-export interface DashboardViewer {
-  userId: string;
-  role: string;
-  isSuperuser: boolean;
-}
-
-export interface DashboardVisibilityFields {
-  visibility: string | null;
-  created_by: string | null;
-}
-
-export function mayReadDashboard(viewer: DashboardViewer, dashboard: DashboardVisibilityFields): boolean {
-  if (viewer.isSuperuser) return true;
-  if (viewer.role === 'owner' || viewer.role === 'admin') return true;
-  if (dashboard.visibility !== 'private') return true;
-  return !!dashboard.created_by && dashboard.created_by === viewer.userId;
-}
+export {
+  mayReadDashboard,
+  type DashboardViewer,
+  type DashboardVisibilityFields,
+} from '@bigbluebam/shared';

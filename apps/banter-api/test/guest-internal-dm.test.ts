@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   lookups: [] as string[],
   sender: '',
   guestIds: new Set<string>(),
+  noGroupRow: new Set<string>(),
   shared: [] as string[],
   existingDm: false,
   channelInserts: 0,
@@ -68,8 +69,11 @@ vi.mock('../src/db/index.js', async () => {
             return chain(() => (id ? [userRow(id)] : []));
           }
           if (t === schema.accountGroupMemberships) {
-            // Only the sender's org role is asked for.
-            return chain(() => (h.guestIds.has(h.sender) ? [{ role: 'guest' }] : []));
+            // Only the sender's org role is asked for. A sender in noGroupRow
+            // has a membership but no org-scope group row.
+            return chain(() =>
+              h.noGroupRow.has(h.sender) ? [] : [{ role: h.guestIds.has(h.sender) ? 'guest' : 'member' }],
+            );
           }
           if (t === schema.banterChannelMemberships) {
             return chain(() => (h.existingDm ? [{ channel_id: 'dm-1', user_id: OWNER }] : []));
@@ -98,6 +102,7 @@ vi.mock('../src/db/index.js', async () => {
 
 beforeEach(() => {
   h.guestIds = new Set();
+  h.noGroupRow = new Set();
   h.shared = [];
   h.existingDm = false;
   h.channelInserts = 0;
@@ -117,6 +122,12 @@ describe('internal DM relay honours the guest role', () => {
     await expect(send(GUEST, OWNER)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(h.channelInserts).toBe(0);
     expect(h.messageInserts).toBe(0);
+  });
+
+  it('a sender whose membership has no org-scope group row counts as a guest', async () => {
+    h.noGroupRow.add(MEMBER);
+    await expect(send(MEMBER, OWNER)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(h.channelInserts).toBe(0);
   });
 
   // Allowed paths.

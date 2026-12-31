@@ -4,6 +4,7 @@ import {
   HELPDESK_AGENT_REQUIRED_MESSAGE,
   type HelpdeskAgentFacts,
 } from './helpdesk-agent.js';
+import { membershipOrgRole } from './org-role.js';
 
 function facts(over: Partial<HelpdeskAgentFacts>): HelpdeskAgentFacts {
   return { isSuperuser: false, isMember: true, orgRole: 'member', hasActiveAgentKey: false, ...over };
@@ -21,8 +22,14 @@ describe('isHelpdeskAgent', () => {
   });
 
   it('treats a custom-group membership (no built-in role) as a member', () => {
-    expect(isHelpdeskAgent(facts({ orgRole: null, hasActiveAgentKey: true }))).toBe(true);
-    expect(isHelpdeskAgent(facts({ orgRole: null, hasActiveAgentKey: false }))).toBe(false);
+    const orgRole = membershipOrgRole(true, null);
+    expect(isHelpdeskAgent(facts({ orgRole, hasActiveAgentKey: true }))).toBe(true);
+    expect(isHelpdeskAgent(facts({ orgRole, hasActiveAgentKey: false }))).toBe(false);
+  });
+
+  it('treats a membership with no group row, or an unknown role, as a guest, even with a key', () => {
+    expect(isHelpdeskAgent(facts({ orgRole: membershipOrgRole(false, null), hasActiveAgentKey: true }))).toBe(false);
+    expect(isHelpdeskAgent(facts({ orgRole: null, hasActiveAgentKey: true }))).toBe(false);
   });
 
   it('never allows viewers or guests, even with a key', () => {

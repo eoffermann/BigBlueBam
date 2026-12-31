@@ -80,7 +80,7 @@ export default async function linkRoutes(fastify: FastifyInstance) {
   // DELETE /links/:linkId - Delete a link
   fastify.delete<{ Params: { linkId: string } }>(
     '/links/:linkId',
-    { preHandler: [requireAuth, shadowOnly('board.link.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('board.link.delete'), requireScope('read_write')] },
     async (request, reply) => {
       const { linkId } = request.params;
       if (!linkId || !UUID_REGEX.test(linkId)) {

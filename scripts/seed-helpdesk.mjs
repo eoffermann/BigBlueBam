@@ -255,16 +255,17 @@ async function main() {
   if (await tableExists('helpdesk_agent_api_keys')) {
     const existing = await sql`
       SELECT id FROM helpdesk_agent_api_keys
-      WHERE bbb_user_id = ${alice.id} AND name = 'seed agent key'
+      WHERE bbb_user_id = ${alice.id} AND org_id = ${org.id} AND name = 'seed agent key'
       LIMIT 1
     `;
     if (existing.length === 0) {
       const rawKey = `hdag_${crypto.randomBytes(24).toString('base64url')}`;
       const keyPrefix = rawKey.slice(0, 8);
       const keyHash = sha256Hex(rawKey); // placeholder hash, not an Argon2id; for seed display only
+      // A helpdesk agent key is issued for one org (migration 0429).
       await sql`
-        INSERT INTO helpdesk_agent_api_keys (id, bbb_user_id, name, key_hash, key_prefix)
-        VALUES (${uuid()}, ${alice.id}, 'seed agent key', ${keyHash}, ${keyPrefix})
+        INSERT INTO helpdesk_agent_api_keys (id, bbb_user_id, org_id, name, key_hash, key_prefix)
+        VALUES (${uuid()}, ${alice.id}, ${org.id}, 'seed agent key', ${keyHash}, ${keyPrefix})
       `;
     }
   }

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { z } from 'zod';
 import {
   BearingGoalScope,
@@ -102,7 +103,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
     '/goals',
     {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, fastify.requireCan('bearing.goal.create'), requireScope('read_write')],
+      preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bearing.goal.create'), requireScope('read_write')],
     },
     async (request, reply) => {
       const data = createGoalSchema.parse(request.body);
@@ -546,7 +547,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
   // enforced before the goal is looked up.
   fastify.post<{ Params: { id: string } }>(
     '/goals/:id/watchers',
-    { preHandler: [requireAuth, fastify.requireCan('bearing.goal_watcher.create'), requireGoalAccess(), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('bearing.goal_watcher.create'), requireGoalAccess(), requireScope('read_write')] },
     async (request, reply) => {
       const goalRow = (request as any).goal as {
         id: string;
@@ -604,7 +605,7 @@ export default async function goalRoutes(fastify: FastifyInstance) {
   // Users can remove themselves. Goal owner or org admin/owner can remove others.
   fastify.delete<{ Params: { id: string; userId: string } }>(
     '/goals/:id/watchers/:userId',
-    { preHandler: [requireAuth, requireGoalAccess(), shadowOnly('bearing.goal_watcher.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireGoalAccess(), shadowOnly('bearing.goal_watcher.delete'), requireScope('read_write')] },
     async (request, reply) => {
       const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       if (!UUID_REGEX.test(request.params.userId)) {

@@ -34,6 +34,7 @@ const m = vi.hoisted(() => {
     setDeviceActiveOrg: vi.fn(),
     recordFailure: vi.fn(),
     loginHistoryInsert: vi.fn(),
+    resolveMembershipRole: vi.fn(async (): Promise<string | null> => 'member'),
   };
 });
 
@@ -47,9 +48,10 @@ vi.mock('../src/env.js', () => ({
   },
 }));
 
-const orgRow = {
+const orgRow: { role: string | null; group_id: string | null; [k: string]: unknown } = {
   org_id: '22222222-2222-4222-8222-222222222222',
   role: 'member',
+  group_id: '33333333-3333-4333-8333-333333333333',
   is_default: false,
   joined_at: new Date(2026, 0, 2),
   org_name: 'Other',
@@ -128,7 +130,10 @@ vi.mock('../src/lib/login-lockout.js', () => ({
 vi.mock('../src/services/permissions.service.js', () => ({
   computePermissionMatrix: vi.fn(async () => ({ 'bam.task.read': true })),
 }));
-vi.mock('../src/services/role-resolver.js', () => ({ resolveUserOrgRole: vi.fn(async () => 'member') }));
+vi.mock('../src/services/role-resolver.js', () => ({
+  resolveUserOrgRole: vi.fn(async () => 'member'),
+  resolveMembershipRole: m.resolveMembershipRole,
+}));
 vi.mock('../src/lib/email-queue.js', () => ({
   sendPasswordResetEmail: vi.fn(),
   sendEmailVerificationEmail: vi.fn(),
@@ -343,5 +348,73 @@ describe('POST /auth/switch-org with a device token', () => {
     expect(res.statusCode).toBe(200);
     expect(m.logout).toHaveBeenCalledWith('web_sess');
     expect(String(res.headers['set-cookie'])).toContain('session=new_web');
+  });
+});
+
+// The roles these routes show are the roles access uses (membershipOrgRole):
+// a membership with no org-scope group row is a guest, a custom group (a row
+// whose group has no built-in role) is a member.
+describe('displayed org roles match what access uses', () => {
+  function withOrgRow(role: string | null, groupId: string | null) {
+    const saved = { role: orgRow.role, group_id: orgRow.group_id };
+    orgRow.role = role;
+    orgRow.group_id = groupId;
+    return () => {
+      orgRow.role = saved.role;
+      orgRow.group_id = saved.group_id;
+    };
+  }
+
+  it('GET /auth/orgs shows guest for a membership with no group row and member for a custom group', async () => {
+    let restore = withOrgRow(null, null);
+    try {
+      const res = await app.inject({ method: 'GET', url: '/auth/orgs', headers: { 'x-test-auth': 'web' } });
+      expect(res.json().data.organizations[0].role).toBe('guest');
+    } finally {
+      restore();
+    }
+    restore = withOrgRow(null, '99999999-9999-4999-8999-999999999999');
+    try {
+      const res = await app.inject({ method: 'GET', url: '/auth/orgs', headers: { 'x-test-auth': 'web' } });
+      expect(res.json().data.organizations[0].role).toBe('member');
+    } finally {
+      restore();
+    }
+  });
+
+  it('POST /auth/switch-org shows guest for a membership with no group row (device and web)', async () => {
+    const restore = withOrgRow(null, null);
+    try {
+      const device = await app.inject({
+        method: 'POST',
+        url: '/auth/switch-org',
+        headers: { 'x-test-auth': 'device' },
+        payload: { org_id: OTHER_ORG },
+      });
+      expect(device.json().data.role).toBe('guest');
+      m.createSession.mockResolvedValue({ id: 'new_web' });
+      const web = await app.inject({
+        method: 'POST',
+        url: '/auth/switch-org',
+        headers: { 'x-test-auth': 'web' },
+        payload: { org_id: OTHER_ORG },
+      });
+      expect(web.json().data.role).toBe('guest');
+    } finally {
+      restore();
+    }
+  });
+
+  it('POST /auth/login shows guest when the home org has no group row', async () => {
+    m.login.mockResolvedValue({ user: USER_ROW, session: { id: 'web_new' } });
+    m.resolveMembershipRole.mockResolvedValueOnce(null);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      payload: { email: 'u@example.com', password: 'correct horse' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.user.role).toBe('guest');
+    expect(m.resolveMembershipRole).toHaveBeenCalledWith(USER_ID, HOME_ORG);
   });
 });

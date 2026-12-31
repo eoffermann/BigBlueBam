@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as widgetService from '../services/widget.service.js';
@@ -88,7 +89,7 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
   // POST /dashboards/:id/widgets — Add widget
   fastify.post<{ Params: { id: string } }>(
     '/dashboards/:id/widgets',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = createWidgetSchema.parse(request.body);
       const widget = await widgetService.createWidget(
@@ -118,7 +119,7 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
   // PATCH /widgets/:id — Update widget
   fastify.patch<{ Params: { id: string } }>(
     '/widgets/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateWidgetSchema.parse(request.body);
       const widget = await widgetService.updateWidget(
@@ -134,7 +135,7 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
   // DELETE /widgets/:id — Delete widget
   fastify.delete<{ Params: { id: string } }>(
     '/widgets/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       await widgetService.deleteWidget(request.params.id, request.user!.org_id, viewerFromUser(request.user!));
       return reply.send({ data: { deleted: true } });

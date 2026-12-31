@@ -27,6 +27,8 @@ export * from './api-key-auth.js';
 export * from './agent-kill-switch.js';
 // Who may work an org's helpdesk ticket queue as staff (Bam proxy + helpdesk-api).
 export * from './helpdesk-agent.js';
+// The org role a membership carries (built-in group, custom group, or none).
+export * from './org-role.js';
 // User-supplied file bytes: upload type validation and safe serving headers.
 export * from './file-serving.js';
 // SVG markup built from user-authored scene data (Board export, thumbnails).
@@ -45,5 +47,7 @@ export * from './placeholder-secrets.js';
 export * from './bin-asset-access.js';
 // Book calendar and event visibility rule shared by book-api and the platform preflight.
 export * from './book-calendar-visibility.js';
+// Bench dashboard visibility rule shared by bench-api and the platform preflight.
+export * from './bench-dashboard-visibility.js';
 // Blank form upload keys: built by the upload route, checked on submit and in the worker.
 export * from './blank-upload-keys.js';

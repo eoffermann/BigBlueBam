@@ -92,6 +92,11 @@ describe('decideRunIdentity', () => {
     expect(d).toMatchObject({ ok: true, orgId: ORG_A, scope: 'admin' });
   });
 
+  it('runs an author whose membership has no org-scope group row as a guest (read scope)', () => {
+    const d = decideRunIdentity(REQ, facts({ runAsRole: null }), NOW);
+    expect(d).toMatchObject({ ok: true, orgId: ORG_A, scope: 'read' });
+  });
+
   it('maps every role to the narrowest matching key scope', () => {
     expect(scopeForRole('owner')).toBe('admin');
     expect(scopeForRole('admin')).toBe('admin');

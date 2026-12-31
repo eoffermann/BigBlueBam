@@ -528,10 +528,19 @@ export const APP_SERVICES = [
     public_paths: [],
     env: {
       required: ['LIVEKIT_URL', 'REDIS_URL'],
-      // The offline transcription callback to banter-api's
-      // /v1/internal/transcription-callback sends INTERNAL_SERVICE_SECRET,
-      // and only to BANTER_API_INTERNAL_URL (src/callback_auth.py).
-      optional: ['INTERNAL_SERVICE_SECRET', 'BANTER_API_INTERNAL_URL'],
+      // INTERNAL_SERVICE_SECRET: every route but /health requires it in
+      // X-Internal-Secret (src/internal_auth.py; 503 when unset), and the
+      // offline transcription callback to banter-api's
+      // /v1/internal/transcription-callback sends it, only to
+      // BANTER_API_INTERNAL_URL (src/callback_auth.py).
+      // S3_ENDPOINT: /transcribe downloads recording_url only from this
+      // storage endpoint (src/recording_source.py); unset refuses them all.
+      // RECORDING_DOWNLOAD_DEADLINE_SECONDS bounds that download (default 600).
+      // BANTER_API_INTERNAL_URL is also the only accepted callback_url origin.
+      optional: [
+        'INTERNAL_SERVICE_SECRET', 'BANTER_API_INTERNAL_URL', 'S3_ENDPOINT',
+        'RECORDING_DOWNLOAD_DEADLINE_SECONDS',
+      ],
     },
   },
   {

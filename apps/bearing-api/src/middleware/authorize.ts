@@ -1,7 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { bearingGoals } from '../db/schema/index.js';
+import { bearingGoals, bearingKeyResults } from '../db/schema/index.js';
 
 const ROLE_HIERARCHY = ['viewer', 'member', 'admin', 'owner'] as const;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -98,6 +98,59 @@ export function requireGoalAccess() {
     }
 
     (request as any).goal = goal;
+  };
+}
+
+/**
+ * Key-result goal-access guard: requireGoalAccess for routes keyed by a key
+ * result id (/key-results/:id). Loads the key result and its goal, checks
+ * the goal's org as requireGoalAccess does (404 outside the caller's org,
+ * SuperUsers excepted), and attaches the goal to `request.goal`.
+ */
+export function requireKeyResultGoalAccess() {
+  return async function checkKeyResultGoalAccess(request: FastifyRequest, reply: FastifyReply) {
+    if (!request.user) {
+      return reply.status(401).send({
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Authentication required',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
+    const { id } = request.params as { id: string };
+    if (!id || !UUID_REGEX.test(id)) {
+      return reply.status(400).send({
+        error: {
+          code: 'BAD_REQUEST',
+          message: 'Valid key result id is required',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
+    const [row] = await db
+      .select({ goal: bearingGoals })
+      .from(bearingKeyResults)
+      .innerJoin(bearingGoals, eq(bearingKeyResults.goal_id, bearingGoals.id))
+      .where(eq(bearingKeyResults.id, id))
+      .limit(1);
+
+    if (!row || (row.goal.organization_id !== request.user.org_id && !request.user.is_superuser)) {
+      return reply.status(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Key result not found',
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+
+    (request as any).goal = row.goal;
   };
 }
 

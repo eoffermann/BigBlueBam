@@ -59,7 +59,7 @@ export default async function embedRoutes(fastify: FastifyInstance) {
   // DELETE /embeds/:embedId — Delete an embed
   fastify.delete<{ Params: { embedId: string } }>(
     '/embeds/:embedId',
-    { preHandler: [requireAuth, shadowOnly('brief.embed.delete'), requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('brief.embed.delete'), requireScope('read_write')] },
     async (request, reply) => {
       const deleted = await embedService.deleteEmbed(request.params.embedId, request.user!.org_id);
       if (!deleted) {

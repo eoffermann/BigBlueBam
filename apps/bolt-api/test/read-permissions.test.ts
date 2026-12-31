@@ -174,7 +174,8 @@ describe('Bolt read routes enforce the read permission', () => {
 
   // A test run replays the automation's conditions (field, operator and
   // expected value) back to the caller, so it needs the definition read id
-  // and its own create id, both decided before the automation is looked up.
+  // and its own create id, behind an org member floor that holds in every
+  // enforcement mode, all decided before the automation is looked up.
   for (const role of ['guest', 'viewer']) {
     it(`the ${role} role is denied a test run at POST /automations/:id/test`, async () => {
       currentRole = role;
@@ -184,7 +185,8 @@ describe('Bolt read routes enforce the read permission', () => {
         payload: { event: { task: { priority: 'high' } } },
       });
       expect(res.statusCode).toBe(403);
-      expect(res.json().error.code).toBe('PERMISSION_DENIED');
+      expect(res.json().error.code).toBe('FORBIDDEN');
+      expect(res.json().error.details[0].required_role).toBe('member');
       expect(svc.testAutomation).not.toHaveBeenCalled();
       expect(svc.automationAccess).not.toHaveBeenCalled();
     });

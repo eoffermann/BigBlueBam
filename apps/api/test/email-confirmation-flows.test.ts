@@ -36,6 +36,7 @@ vi.mock('argon2', () => ({
 }));
 vi.mock('../src/services/role-resolver.js', () => ({
   resolveUserOrgRole: vi.fn(async () => 'owner'),
+  resolveMembershipRole: vi.fn(async () => 'owner'),
   setUserOrgRole: vi.fn(async () => undefined),
   resolveOrgUserRoles: vi.fn(async () => new Map()),
   revokeOrgMembership: vi.fn(async () => undefined),

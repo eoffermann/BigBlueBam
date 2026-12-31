@@ -4,15 +4,14 @@ import argon2 from 'argon2';
 import { db } from '../db/index.js';
 import { helpdeskAgentApiKeys } from '../db/schema/helpdesk-agent-api-keys.js';
 import { users } from '../db/schema/bbb-refs.js';
-import { ensureAgentKeyUserIsHelpdeskAgent, resolveAgentKeyOrgId } from './helpdesk-agent-access.js';
+import { authorizeAgentKeyOrg, type VerifiedAgentKey } from './helpdesk-agent-access.js';
 
 /**
  * Verify a per-agent helpdesk API key (HB-28 + HB-49).
  *
- * Extracted for reuse across helpdesk routes that need agent-grade
- * authentication without pulling in the full preHandler from
- * agent.routes.ts. Matches the verification semantics of
- * `requireAgentAuth` there:
+ * The one place a helpdesk agent key is verified: routes/agent.routes.ts
+ * requireAgentAuth, requireAgentAuth below (the dedupe route) and
+ * lib/helpdesk-admin-auth.ts all call it.
  *
  *  - Token MUST be supplied via X-Agent-Key (Bearer collides with
  *    end-customer JWTs on other helpdesk routes).
@@ -24,14 +23,16 @@ import { ensureAgentKeyUserIsHelpdeskAgent, resolveAgentKeyOrgId } from './helpd
  *  - Always run argon2.verify before checking revoked/expired so timing
  *    doesn't leak whether a prefix corresponds to a live key.
  *
- * Returns the Bam user_id owning the key on success, or null on any
- * verification failure. Callers are responsible for translating null
- * into an HTTP response.
+ * Returns the key (its id, the Bam user who holds it and the org it was
+ * issued for, null for a pre-0429 key with no org) on success, or null on
+ * any verification failure. Callers are responsible for translating null
+ * into an HTTP response, and for acting only in the key's org
+ * (lib/helpdesk-agent-access.ts authorizeAgentKeyOrg).
  */
 export async function verifyAgentApiKey(
   request: FastifyRequest,
   token: string | undefined,
-): Promise<string | null> {
+): Promise<VerifiedAgentKey | null> {
   if (!token || token.length < 9) return null;
 
   const prefix = token.slice(0, 8);
@@ -40,13 +41,14 @@ export async function verifyAgentApiKey(
     .select({
       id: helpdeskAgentApiKeys.id,
       bbb_user_id: helpdeskAgentApiKeys.bbb_user_id,
+      org_id: helpdeskAgentApiKeys.org_id,
       key_hash: helpdeskAgentApiKeys.key_hash,
       expires_at: helpdeskAgentApiKeys.expires_at,
       revoked_at: helpdeskAgentApiKeys.revoked_at,
       user_is_active: users.is_active,
       // Agent kill switch: an org admin disabled this agent (see
       // agentDisabledBody in @bigbluebam/shared). Its key stops working here
-      // too. routes/agent.routes.ts repeats this lookup and the same check.
+      // too.
       agent_disabled: sql<boolean>`exists (select 1 from agent_policies ap where ap.agent_user_id = ${users.id} and ap.enabled = false)`,
     })
     .from(helpdeskAgentApiKeys)
@@ -87,7 +89,7 @@ export async function verifyAgentApiKey(
         request.log.warn({ err }, 'Failed to update helpdesk_agent_api_keys.last_used_at');
       });
 
-    return candidate.bbb_user_id;
+    return { keyId: candidate.id, userId: candidate.bbb_user_id, orgId: candidate.org_id ?? null };
   }
 
   return null;
@@ -111,17 +113,18 @@ export function verifiedAgentKeyOrgId(request: FastifyRequest): string | null {
 
 /**
  * Fastify preHandler for agent routes outside agent.routes.ts. Rejects a
- * request without a valid per-agent helpdesk API key (401), then applies
- * the helpdesk agent rule (packages/shared/src/helpdesk-agent.ts) in the
- * org the request acts in (lib/helpdesk-agent-access.ts), the same check
- * agent.routes.ts requireAgentAuth makes: a viewer or guest of that org is
- * refused with 403, key or not. Read the checked org with
- * verifiedAgentKeyOrgId.
+ * request without a valid per-agent helpdesk API key (401), then acts in
+ * the org the key was issued for and applies the helpdesk agent rule
+ * (packages/shared/src/helpdesk-agent.ts) there
+ * (lib/helpdesk-agent-access.ts authorizeAgentKeyOrg), the same check
+ * agent.routes.ts requireAgentAuth makes: 403 for a key with no org, for
+ * X-Org-Id naming another org, and for a viewer or guest of the key's org.
+ * Read the checked org with verifiedAgentKeyOrgId.
  */
 export async function requireAgentAuth(request: FastifyRequest, reply: FastifyReply) {
   const token = request.headers['x-agent-key'] as string | undefined;
-  const userId = await verifyAgentApiKey(request, token);
-  if (!userId) {
+  const key = await verifyAgentApiKey(request, token);
+  if (!key) {
     return reply.status(401).send({
       error: {
         code: 'UNAUTHORIZED',
@@ -131,9 +134,7 @@ export async function requireAgentAuth(request: FastifyRequest, reply: FastifyRe
       },
     });
   }
-  const orgId = await resolveAgentKeyOrgId(request, userId);
-  if (!(await ensureAgentKeyUserIsHelpdeskAgent(request, reply, userId, orgId)) || !orgId) {
-    return reply;
-  }
-  verifiedAgentKeyRequests.set(request, { userId, orgId });
+  const orgId = await authorizeAgentKeyOrg(request, reply, key);
+  if (!orgId) return reply;
+  verifiedAgentKeyRequests.set(request, { userId: key.userId, orgId });
 }

@@ -1346,8 +1346,15 @@ services:
       # The offline transcription callback to banter-api's
       # /v1/internal/transcription-callback carries this secret
       # (X-Internal-Secret), sent only to BANTER_API_INTERNAL_URL.
+      # Every route but /health also requires it inbound (src/internal_auth.py):
+      # 401 without it, 503 when it is unset here.
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       BANTER_API_INTERNAL_URL: http://banter-api:4002
+      # /transcribe downloads recording_url only from this storage endpoint
+      # (same scheme, host and port; src/recording_source.py), within this
+      # many seconds for the whole download.
+      S3_ENDPOINT: http://minio:9000
+      RECORDING_DOWNLOAD_DEADLINE_SECONDS: ${RECORDING_DOWNLOAD_DEADLINE_SECONDS:-600}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:4003/health"]
       interval: 15s

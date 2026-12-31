@@ -18,6 +18,7 @@ import {
   impersonatedApiKeyScope,
   matchApiKey,
   agentDisabledBody,
+  membershipOrgRole,
 } from '@bigbluebam/shared';
 import { authenticateDeviceToken, deviceAuthFailures } from '../lib/device-auth.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
@@ -130,6 +131,7 @@ export async function resolveOrgContext(
     .select({
       org_id: organizationMemberships.org_id,
       role: permissionGroups.legacy_role,
+      group_id: accountGroupMemberships.group_id,
       is_default: organizationMemberships.is_default,
       joined_at: organizationMemberships.joined_at,
     })
@@ -156,7 +158,8 @@ export async function resolveOrgContext(
 
   const memberships: OrgMembership[] = rows.map((r) => ({
     org_id: r.org_id,
-    role: r.role ?? 'member',
+    // A custom group counts as member; no org-scope group row, as guest.
+    role: membershipOrgRole(r.group_id !== null, r.role),
     is_default: r.is_default,
   }));
 

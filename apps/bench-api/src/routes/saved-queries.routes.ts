@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as savedQueryService from '../services/saved-query.service.js';
@@ -48,7 +49,7 @@ export default async function savedQueryRoutes(fastify: FastifyInstance) {
   // POST /saved-queries
   fastify.post(
     '/saved-queries',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = createSchema.parse(request.body);
       const row = await savedQueryService.createSavedQuery(
@@ -63,7 +64,7 @@ export default async function savedQueryRoutes(fastify: FastifyInstance) {
   // PATCH /saved-queries/:id
   fastify.patch<{ Params: { id: string } }>(
     '/saved-queries/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = updateSchema.parse(request.body);
       const row = await savedQueryService.updateSavedQuery(
@@ -78,7 +79,7 @@ export default async function savedQueryRoutes(fastify: FastifyInstance) {
   // DELETE /saved-queries/:id
   fastify.delete<{ Params: { id: string } }>(
     '/saved-queries/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       await savedQueryService.deleteSavedQuery(
         request.params.id,
