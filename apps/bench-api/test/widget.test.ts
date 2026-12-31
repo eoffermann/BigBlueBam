@@ -112,7 +112,7 @@ describe('Widget Service', () => {
 
   describe('createWidget', () => {
     it('creates a widget for valid data source', async () => {
-      const dashCheck = chainable([{ id: DASHBOARD_ID }]);
+      const dashCheck = chainable([{ id: DASHBOARD_ID, created_by: VIEWER.userId }]);
       mockSelect.mockReturnValue(dashCheck);
 
       const widget = makeWidget();
@@ -134,7 +134,7 @@ describe('Widget Service', () => {
     });
 
     it('rejects invalid data source', async () => {
-      const dashCheck = chainable([{ id: DASHBOARD_ID }]);
+      const dashCheck = chainable([{ id: DASHBOARD_ID, created_by: VIEWER.userId }]);
       mockSelect.mockReturnValue(dashCheck);
 
       const { createWidget } = await import('../src/services/widget.service.js');
@@ -152,8 +152,9 @@ describe('Widget Service', () => {
 
   describe('deleteWidget', () => {
     it('deletes a widget', async () => {
-      // The org check loads the widget first.
-      mockSelect.mockReturnValue(chainable([{ widget: makeWidget() }]));
+      // The org check loads the widget first, then the dashboard edit rule
+      // loads its dashboard (created by the caller).
+      mockSelect.mockReturnValue(chainable([{ widget: makeWidget(), created_by: VIEWER.userId }]));
       mockDelete.mockReturnValue(chainable([{ id: WIDGET_ID }]));
 
       const { deleteWidget } = await import('../src/services/widget.service.js');

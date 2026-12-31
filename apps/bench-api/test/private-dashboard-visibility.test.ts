@@ -51,6 +51,7 @@ const WIDGET = '00000000-0000-4000-8000-0000000000c5';
 const AUTHOR = { userId: OWNER_ID, role: 'member', isSuperuser: false };
 const OTHER_MEMBER = { userId: OTHER_ID, role: 'member', isSuperuser: false };
 const OTHER_VIEWER = { userId: OTHER_ID, role: 'viewer', isSuperuser: false };
+const OTHER_GUEST = { userId: OTHER_ID, role: 'guest', isSuperuser: false };
 const ORG_ADMIN = { userId: OTHER_ID, role: 'admin', isSuperuser: false };
 const SUPERUSER = { userId: OTHER_ID, role: 'member', isSuperuser: true };
 
@@ -99,7 +100,22 @@ function widgetRow() {
 function chain(fields: Record<string, unknown> | undefined) {
   const keys = Object.keys(fields ?? {});
   let rows: unknown[];
-  if (keys.includes('widget')) {
+  if (keys.includes('cron_expression')) {
+    // listReports: one scheduled report on the dashboard.
+    rows = [
+      {
+        id: 'report-1',
+        name: 'Weekly marketing',
+        dashboard_id: DASH,
+        dashboard_name: 'Marketing Performance',
+        dashboard_visibility: visibility,
+        dashboard_created_by: OWNER_ID,
+        cron_expression: '0 9 * * 1',
+        delivery_method: 'email',
+        delivery_target: 'skipper@gilligantravel.example',
+      },
+    ];
+  } else if (keys.includes('widget')) {
     rows = [{ widget: widgetRow(), dashboard_visibility: visibility, dashboard_created_by: OWNER_ID }];
   } else if (keys.includes('dashboard_name')) {
     const w = widgetRow();
@@ -270,6 +286,70 @@ describe('Private Bench dashboards and their widgets', () => {
     }
     expect(h.mockDelete).not.toHaveBeenCalled();
     expect(h.mockUpdate).not.toHaveBeenCalled();
+  });
+
+  // Changing a widget changes its dashboard, so widget create, update and
+  // delete follow the dashboard edit rule: below owner and admin, only the
+  // dashboard's creator. A viewer or guest who can read an Organization
+  // dashboard still cannot change its widgets.
+  it("does not let a viewer or guest change widgets on another user's organization dashboard", async () => {
+    visibility = 'organization';
+    const svc = await import('../src/services/widget.service.js');
+    for (const viewer of [OTHER_VIEWER, OTHER_GUEST]) {
+      expect(status(await caught(svc.updateWidget(WIDGET, { name: 'x' }, ORG, viewer)))).toBe(403);
+      expect(status(await caught(svc.deleteWidget(WIDGET, ORG, viewer)))).toBe(403);
+      expect(
+        status(
+          await caught(
+            svc.createWidget(
+              DASH,
+              ORG,
+              {
+                name: 'Added',
+                widget_type: 'kpi_card',
+                data_source: 'bam',
+                entity: 'tasks',
+                query_config: { measures: [{ field: 'id', agg: 'count' }] },
+              },
+              viewer,
+            ),
+          ),
+        ),
+      ).toBe(403);
+    }
+    expect(h.mockUpdate).not.toHaveBeenCalled();
+    expect(h.mockDelete).not.toHaveBeenCalled();
+    expect(h.mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('lets the dashboard creator and an org admin change its widgets', async () => {
+    visibility = 'organization';
+    const written = () => {
+      const obj: Record<string, unknown> = {};
+      for (const m of ['set', 'where', 'values']) obj[m] = vi.fn(() => obj);
+      obj.returning = vi.fn(async () => [widgetRow()]);
+      return obj;
+    };
+    h.mockUpdate.mockImplementation(written);
+    h.mockDelete.mockImplementation(written);
+    const svc = await import('../src/services/widget.service.js');
+    for (const viewer of [AUTHOR, ORG_ADMIN, SUPERUSER]) {
+      await expect(svc.updateWidget(WIDGET, { name: 'x' }, ORG, viewer)).resolves.toMatchObject({ id: WIDGET });
+      await expect(svc.deleteWidget(WIDGET, ORG, viewer)).resolves.toMatchObject({ id: WIDGET });
+    }
+  });
+
+  it("leaves reports on another user's private dashboard out of the report list", async () => {
+    const svc = await import('../src/services/report.service.js');
+    expect(await svc.listReports(ORG, OTHER_MEMBER)).toEqual([]);
+    expect(await svc.listReports(ORG, OTHER_VIEWER)).toEqual([]);
+    for (const viewer of [AUTHOR, ORG_ADMIN]) {
+      const list = await svc.listReports(ORG, viewer);
+      expect(list.map((r) => r.id)).toEqual(['report-1']);
+      expect(list[0]).not.toHaveProperty('dashboard_created_by');
+    }
+    visibility = 'organization';
+    expect((await svc.listReports(ORG, OTHER_MEMBER)).map((r) => r.id)).toEqual(['report-1']);
   });
 
   it('serves a private dashboard to its author and an org admin', async () => {

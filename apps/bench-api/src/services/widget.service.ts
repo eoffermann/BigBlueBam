@@ -7,6 +7,17 @@ import * as queryService from './query.service.js';
 import type { QueryConfig, QueryViewer } from './query.service.js';
 import type { CacheService } from './cache.service.js';
 import { mayReadDashboard, type DashboardViewer } from '../lib/dashboard-visibility.js';
+import { assertMayChangeDashboard } from './dashboard.service.js';
+
+/**
+ * Creating, changing or deleting a widget changes its dashboard, so it
+ * needs what editing the dashboard needs (assertMayChangeDashboard): below
+ * owner and admin, only the dashboard's creator. Viewers and guests cannot
+ * change widgets on a dashboard someone else created.
+ */
+async function mayChangeWidgetsOn(dashboardId: string, orgId: string, viewer: DashboardViewer) {
+  await assertMayChangeDashboard(dashboardId, orgId, viewer.userId, viewer.role, 'edit', viewer.isSuperuser);
+}
 
 // ---------------------------------------------------------------------------
 // Cache singleton — set once from server.ts after Redis is ready
@@ -66,6 +77,8 @@ export async function createWidget(
     .limit(1);
 
   if (!dash || !mayReadDashboard(viewer, dash)) throw notFound('Dashboard not found');
+  // Adding a widget changes the dashboard: the dashboard edit rule applies.
+  await mayChangeWidgetsOn(dashboardId, orgId, viewer);
 
   // Verify data source exists
   const source = getDataSource(input.data_source, input.entity);
@@ -172,8 +185,10 @@ export async function updateWidget(
   orgId: string,
   viewer: DashboardViewer,
 ) {
-  // Verify widget belongs to caller's org, on a dashboard it may read
-  await getWidget(id, orgId, viewer);
+  // Verify widget belongs to caller's org, on a dashboard it may read and
+  // change (the dashboard edit rule).
+  const current = await getWidget(id, orgId, viewer);
+  await mayChangeWidgetsOn(current.dashboard_id, orgId, viewer);
   if (input.data_source && input.entity) {
     const source = getDataSource(input.data_source, input.entity);
     if (!source) throw badRequest(`Unknown data source: ${input.data_source}.${input.entity}`);
@@ -210,8 +225,10 @@ export async function updateWidget(
 // ---------------------------------------------------------------------------
 
 export async function deleteWidget(id: string, orgId: string, viewer: DashboardViewer) {
-  // Verify widget belongs to caller's org, on a dashboard it may read
-  await getWidget(id, orgId, viewer);
+  // Verify widget belongs to caller's org, on a dashboard it may read and
+  // change (the dashboard edit rule).
+  const current = await getWidget(id, orgId, viewer);
+  await mayChangeWidgetsOn(current.dashboard_id, orgId, viewer);
   const [deleted] = await db
     .delete(benchWidgets)
     .where(eq(benchWidgets.id, id))

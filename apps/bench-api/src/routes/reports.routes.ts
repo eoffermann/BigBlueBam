@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as reportService from '../services/report.service.js';
+import { viewerFromUser } from '../services/query.service.js';
 import { requireOrgRole } from '@bigbluebam/permissions';
 
 // ---------------------------------------------------------------------------
@@ -42,6 +43,7 @@ export default async function reportRoutes(fastify: FastifyInstance) {
       const query = z.object({ search: z.string().optional() }).parse(request.query);
       const reports = await reportService.listReports(
         request.user!.org_id,
+        viewerFromUser(request.user!),
         query.search,
       );
       return reply.send({ data: reports });

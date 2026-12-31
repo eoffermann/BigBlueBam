@@ -216,15 +216,19 @@ export async function createDashboard(
  * creator may edit or delete it. A dashboard the caller may not even read
  * (another user's Private dashboard) is reported as not found, as on every
  * read; one it may read but did not create is refused.
+ *
+ * Changing a widget (create, update, delete) is changing its dashboard, so
+ * widget.service.ts applies this same rule to the widget's dashboard.
  */
-async function assertMayChangeDashboard(
+export async function assertMayChangeDashboard(
   id: string,
   orgId: string,
   userId: string | undefined,
   userRole: string,
   verb: 'edit' | 'delete',
+  isSuperuser = false,
 ) {
-  if (userRole === 'owner' || userRole === 'admin') return;
+  if (isSuperuser || userRole === 'owner' || userRole === 'admin') return;
   const [existing] = await db
     .select({ created_by: benchDashboards.created_by, visibility: benchDashboards.visibility })
     .from(benchDashboards)
@@ -232,7 +236,7 @@ async function assertMayChangeDashboard(
     .limit(1);
   if (!existing) throw notFound('Dashboard not found');
   if (!userId || existing.created_by !== userId) {
-    if (!mayReadDashboard({ userId: userId ?? '', role: userRole, isSuperuser: false }, existing)) {
+    if (!mayReadDashboard({ userId: userId ?? '', role: userRole, isSuperuser }, existing)) {
       throw notFound('Dashboard not found');
     }
     throw forbidden(`Only the creator or an org admin can ${verb} this dashboard`);

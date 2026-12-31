@@ -9,23 +9,50 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const ASSET = '00000000-0000-4000-8000-0000000000e1';
 const OTHER_ASSET_COMMENT = '00000000-0000-4000-8000-0000000000e2';
 const SAME_ASSET_COMMENT = '00000000-0000-4000-8000-0000000000e3';
+const OTHER_ASSET = '00000000-0000-4000-8000-0000000000e4';
+const COMMENTS = [
+  { id: SAME_ASSET_COMMENT, asset_id: ASSET },
+  { id: OTHER_ASSET_COMMENT, asset_id: OTHER_ASSET },
+];
 
 const h = vi.hoisted(() => ({
   getAsset: vi.fn(),
   insert: vi.fn(),
-  parentRows: [] as unknown[],
+  // The bin_data_comments table the parent lookup reads.
+  comments: [] as Record<string, unknown>[],
 }));
 
-vi.mock('../src/db/index.js', () => {
-  function chain(rows: () => unknown[]) {
+// The db mock applies the query's WHERE to h.comments: every
+// `"column" = $n` comparison, all ANDed (the shape of the parent lookup).
+// A lookup that leaves out asset_id therefore finds a comment on another
+// item.
+vi.mock('../src/db/index.js', async () => {
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const dialect = new PgDialect();
+  function applyWhere(rows: Record<string, unknown>[], where: unknown) {
+    if (!where) return rows;
+    const q = dialect.sqlToQuery(where as never);
+    const filters = [...q.sql.matchAll(/"(\w+)" = \$(\d+)/g)].map((m) => ({
+      column: m[1]!,
+      value: q.params[Number(m[2]) - 1],
+    }));
+    return rows.filter((r) => filters.every((f) => r[f.column] === f.value));
+  }
+  function chain() {
+    let where: unknown;
     const obj: any = {};
-    obj.then = (ok: Function, bad?: Function) => Promise.resolve(rows()).then(ok as any, bad as any);
-    for (const k of ['from', 'where', 'orderBy', 'limit']) obj[k] = vi.fn(() => obj);
+    obj.where = vi.fn((c: unknown) => {
+      where = c;
+      return obj;
+    });
+    for (const k of ['from', 'orderBy', 'limit']) obj[k] = vi.fn(() => obj);
+    obj.then = (ok: Function, bad?: Function) =>
+      Promise.resolve(applyWhere(h.comments, where)).then(ok as any, bad as any);
     return obj;
   }
   return {
     db: {
-      select: vi.fn(() => chain(() => h.parentRows)),
+      select: vi.fn(() => chain()),
       insert: h.insert,
       update: vi.fn(),
       delete: vi.fn(),
@@ -53,7 +80,7 @@ const VIEWER = { id: '00000000-0000-4000-8000-0000000000e9', org_id: 'org', role
 describe('Bin data comments need read access to the item', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    h.parentRows = [];
+    h.comments = COMMENTS;
     h.getAsset.mockResolvedValue({ id: ASSET, current_version_id: null });
     h.insert.mockImplementation(() => {
       const obj: any = {};
@@ -74,9 +101,8 @@ describe('Bin data comments need read access to the item', () => {
     expect(h.insert).not.toHaveBeenCalled();
   });
 
-  it('refuses a reply to a comment on another item', async () => {
+  it('refuses a reply to a comment that exists, but on another item', async () => {
     const svc = await import('../src/services/data.service.js');
-    h.parentRows = [];
     await expect(
       svc.createComment(ASSET, VIEWER as never, { shape: 'record', body: 'reply', thread_parent_id: OTHER_ASSET_COMMENT }),
     ).rejects.toMatchObject({ statusCode: 404 });
@@ -88,7 +114,6 @@ describe('Bin data comments need read access to the item', () => {
     await expect(svc.createComment(ASSET, VIEWER as never, { shape: 'record', body: 'hi' })).resolves.toMatchObject({
       id: 'new-comment',
     });
-    h.parentRows = [{ id: SAME_ASSET_COMMENT }];
     await expect(
       svc.createComment(ASSET, VIEWER as never, { shape: 'record', body: 'reply', thread_parent_id: SAME_ASSET_COMMENT }),
     ).resolves.toMatchObject({ id: 'new-comment' });

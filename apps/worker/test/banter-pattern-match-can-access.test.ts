@@ -62,6 +62,37 @@ describe('pattern-match channel access uses the internal visibility route', () =
     await expect(canAccess(AGENT, CHANNEL, ORG)).resolves.toBe(false);
   });
 
+  it('drops on a 200 answer without allowed', async () => {
+    for (const body of [{}, { reason: 'ok' }, { allowed: 'true' }, { data: { allowed: true } }, null]) {
+      stubFetch(200, body);
+      const canAccess = job.buildPatternMatchCanAccess(logger, { apiInternalUrl: API, internalServiceSecret: SECRET });
+      await expect(canAccess(AGENT, CHANNEL, ORG)).resolves.toBe(false);
+    }
+  });
+
+  it('bounds the preflight with a timeout signal', async () => {
+    stubFetch(200, { allowed: true });
+    const spy = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const canAccess = job.buildPatternMatchCanAccess(logger, { apiInternalUrl: API, internalServiceSecret: SECRET });
+    await canAccess(AGENT, CHANNEL, ORG);
+    const init = spy.mock.calls[0]![1] as { signal?: AbortSignal };
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(job.CAN_ACCESS_TIMEOUT_MS).toBe(5000);
+  });
+
+  it('drops with a warning when the preflight times out', async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }) as unknown as typeof fetch;
+    (logger.warn as ReturnType<typeof vi.fn>).mockClear();
+    const canAccess = job.buildPatternMatchCanAccess(logger, { apiInternalUrl: API, internalServiceSecret: SECRET });
+    await expect(canAccess(AGENT, CHANNEL, ORG)).resolves.toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout_ms: 5000 }),
+      expect.stringContaining('timed out'),
+    );
+  });
+
   it('drops when the preflight answers non-ok, with no other lookup', async () => {
     stubFetch(401, { error: { code: 'UNAUTHORIZED' } });
     const canAccess = job.buildPatternMatchCanAccess(logger, { apiInternalUrl: API, internalServiceSecret: SECRET });

@@ -47,6 +47,8 @@ import { getDb } from '../utils/db.js';
 const DEFAULT_PER_SUBSCRIBER_HOURLY_CAP = 300;
 // How long to consider a per-subscription rate-limit key alive in Redis.
 const RATE_LIMIT_EXPIRE_SECONDS = 3600;
+// Upper bound on one can_access preflight round-trip. A timeout drops the match.
+export const CAN_ACCESS_TIMEOUT_MS = 5000;
 
 // Internal counters. Exported for tests only.
 export const internalCounters = {
@@ -411,8 +413,10 @@ function hourBucket(now: Date = new Date()): string {
  * banter.channel visibility (guests, archived channels, active org).
  *
  * The subscription's org pins the check: a channel in any other org is
- * refused. A non-ok answer is a refusal; a network error throws, which
- * the handler counts and treats as a refusal too. Exported for tests.
+ * refused. A non-ok answer, an answer without `allowed: true`, and a
+ * timeout (CAN_ACCESS_TIMEOUT_MS, logged) are refusals; any other network
+ * error throws, which the handler counts and treats as a refusal too.
+ * Exported for tests.
  */
 export function buildPatternMatchCanAccess(
   logger: Logger,
@@ -420,19 +424,35 @@ export function buildPatternMatchCanAccess(
 ): PatternMatchDeps['canAccessChannel'] {
   const base = opts.apiInternalUrl.replace(/\/+$/, '');
   return async (subscriberUserId, channelId, orgId) => {
-    const res = await fetch(`${base}/internal/visibility/can-access`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Internal-Service-Secret': opts.internalServiceSecret,
-      },
-      body: JSON.stringify({
-        asker_user_id: subscriberUserId,
-        entity_type: 'banter.channel',
-        entity_id: channelId,
-        ...(orgId ? { org_id: orgId } : {}),
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${base}/internal/visibility/can-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Internal-Service-Secret': opts.internalServiceSecret,
+        },
+        body: JSON.stringify({
+          asker_user_id: subscriberUserId,
+          entity_type: 'banter.channel',
+          entity_id: channelId,
+          ...(orgId ? { org_id: orgId } : {}),
+        }),
+        // Same bound as the other internal calls; a slow api never stalls
+        // the consumer.
+        signal: AbortSignal.timeout(CAN_ACCESS_TIMEOUT_MS),
+      });
+    } catch (err) {
+      const name = (err as { name?: string } | null)?.name;
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        logger.warn(
+          { subscriberUserId, channelId, timeout_ms: CAN_ACCESS_TIMEOUT_MS },
+          'banter-pattern-match: can_access preflight timed out; dropping',
+        );
+        return false;
+      }
+      throw err;
+    }
     if (!res.ok) {
       logger.warn(
         { status: res.status, subscriberUserId, channelId },
