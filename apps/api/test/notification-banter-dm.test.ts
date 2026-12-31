@@ -117,6 +117,23 @@ describe('banter_dm notification channel', () => {
     await banter.close();
   });
 
+  it('asks banter not to add its own dm notification, since Bam writes the bell row', async () => {
+    await fanoutNotification(payload, ['banter_dm']);
+    const req = captured[0]!;
+    expect(req.body).toMatchObject({ source: 'bam-notification', notify: false });
+
+    const banter = await buildBanter();
+    const res = await banter.inject({
+      method: 'POST',
+      url: '/v1/internal/dm',
+      headers: req.headers,
+      payload: req.body as Record<string, unknown>,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(sendInternalDm).toHaveBeenCalledWith(expect.objectContaining({ notify: false }));
+    await banter.close();
+  });
+
   it('skips the DM when there is no actor to send it as', async () => {
     const { actor_user_id: _omit, ...noActor } = payload;
     const results = await fanoutNotification(noActor, ['banter_dm']);

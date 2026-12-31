@@ -124,6 +124,7 @@ export interface BanterDmRequest {
     to_user_id: string;
     content: string;
     source: string;
+    notify: boolean;
   };
 }
 
@@ -156,6 +157,9 @@ export function buildBanterDmRequest(
       to_user_id: payload.recipient_user_id,
       content: content.slice(0, BANTER_DM_MAX_CONTENT),
       source: 'bam-notification',
+      // Bam writes its own bell row for the assignment (enqueueNotification),
+      // so banter must not add a second 'dm' one.
+      notify: false,
     },
   };
 }

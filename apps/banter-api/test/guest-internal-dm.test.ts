@@ -142,3 +142,38 @@ describe('internal DM relay honours the guest role', () => {
     expect(h.channelInserts).toBe(1);
   });
 });
+
+describe('internal DM relay and the recipient notification', () => {
+  async function sendWith(notify: boolean | undefined) {
+    const { sendInternalDm } = await import('../src/services/internal-dm.js');
+    const { emitNotification } = await import('../src/lib/notify.js');
+    vi.mocked(emitNotification).mockClear();
+    h.lookups = [MEMBER, OWNER];
+    h.sender = MEMBER;
+    await sendInternalDm({
+      org_id: ORG,
+      from_user_id: MEMBER,
+      to_user_id: OWNER,
+      content: 'note',
+      ...(notify === undefined ? {} : { notify }),
+    });
+    return vi.mocked(emitNotification);
+  }
+
+  it('emits the dm notification by default', async () => {
+    const emit = await sendWith(undefined);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit.mock.calls[0]![0]).toMatchObject({ user_id: OWNER, category: 'dm' });
+  });
+
+  it('skips the dm notification when notify is false, but still posts the message', async () => {
+    const emit = await sendWith(false);
+    expect(emit).not.toHaveBeenCalled();
+    expect(h.messageInserts).toBe(1);
+  });
+
+  it('emits it when notify is true', async () => {
+    const emit = await sendWith(true);
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+});
