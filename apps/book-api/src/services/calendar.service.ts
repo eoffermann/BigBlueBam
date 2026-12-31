@@ -14,15 +14,44 @@ export interface CalendarEditor {
   canManageAny: boolean;
 }
 
-// A calendar with no owner (owner_user_id null) is managed by org admins and owners only.
-// External connections use the same rule for the calendar they sync into.
-export function mayManageCalendar(calendar: { owner_user_id: string | null }, editor: CalendarEditor): boolean {
-  return editor.canManageAny || calendar.owner_user_id === editor.id;
+/**
+ * The per-org bureau calendar holds Bureau's room bookings. Each event on it
+ * mirrors a bureau_bookings row, and Bureau writes them through the internal
+ * routes (internal.routes.ts POST /internal/events and its cancel). Its
+ * owner_user_id is whoever booked first in the org, which grants nothing.
+ * Through Book's user-facing routes:
+ *   - only an org admin or owner may manage it or put an event on it;
+ *   - only an event's creator (the booking's organizer) or an org admin or
+ *     owner may change or cancel one of its events (mayEditEvent).
+ * A change made in Book does not reach the Bureau booking, so everyone else
+ * is sent to Bureau.
+ */
+export function isBureauCalendar(calendar: { calendar_type: string }): boolean {
+  return calendar.calendar_type === 'bureau';
 }
 
-export function assertMayManageCalendar(calendar: { owner_user_id: string | null }, editor: CalendarEditor) {
+export const BUREAU_CALENDAR_REFUSAL = 'Room bookings are managed in Bureau. Change or cancel the booking there.';
+
+/**
+ * Who may manage a calendar (rename it, delete it, sync a feed into it):
+ * its owner or an org admin or owner. A calendar with no owner
+ * (owner_user_id null), and the bureau calendar, are managed by org admins
+ * and owners only. External connections use the same rule for the calendar
+ * they sync into.
+ */
+export function mayManageCalendar(calendar: CalendarVisibilityFields, editor: CalendarEditor): boolean {
+  if (editor.canManageAny) return true;
+  if (isBureauCalendar(calendar)) return false;
+  return calendar.owner_user_id === editor.id;
+}
+
+export function assertMayManageCalendar(calendar: CalendarVisibilityFields, editor: CalendarEditor) {
   if (!mayManageCalendar(calendar, editor)) {
-    throw forbidden('Only the calendar owner or an org admin or owner can change this calendar');
+    throw forbidden(
+      isBureauCalendar(calendar)
+        ? BUREAU_CALENDAR_REFUSAL
+        : 'Only the calendar owner or an org admin or owner can change this calendar',
+    );
   }
 }
 
@@ -32,21 +61,26 @@ export function assertMayManageCalendar(calendar: { owner_user_id: string | null
  * subscribers, so this is a write to the calendar:
  *   - anyone who may manage the calendar (its owner, or an org admin or
  *     owner), the same rule as editing it;
- *   - any member who can see a shared calendar (team, project, bureau),
- *     the read rule in lib/calendar-visibility.ts.
- * Another member's personal or booking calendar is not open to others.
+ *   - any member who can see a shared team or project calendar, the read
+ *     rule in lib/calendar-visibility.ts.
+ * The bureau calendar is shared for reading but written by Bureau, so only
+ * an org admin or owner may add to it here (isBureauCalendar). Another
+ * member's personal or booking calendar is not open to others.
  */
 export function mayAddEventsToCalendar(calendar: CalendarVisibilityFields, editor: CalendarEditor): boolean {
-  return mayManageCalendar(calendar, editor) || isCalendarVisibleTo(calendar, editor.id);
+  if (mayManageCalendar(calendar, editor)) return true;
+  if (isBureauCalendar(calendar)) return false;
+  return isCalendarVisibleTo(calendar, editor.id);
 }
 
 /**
  * Who may change or cancel an event they can see. The one rule for event
  * writes (updateEvent, deleteEvent in event.service.ts):
- *   - the event's creator;
+ *   - the event's creator (for a room booking, its organizer);
  *   - anyone who may add events to the event's calendar
  *     (mayAddEventsToCalendar): its owner, an org admin or owner, or any
- *     member who can see a shared calendar (team, project, bureau).
+ *     member who can see a shared team or project calendar. On the bureau
+ *     calendar that leaves only an org admin or owner.
  * Being an attendee is not enough: an attendee answers with an RSVP, which
  * is a separate route. `calendar` is null when the event's calendar row is
  * missing; then only the creator or an org admin or owner may edit.
@@ -69,7 +103,11 @@ export function mayEditEvent(
 export async function getCalendarForEvents(id: string, orgId: string, editor: CalendarEditor) {
   const calendar = await getCalendar(id, orgId);
   if (!mayAddEventsToCalendar(calendar, editor)) {
-    throw forbidden('Only the calendar owner or an org admin or owner can add events to this calendar');
+    throw forbidden(
+      isBureauCalendar(calendar)
+        ? BUREAU_CALENDAR_REFUSAL
+        : 'Only the calendar owner or an org admin or owner can add events to this calendar',
+    );
   }
   return calendar;
 }

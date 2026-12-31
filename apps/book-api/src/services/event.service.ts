@@ -11,7 +11,13 @@ import { notFound, badRequest, forbidden } from '../lib/utils.js';
 import { eventUrl } from '../lib/urls.js';
 import { eventVisibleCondition } from '../lib/calendar-visibility.js';
 import { buildSurfaceHuddleRoomName } from '@bigbluebam/shared';
-import { getCalendarForEvents, mayEditEvent, type CalendarEditor } from './calendar.service.js';
+import {
+  BUREAU_CALENDAR_REFUSAL,
+  getCalendarForEvents,
+  isBureauCalendar,
+  mayEditEvent,
+  type CalendarEditor,
+} from './calendar.service.js';
 
 /**
  * Canonical LiveKit room for a Book-native event (D-4). Matches the v2
@@ -186,7 +192,11 @@ async function getEventForEdit(id: string, orgId: string, editor: CalendarEditor
     .limit(1);
 
   if (!mayEditEvent(event, calendar ?? null, editor)) {
-    throw forbidden('Only the event creator, the calendar owner or an org admin or owner can change this event');
+    throw forbidden(
+      calendar && isBureauCalendar(calendar)
+        ? BUREAU_CALENDAR_REFUSAL
+        : 'Only the event creator, the calendar owner or an org admin or owner can change this event',
+    );
   }
   return event;
 }

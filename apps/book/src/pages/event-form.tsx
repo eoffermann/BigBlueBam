@@ -2,7 +2,9 @@ import { useState, useEffect, useMemo } from 'react';
 import { ArrowLeft, Save, Loader2 } from 'lucide-react';
 import { useEvent, useCreateEvent, useUpdateEvent } from '@/hooks/use-events';
 import { useCalendars } from '@/hooks/use-calendars';
+import { calendarsForEventPicker } from '@/lib/event-calendars';
 import { cn } from '@/lib/utils';
+import { useAuthStore } from '@/stores/auth.store';
 
 interface EventFormPageProps {
   eventId?: string;
@@ -55,8 +57,14 @@ export function EventFormPage({ eventId, onNavigate }: EventFormPageProps) {
   const createEvent = useCreateEvent();
   const updateEvent = useUpdateEvent(eventId ?? '');
 
-  const calendars = calData?.data ?? [];
+  const user = useAuthStore((s) => s.user);
   const event = eventData?.data;
+  // The bureau calendar of room bookings is offered only to org admins and
+  // owners, or when the event being edited is already on it.
+  const calendars = useMemo(
+    () => calendarsForEventPicker(calData?.data ?? [], user, event?.calendar_id),
+    [calData, user, event?.calendar_id],
+  );
 
   // Form state
   const [title, setTitle] = useState('');

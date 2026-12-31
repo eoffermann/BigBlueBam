@@ -99,7 +99,11 @@ async function assertMayTargetCalendar(
   editor: CalendarEditor,
 ): Promise<void> {
   const [cal] = await db
-    .select({ id: bookCalendars.id, owner_user_id: bookCalendars.owner_user_id })
+    .select({
+      id: bookCalendars.id,
+      owner_user_id: bookCalendars.owner_user_id,
+      calendar_type: bookCalendars.calendar_type,
+    })
     .from(bookCalendars)
     .where(and(eq(bookCalendars.id, calendarId), eq(bookCalendars.organization_id, orgId)))
     .limit(1);
@@ -276,7 +280,11 @@ async function resolveTargetCalendarId(
 ): Promise<string> {
   if (connection.calendar_id) {
     const [cal] = await db
-      .select({ id: bookCalendars.id, owner_user_id: bookCalendars.owner_user_id })
+      .select({
+        id: bookCalendars.id,
+        owner_user_id: bookCalendars.owner_user_id,
+        calendar_type: bookCalendars.calendar_type,
+      })
       .from(bookCalendars)
       .where(and(eq(bookCalendars.id, connection.calendar_id), eq(bookCalendars.organization_id, orgId)))
       .limit(1);
