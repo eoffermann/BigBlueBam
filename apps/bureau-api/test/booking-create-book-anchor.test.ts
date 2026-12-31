@@ -39,6 +39,7 @@ function filterBookings(rows: Record<string, unknown>[], where: unknown): Record
 const h = vi.hoisted(() => ({
   bookingRows: [] as Record<string, unknown>[],
   inserts: [] as Record<string, unknown>[],
+  insertError: null as unknown,
   getBookEvent: vi.fn(async (..._args: unknown[]): Promise<unknown> => null),
   createBookEvent: vi.fn(async (..._args: unknown[]) => ({ bookEventId: 'minted', meetingUrl: null })),
   tables: {} as { bookings?: unknown },
@@ -74,6 +75,7 @@ vi.mock('../src/db/index.js', () => {
       insert: () => ({
         values: (v: Record<string, unknown>) => ({
           returning: async () => {
+            if (h.insertError) throw h.insertError;
             h.inserts.push(v);
             return [
               {
@@ -142,6 +144,15 @@ vi.mock('../src/services/book-client.service.js', () => {
 import bookingsRoutes from '../src/routes/bookings.routes.js';
 import { bureauBookings } from '../src/db/schema/bureau.js';
 import { BookClientError } from '../src/services/book-client.service.js';
+import { scheduleBookingLifecycle } from '../src/services/booking-queue.service.js';
+
+/** A postgres-js style unique_violation on the named index. */
+function uniqueViolation(constraint: string) {
+  return Object.assign(new Error(`duplicate key value violates unique constraint "${constraint}"`), {
+    code: '23505',
+    constraint_name: constraint,
+  });
+}
 
 h.tables.bookings = bureauBookings;
 
@@ -176,6 +187,8 @@ async function createBooking(body: Record<string, unknown>) {
 beforeEach(() => {
   h.bookingRows = [];
   h.inserts = [];
+  h.insertError = null;
+  vi.mocked(scheduleBookingLifecycle).mockClear();
   h.getBookEvent.mockReset();
   h.getBookEvent.mockResolvedValue(null);
   h.createBookEvent.mockClear();
@@ -244,6 +257,27 @@ describe('booking create with a supplied book_event_id', () => {
     expect(res.statusCode).toBe(503);
     expect(res.json().error.code).toBe('BOOK_UNAVAILABLE');
     expect(h.inserts).toHaveLength(0);
+  });
+
+  it('refuses the id when a concurrent create anchored it between the check and the insert', async () => {
+    h.getBookEvent.mockResolvedValue(bureauEvent);
+    h.insertError = uniqueViolation('bureau_bookings_active_book_event_uidx');
+    const res = await createBooking({ book_event_id: EVENT });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.details).toEqual([
+      { field: 'book_event_id', issue: 'not_a_bureau_event' },
+    ]);
+    expect(h.inserts).toHaveLength(0);
+    expect(scheduleBookingLifecycle).not.toHaveBeenCalled();
+  });
+
+  it('does not report another unique violation as an unavailable anchor', async () => {
+    h.getBookEvent.mockResolvedValue(bureauEvent);
+    h.insertError = uniqueViolation('bureau_bookings_pkey');
+    const res = await createBooking({ book_event_id: EVENT });
+    expect(res.statusCode).toBe(500);
+    expect(h.inserts).toHaveLength(0);
+    expect(scheduleBookingLifecycle).not.toHaveBeenCalled();
   });
 
   it('anchors to a verified bureau event without minting a new one', async () => {
