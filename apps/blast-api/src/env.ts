@@ -34,9 +34,14 @@ const envSchema = z.object({
   // Tracking base URL (public-facing URL for tracking pixels and click redirects)
   TRACKING_BASE_URL: z.string().default('http://localhost'),
 
-  // Webhook authentication secret — if set, inbound webhook requests must
-  // include a matching X-Webhook-Secret header. Optional for backward compat.
-  BLAST_WEBHOOK_SECRET: z.string().min(16).optional(),
+  // Webhook authentication secret. The bounce and complaint webhooks accept
+  // only requests whose X-Webhook-Secret header matches it, and refuse every
+  // request (503) while it is unset. Empty is treated as unset because
+  // docker-compose interpolation turns an unset reference into ''.
+  BLAST_WEBHOOK_SECRET: z.preprocess(
+    (v) => (typeof v === 'string' && v.length === 0 ? undefined : v),
+    z.string().min(16).optional(),
+  ),
 
   COOKIE_DOMAIN: z.string().optional(),
   COOKIE_SECURE: z.coerce.boolean().default(false),

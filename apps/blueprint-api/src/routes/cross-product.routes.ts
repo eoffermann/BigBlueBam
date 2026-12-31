@@ -14,6 +14,7 @@
  * `promote-to-task` pattern.
  */
 import type { FastifyInstance } from 'fastify';
+import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { publishBoltEvent } from '@bigbluebam/shared';
 import { requireOrgRole } from '@bigbluebam/permissions';
@@ -28,6 +29,17 @@ import {
   PermissionCheckUnavailableError,
 } from '../lib/errors.js';
 import { env } from '../env.js';
+
+/** Constant-time string compare that does not leak the length either. */
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return timingSafeEqual(bufA, bufB);
+}
 
 function mapErr(err: unknown, requestId: string) {
   if (err instanceof PermissionCheckUnavailableError) {
@@ -168,7 +180,7 @@ export default async function crossProductRoutes(fastify: FastifyInstance) {
       if (
         !env.INTERNAL_SERVICE_SECRET ||
         typeof provided !== 'string' ||
-        provided !== env.INTERNAL_SERVICE_SECRET
+        !timingSafeStringEqual(provided, env.INTERNAL_SERVICE_SECRET)
       ) {
         return reply.status(401).send({
           error: {

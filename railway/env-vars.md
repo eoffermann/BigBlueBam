@@ -273,6 +273,7 @@ with **R**, optional with `o`.
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `BLAST_WEBHOOK_SECRET` | user | `<openssl rand -hex 32>` | Set when Blast starts real sending. The email provider sends it in the X-Webhook-Secret header on <frontend-public-url>/blast/api/v1/webhooks/bounce and /complaint. Unset = both webhooks answer 503 and no bounces or complaints are recorded. Min 16 chars. |
 
 ### bench-api
 

@@ -245,6 +245,14 @@ Blast handles opens, clicks, and unsubscribes through endpoints that run without
 
 Your email provider can notify Blast of bounces and complaints. When a bounce arrives, Blast marks the recipient bounced and increments the bounced counter. When a spam complaint arrives, Blast marks the recipient complained, increments the complaints counter, and automatically unsubscribes that address org-wide. There is no UI for this; the results show up in your campaign and analytics counters.
 
+The webhooks are turned off until the server operator sets a shared secret. Until then both answer `503` with the code `BLAST_WEBHOOK_UNCONFIGURED` and record nothing, so bounces and complaints are not counted. When you first use Blast for real sending, the operator does this once:
+
+1. Generate a secret of at least 16 characters, for example with `openssl rand -hex 32`.
+2. Set it as `BLAST_WEBHOOK_SECRET` on the blast-api service. On Docker Compose, put it in `.env` and run `docker compose up -d --force-recreate blast-api`. On Railway, add it to the blast-api service's variables.
+3. In the email provider's webhook settings, point the bounce notification at `https://<your-domain>/blast/api/v1/webhooks/bounce` and the complaint notification at `https://<your-domain>/blast/api/v1/webhooks/complaint`, and have the provider send the secret in the `X-Webhook-Secret` header.
+
+A request with a missing or wrong `X-Webhook-Secret` header gets `401` and is ignored.
+
 ### Why a send was rejected
 
 When you click **Send Now** (or schedule a campaign through the API), Blast runs a CAN-SPAM compliance check before sending. The campaign is rejected with a validation error unless its HTML body contains both:
@@ -420,7 +428,7 @@ Like every BigBlueBam app, Blast carries the persistent Bureau presence dock, so
 
 **Who:** No operator; the system handles this.
 **Goal:** Honor unsubscribes and record bounces and complaints without manual work.
-**Before you start:** A campaign has sent and your provider can post bounce/complaint notifications.
+**Before you start:** A campaign has sent, `BLAST_WEBHOOK_SECRET` is set on blast-api, and your provider posts bounce/complaint notifications with that secret in the `X-Webhook-Secret` header (see "Provider webhooks" above).
 
 **Steps**
 

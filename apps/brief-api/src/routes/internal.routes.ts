@@ -51,10 +51,16 @@ async function requireInternalSecret(
 ) {
   const configured = env.INTERNAL_SERVICE_SECRET;
   if (!configured) {
-    request.log.warn(
-      'INTERNAL_SERVICE_SECRET is not configured — internal routes are unprotected.',
-    );
-    return;
+    // Fail closed: with no secret configured no caller can authenticate.
+    // The boot check reports the missing key (internal_addresses readiness).
+    return reply.status(503).send({
+      error: {
+        code: 'INTERNAL_AUTH_UNCONFIGURED',
+        message: 'Internal service secret is not configured on this Brief API instance',
+        details: [],
+        request_id: request.id,
+      },
+    });
   }
   const header =
     request.headers['x-internal-service-secret'] ??
