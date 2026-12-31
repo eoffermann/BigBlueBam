@@ -295,6 +295,27 @@ describe('dedupe-decisions service: one row per pair per org', () => {
     expect(res.ok).toBe(true);
     if (res.ok) expect(res.created).toBe(false);
   });
+
+  it('goes round only once: a second lost insert is an error, not another retry', async () => {
+    const { recordDecision } = await import('../src/services/dedupe-decisions.service.js');
+    for (let round = 0; round < 2; round++) {
+      mockSelectLimit([{ kind: 'human' }]);
+      mockSelectLimit([]);
+      mockInsertReturning([]);
+    }
+    await expect(
+      recordDecision({
+        org_id: ORG_A,
+        actor_user_id: HUMAN_USER,
+        actor_is_org_admin: false,
+        entity_type: 'bond.contact',
+        id_a: ENTITY_A,
+        id_b: ENTITY_B,
+        decision: 'duplicate',
+      }),
+    ).rejects.toThrow('dedupe-decisions insert returned no row');
+    expect(mockDb.insert).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('dedupe-decisions service: canonical pair helper', () => {

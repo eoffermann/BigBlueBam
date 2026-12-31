@@ -265,6 +265,18 @@ describe('who may record a decision', () => {
     expect(loadViewMock).toHaveBeenCalledWith(CALLER, ORG);
   });
 
+  it('a member who cannot see the entity that sorts first gets 404 too', async () => {
+    as('member');
+    // Sorts before every SEEN_* id, so it becomes id_a after canonicalizing.
+    const HIDDEN_LOW = '05000000-0000-4000-8000-000000000001';
+    selectQueue.push([{ kind: 'human' }], [priorHumanRow('bond.contact', HIDDEN_LOW, SEEN_1)]);
+    inserted.rows = [priorHumanRow('bond.contact', HIDDEN_LOW, SEEN_1)];
+    const res = await post({ ...body, id_a: SEEN_1, id_b: HIDDEN_LOW });
+    expect(res.statusCode).toBe(404);
+    expect(selects()).toBe(1);
+    expect(writes()).toBe(0);
+  });
+
   it('an agent who cannot see an entity gets 404 and no prior_decision', async () => {
     as('member');
     selectQueue.push(
@@ -429,6 +441,8 @@ describe('the pending scan is bounded per request', () => {
   it.each([
     [undefined, 50],
     [1, 1],
+    // A scan page (70) that does not divide the budget (200): the last read is trimmed.
+    [70, 70],
     [200, 200],
   ])('limit %s: a member who can see nothing reads at most max(2*limit, 200) rows', async (q, limit) => {
     as('member');
