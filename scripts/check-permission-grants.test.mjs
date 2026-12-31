@@ -161,9 +161,28 @@ const GRANTS_SQL = (rows) =>
     'INSERT INTO permission_group_defaults (group_id, permission_id, granted) VALUES',
     rows.map(([role, id, g]) => `  ('${GROUP_IDS[role]}', '${id}', ${g})`).join(',\n'),
     'ON CONFLICT (group_id, permission_id) DO NOTHING;',
+    BASELINE_SQL([...new Set(rows.map(([, id]) => id))]),
   ].join('\n');
 
-const ALL = (id, owner = true, admin = true, member = true, viewer = false, guest = false) => [
+// Copies the factory-defaults baseline from the built-in defaults for ids.
+const BASELINE_SQL = (ids) =>
+  [
+    'INSERT INTO permission_group_defaults_baseline (group_id, permission_id, granted)',
+    'SELECT pgd.group_id, pgd.permission_id, pgd.granted',
+    '  FROM permission_group_defaults pgd',
+    ` WHERE pgd.permission_id IN (${ids.map((id) => `'${id}'`).join(', ')})`,
+    'ON CONFLICT (group_id, permission_id) DO NOTHING;',
+  ].join('\n');
+
+// Built-in defaults without the baseline copy.
+const GRANTS_ONLY_SQL = (rows) =>
+  [
+    'INSERT INTO permission_group_defaults (group_id, permission_id, granted) VALUES',
+    rows.map(([role, id, g]) => `  ('${GROUP_IDS[role]}', '${id}', ${g})`).join(',\n'),
+    'ON CONFLICT (group_id, permission_id) DO NOTHING;',
+  ].join('\n');
+
+const ALL =(id, owner = true, admin = true, member = true, viewer = false, guest = false) => [
   ['owner', id, owner], ['admin', id, admin], ['member', id, member], ['viewer', id, viewer], ['guest', id, guest],
 ];
 
@@ -259,6 +278,88 @@ test('an owner-only grant must be listed as deliberate', () => {
     const { errors, ownerOnly } = checkPermissionGrants(root);
     assert.deepEqual(ownerOnly, ['demo.widget.purge']);
     assert.ok(errors.some((e) => e.startsWith('demo.widget.purge: granted to Owner only')), errors.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('without 0427 the verify-email id has built-in defaults but no baseline rows', () => {
+  const { errors } = checkPermissionGrants(ROOT, { exclude: ['0427_permissions_baseline_user_verify_email.sql'] });
+  assert.deepEqual(errors, [
+    'bam.user_verify_email.create: built-in default for owner, admin, member, viewer, guest has no permission_group_defaults_baseline row',
+  ]);
+});
+
+test('every built-in default row in the committed tree has a baseline row with the same value', () => {
+  const { state } = replayMigrations(ROOT);
+  for (const role of ['owner', 'admin', 'member', 'viewer', 'guest']) {
+    for (const id of state.defaults[role].keys()) {
+      assert.ok(state.baseline[role].has(id), `${role} ${id}: no baseline row`);
+    }
+  }
+});
+
+test('built-in defaults without a baseline row fail, and pass once the baseline is copied', () => {
+  const base = { permissions: [perm('demo.widget.create')], gates: ['demo.widget.create'] };
+  const bad = makeRepo({
+    ...base,
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.create']),
+      '0501_b.sql': GRANTS_ONLY_SQL(ALL('demo.widget.create')),
+    },
+  });
+  const good = makeRepo({
+    ...base,
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.create']),
+      '0501_b.sql': GRANTS_ONLY_SQL(ALL('demo.widget.create')),
+      '0502_c.sql': BASELINE_SQL(['demo.widget.create']),
+    },
+  });
+  try {
+    assert.deepEqual(checkPermissionGrants(bad).errors, [
+      'demo.widget.create: built-in default for owner, admin, member, viewer, guest has no permission_group_defaults_baseline row',
+    ]);
+    assert.deepEqual(checkPermissionGrants(good).errors, []);
+  } finally {
+    rmSync(bad, { recursive: true, force: true });
+    rmSync(good, { recursive: true, force: true });
+  }
+});
+
+test('a baseline copy narrowed to other ids does not cover the id', () => {
+  const root = makeRepo({
+    permissions: [perm('demo.widget.create'), perm('demo.widget.list')],
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.create', 'demo.widget.list']),
+      '0501_b.sql': GRANTS_ONLY_SQL([...ALL('demo.widget.create'), ...ALL('demo.widget.list', true, true, true, true)]),
+      '0502_c.sql': BASELINE_SQL(['demo.widget.list']),
+    },
+    gates: ['demo.widget.create', 'demo.widget.list'],
+  });
+  try {
+    const { errors } = checkPermissionGrants(root);
+    assert.deepEqual(errors, [
+      'demo.widget.create: built-in default for owner, admin, member, viewer, guest has no permission_group_defaults_baseline row',
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an unrecognized write to permission_group_defaults_baseline is reported', () => {
+  const root = makeRepo({
+    permissions: [perm('demo.widget.create')],
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.create']),
+      '0501_b.sql': GRANTS_SQL(ALL('demo.widget.create')),
+      '0502_c.sql': 'DELETE FROM permission_group_defaults_baseline WHERE permission_id = \'demo.widget.create\';',
+    },
+    gates: ['demo.widget.create'],
+  });
+  try {
+    const { errors } = checkPermissionGrants(root);
+    assert.ok(errors.some((e) => e.includes('unrecognized_baseline_write')), errors.join('\n'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

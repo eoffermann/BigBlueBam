@@ -450,6 +450,80 @@ function applyGenericStatement(state, stmt, file, problems) {
   problems.push({ file, kind: 'unrecognized_group_default_write', detail: head.slice(0, 160) });
 }
 
+const PGDB_WRITE = /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?permission_group_defaults_baseline\b/i;
+
+/**
+ * Recognized writes to permission_group_defaults_baseline, the factory
+ * defaults "Reset to defaults" restores (applied for every migration,
+ * historic ones included, since HISTORIC_EFFECTS covers only the live
+ * defaults):
+ *
+ *   A. INSERT INTO permission_group_defaults_baseline (group_id, permission_id, granted[, snapshot_at])
+ *      SELECT ... FROM permission_group_defaults [pgd] [WHERE ...]
+ *      ON CONFLICT (group_id, permission_id) DO NOTHING | DO UPDATE SET granted = EXCLUDED.granted
+ *      Copies the current built-in defaults. Group uuid literals in the
+ *      statement narrow it to those groups; permission id literals narrow
+ *      it to those ids.
+ *
+ *   B. INSERT INTO permission_group_defaults_baseline ... VALUES tuples
+ *      (plain or as a guarded SELECT v.* FROM (VALUES ...)), as for
+ *      permission_group_defaults.
+ *
+ *   C. UPDATE permission_group_defaults_baseline SET granted = true|false
+ *       WHERE group_id = '<group uuid>' AND permission_id IN ('<id>', ...)
+ *      (or permission_id = '<id>'), optionally AND granted = true|false.
+ */
+function applyBaselineStatement(state, stmt, file, problems) {
+  if (!PGDB_WRITE.test(stmt)) return;
+  const head = stmt.replace(/\s+/g, ' ').trim();
+
+  if (/^INSERT INTO permission_group_defaults_baseline \( ?group_id, ?permission_id, ?granted(?:, ?snapshot_at)? ?\)/i.test(head)) {
+    const mode = conflictMode(stmt);
+    const tuples = parseGrantTuples(stmt);
+    if (mode && tuples.length) {
+      for (const t of tuples) {
+        const role = roleForGroupId(t.groupId);
+        if (!role || !state.present.has(t.permissionId)) continue;
+        const m = state.baseline[role];
+        if (mode === 'update' || !m.has(t.permissionId)) m.set(t.permissionId, t.granted);
+      }
+      return;
+    }
+    if (mode && /\bFROM\s+permission_group_defaults\b(?!_)/i.test(stmt)) {
+      const literals = stringLiterals(stmt);
+      const roles = literals.map((s) => roleForGroupId(s)).filter(Boolean);
+      const ids = new Set(literals.filter((s) => ID_LITERAL.test(s)));
+      for (const role of roles.length ? [...new Set(roles)] : ROLES) {
+        const m = state.baseline[role];
+        for (const [id, granted] of state.defaults[role]) {
+          if (ids.size && !ids.has(id)) continue;
+          if (mode === 'update' || !m.has(id)) m.set(id, granted);
+        }
+      }
+      return;
+    }
+  }
+
+  const upd = head.match(
+    /^UPDATE permission_group_defaults_baseline SET granted = (true|false) WHERE group_id = '([0-9a-fA-F-]{36})'(?:::uuid)? AND permission_id (?:= '([^']+)'|IN \(([^)]*)\))(?: AND granted = (true|false))?$/i,
+  );
+  if (upd) {
+    const role = roleForGroupId(upd[2]);
+    const granted = upd[1].toLowerCase() === 'true';
+    const ids = upd[3] ? [upd[3]] : stringLiterals(upd[4]);
+    const onlyIf = upd[5] ? upd[5].toLowerCase() === 'true' : null;
+    if (role) {
+      const m = state.baseline[role];
+      for (const id of ids) {
+        if (m.has(id) && (onlyIf === null || m.get(id) === onlyIf)) m.set(id, granted);
+      }
+    }
+    return;
+  }
+
+  problems.push({ file, kind: 'unrecognized_baseline_write', detail: head.slice(0, 160) });
+}
+
 function applyCatalogStatement(state, stmt, file) {
   const head = stmt.replace(/\s+/g, ' ').trim();
   if (/^INSERT INTO permissions ?\(/i.test(head)) {
@@ -468,9 +542,10 @@ function applyCatalogStatement(state, stmt, file) {
       if (!ID_LITERAL.test(id)) continue;
       state.present.delete(id);
       state.insertedBy.delete(id);
-      // permission_group_defaults.permission_id is ON DELETE CASCADE.
+      // permission_group_defaults(_baseline).permission_id is ON DELETE CASCADE.
       for (const role of ROLES) {
         state.defaults[role].delete(id);
+        state.baseline[role].delete(id);
         state.firstDefaultFrom[role].delete(id);
       }
     }
@@ -504,6 +579,8 @@ export function replayMigrations(root, options = {}) {
   const state = {
     present: new Set(),
     defaults: Object.fromEntries(ROLES.map((r) => [r, new Map()])),
+    // Per role: catalog id -> granted in permission_group_defaults_baseline.
+    baseline: Object.fromEntries(ROLES.map((r) => [r, new Map()])),
     pendingGrants: new Set(),
     // Catalog id -> the migration that inserted it.
     insertedBy: new Map(),
@@ -527,6 +604,7 @@ export function replayMigrations(root, options = {}) {
     for (const stmt of splitSql(text)) {
       applyCatalogStatement(state, stmt, file);
       if (!historic) applyGenericStatement(state, stmt, file, problems);
+      applyBaselineStatement(state, stmt, file, problems);
     }
     if (historic) {
       HISTORIC_EFFECTS[file](state, catalogAsOf(catalog, file, isReadUpdates));
