@@ -224,6 +224,9 @@ export const APP_SERVICES = [
       optional: ['BOLT_API_INTERNAL_URL', 
         'CORS_ORIGIN', 'LOG_LEVEL',
         'INTERNAL_SERVICE_SECRET',
+        // Set by the operator when Blast starts real sending; until then the
+        // bounce and complaint webhooks answer 503.
+        'BLAST_WEBHOOK_SECRET',
         // No SMTP here: blast-api sends no email itself — the worker does
         // (apps/worker/src/jobs/blast-send.job.ts), and the worker catalog
         // carries the SMTP_* + EMAIL_FROM fallback.
