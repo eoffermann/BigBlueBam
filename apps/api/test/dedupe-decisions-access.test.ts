@@ -55,7 +55,7 @@ const { mockDb, selectQueue, calls, table, inserted, checkManyMock, loadViewMock
       return chain(call, () => rows);
     }),
     insert: vi.fn((...args: unknown[]) => chain(start('insert', args), () => inserted.rows)),
-    update: vi.fn((...args: unknown[]) => chain(start('update', args), () => [])),
+    update: vi.fn((...args: unknown[]) => chain(start('update', args), () => inserted.rows)),
     delete: vi.fn((...args: unknown[]) => chain(start('delete', args), () => [])),
   };
   return { mockDb, selectQueue, calls, table, inserted, checkManyMock, loadViewMock };
@@ -185,6 +185,9 @@ const body = { entity_type: 'bond.contact', id_a: SEEN_1, id_b: SEEN_2, decision
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  // Drop any unused mockResolvedValueOnce so it cannot leak into the next test.
+  loadViewMock.mockReset();
+  checkManyMock.mockReset();
   selectQueue.length = 0;
   calls.length = 0;
   table.length = 0;
@@ -253,6 +256,7 @@ describe('who may record a decision', () => {
     as('member');
     // Kind lookup, then the existing row a successful write would update.
     selectQueue.push([{ kind: 'human' }], [priorHumanRow('bond.contact', SEEN_1, HIDDEN_1)]);
+    inserted.rows = [priorHumanRow('bond.contact', SEEN_1, HIDDEN_1)];
     const res = await post({ ...body, id_b: HIDDEN_1 });
     expect(res.statusCode).toBe(404);
     expect(res.json().error.code).toBe('NOT_FOUND');
