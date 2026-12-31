@@ -303,7 +303,7 @@ describe('browsing public channels', () => {
 });
 
 describe('listActiveNonGuestOrgMemberIds', () => {
-  it('excludes users holding the guest role in the org', async () => {
+  it('excludes users holding the guest role in the org, and users with no org-scope group row', async () => {
     const { users } = await import('../src/db/schema/index.js');
     const { guestInOrgSql } = await vi.importActual<typeof import('../src/lib/guest-access.js')>(
       '../src/lib/guest-access.js',
@@ -311,7 +311,10 @@ describe('listActiveNonGuestOrgMemberIds', () => {
     const { sql } = await import('drizzle-orm');
     const q = new PgDialect().sqlToQuery(guestInOrgSql(sql`${users.id}`, ORG));
     expect(q.sql).toContain('account_group_memberships');
-    expect(q.sql).toContain("pg.legacy_role = 'guest'");
+    // A guest is anyone without a non-guest group row (membershipOrgRole):
+    // the Guest group, or no row at all; a custom group is not a guest.
+    expect(q.sql.replace(/\s+/g, ' ')).toMatch(/^NOT EXISTS \(/);
+    expect(q.sql).toContain("(pg.legacy_role IS NULL OR pg.legacy_role <> 'guest')");
     expect(q.sql).toContain('"users"."id"');
     expect(q.params).toEqual([ORG]);
   });

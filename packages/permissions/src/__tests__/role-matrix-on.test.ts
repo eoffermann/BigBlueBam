@@ -162,6 +162,12 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bench.scheduled_report.update': 'AADDD',
     'bench.scheduled_report.delete': 'AADDD',
     'bench.report.generate': 'AADDD',
+    // The manual materialized-view refresh is org-admin only
+    // (requireOrgRole('admin') in materialized-views.routes.ts): the route id
+    // and the bench_refresh_materialized_view tool id (0428).
+    'bench.materialized_view_refresh.create': 'AADDD',
+    'bench.materialized_view.refresh': 'AADDD',
+    'bench.materialized_views.list': 'AAAAD',
   },
   bill: {
     'bill.invoice.create': 'AAADD',
@@ -324,7 +330,9 @@ for (const [appName, cases] of Object.entries(MATRIX)) {
 const LATE_GRANTS = '0421_permissions_grants_match_admin_and_run_history_rules.sql';
 // The grants migration that aligns read-only MCP tool ids with their routes.
 const MCP_TOOL_GRANTS = '0423_permissions_read_only_mcp_tools_match_their_routes.sql';
-const LATE_GRANT_FILES = [LATE_GRANTS, MCP_TOOL_GRANTS];
+// The grants migration that makes the Bench materialized-view refresh admin only.
+const MV_REFRESH_GRANTS = '0428_permissions_bench_mv_refresh_admin_only.sql';
+const LATE_GRANT_FILES = [LATE_GRANTS, MCP_TOOL_GRANTS, MV_REFRESH_GRANTS];
 
 interface SimRow {
   user: string;
@@ -463,7 +471,7 @@ describe('enforcement on: detached memberships', () => {
       snapshots[role] = snap;
     }
 
-    // 0421 then 0423, starting from the group defaults before either ran.
+    // 0421, 0423 then 0428, starting from the group defaults before any ran.
     const pgd = new Map<string, boolean>();
     for (const role of ROLES) {
       for (const [id, granted] of mid.defaults[role]) pgd.set(`${groupIds[role]}:${id}`, granted);
@@ -518,6 +526,8 @@ describe('enforcement on: detached memberships', () => {
     'bill.payment.delete': 'AADDD',
     'blip.key.create': 'AADDD',
     'bench.report.create': 'AADDD',
+    'bench.materialized_view_refresh.create': 'AADDD',
+    'bench.materialized_view.refresh': 'AADDD',
     'bearing.create.period': 'AADDD',
     'bolt.execution.list': 'AAADD',
     'bolt.events.recent': 'AAADD',
@@ -658,6 +668,74 @@ describe('enforcement on: 0421 changes only the groups and ids it names', () => 
     expect(decide('member', OVERRIDE_ID)).toBe('allow');
     expect(decide('viewer', 'bolt.execution.list')).toBe('deny');
     expect(decide('member', 'bolt.execution.list')).toBe('allow');
+  });
+});
+
+describe('enforcement on: 0428 changes only the group and ids it names', () => {
+  // The database as 0428 finds it: every migration before it has run, and an
+  // operator has since denied one of 0428's ids to the built-in Admin group.
+  // Detached Member and Admin users hold snapshot rows for both ids; the
+  // detached Member's row for the tool id is an operator override.
+  const IDS = ['bench.materialized_view_refresh.create', 'bench.materialized_view.refresh'];
+  const OVERRIDE_ID = 'bench.materialized_view.refresh';
+  let changes: Map<string, boolean>;
+  let pre: SimDb;
+  let post: SimDb;
+  const row = (db: SimDb, user: string, id: string) =>
+    db.account.find((r) => r.user === user && r.permission_id === id)!;
+
+  beforeAll(async () => {
+    const model = await loadModel();
+    const sqlText = await readMigration(MV_REFRESH_GRANTS);
+    changes = groupDefaultChanges(sqlText, model.splitSql);
+    const preState = model.replayMigrations(repoRoot, { exclude: [MV_REFRESH_GRANTS] }).state;
+    const pgd = new Map<string, boolean>();
+    for (const role of ROLES) {
+      for (const [id, granted] of preState.defaults[role]) pgd.set(`${groupIds[role]}:${id}`, granted);
+    }
+    const baseline = new Map(pgd);
+    pgd.set(`${groupIds.admin}:${IDS[0]}`, false);
+    const account: SimRow[] = [];
+    for (const role of ['member', 'admin'] as const) {
+      for (const id of IDS) {
+        const override = role === 'member' && id === OVERRIDE_ID;
+        account.push({
+          user: `detached-${role}`,
+          group: groupIds[role],
+          permission_id: id,
+          granted: override ? true : (preState.defaults[role].get(id) ?? false),
+          is_snapshot: !override,
+          detached: true,
+        });
+      }
+    }
+    pre = { pgd, baseline, account };
+    post = { pgd: new Map(pgd), baseline: new Map(baseline), account: account.map((r) => ({ ...r })) };
+    applyGrantStatements(sqlText, post, model.splitSql);
+  });
+
+  it('0428 denies the Member group the two refresh ids and changes nothing else', () => {
+    expect([...changes.entries()].sort()).toEqual(IDS.map((id) => [`${groupIds.member}:${id}`, false]).sort());
+    for (const id of IDS) expect(pre.pgd.get(`${groupIds.member}:${id}`), id).toBe(true);
+  });
+
+  it("a detached Member's snapshot row takes the new default; an operator override does not", () => {
+    expect(row(pre, 'detached-member', IDS[0]!).granted).toBe(true);
+    expect(row(post, 'detached-member', IDS[0]!).granted).toBe(false);
+    expect(row(post, 'detached-member', OVERRIDE_ID).granted).toBe(true);
+  });
+
+  it("a detached Admin's rows and the operator's Admin default are untouched", () => {
+    for (const id of IDS) expect(row(post, 'detached-admin', id).granted, id).toBe(row(pre, 'detached-admin', id).granted);
+    expect(post.pgd.get(`${groupIds.admin}:${IDS[0]}`)).toBe(false);
+  });
+
+  it('the factory-defaults baseline follows the new defaults', () => {
+    for (const id of IDS) {
+      expect(pre.baseline.get(`${groupIds.member}:${id}`), id).toBe(true);
+      expect(post.baseline.get(`${groupIds.member}:${id}`), id).toBe(false);
+      expect(post.baseline.get(`${groupIds.admin}:${id}`), id).toBe(true);
+    }
   });
 });
 
