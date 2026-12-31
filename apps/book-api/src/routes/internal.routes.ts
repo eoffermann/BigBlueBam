@@ -10,15 +10,20 @@
  *
  * Why this exists:
  *   A Bureau room reservation is also a calendar event from the team's
- *   point of view: it should show up in Book's timeline, be exportable
- *   over iCal, and be cancellable from either side. The user-facing
+ *   point of view: it should show up in Book's timeline and be exportable
+ *   over iCal. Bureau owns the booking: its organizer changes or cancels
+ *   it in Bureau, and Book refuses them a time change or a cancel through
+ *   its own routes (calendar.service.ts BUREAU_* refusals), so changes
+ *   flow one way, Bureau to Book, and Book never calls Bureau. The user-facing
  *   POST /v1/rooms/:id/bookings in bureau-api calls into this route to
  *   create the authoritative Book event so the bureau_bookings row can
  *   anchor to a real book_event_id rather than a self-minted UUID.
  *
  *   When the bureau booking is cancelled (DELETE /v1/bookings/:id in
  *   bureau-api), the same flow flips the linked Book event's status
- *   to 'cancelled'. Calendar consistency without leaking auth surface.
+ *   to 'cancelled'. When its title or window changes (PATCH
+ *   /v1/bookings/:id), PATCH /internal/events/:id updates the Book event.
+ *   Calendar consistency without leaking auth surface.
  *
  * Scoping:
  *   - Each org gets exactly one bureau-owned book_calendar row, lazily
@@ -136,6 +141,24 @@ const getParams = z.object({
   id: z.string().uuid(),
 });
 
+const updateParams = z.object({
+  id: z.string().uuid(),
+});
+
+// A Bureau booking's new title or window, sent when it is changed in
+// Bureau (PATCH /v1/bookings/:id). Field names match POST /internal/events.
+const updateEventBody = z
+  .object({
+    org_id: z.string().uuid(),
+    title: z.string().min(1).max(500).optional(),
+    starts_at: z.string().datetime({ offset: true }).optional(),
+    ends_at: z.string().datetime({ offset: true }).optional(),
+  })
+  .refine(
+    (b) => b.title !== undefined || b.starts_at !== undefined || b.ends_at !== undefined,
+    { message: 'Give at least one of title, starts_at, ends_at' },
+  );
+
 // The org the calling service is acting for. The internal secret proves
 // only that a peer service is calling, so the event lookup is scoped to
 // this org, the same way POST /internal/events scopes its insert. It is
@@ -146,7 +169,7 @@ const orgScope = z.object({
 });
 
 /**
- * The events the internal cancel and get routes may touch: the event with
+ * The events the internal cancel, update and get routes may touch: the event with
  * this id, in this org, on that org's bureau calendar. These routes exist
  * for Bureau's own room-booking events, so an event on any other calendar
  * (a member's personal calendar, a team calendar) reads as not found and
@@ -431,6 +454,111 @@ export default async function internalRoutes(fastify: FastifyInstance) {
         .set({ status: 'cancelled', updated_at: new Date() })
         .where(bureauEventCondition(existing.id, orgId))
         .returning({ id: bookEvents.id, status: bookEvents.status });
+
+      return reply.status(200).send({ data: updated });
+    },
+  );
+
+  /**
+   * PATCH /v1/internal/events/:id
+   *
+   * Bureau-driven update: a booking's title or window changed in Bureau.
+   * Body: { org_id } (required) plus any of { title, starts_at, ends_at }.
+   * Returns 404 unless the event is on that org's bureau calendar
+   * (bureauEventCondition), 409 for a cancelled event (it is left as it
+   * is), and 400 when the resulting window ends before it starts.
+   * Book refuses an organizer these changes through its user-facing routes
+   * (calendar.service.ts BUREAU_ORGANIZER_REFUSAL), so this is how a
+   * Bureau reschedule reaches the calendar.
+   */
+  fastify.patch(
+    '/internal/events/:id',
+    async (request, reply) => {
+      if (!(await requireInternalSecret(request, reply))) return;
+
+      const parsed = updateParams.safeParse(request.params);
+      if (!parsed.success) {
+        return validationError(request, reply, 'Invalid event id', parsed.error.issues);
+      }
+      const body = updateEventBody.safeParse(request.body ?? {});
+      if (!body.success) {
+        return validationError(request, reply, 'Invalid request body', body.error.issues);
+      }
+      const { org_id: orgId, title, starts_at, ends_at } = body.data;
+
+      const [existing] = await db
+        .select({
+          id: bookEvents.id,
+          status: bookEvents.status,
+          start_at: bookEvents.start_at,
+          end_at: bookEvents.end_at,
+        })
+        .from(bookEvents)
+        .where(bureauEventCondition(parsed.data.id, orgId))
+        .limit(1);
+
+      if (!existing) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Event not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      if (existing.status === 'cancelled') {
+        return reply.status(409).send({
+          error: {
+            code: 'EVENT_CANCELLED',
+            message: 'The event is cancelled',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      const startAt = starts_at !== undefined ? new Date(starts_at) : new Date(existing.start_at);
+      const endAt = ends_at !== undefined ? new Date(ends_at) : new Date(existing.end_at);
+      if (endAt.getTime() <= startAt.getTime()) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: '`ends_at` must be after `starts_at`',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
+
+      const set: Record<string, unknown> = { updated_at: new Date() };
+      if (title !== undefined) set.title = title;
+      if (starts_at !== undefined) set.start_at = startAt;
+      if (ends_at !== undefined) set.end_at = endAt;
+
+      const [updated] = await db
+        .update(bookEvents)
+        .set(set)
+        .where(bureauEventCondition(existing.id, orgId))
+        .returning({
+          id: bookEvents.id,
+          title: bookEvents.title,
+          status: bookEvents.status,
+          start_at: bookEvents.start_at,
+          end_at: bookEvents.end_at,
+        });
+
+      if (!updated) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Event not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
+      }
 
       return reply.status(200).send({ data: updated });
     },

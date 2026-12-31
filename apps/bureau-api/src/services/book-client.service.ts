@@ -16,6 +16,10 @@
  *     Bureau room join page), and the bureau row is anchored to it.
  *   - cancelBookEvent flips the Book event status to cancelled when a
  *     bureau booking is soft-cancelled.
+ *   - updateBookEvent carries a booking's new title or window to the Book
+ *     event when it is changed in Bureau. Changes flow one way, Bureau to
+ *     Book: Book refuses the organizer a time change or a cancel and sends
+ *     them here.
  *   - getBookEvent is a thin lookup so other Bureau code can show the
  *     Book event's attendee list, RSVPs, etc. without re-deriving them.
  *
@@ -111,7 +115,16 @@ function requireSecret(): string {
   return secret;
 }
 
-async function postJson(
+function postJson(
+  path: string,
+  body: Record<string, unknown> | null,
+  signal?: AbortSignal,
+): Promise<{ status: number; json: unknown; text: string }> {
+  return sendJson('POST', path, body, signal);
+}
+
+async function sendJson(
+  method: 'POST' | 'PATCH',
   path: string,
   body: Record<string, unknown> | null,
   signal?: AbortSignal,
@@ -122,7 +135,7 @@ async function postJson(
   let res: Response;
   try {
     res = await fetch(url, {
-      method: 'POST',
+      method,
       headers: {
         'Content-Type': 'application/json',
         'X-Internal-Service-Secret': secret,
@@ -133,7 +146,7 @@ async function postJson(
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'unknown fetch failure';
-    throw new BookClientError(`POST ${url} failed: ${message}`, 'transport');
+    throw new BookClientError(`${method} ${url} failed: ${message}`, 'transport');
   }
 
   const text = await res.text();
@@ -281,6 +294,56 @@ export async function cancelBookEvent(
   if (status < 200 || status >= 300) {
     throw new BookClientError(
       `Book event cancel returned HTTP ${status}`,
+      'http',
+      status,
+      text,
+    );
+  }
+}
+
+export interface UpdateBookEventArgs {
+  /** New title (mirrors the bureau booking title). */
+  title?: string;
+  /** New window start (ISO-8601 / RFC 3339 with timezone offset). */
+  startsAt?: string;
+  /** New window end (ISO-8601 / RFC 3339 with timezone offset). */
+  endsAt?: string;
+}
+
+/**
+ * Update a Book event's title and window after the bureau booking changed
+ * in Bureau. Book refuses the organizer a time change through its own
+ * routes, so this is the only way a Bureau reschedule reaches the calendar.
+ *
+ * A 404 (no such event on the org's bureau calendar, for example a
+ * self-minted fallback id from when Book was down at booking time) is a
+ * no-op, as for cancelBookEvent: there is nothing in Book to keep in step.
+ * Any other non-2xx surfaces as a BookClientError so the caller can log
+ * the divergence; the Bureau change itself has already been saved.
+ *
+ * `orgId` is the org of the bureau booking. Book scopes the lookup to it,
+ * so an event in another org reads as a 404.
+ */
+export async function updateBookEvent(
+  bookEventId: string,
+  orgId: string,
+  args: UpdateBookEventArgs,
+): Promise<void> {
+  if (!bookEventId) return;
+  const body: Record<string, unknown> = { org_id: orgId };
+  if (args.title !== undefined) body.title = args.title;
+  if (args.startsAt !== undefined) body.starts_at = args.startsAt;
+  if (args.endsAt !== undefined) body.ends_at = args.endsAt;
+  const { status, text } = await sendJson(
+    'PATCH',
+    `/v1/internal/events/${encodeURIComponent(bookEventId)}`,
+    body,
+    withTimeout(DEFAULT_TIMEOUT_MS),
+  );
+  if (status === 404) return;
+  if (status < 200 || status >= 300) {
+    throw new BookClientError(
+      `Book event update returned HTTP ${status}`,
       'http',
       status,
       text,

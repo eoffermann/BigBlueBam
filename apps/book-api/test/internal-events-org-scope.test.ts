@@ -269,3 +269,86 @@ describe('internal event routes bureau calendar scope', () => {
     expect(res.json().error.code).toBe('NOT_FOUND');
   });
 });
+
+// PATCH /internal/events/:id is how a Bureau reschedule or retitle reaches
+// the Book event: the same secret, org and bureau-calendar gate as cancel.
+describe('internal event update', () => {
+  function update(body: unknown, secret = SECRET) {
+    return app.inject({
+      method: 'PATCH',
+      url: `/v1/internal/events/${EVENT}`,
+      headers: { 'x-internal-service-secret': secret },
+      payload: body as Record<string, unknown>,
+    });
+  }
+
+  it('updates the title and window of an event on the org bureau calendar, limiting lookup and update to it', async () => {
+    const res = await update({
+      org_id: ORG,
+      title: 'Lagoon Room: Raft Review',
+      starts_at: '2026-01-06T17:00:00.000Z',
+      ends_at: '2026-01-06T18:30:00.000Z',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(h.row.title).toBe('Lagoon Room: Raft Review');
+    expect(h.row.start_at).toEqual(new Date('2026-01-06T17:00:00.000Z'));
+    expect(h.row.end_at).toEqual(new Date('2026-01-06T18:30:00.000Z'));
+    expect(h.row.status).toBe('confirmed');
+    expect(equalities(h.selects[0])).toEqual({ id: EVENT, organization_id: ORG });
+    expect(admittedCalendars(h.selects[0])).toEqual([CAL]);
+    expect(h.updates).toHaveLength(1);
+    expect(equalities(h.updates[0]?.where)).toEqual({ id: EVENT, organization_id: ORG });
+    expect(admittedCalendars(h.updates[0]?.where)).toEqual([CAL]);
+  });
+
+  it('changes only the fields it is given', async () => {
+    const res = await update({ org_id: ORG, ends_at: '2026-01-06T16:45:00.000Z' });
+    expect(res.statusCode).toBe(200);
+    expect(Object.keys(h.updates[0]?.set ?? {}).sort()).toEqual(['end_at', 'updated_at']);
+    expect(h.row.title).toBe('Lagoon Room: Rescue Planning');
+    expect(h.row.start_at).toBe('2026-01-06T15:00:00.000Z');
+  });
+
+  it('returns 404 and leaves the event unchanged for another org', async () => {
+    const res = await update({ org_id: OTHER_ORG, title: 'Changed' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('NOT_FOUND');
+    expect(h.row.title).toBe('Lagoon Room: Rescue Planning');
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('returns 404 and leaves a same-org event on a personal calendar unchanged', async () => {
+    h.row.calendar_id = PERSONAL_CAL;
+    const res = await update({ org_id: ORG, starts_at: '2026-01-06T14:00:00.000Z' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('NOT_FOUND');
+    expect(h.row.start_at).toBe('2026-01-06T15:00:00.000Z');
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('returns 409 and leaves a cancelled event as it is', async () => {
+    h.row.status = 'cancelled';
+    const res = await update({ org_id: ORG, title: 'Changed' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('EVENT_CANCELLED');
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('returns 400 for a window that ends before it starts, judged against the stored time', async () => {
+    const res = await update({ org_id: ORG, ends_at: '2026-01-06T14:00:00.000Z' });
+    expect(res.statusCode).toBe(400);
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('returns 400 without an org id, or with nothing to change', async () => {
+    expect((await update({ title: 'Changed' })).statusCode).toBe(400);
+    expect((await update({ org_id: ORG })).statusCode).toBe(400);
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('returns 401 without the internal secret', async () => {
+    const res = await update({ org_id: ORG, title: 'Changed' }, 'w'.repeat(40));
+    expect(res.statusCode).toBe(401);
+    expect(h.updates).toHaveLength(0);
+  });
+});

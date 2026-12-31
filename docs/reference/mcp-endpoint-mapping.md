@@ -51,14 +51,14 @@ A tool/command "corresponds" to the endpoint(s) its handler calls. Sections are 
 | Blast | 40 | 27 | 13 | 2 |
 | Bench | 29 | 29 | 0 | 3 |
 | Blueprint | 38 | 35 | 3 | 1 |
-| Book | 33 | 25 | 8 | 0 |
+| Book | 37 | 25 | 12 | 0 |
 | Blank | 24 | 18 | 6 | 1 |
 | Bill | 52 | 47 | 5 | 0 |
 | Bureau | 42 | 37 | 5 | 0 |
 | Blip | 40 | 38 | 2 | 0 |
 | Helpdesk | 38 | 15 | 23 | 0 |
 | Cross-app platform | 45 | 32 | 13 | 6 |
-| **Total** | **1028** | **756** | **272** | **16** |
+| **Total** | **1032** | **756** | **276** | **16** |
 
 _Counts are summed from the per-section tables (each row's REST endpoint counted once even when several MCP tools share it). After the `feat/mcp-endpoint-parity` build the "with an MCP tool" total roughly doubled (≈334 → ≈690). Of the ~247 endpoints still tool-less, the large majority are now annotated `— _(skip: …)_` with a reason — auth/OAuth/session, public-inbound (forms/booking/portal/tracking), multipart/binary upload, binary export (PDF/SVG/CSV/.ics), raw credential/API-key admin, SuperUser/permission/account admin (Bam org/admin held to a deliberately conservative scope this pass), Yjs/scene/WebSocket realtime sync, internal/service-to-service routes, and slug/name resolvers done internally — plus the deferred Helpdesk `X-Agent-Key` agent routes. Some endpoints are shared by multiple MCP tools and many are internal / webhook / public-inbound (not user-facing), so treat the totals as close approximations of the surface size, not an exact public-API inventory. The remaining intentional gaps cluster in **Bam org/admin** (SuperUser & permissions admin, integrations, credentials — UI/CLI-only) and a few per-app binary/upload/realtime tails._
 
@@ -1532,6 +1532,10 @@ or `/helpdesk/agents`) segment in-code.
 | `DELETE /book/api/v1/connections/:id` | `book_delete_connection` | Remove a calendar connection (and its mirror events) | `apps/book/src/hooks/use-connections.ts` |
 | `POST /book/api/v1/connections/:id/sync` | `book_sync_connection` | Force-sync a connection (runs the engine inline) | `apps/book/src/hooks/use-connections.ts` |
 | `POST /book/api/v1/internal/connections/sync-due` | — _(skip: internal service-to-service; worker sync sweep)_ | Sync all due connections | `apps/worker/src/jobs/book-calendar-sync.job.ts` |
+| `POST /book/api/v1/internal/events` | — _(skip: internal service-to-service; Bureau room booking)_ | Create the Book event for a new Bureau booking, on the org's bureau calendar | `apps/bureau-api/src/services/book-client.service.ts` |
+| `PATCH /book/api/v1/internal/events/:id` | — _(skip: internal service-to-service; Bureau room booking)_ | Carry a Bureau booking's new title or window to its Book event (org_id required, bureau calendar only) | `apps/bureau-api/src/services/book-client.service.ts` |
+| `POST /book/api/v1/internal/events/:id/cancel` | — _(skip: internal service-to-service; Bureau room booking)_ | Cancel a Bureau booking's Book event (org_id required, bureau calendar only) | `apps/bureau-api/src/services/book-client.service.ts` |
+| `GET /book/api/v1/internal/events/:id` | — _(skip: internal service-to-service; Bureau room booking)_ | Read a Bureau booking's Book event (org_id required, bureau calendar only) | `apps/bureau-api/src/services/book-client.service.ts` |
 | `GET /book/api/v1/events` | `book_list_events` | List events in a date range | `apps/book/src/hooks/use-events.ts` |
 | `POST /book/api/v1/events` | `book_create_event` | Create an event with attendees | `apps/book/src/hooks/use-events.ts` |
 | `GET /book/api/v1/events/:id` | `book_get_event` | Get one event | `apps/book/src/pages/event-detail.tsx` |
@@ -1647,7 +1651,7 @@ or `/helpdesk/agents`) segment in-code.
 | REST endpoint | MCP tool | Description | UI call site |
 | --- | --- | --- | --- |
 | `GET /bureau/api/v1/bookings/:id` *(none)* | — | *(no booking GET; PATCH/DELETE only)* | — |
-| `PATCH /bureau/api/v1/bookings/:id` | `bureau_update_booking` | Update a room booking window | — |
+| `PATCH /bureau/api/v1/bookings/:id` | `bureau_update_booking` | Update a room booking window (carried to its Book event) | — |
 | `DELETE /bureau/api/v1/bookings/:id` | `bureau_cancel_booking` | Soft-cancel a booking (confirm) | `apps/bureau/src/pages/booking.tsx` |
 | `GET /bureau/api/v1/chat/rooms` | `bureau_list_chats` | List caller's chat threads | `apps/bureau/src/pages/chats.tsx` |
 | `GET /bureau/api/v1/chat/rooms/:roomKey/messages` | `bureau_get_chat_messages` | Chat transcript recovery | `apps/bureau/src/pages/chats.tsx` |
