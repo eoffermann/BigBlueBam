@@ -2,7 +2,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { banterChannels, banterChannelMemberships } from '../db/schema/index.js';
-import { canUsePublicChannelsWithoutMembership } from '../lib/guest-access.js';
+import { canUsePublicChannelsWithoutMembership, type BanterCaller } from '../lib/guest-access.js';
 
 type ChannelRow = typeof banterChannels.$inferSelect;
 type MembershipRow = typeof banterChannelMemberships.$inferSelect;
@@ -78,7 +78,7 @@ export async function requireChannelMember(request: FastifyRequest, reply: Fasti
  *   added to) is not accessible.
  */
 export async function channelAccessFor(
-  user: NonNullable<FastifyRequest['user']>,
+  user: BanterCaller,
   channelId: string,
 ): Promise<{ channel: ChannelRow; membership: MembershipRow } | null> {
   const [channel] = await db

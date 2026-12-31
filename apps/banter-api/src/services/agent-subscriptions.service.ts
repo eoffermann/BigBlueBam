@@ -26,6 +26,8 @@ import {
 } from '@bigbluebam/shared';
 import { isOrgMember } from '@bigbluebam/db-stubs';
 import { db } from '../db/index.js';
+import { channelAccessFor } from '../middleware/channel-auth.js';
+import type { BanterCaller } from '../lib/guest-access.js';
 import {
   banterAgentSubscriptions,
   banterChannels,
@@ -171,9 +173,12 @@ export function validatePatternSpec(
 interface SubscribeInput {
   subscriber_user_id: string;
   channel_id: string;
-  org_id: string;
-  opted_in_by: string;
-  opted_in_by_role: string; // to gate regex writes
+  /**
+   * The user opting the subscriber in (the caller), in their active org.
+   * They must be able to read the channel (channelAccessFor, the rule
+   * requireChannelMember applies); their role also gates regex writes.
+   */
+  opted_in_by: BanterCaller;
   pattern: BanterPatternSpec;
   rate_limit_per_hour?: number;
 }
@@ -185,7 +190,13 @@ interface SubscribeInput {
  * stored but the §15 agent policy or the channel policy blocks routing;
  * the caller is expected to surface this to operators.
  */
-export async function createSubscription(input: SubscribeInput): Promise<SubscribeResult> {
+export async function createSubscription(subscribe: SubscribeInput): Promise<SubscribeResult> {
+  const input = {
+    ...subscribe,
+    org_id: subscribe.opted_in_by.org_id,
+    opted_in_by: subscribe.opted_in_by.id,
+    opted_in_by_role: subscribe.opted_in_by.role,
+  };
   // 1. Subscriber must exist and be agent/service kind.
   const [subscriber] = await db
     .select({ id: users.id, kind: users.kind })
@@ -225,6 +236,14 @@ export async function createSubscription(input: SubscribeInput): Promise<Subscri
   }
   if (channel.org_id !== input.org_id) {
     throw new AgentSubscriptionError('CROSS_ORG', 'channel belongs to a different org');
+  }
+  // The person opting in must be able to read the channel: a subscription
+  // routes the channel's messages to the subscriber, so it cannot be set up
+  // by someone who could not read them. Same rule as reading the channel;
+  // refused as not found so a private channel's existence stays private.
+  // The worker re-checks the subscriber's own access on every match.
+  if (!(await channelAccessFor(subscribe.opted_in_by, input.channel_id))) {
+    throw new AgentSubscriptionError('NOT_FOUND', 'channel not found');
   }
   const channelPolicy = parseChannelPolicy(channel.policy);
 

@@ -107,9 +107,7 @@ export default async function agentSubscriptionsRoutes(fastify: FastifyInstance)
         const result = await createSubscription({
           subscriber_user_id: subscriberUserId,
           channel_id: channelId,
-          org_id: user.org_id,
-          opted_in_by: user.id,
-          opted_in_by_role: user.role,
+          opted_in_by: user,
           pattern: specValidation.spec,
           rate_limit_per_hour: body.rate_limit_per_hour,
         });
