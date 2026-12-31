@@ -1,4 +1,4 @@
-import { eq, and, desc, lte, isNull, or, sql } from 'drizzle-orm';
+import { eq, and, desc, lte, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   bookExternalConnections,
@@ -99,7 +99,11 @@ async function assertMayTargetCalendar(
   editor: CalendarEditor,
 ): Promise<void> {
   const [cal] = await db
-    .select({ id: bookCalendars.id, owner_user_id: bookCalendars.owner_user_id })
+    .select({
+      id: bookCalendars.id,
+      owner_user_id: bookCalendars.owner_user_id,
+      calendar_type: bookCalendars.calendar_type,
+    })
     .from(bookCalendars)
     .where(and(eq(bookCalendars.id, calendarId), eq(bookCalendars.organization_id, orgId)))
     .limit(1);
@@ -276,7 +280,11 @@ async function resolveTargetCalendarId(
 ): Promise<string> {
   if (connection.calendar_id) {
     const [cal] = await db
-      .select({ id: bookCalendars.id, owner_user_id: bookCalendars.owner_user_id })
+      .select({
+        id: bookCalendars.id,
+        owner_user_id: bookCalendars.owner_user_id,
+        calendar_type: bookCalendars.calendar_type,
+      })
       .from(bookCalendars)
       .where(and(eq(bookCalendars.id, connection.calendar_id), eq(bookCalendars.organization_id, orgId)))
       .limit(1);
@@ -285,6 +293,9 @@ async function resolveTargetCalendarId(
     }
   }
 
+  // The bureau calendar's owner_user_id is whoever booked a room first, so
+  // owning it is not a reason to sync into it (mayManageCalendar): it is
+  // never the fallback.
   const [existing] = await db
     .select({ id: bookCalendars.id })
     .from(bookCalendars)
@@ -292,6 +303,7 @@ async function resolveTargetCalendarId(
       and(
         eq(bookCalendars.organization_id, orgId),
         eq(bookCalendars.owner_user_id, connection.user_id),
+        ne(bookCalendars.calendar_type, 'bureau'),
       ),
     )
     .orderBy(desc(bookCalendars.is_default))
