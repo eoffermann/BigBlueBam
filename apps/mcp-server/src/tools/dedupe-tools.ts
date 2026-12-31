@@ -249,7 +249,7 @@ export function registerDedupeTools(
   registerTool(server, {
     name: 'dedupe_list_pending',
     description:
-      "List dedupe-decision pairs that still need human attention. A row is considered pending if its decision is 'needs_review' OR if a resurface_after timestamp was set and has now elapsed. Org members and above only (agents call it through their service account). Only pairs whose two entities the caller can see are returned; pairs of entity types the visibility check does not cover are returned to org admins only. Filter by entity_type to focus on one app's pairs; filter by since to restrict to rows decided after an ISO-8601 timestamp. Rows are returned ordered by decided_at DESC; pass next_cursor back as cursor for the next page (null when there are no more).",
+      "List dedupe-decision pairs that still need human attention. A row is considered pending if its decision is 'needs_review' OR if a resurface_after timestamp was set and has now elapsed. Org members and above only (agents call it through their service account). Only pairs whose two entities the caller can see are returned; pairs of entity types the visibility check does not cover are returned to org admins only. Filter by entity_type to focus on one app's pairs; filter by since to restrict to rows decided after an ISO-8601 timestamp. Rows are returned ordered by decided_at DESC; pass next_cursor back as cursor for the next page (null when there are no more). Each call reads a bounded number of rows, so a page can be empty while next_cursor is not null: keep paging until next_cursor is null.",
     input: {
       entity_type: z
         .string()

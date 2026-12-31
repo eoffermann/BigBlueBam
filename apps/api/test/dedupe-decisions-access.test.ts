@@ -1,52 +1,104 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 
 // Who may use the dedupe decision routes, and which pending pairs they see.
 // Both routes are for org members and above whatever requireCan decides
 // (it is stubbed to allow here, as in warn mode). The pending list keeps a
 // pair only when the caller can see both entities; pairs of entity types the
 // visibility service cannot check go to org admins only.
+//
+// The db mock records every query chain. Pending-list reads (the select that
+// carries decided_at_key) are answered from `table` like a keyset scan: the
+// rows after the cursor row named in the WHERE params, up to .limit(n).
+// Every other select takes the next entry of selectQueue.
 
-const { mockDb, selectQueue, insertSpy, preflightMock } = vi.hoisted(() => {
+type Op = { op: string; args: unknown[] };
+type Call = { kind: 'select' | 'insert' | 'update' | 'delete'; ops: Op[] };
+
+const { mockDb, selectQueue, calls, table, inserted, checkManyMock, loadViewMock } = vi.hoisted(() => {
   const selectQueue: unknown[][] = [];
-  const insertSpy = vi.fn();
-  const preflightMock = vi.fn();
-  function chain(result: () => unknown): any {
+  const calls: Call[] = [];
+  const table: Array<Record<string, any>> = [];
+  const inserted: { rows: unknown[] } = { rows: [] };
+  const checkManyMock = vi.fn();
+  const loadViewMock = vi.fn();
+  function chain(call: Call, result: (call: Call) => unknown): any {
     const p: any = new Proxy(function () {}, {
       get(_t, prop) {
         if (prop === 'then') {
           return (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) =>
-            Promise.resolve(result()).then(res, rej);
+            Promise.resolve()
+              .then(() => result(call))
+              .then(res, rej);
         }
-        return () => p;
-      },
-      apply() {
-        return p;
+        return (...args: unknown[]) => {
+          call.ops.push({ op: String(prop), args });
+          return p;
+        };
       },
     });
     return p;
   }
+  function start(kind: Call['kind'], args: unknown[]): Call {
+    const call: Call = { kind, ops: [{ op: kind, args }] };
+    calls.push(call);
+    return call;
+  }
   const mockDb: any = {
-    select: vi.fn(() => {
+    select: vi.fn((...args: unknown[]) => {
+      const call = start('select', args);
+      const fields = args[0] as Record<string, unknown> | undefined;
+      if (fields && 'decided_at_key' in fields) return chain(call, scanTable);
       const rows = selectQueue.shift() ?? [];
-      return chain(() => rows);
+      return chain(call, () => rows);
     }),
-    insert: vi.fn(() => {
-      insertSpy();
-      return chain(() => insertedRows);
-    }),
-    update: vi.fn(() => {
-      insertSpy();
-      return chain(() => []);
-    }),
-    delete: vi.fn(() => chain(() => [])),
+    insert: vi.fn((...args: unknown[]) => chain(start('insert', args), () => inserted.rows)),
+    update: vi.fn((...args: unknown[]) => chain(start('update', args), () => [])),
+    delete: vi.fn((...args: unknown[]) => chain(start('delete', args), () => [])),
   };
-  let insertedRows: unknown[] = [];
-  mockDb.__setInserted = (rows: unknown[]) => {
-    insertedRows = rows;
-  };
-  return { mockDb, selectQueue, insertSpy, preflightMock };
+  return { mockDb, selectQueue, calls, table, inserted, checkManyMock, loadViewMock };
 });
+
+const dialect = new PgDialect();
+
+function opArgs(call: Call, op: string): unknown[] | undefined {
+  return call.ops.find((o) => o.op === op)?.args;
+}
+
+function whereParams(call: Call): unknown[] {
+  const where = opArgs(call, 'where')?.[0] as SQL | undefined;
+  return where ? dialect.sqlToQuery(where).params : [];
+}
+
+/** Keyset scan over `table` (already newest first). */
+function scanTable(call: Call): unknown[] {
+  const params = whereParams(call);
+  const cursorIndex = table.findIndex((r) => params.includes(r.id));
+  const n = Number(opArgs(call, 'limit')?.[0] ?? table.length);
+  return table.slice(cursorIndex + 1, cursorIndex + 1 + n);
+}
+
+function pendingReads(): Call[] {
+  return calls.filter(
+    (c) => c.kind === 'select' && 'decided_at_key' in ((c.ops[0]!.args[0] as object | undefined) ?? {}),
+  );
+}
+
+function rowsServed(): number {
+  return pendingReads().reduce((n, c) => n + scanTableSizeOf(c), 0);
+}
+
+const served = new WeakMap<Call, number>();
+function scanTableSizeOf(c: Call): number {
+  if (!served.has(c)) served.set(c, scanTable(c).length);
+  return served.get(c)!;
+}
+
+function entitiesChecked(): number {
+  return checkManyMock.mock.calls.reduce((n, [items]) => n + (items as unknown[]).length, 0);
+}
 
 vi.mock('../src/db/index.js', () => ({ db: mockDb, connection: { end: vi.fn() } }));
 vi.mock('../src/env.js', () => ({
@@ -59,7 +111,6 @@ vi.mock('../src/plugins/auth.js', () => ({
   // Like the real requireScope: a signed-in session (no API key) passes.
   requireScope: () => async () => undefined,
 }));
-const { loadViewMock } = vi.hoisted(() => ({ loadViewMock: vi.fn() }));
 vi.mock('../src/services/visibility.service.js', () => ({
   SUPPORTED_ENTITY_TYPES: ['bond.contact', 'helpdesk.ticket'],
   loadAskerVisibility: loadViewMock,
@@ -106,9 +157,17 @@ function row(entity_type: string, id_a: string, id_b: string) {
   };
 }
 
+function cursorFor(r: { id: string; decided_at_key: string }): string {
+  return Buffer.from(JSON.stringify({ t: r.decided_at_key, id: r.id }), 'utf8').toString('base64url');
+}
+
+function decodeCursor(c: string): { t: string; id: string } {
+  return JSON.parse(Buffer.from(c, 'base64url').toString('utf8'));
+}
+
 /** Visibility: every SEEN_* id is allowed, everything else is not. */
 function seenOnly() {
-  preflightMock.mockImplementation(async (entities: Array<{ entity_type: string; entity_id: string }>) =>
+  checkManyMock.mockImplementation(async (entities: Array<{ entity_type: string; entity_id: string }>) =>
     entities.map((e) =>
       e.entity_id.startsWith('10000000')
         ? { allowed: true, reason: 'ok' }
@@ -118,7 +177,7 @@ function seenOnly() {
   loadViewMock.mockImplementation(async (asker: string) => ({
     asker_user_id: asker,
     is_superuser: false,
-    checkMany: preflightMock,
+    checkMany: checkManyMock,
   }));
 }
 
@@ -127,7 +186,9 @@ const body = { entity_type: 'bond.contact', id_a: SEEN_1, id_b: SEEN_2, decision
 beforeEach(async () => {
   vi.clearAllMocks();
   selectQueue.length = 0;
-  mockDb.__setInserted([]);
+  calls.length = 0;
+  table.length = 0;
+  inserted.rows = [];
   seq = 0;
   seenOnly();
   if (app) await app.close();
@@ -151,30 +212,28 @@ describe('dedupe decision routes are for members and above', () => {
     // The rows a successful write would read and return, so only the gate
     // can stop it.
     selectQueue.push([{ kind: 'human' }], []);
-    mockDb.__setInserted([row('bond.contact', SEEN_1, SEEN_2)]);
+    inserted.rows = [row('bond.contact', SEEN_1, SEEN_2)];
     const res = await app.inject({ method: 'POST', url: '/v1/dedupe-decisions', payload: body });
     expect(res.statusCode).toBe(403);
-    expect(mockDb.select).not.toHaveBeenCalled();
-    expect(insertSpy).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
   });
 
   it.each(['viewer', 'guest'])('a %s cannot list pending pairs', async (role) => {
     as(role);
-    selectQueue.push([row('bond.contact', SEEN_1, SEEN_2)]);
+    table.push(row('bond.contact', SEEN_1, SEEN_2));
     const res = await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending' });
     expect(res.statusCode).toBe(403);
-    expect(mockDb.select).not.toHaveBeenCalled();
-    expect(preflightMock).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+    expect(loadViewMock).not.toHaveBeenCalled();
   });
 
-  it('a member can record a decision', async () => {
+  it('a member can record a decision about entities they can see', async () => {
     as('member');
     selectQueue.push([{ kind: 'human' }], []);
-    const written = row('bond.contact', SEEN_1, SEEN_2);
-    mockDb.__setInserted([written]);
+    inserted.rows = [row('bond.contact', SEEN_1, SEEN_2)];
     const res = await app.inject({ method: 'POST', url: '/v1/dedupe-decisions', payload: body });
     expect(res.statusCode).toBe(201);
-    expect(insertSpy).toHaveBeenCalledTimes(1);
+    expect(calls.filter((c) => c.kind === 'insert')).toHaveLength(1);
   });
 });
 
@@ -186,64 +245,86 @@ describe('pending pairs are limited to entities the caller can see', () => {
 
   it('a member sees only pairs where both entities are visible to them', async () => {
     as('member');
-    const rows = [seenPair(), halfHiddenPair(), hiddenTicketPair(), uncheckedTypePair()];
-    selectQueue.push(rows);
+    table.push(seenPair(), halfHiddenPair(), hiddenTicketPair(), uncheckedTypePair(), seenPair());
     const res = await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending' });
     expect(res.statusCode).toBe(200);
     const json = res.json();
-    expect(json.pending.map((p: { id: string }) => p.id)).toEqual([rows[0]!.id]);
+    expect(json.pending.map((p: { id: string }) => p.id)).toEqual([table[0]!.id, table[4]!.id]);
     expect(json.next_cursor).toBeNull();
-    // One batch per scan page, as the caller, scoped to the active org; the
-    // unchecked type is never sent to the visibility service.
+    // The view is loaded once, for the caller in the active org.
     expect(loadViewMock).toHaveBeenCalledTimes(1);
     expect(loadViewMock).toHaveBeenCalledWith(CALLER, ORG);
-    expect(preflightMock).toHaveBeenCalledTimes(1);
-    const [entities] = preflightMock.mock.calls[0]!;
+    expect(checkManyMock).toHaveBeenCalledTimes(1);
+    const [entities] = checkManyMock.mock.calls[0]!;
+    // The unchecked type is never sent, and each (type, id) is sent once
+    // (SEEN_1 and SEEN_2 appear in two bond.contact pairs).
     expect(entities.some((e: { entity_type: string }) => e.entity_type === 'other.record')).toBe(false);
-    // Each (type, id) once: SEEN_1 appears in two pairs.
     const keys = entities.map((e: { entity_type: string; entity_id: string }) => `${e.entity_type}:${e.entity_id}`);
     expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.filter((k: string) => k === `bond.contact:${SEEN_1}`)).toHaveLength(1);
+  });
+
+  it('a caller the visibility service does not know gets an empty page', async () => {
+    as('member');
+    loadViewMock.mockResolvedValueOnce(null);
+    table.push(seenPair());
+    const res = await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ pending: [], next_cursor: null });
+    expect(pendingReads()).toHaveLength(0);
   });
 
   it('a member filtering on an entity type the visibility service cannot check gets nothing', async () => {
     as('member');
-    selectQueue.push([uncheckedTypePair()]);
+    table.push(uncheckedTypePair());
     const res = await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending?entity_type=other.record' });
     expect(res.statusCode).toBe(200);
     expect(res.json().pending).toEqual([]);
-    expect(mockDb.select).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
   });
 
   it('an admin sees pairs of entity types the visibility service cannot check', async () => {
     as('admin');
-    const rows = [seenPair(), halfHiddenPair(), uncheckedTypePair()];
-    selectQueue.push(rows);
+    table.push(seenPair(), halfHiddenPair(), uncheckedTypePair());
     const res = await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending' });
     expect(res.statusCode).toBe(200);
     // The admin's checked types still go through visibility.
-    expect(res.json().pending.map((p: { id: string }) => p.id)).toEqual([rows[0]!.id, rows[2]!.id]);
+    expect(res.json().pending.map((p: { id: string }) => p.id)).toEqual([table[0]!.id, table[2]!.id]);
   });
 
   it('keeps reading pages until the limit is filled, and resumes after the last row read', async () => {
     as('member');
-    // Page 1: a full scan page (50 rows) of pairs the caller cannot see.
-    const hiddenPage = Array.from({ length: 50 }, () => halfHiddenPair());
-    // Page 2: one visible pair, then more rows.
-    const second = [seenPair(), halfHiddenPair(), seenPair()];
-    selectQueue.push(hiddenPage, second);
+    // A full scan page (50 rows) the caller cannot see, then a visible pair.
+    for (let i = 0; i < 50; i++) table.push(halfHiddenPair());
+    table.push(seenPair(), halfHiddenPair(), seenPair());
     const res = await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending?limit=1' });
     expect(res.statusCode).toBe(200);
     const json = res.json();
-    expect(json.pending.map((p: { id: string }) => p.id)).toEqual([second[0]!.id]);
-    expect(mockDb.select).toHaveBeenCalledTimes(2);
+    expect(json.pending.map((p: { id: string }) => p.id)).toEqual([table[50]!.id]);
+    expect(pendingReads()).toHaveLength(2);
     // Stopped inside page 2: the cursor points at the row returned.
-    const cursor = JSON.parse(Buffer.from(json.next_cursor, 'base64url').toString('utf8'));
-    expect(cursor).toEqual({ id: second[0]!.id, t: second[0]!.decided_at_key });
+    expect(decodeCursor(json.next_cursor)).toEqual({ id: table[50]!.id, t: table[50]!.decided_at_key });
+  });
+
+  it("page 2's WHERE carries page 1's last (decided_at, id)", async () => {
+    as('member');
+    for (let i = 0; i < 60; i++) table.push(halfHiddenPair());
+    table.push(seenPair());
+    await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending?limit=1' });
+    const reads = pendingReads();
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    const firstPageLast = table[49]!;
+    const page2 = dialect.sqlToQuery(opArgs(reads[1]!, 'where')![0] as SQL);
+    expect(page2.params).toContain(firstPageLast.decided_at_key);
+    expect(page2.params).toContain(firstPageLast.id);
+    expect(page2.sql).toMatch(/\("dedupe_decisions"\."decided_at", "dedupe_decisions"\."id"\) < \(\$\d+::timestamptz, \$\d+::uuid\)/);
+    // Page 1 had no cursor condition.
+    expect(dialect.sqlToQuery(opArgs(reads[0]!, 'where')![0] as SQL).sql).not.toMatch(/::timestamptz/);
   });
 
   it('returns no cursor once the rows run out', async () => {
     as('member');
-    selectQueue.push([seenPair(), halfHiddenPair()]);
+    table.push(seenPair(), halfHiddenPair());
     const res = await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending?limit=5' });
     expect(res.json().pending).toHaveLength(1);
     expect(res.json().next_cursor).toBeNull();
@@ -253,6 +334,55 @@ describe('pending pairs are limited to entities the caller can see', () => {
     as('member');
     const res = await app.inject({ method: 'GET', url: '/v1/dedupe-decisions/pending?cursor=bm90LWEtY3Vyc29y' });
     expect(res.statusCode).toBe(400);
-    expect(mockDb.select).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('the pending scan is bounded per request', () => {
+  const hidden = () => row('bond.contact', SEEN_3, HIDDEN_1);
+
+  it.each([
+    [undefined, 50],
+    [1, 1],
+    [200, 200],
+  ])('limit %s: a member who can see nothing reads at most max(2*limit, 200) rows', async (q, limit) => {
+    as('member');
+    for (let i = 0; i < 1000; i++) table.push(hidden());
+    const url = `/v1/dedupe-decisions/pending${q === undefined ? '' : `?limit=${q}`}`;
+    const res = await app.inject({ method: 'GET', url });
+    expect(res.statusCode).toBe(200);
+    const budget = Math.max(2 * limit, 200);
+    expect(res.json().pending).toEqual([]);
+    expect(rowsServed()).toBe(budget);
+    expect(entitiesChecked()).toBeLessThanOrEqual(2 * budget);
+    expect(loadViewMock).toHaveBeenCalledTimes(1);
+    // More rows remain, so the cursor lets the caller keep paging.
+    expect(decodeCursor(res.json().next_cursor)).toEqual({
+      t: table[budget - 1]!.decided_at_key,
+      id: table[budget - 1]!.id,
+    });
+  });
+
+  it('ten pages of nothing visible return an empty page and a cursor past the input', async () => {
+    as('member');
+    // Ten full scan pages (500 rows) the caller cannot see, after a cursor row.
+    const start = hidden();
+    table.push(start);
+    for (let i = 0; i < 500; i++) table.push(hidden());
+    const input = cursorFor(start);
+    const res = await app.inject({ method: 'GET', url: `/v1/dedupe-decisions/pending?cursor=${input}` });
+    expect(res.statusCode).toBe(200);
+    const json = res.json();
+    expect(json.pending).toEqual([]);
+    expect(json.next_cursor).not.toBeNull();
+    expect(json.next_cursor).not.toBe(input);
+    // It stopped at the budget (200 rows after the cursor row).
+    expect(decodeCursor(json.next_cursor).id).toBe(table[200]!.id);
+    // The next request starts where this one stopped.
+    calls.length = 0;
+    const next = await app.inject({ method: 'GET', url: `/v1/dedupe-decisions/pending?cursor=${json.next_cursor}` });
+    expect(next.statusCode).toBe(200);
+    expect(whereParams(pendingReads()[0]!)).toContain(table[200]!.id);
+    expect(decodeCursor(next.json().next_cursor).id).toBe(table[400]!.id);
   });
 });

@@ -212,9 +212,18 @@ export interface ListPendingResult {
   next_cursor: string | null;
 }
 
-/** Rows read per scan page, and the most pages one request reads. */
+/** Smallest scan page, in rows. */
 const SCAN_PAGE_MIN = 50;
-const MAX_SCAN_PAGES = 10;
+
+/**
+ * The most rows one pending request reads: max(2 * limit, 200). Each row
+ * sends at most two entities to the visibility check, so a caller who can
+ * see nothing costs at most 2 * budget checks before the request returns
+ * an empty page with a cursor.
+ */
+export function pendingRowBudget(limit: number): number {
+  return Math.max(2 * limit, 200);
+}
 
 interface PendingCursor {
   /** decided_at at full (microsecond) precision, as Postgres text. */
@@ -268,12 +277,14 @@ async function visibleKeys(view: AskerVisibility, items: VisibilityItem[]): Prom
 /**
  * Pending pairs the caller may see, newest first, keyset-paginated on
  * (decided_at, id). A pair is visible when the caller can see BOTH
- * entities (visibility.service preflight, checked a scan page at a time
- * in one batch). Pairs of an entity_type the visibility service does not
- * cover are visible to org admins only; for everyone else they are
- * filtered out in SQL. The scan keeps reading pages until `limit` visible
- * rows are found or MAX_SCAN_PAGES pages have been read; next_cursor
- * resumes after the last row examined, so no row is skipped or repeated.
+ * entities (the caller's loadAskerVisibility view, loaded once, checked a
+ * scan page at a time with one checkMany call). Pairs of an entity_type the
+ * visibility service does not cover are visible to org admins only; for
+ * everyone else they are filtered out in SQL. The scan keeps reading pages
+ * until `limit` visible rows are found or pendingRowBudget(limit) rows have
+ * been read; next_cursor resumes after the last row examined, so no row is
+ * skipped or repeated. A page can therefore be empty while next_cursor is
+ * not null.
  */
 export async function listPending(input: ListPendingInput): Promise<ListPendingResult> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
@@ -316,8 +327,11 @@ export async function listPending(input: ListPendingInput): Promise<ListPendingR
   const visible: DedupeDecisionRow[] = [];
   let lastExamined: PendingCursor | null = null;
   let exhausted = false;
+  let rowsRead = 0;
+  const rowBudget = pendingRowBudget(limit);
 
-  for (let page = 0; page < MAX_SCAN_PAGES && visible.length < limit && !exhausted; page++) {
+  while (visible.length < limit && !exhausted && rowsRead < rowBudget) {
+    const take = Math.min(scanPageSize, rowBudget - rowsRead);
     const pageConditions = after
       ? [
           ...conditions,
@@ -332,8 +346,9 @@ export async function listPending(input: ListPendingInput): Promise<ListPendingR
       .from(dedupeDecisions)
       .where(and(...pageConditions))
       .orderBy(desc(dedupeDecisions.decided_at), desc(dedupeDecisions.id))
-      .limit(scanPageSize);
-    if (rows.length < scanPageSize) exhausted = true;
+      .limit(take);
+    rowsRead += rows.length;
+    if (rows.length < take) exhausted = true;
 
     const allowed = await visibleKeys(
       view,
