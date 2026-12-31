@@ -424,28 +424,6 @@ export async function listPending(input: ListPendingInput): Promise<ListPendingR
   };
 }
 
-export async function getDecision(
-  orgId: string,
-  entityType: string,
-  idA: string,
-  idB: string,
-): Promise<DedupeDecisionRow | null> {
-  const [a, b] = canonicalPair(idA, idB);
-  const [row] = await db
-    .select()
-    .from(dedupeDecisions)
-    .where(
-      and(
-        eq(dedupeDecisions.org_id, orgId),
-        eq(dedupeDecisions.entity_type, entityType),
-        eq(dedupeDecisions.id_a, a),
-        eq(dedupeDecisions.id_b, b),
-      ),
-    )
-    .limit(1);
-  return row ? rowToDto(row) : null;
-}
-
 /**
  * Exported for tests.
  */
