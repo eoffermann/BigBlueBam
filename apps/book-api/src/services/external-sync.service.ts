@@ -1,4 +1,4 @@
-import { eq, and, desc, lte, isNull, or, sql } from 'drizzle-orm';
+import { eq, and, desc, lte, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   bookExternalConnections,
@@ -293,6 +293,9 @@ async function resolveTargetCalendarId(
     }
   }
 
+  // The bureau calendar's owner_user_id is whoever booked a room first, so
+  // owning it is not a reason to sync into it (mayManageCalendar): it is
+  // never the fallback.
   const [existing] = await db
     .select({ id: bookCalendars.id })
     .from(bookCalendars)
@@ -300,6 +303,7 @@ async function resolveTargetCalendarId(
       and(
         eq(bookCalendars.organization_id, orgId),
         eq(bookCalendars.owner_user_id, connection.user_id),
+        ne(bookCalendars.calendar_type, 'bureau'),
       ),
     )
     .orderBy(desc(bookCalendars.is_default))
