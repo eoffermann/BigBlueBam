@@ -1633,17 +1633,18 @@ export async function preflightAccessMany(
   for (const e of entities) distinct.set(preflightKey(e.entity_type, e.entity_id), e);
   if (distinct.size === 0) return out;
 
-  const asker = await loadAsker(askerUserId, opts);
-  if (!asker) {
+  const loaded = await loadAsker(askerUserId, opts);
+  if (!loaded) {
     for (const key of distinct.keys()) out.set(key, { allowed: false, reason: 'not_found' });
     return out;
   }
+  const asker: AskerContext = loaded;
 
   const queue = [...distinct.entries()];
   async function worker() {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const [key, e] = next;
-      out.set(key, await preflightWithAsker(asker!, e.entity_type, e.entity_id));
+      out.set(key, await preflightWithAsker(asker, e.entity_type, e.entity_id));
     }
   }
   await Promise.all(
