@@ -18,7 +18,9 @@
  *   2. POST/PATCH schedule two delayed BullMQ jobs — activate at starts_at
  *      flips the room privacy override to private and emits room.booked;
  *      release at ends_at clears the override if it is still ours. Window
- *      changes via PATCH re-schedule both jobs.
+ *      changes via PATCH re-schedule both jobs, and PATCH best-effort
+ *      updates the Book event's title and window (book-api's internal
+ *      PATCH), since Book refuses the organizer those changes itself.
  *   3. DELETE best-effort cancels the Book event AND removes the lifecycle
  *      jobs so the bureau row, the calendar entry, and the delayed worker
  *      state stay consistent.
@@ -43,6 +45,7 @@ import {
   cancelBookEvent,
   createBookEvent,
   getBookEvent,
+  updateBookEvent,
 } from '../services/book-client.service.js';
 import {
   cancelBookingLifecycle,
@@ -500,6 +503,39 @@ export default async function bookingsRoutes(fastify: FastifyInstance) {
             endsAt: updated.ends_at.toISOString(),
           },
         );
+      }
+
+      // Best-effort: carry a new title or window to the linked Book event,
+      // the same posture as the Book cancel in DELETE below. Book refuses
+      // the organizer these changes in Book itself and sends them here, so
+      // this is what keeps the calendar in step. A failure is logged and
+      // the Bureau change stands: it is saved, the room's lifecycle jobs
+      // already follow it, and calendar drift is recoverable (an admin can
+      // correct the Book event; the next Bureau title or window edit sends it
+      // again). The booking's whole saved title and window go every time,
+      // not just the fields this PATCH named: Book judges a lone start or end
+      // against the window it has stored, which may have drifted from
+      // Bureau's, and a later edit repairs a change Book missed.
+      const calendarChanged =
+        parsed.data.title !== undefined ||
+        parsed.data.starts_at !== undefined ||
+        parsed.data.ends_at !== undefined;
+      if (updated?.book_event_id && calendarChanged) {
+        try {
+          await updateBookEvent(updated.book_event_id, updated.org_id, {
+            title: updated.title,
+            startsAt: updated.starts_at.toISOString(),
+            endsAt: updated.ends_at.toISOString(),
+          });
+        } catch (err) {
+          const kind = err instanceof BookClientError ? err.kind : 'unknown';
+          const status =
+            err instanceof BookClientError ? err.status : undefined;
+          request.log.warn(
+            { err, kind, status, bookEventId: updated.book_event_id },
+            'bookings.update: book-api update failed (calendar will drift)',
+          );
+        }
       }
 
       return reply.status(200).send({ data: updated });

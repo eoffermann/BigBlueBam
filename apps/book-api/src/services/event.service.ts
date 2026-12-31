@@ -16,6 +16,7 @@ import {
   BUREAU_ORGANIZER_REFUSAL,
   getCalendarForEvents,
   isBureauCalendar,
+  mayCancelEvent,
   mayChangeEventFields,
   mayEditEvent,
   type CalendarEditor,
@@ -380,14 +381,23 @@ export async function updateEvent(
 // Delete/cancel event
 // ---------------------------------------------------------------------------
 
-/** Cancels an event; the same edit rule as updateEvent. */
+/**
+ * Cancels an event; the same edit rule as updateEvent. On the bureau
+ * calendar only an org admin or owner may cancel here
+ * (calendar.service.ts mayCancelEvent); the booking's organizer cancels in
+ * Bureau, which cancels this event too.
+ */
 export async function deleteEvent(
   id: string,
   orgId: string,
   viewerId: string,
   canManageAnyCalendar = false,
 ) {
-  await getEventForEdit(id, orgId, { id: viewerId, canManageAny: canManageAnyCalendar });
+  const editor: CalendarEditor = { id: viewerId, canManageAny: canManageAnyCalendar };
+  const { calendar } = await getEventForEdit(id, orgId, editor);
+  if (!mayCancelEvent(calendar, editor)) {
+    throw forbidden(BUREAU_CALENDAR_REFUSAL);
+  }
 
   // Soft-cancel rather than hard-delete
   const [updated] = await db

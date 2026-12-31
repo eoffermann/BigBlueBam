@@ -6,7 +6,9 @@ import {
   boolean,
   timestamp,
   index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { organizations, users, projects } from './bbb-refs.js';
 
 export const bookCalendars = pgTable(
@@ -31,5 +33,10 @@ export const bookCalendars = pgTable(
     index('idx_book_cal_org').on(table.organization_id),
     index('idx_book_cal_owner').on(table.owner_user_id),
     index('idx_book_cal_project').on(table.project_id),
+    // One default calendar per user per org (migration 0426);
+    // calendar.service.ts listCalendars relies on it.
+    uniqueIndex('book_calendars_one_default_per_owner_uidx')
+      .on(table.organization_id, table.owner_user_id)
+      .where(sql`is_default`),
   ],
 );

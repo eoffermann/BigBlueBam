@@ -442,7 +442,7 @@ describe('event writes need the edit rule', () => {
       return [calendar({ owner_user_id: owner, calendar_type: 'bureau', name: 'Bureau Bookings' })];
     }
 
-    it('refuses PATCH and DELETE to a member who did not organize the booking, and lets the organizer and an org admin or owner do both', async () => {
+    it('refuses PATCH and DELETE to a member who did not organize the booking, lets the organizer PATCH but not DELETE, and lets an org admin or owner do both', async () => {
       const svc = await import('../src/services/event.service.js');
       const ev = event({ created_by: OTHER });
 
@@ -457,14 +457,15 @@ describe('event writes need the edit rule', () => {
       await svc.updateEvent(EVENT, ORG_A, OTHER, { title: 'Changed' });
       expect(lookedUpCalendarInOrg(CAL, ORG_A)).toBe(true);
       selectsFor(ev, bureau());
-      await svc.deleteEvent(EVENT, ORG_A, OTHER);
+      await expect(svc.deleteEvent(EVENT, ORG_A, OTHER)).rejects.toMatchObject(refusal);
+      expect(mockUpdate).toHaveBeenCalledTimes(1);
 
       // An org admin or owner who did not organize it.
       selectsFor(ev, bureau());
       await svc.updateEvent(EVENT, ORG_A, CALLER, { title: 'Changed' }, true);
       selectsFor(ev, bureau());
       await svc.deleteEvent(EVENT, ORG_A, CALLER, true);
-      expect(mockUpdate).toHaveBeenCalledTimes(4);
+      expect(mockUpdate).toHaveBeenCalledTimes(3);
     });
 
     it("gives the bureau calendar's owner row no standing over bookings another member organized", async () => {
@@ -544,14 +545,30 @@ describe('event writes need the edit rule', () => {
       expect(mockUpdate).toHaveBeenCalledTimes(1);
     });
 
-    it("lets the organizer cancel a booking and change a team-calendar event's time", async () => {
+    it("refuses the organizer cancelling a booking with the Bureau message, and lets them cancel a team-calendar event and change its time", async () => {
       const svc = await import('../src/services/event.service.js');
 
       selectsFor(event({ created_by: CALLER }), bureau());
+      await expect(svc.deleteEvent(EVENT, ORG_A, CALLER)).rejects.toMatchObject({
+        statusCode: 403,
+        message: 'Room bookings are managed in Bureau. Change or cancel the booking there.',
+      });
+      expect(mockUpdate).not.toHaveBeenCalled();
+
+      selectsFor(event({ created_by: CALLER }), [calendar({ owner_user_id: OTHER, calendar_type: 'team' })]);
       await svc.deleteEvent(EVENT, ORG_A, CALLER);
       selectsFor(event({ created_by: CALLER }), [calendar({ owner_user_id: OTHER, calendar_type: 'team' })]);
       await svc.updateEvent(EVENT, ORG_A, CALLER, { start_at: '2027-01-05T13:00:00Z' });
       expect(mockUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets an org admin or owner cancel a booking they did not organize', async () => {
+      const svc = await import('../src/services/event.service.js');
+
+      selectsFor(event({ created_by: OTHER }), bureau());
+      const cancelled = await svc.deleteEvent(EVENT, ORG_A, CALLER, true);
+      expect(mockUpdate).toHaveBeenCalledTimes(1);
+      expect(cancelled).toBeTruthy();
     });
   });
 });

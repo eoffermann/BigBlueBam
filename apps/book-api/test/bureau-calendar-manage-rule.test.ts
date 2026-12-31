@@ -109,7 +109,11 @@ vi.mock('../src/db/index.js', () => {
           h.inserted.push(v);
           const row = { id: `new-${h.inserted.length}`, ...v };
           if ('calendar_type' in v) h.calendars.push(row as unknown as CalRow);
-          return Object.assign(Promise.resolve(undefined), { returning: async () => [row] });
+          const returning = async () => [row];
+          return Object.assign(Promise.resolve(undefined), {
+            returning,
+            onConflictDoNothing: () => ({ returning }),
+          });
         },
       }),
       update: () => ({
