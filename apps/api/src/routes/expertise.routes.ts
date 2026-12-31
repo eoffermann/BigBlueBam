@@ -11,14 +11,15 @@
 //   }
 //   -> 200 { data: { topic, experts[] } }
 //
-// Scores and evidence come only from what the asker can see (see
-// expertise.service.ts).
+// A row counts only when both the caller and the asker can see it (see
+// expertise.service.ts), so naming an asker can only narrow the answer.
+// Any caller may name another asker (an agent acting for a human, a Bolt
+// rule acting for an event's actor); the asker MUST resolve to a user in
+// the caller's active_org_id, otherwise 404 (cross-org existence probing
+// is rejected identically to activity-unified.routes.ts::by-actor).
 //
-// asker_user_id other than the caller: only agents, service accounts and
-// SuperUsers may set it (asker-delegation.ts); a human caller gets 403. It
-// MUST resolve to a user in the caller's active_org_id; otherwise 404
-// (cross-org existence probing is rejected identically to
-// activity-unified.routes.ts::by-actor).
+// topic_query needs at least MIN_TOPIC_LENGTH (3) characters after
+// trimming, so one-letter topics do not match most of the org.
 //
 // The `signal_weights.bam_activity` wire name matches the §8 schema in
 // AGENTIC_TODO. Internally the service uses `bam`; we bridge at the route.
@@ -28,12 +29,15 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope, type AuthUser } from '../plugins/auth.js';
 import { isOrgMember } from '../services/org-membership.js';
-import { mayNameAnotherAsker } from '../services/asker-delegation.js';
 import { shadowOnly } from '../middleware/dual-read.js';
-import { expertiseForTopic, ExpertiseError } from '../services/expertise.service.js';
+import {
+  expertiseForTopic,
+  ExpertiseError,
+  MIN_TOPIC_LENGTH,
+} from '../services/expertise.service.js';
 
 const bodySchema = z.object({
-  topic_query: z.string().min(1).max(500),
+  topic_query: z.string().trim().min(MIN_TOPIC_LENGTH).max(500),
   asker_user_id: z.string().uuid().optional(),
   signal_weights: z
     .object({
@@ -74,22 +78,6 @@ export default async function expertiseRoutes(fastify: FastifyInstance) {
       const caller = request.user as AuthUser;
       const askerId = body.asker_user_id ?? caller.id;
 
-      // Only agents, service accounts and SuperUsers may name someone else
-      // as the asker (asker-delegation.ts); a human's answer is always
-      // their own view. Checked before the membership lookup, so a refused
-      // caller learns nothing about the id they named.
-      if (askerId !== caller.id && !mayNameAnotherAsker(caller)) {
-        return reply.status(403).send({
-          error: {
-            code: 'FORBIDDEN',
-            message:
-              'asker_user_id may name another user only for agents, service accounts and SuperUsers; omit it to ask as yourself',
-            details: [{ field: 'asker_user_id', issue: 'must be the caller' }],
-            request_id: request.id,
-          },
-        });
-      }
-
       // If the caller supplied a different asker, verify it's a member of
       // the caller's active org (by membership; users.org_id is only the
       // home org). 404 on mismatch to avoid leaking existence.
@@ -109,6 +97,7 @@ export default async function expertiseRoutes(fastify: FastifyInstance) {
       try {
         const result = await expertiseForTopic({
           topic_query: body.topic_query,
+          caller_user_id: caller.id,
           asker_user_id: askerId,
           org_id: caller.active_org_id,
           signal_weights: body.signal_weights

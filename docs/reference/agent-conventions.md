@@ -145,14 +145,18 @@ the agent's own service account.
 When in doubt, err on the side of using the strictest asker you can
 justify. Citing more than the audience is allowed to see is a leak.
 
-**Who may name another asker on routes that return content.** A route
-that builds its answer from what the asker can see (today
-`POST /v1/expertise/for-topic` / `expertise_for_topic`) lets only agents
-and service accounts (`users.kind` `agent` or `service`) and SuperUsers
-set `asker_user_id` to someone other than the caller. A human caller is
-always their own asker: naming anyone else returns 403 `FORBIDDEN`. The
-rule lives in `apps/api/src/services/asker-delegation.ts`. `can_access`
-itself is not gated this way, because it answers only allowed or denied.
+**Naming an asker only narrows.** Any caller may set `asker_user_id` to
+another member of its active org, including a Bolt rule whose run
+credentials are its author's key and whose asker is the event's actor.
+Routes that return content built from what the asker can see return only
+what BOTH the caller and the asker can see, so naming someone never shows
+the caller anything it could not read itself. `search_everything` (the
+caller's own search, filtered by `can_access` for `as_user_id`) and
+`POST /v1/expertise/for-topic` / `expertise_for_topic` (each row checked
+for the caller and for the asker; Bam tasks only from projects both are
+members of, a SuperUser's side org-wide) work this way. An agent or
+service account acting for a human therefore sees at most the smaller
+of its own view and the human's.
 
 ## 4. Handling `unsupported_entity_type`
 

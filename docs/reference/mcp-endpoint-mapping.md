@@ -1862,7 +1862,7 @@ External prefix for the Bam api is `/b3/api/`, so a route shown as `POST /v1/pro
 |---|---|---|---|
 | `GET /v1/dedupe-decisions/pending` | `dedupe_list_pending` | List pending / due-for-resurface dedupe pairs | — |
 | `POST /v1/dedupe-decisions` | `dedupe_record_decision` | Record a canonicalized dedupe decision | — |
-| `POST /v1/expertise/for-topic` | `expertise_for_topic` | Rank org experts for a topic from what the asker can see; only agents, service accounts and SuperUsers may name another asker | — |
+| `POST /v1/expertise/for-topic` | `expertise_for_topic` | Rank org experts for a topic from what both the caller and the asker can see | — |
 | `bond-api GET /contacts/:id/duplicates` | `bond_find_duplicates` | Likely duplicate contacts (bond-api, not Bam api) | — |
 | `helpdesk-api GET /helpdesk/agents/tickets/:id/similar` | `helpdesk_find_similar_tickets` | Similar tickets (helpdesk-api, not Bam api) | — |
 | `api GET /v1/tasks/analytics/count-by-phrase` | `bam_task_count_by_phrase` | Time-bucketed task phrase counts | — |

@@ -183,19 +183,32 @@ describe('expertiseForTopic', () => {
 
   it('rejects empty topic', async () => {
     await expect(
-      expertiseForTopic({ topic_query: '', asker_user_id: ASKER, org_id: ORG }),
+      expertiseForTopic({ topic_query: '', caller_user_id: ASKER, asker_user_id: ASKER, org_id: ORG }),
     ).rejects.toThrow(ExpertiseError);
+  });
+
+  it('rejects a topic shorter than three characters', async () => {
+    await expect(
+      expertiseForTopic({ topic_query: ' ab ', caller_user_id: ASKER, asker_user_id: ASKER, org_id: ORG }),
+    ).rejects.toThrow(/at least 3 characters/);
+    expect(mockExecute).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing caller', async () => {
+    await expect(
+      expertiseForTopic({ topic_query: 'login', caller_user_id: '', asker_user_id: ASKER, org_id: ORG }),
+    ).rejects.toThrow(/caller_user_id is required/);
   });
 
   it('rejects missing asker', async () => {
     await expect(
-      expertiseForTopic({ topic_query: 'x', asker_user_id: '', org_id: ORG }),
+      expertiseForTopic({ topic_query: 'login', caller_user_id: ASKER, asker_user_id: '', org_id: ORG }),
     ).rejects.toThrow(/asker_user_id is required/);
   });
 
   it('rejects missing org', async () => {
     await expect(
-      expertiseForTopic({ topic_query: 'x', asker_user_id: ASKER, org_id: '' }),
+      expertiseForTopic({ topic_query: 'login', caller_user_id: ASKER, asker_user_id: ASKER, org_id: '' }),
     ).rejects.toThrow(/org_id is required/);
   });
 
@@ -203,7 +216,7 @@ describe('expertiseForTopic', () => {
     setupHappyPath();
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
     });
@@ -228,7 +241,7 @@ describe('expertiseForTopic', () => {
     // still ranks at the top, and zero beacon so we can see the override bite.
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
       signal_weights: { beacon: 0, bam: 100, brief: 1 },
@@ -252,7 +265,7 @@ describe('expertiseForTopic', () => {
     );
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
     });
@@ -275,7 +288,7 @@ describe('expertiseForTopic', () => {
     );
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
     });
@@ -284,7 +297,7 @@ describe('expertiseForTopic', () => {
 
   it('limits the Bam task query to the asker\'s projects', async () => {
     setupHappyPath();
-    await expertiseForTopic({ topic_query: 'login', asker_user_id: ASKER, org_id: ORG, now });
+    await expertiseForTopic({ topic_query: 'login', caller_user_id: ASKER, asker_user_id: ASKER, org_id: ORG, now });
     const tasksCall = mockExecute.mock.calls[1]![0] as { queryChunks: unknown[] };
     const text = JSON.stringify(tasksCall);
     expect(text).toContain('project_memberships');
@@ -314,7 +327,7 @@ describe('expertiseForTopic', () => {
     mockPreflight.mockResolvedValue({ allowed: true, reason: 'ok' });
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
     });
@@ -327,7 +340,7 @@ describe('expertiseForTopic', () => {
     setupHappyPath();
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
     });
@@ -343,7 +356,7 @@ describe('expertiseForTopic', () => {
     setupHappyPath();
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
       time_decay_half_life_days: 1,
@@ -363,7 +376,7 @@ describe('expertiseForTopic', () => {
       .mockResolvedValueOnce([]);
     const res = await expertiseForTopic({
       topic_query: 'nonexistent',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
     });
@@ -386,7 +399,7 @@ describe('expertiseForTopic', () => {
     mockPreflight.mockResolvedValue({ allowed: true, reason: 'ok' });
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       now,
     });
@@ -401,7 +414,7 @@ describe('expertiseForTopic', () => {
     setupHappyPath();
     const res = await expertiseForTopic({
       topic_query: 'login',
-      asker_user_id: ASKER,
+      caller_user_id: ASKER, asker_user_id: ASKER,
       org_id: ORG,
       limit: 999,
       now,

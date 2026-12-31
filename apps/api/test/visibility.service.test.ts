@@ -37,7 +37,6 @@ vi.mock('../src/db/index.js', () => ({
 import {
   askerCanActInOrg,
   askerIsOrgAdmin,
-  loadAskerVisibility,
   preflightAccess,
 } from '../src/services/visibility.service.js';
 
@@ -1279,50 +1278,5 @@ describe('askerIsOrgAdmin', () => {
   it('a SuperUser counts as an admin', async () => {
     mockAsker(ORG_A, 'member', true);
     expect(await askerIsOrgAdmin(USER_ASKER, ORG_A)).toBe(true);
-  });
-});
-
-describe('visibility.service loadAskerVisibility', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('is null for an asker with no membership in the org', async () => {
-    pushSelect([{ id: USER_ASKER, org_id: ORG_B, is_superuser: false }]);
-    pushSelectAll([]);
-    pushSelectAll([]);
-    expect(await loadAskerVisibility(USER_ASKER, ORG_A)).toBeNull();
-  });
-
-  it('decides each item the way preflightAccess does, in input order', async () => {
-    mockAsker(ORG_A, 'member');
-    const view = await loadAskerVisibility(USER_ASKER, ORG_A);
-    expect(view).not.toBeNull();
-    expect(view!.is_superuser).toBe(false);
-    // A member sees only the deal they own.
-    pushSelect([{ id: 'deal-mine', organization_id: ORG_A, owner_id: USER_ASKER, deleted_at: null }]);
-    pushSelect([{ id: 'deal-other', organization_id: ORG_A, owner_id: USER_OTHER, deleted_at: null }]);
-    const results = await view!.checkMany([
-      { entity_type: 'bond.deal', entity_id: 'deal-mine' },
-      { entity_type: 'bond.deal', entity_id: 'deal-other' },
-    ]);
-    expect(results.map((r) => r.allowed)).toEqual([true, false]);
-    expect(results[1]!.reason).toBe('bond_restricted_role_not_owner');
-  });
-
-  it('treats a failed check as a denial', async () => {
-    mockAsker(ORG_A, 'admin');
-    const view = await loadAskerVisibility(USER_ASKER, ORG_A);
-    mockDb.select.mockImplementationOnce(() => {
-      throw new Error('connection reset');
-    });
-    const [result] = await view!.checkMany([{ entity_type: 'bond.deal', entity_id: ENTITY_ID }]);
-    expect(result).toEqual({ allowed: false, reason: 'not_found' });
-  });
-
-  it('reports a SuperUser asker', async () => {
-    mockAsker(ORG_A, 'member', true);
-    const view = await loadAskerVisibility(USER_ASKER, ORG_A);
-    expect(view!.is_superuser).toBe(true);
   });
 });

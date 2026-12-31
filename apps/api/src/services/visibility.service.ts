@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema/users.js';
 import { organizations } from '../db/schema/organizations.js';
@@ -477,6 +477,28 @@ function isBondRestrictedRole(role: string): boolean {
   return !isOrgAdmin(role);
 }
 
+interface BondOwnedRow {
+  organization_id: string;
+  owner_id: string | null;
+  deleted_at: Date | null;
+}
+
+/** The bond.deal / bond.contact rule for one looked-up row (single or bulk lookup). */
+function decideBondOwned(asker: AskerContext, row: BondOwnedRow | undefined): PreflightResult {
+  if (!row || row.deleted_at) return { allowed: false, reason: 'not_found' };
+  if (!inOrg(asker, row.organization_id)) {
+    return { allowed: false, reason: 'not_found' };
+  }
+  if (isBondRestrictedRole(roleIn(asker, row.organization_id)) && row.owner_id !== asker.id) {
+    return {
+      allowed: false,
+      reason: 'bond_restricted_role_not_owner',
+      entity_org_id: row.organization_id,
+    };
+  }
+  return { allowed: true, reason: 'ok', entity_org_id: row.organization_id };
+}
+
 async function preflightBondDeal(
   asker: AskerContext,
   dealId: string,
@@ -491,25 +513,7 @@ async function preflightBondDeal(
     .from(bondDealsStub)
     .where(eq(bondDealsStub.id, dealId))
     .limit(1);
-
-  const deal = rows[0];
-  if (!deal || deal.deleted_at) return { allowed: false, reason: 'not_found' };
-  if (!inOrg(asker, deal.organization_id)) {
-    return { allowed: false, reason: 'not_found' };
-  }
-
-  if (isBondRestrictedRole(roleIn(asker, deal.organization_id)) && deal.owner_id !== asker.id) {
-    return {
-      allowed: false,
-      reason: 'bond_restricted_role_not_owner',
-      entity_org_id: deal.organization_id,
-    };
-  }
-  return {
-    allowed: true,
-    reason: 'ok',
-    entity_org_id: deal.organization_id,
-  };
+  return decideBondOwned(asker, rows[0]);
 }
 
 async function preflightBondContact(
@@ -526,27 +530,7 @@ async function preflightBondContact(
     .from(bondContactsStub)
     .where(eq(bondContactsStub.id, contactId))
     .limit(1);
-
-  const contact = rows[0];
-  if (!contact || contact.deleted_at) {
-    return { allowed: false, reason: 'not_found' };
-  }
-  if (!inOrg(asker, contact.organization_id)) {
-    return { allowed: false, reason: 'not_found' };
-  }
-
-  if (isBondRestrictedRole(roleIn(asker, contact.organization_id)) && contact.owner_id !== asker.id) {
-    return {
-      allowed: false,
-      reason: 'bond_restricted_role_not_owner',
-      entity_org_id: contact.organization_id,
-    };
-  }
-  return {
-    allowed: true,
-    reason: 'ok',
-    entity_org_id: contact.organization_id,
-  };
+  return decideBondOwned(asker, rows[0]);
 }
 
 async function preflightBondCompany(
@@ -590,23 +574,29 @@ async function preflightBondCompany(
 //  - visibility='private':      creator or explicit collaborator.
 //  - visibility='project':      creator, collaborator, or project member.
 
-async function preflightBriefDocument(
-  asker: AskerContext,
-  documentId: string,
-): Promise<PreflightResult> {
-  const rows = await db
-    .select({
-      id: briefDocumentsStub.id,
-      org_id: briefDocumentsStub.org_id,
-      project_id: briefDocumentsStub.project_id,
-      created_by: briefDocumentsStub.created_by,
-      visibility: briefDocumentsStub.visibility,
-    })
-    .from(briefDocumentsStub)
-    .where(eq(briefDocumentsStub.id, documentId))
-    .limit(1);
+interface BriefDocumentRow {
+  id: string;
+  org_id: string;
+  project_id: string | null;
+  created_by: string | null;
+  visibility: string;
+}
 
-  const doc = rows[0];
+/**
+ * Lookups a rule may need beyond the entity row. A single check queries
+ * them as it goes; a bulk check answers them from rows it loaded up front.
+ */
+interface AskerLinkLookups {
+  isCollaborator(entityId: string): Promise<boolean>;
+  isProjectMember(projectId: string): Promise<boolean>;
+}
+
+/** The brief.document rule for one looked-up row (single or bulk lookup). */
+async function decideBriefDocument(
+  asker: AskerContext,
+  doc: BriefDocumentRow | undefined,
+  lookups: AskerLinkLookups,
+): Promise<PreflightResult> {
   if (!doc) return { allowed: false, reason: 'not_found' };
   if (!inOrg(asker, doc.org_id)) {
     return { allowed: false, reason: 'not_found' };
@@ -620,18 +610,7 @@ async function preflightBriefDocument(
     return { allowed: true, reason: 'ok', entity_org_id: doc.org_id };
   }
 
-  // Check collaborator link.
-  const collabRows = await db
-    .select({ id: briefCollaboratorsStub.id })
-    .from(briefCollaboratorsStub)
-    .where(
-      and(
-        eq(briefCollaboratorsStub.document_id, doc.id),
-        eq(briefCollaboratorsStub.user_id, asker.id),
-      ),
-    )
-    .limit(1);
-  const isCollaborator = collabRows.length > 0;
+  const isCollaborator = await lookups.isCollaborator(doc.id);
 
   if (doc.visibility === 'private') {
     if (isCollaborator) {
@@ -649,7 +628,7 @@ async function preflightBriefDocument(
     return { allowed: true, reason: 'ok', entity_org_id: doc.org_id };
   }
   if (doc.project_id) {
-    const member = await isProjectMember(doc.project_id, asker.id);
+    const member = await lookups.isProjectMember(doc.project_id);
     if (member) {
       return { allowed: true, reason: 'ok', entity_org_id: doc.org_id };
     }
@@ -659,6 +638,44 @@ async function preflightBriefDocument(
     reason: 'not_project_member',
     entity_org_id: doc.org_id,
   };
+}
+
+/** Lookups for a single check: one query each, when the rule asks. */
+function singleLinkLookups(asker: AskerContext): AskerLinkLookups {
+  return {
+    async isCollaborator(documentId) {
+      const collabRows = await db
+        .select({ id: briefCollaboratorsStub.id })
+        .from(briefCollaboratorsStub)
+        .where(
+          and(
+            eq(briefCollaboratorsStub.document_id, documentId),
+            eq(briefCollaboratorsStub.user_id, asker.id),
+          ),
+        )
+        .limit(1);
+      return collabRows.length > 0;
+    },
+    isProjectMember: (projectId) => isProjectMember(projectId, asker.id),
+  };
+}
+
+async function preflightBriefDocument(
+  asker: AskerContext,
+  documentId: string,
+): Promise<PreflightResult> {
+  const rows = await db
+    .select({
+      id: briefDocumentsStub.id,
+      org_id: briefDocumentsStub.org_id,
+      project_id: briefDocumentsStub.project_id,
+      created_by: briefDocumentsStub.created_by,
+      visibility: briefDocumentsStub.visibility,
+    })
+    .from(briefDocumentsStub)
+    .where(eq(briefDocumentsStub.id, documentId))
+    .limit(1);
+  return decideBriefDocument(asker, rows[0], singleLinkLookups(asker));
 }
 
 // ---------------------------------------------------------------------------
@@ -673,6 +690,14 @@ async function preflightBriefDocument(
 //  - visibility='Project':      owned_by, created_by, or project member.
 //  - visibility='Public' is allowed (rarely used, same-org gate still applies
 //     since we do not support cross-tenant public beacons in Wave 2).
+
+interface BeaconEntryRow {
+  organization_id: string;
+  project_id: string | null;
+  created_by: string | null;
+  owned_by: string | null;
+  visibility: string;
+}
 
 async function preflightBeaconEntry(
   asker: AskerContext,
@@ -690,8 +715,15 @@ async function preflightBeaconEntry(
     .from(beaconEntriesStub)
     .where(eq(beaconEntriesStub.id, entryId))
     .limit(1);
+  return decideBeaconEntry(asker, rows[0], singleLinkLookups(asker));
+}
 
-  const entry = rows[0];
+/** The beacon.entry rule for one looked-up row (single or bulk lookup). */
+async function decideBeaconEntry(
+  asker: AskerContext,
+  entry: BeaconEntryRow | undefined,
+  lookups: AskerLinkLookups,
+): Promise<PreflightResult> {
   if (!entry) return { allowed: false, reason: 'not_found' };
   if (!inOrg(asker, entry.organization_id)) {
     return { allowed: false, reason: 'not_found' };
@@ -729,7 +761,7 @@ async function preflightBeaconEntry(
     };
   }
   if (entry.project_id) {
-    const member = await isProjectMember(entry.project_id, asker.id);
+    const member = await lookups.isProjectMember(entry.project_id);
     if (member) {
       return {
         allowed: true,
@@ -1601,6 +1633,15 @@ async function decideForAsker(
   passesReadGate: ReadGateCheck,
 ): Promise<PreflightResult> {
   const result = await preflightEntity(asker, entityType, entityId);
+  return applyReadGate(asker, entityType, result, passesReadGate);
+}
+
+async function applyReadGate(
+  asker: AskerContext,
+  entityType: string,
+  result: PreflightResult,
+  passesReadGate: ReadGateCheck,
+): Promise<PreflightResult> {
   // The entity's visibility rule allows it; the asker must also pass the gate
   // the entity's REST read route enforces (visibility-read-permission.ts),
   // so can_access never allows what that route refuses.
@@ -1650,7 +1691,117 @@ export interface AskerVisibility {
   checkMany(items: ReadonlyArray<VisibilityItem>): Promise<PreflightResult[]>;
 }
 
-const CHECK_MANY_CONCURRENCY = 16;
+/** Types checkMany looks up in bulk: a fixed number of queries per type. */
+const BULK_ENTITY_TYPES = new Set(['bond.deal', 'bond.contact', 'brief.document', 'beacon.entry']);
+/** Ids per bulk query (ANY(...) array size). */
+const BULK_CHUNK = 500;
+/** Single checks in flight at once for the other types, well under the pool size. */
+const SINGLE_CHECK_CONCURRENCY = 4;
+
+/** Project ids the asker is a member of, among `projectIds` (one query). */
+async function memberProjectIds(askerId: string, projectIds: string[]): Promise<Set<string>> {
+  if (projectIds.length === 0) return new Set();
+  const rows = await db
+    .select({ project_id: projectMemberships.project_id })
+    .from(projectMemberships)
+    .where(
+      and(
+        eq(projectMemberships.user_id, askerId),
+        inArray(projectMemberships.project_id, projectIds),
+      ),
+    );
+  return new Set(rows.map((r) => r.project_id));
+}
+
+function distinctProjectIds(rows: Iterable<{ project_id: string | null }>): string[] {
+  const out = new Set<string>();
+  for (const r of rows) if (r.project_id) out.add(r.project_id);
+  return [...out];
+}
+
+/**
+ * The entity decision (before the read gate) for many ids of one bulk
+ * type, with a fixed number of queries: bond 1, beacon 2, brief 3. Each
+ * row goes through the same decide* function the single check uses.
+ */
+async function bulkPreflightEntities(
+  asker: AskerContext,
+  entityType: string,
+  ids: string[],
+): Promise<Map<string, PreflightResult>> {
+  const out = new Map<string, PreflightResult>();
+  if (entityType === 'bond.deal' || entityType === 'bond.contact') {
+    const table = entityType === 'bond.deal' ? bondDealsStub : bondContactsStub;
+    const rows = await db
+      .select({
+        id: table.id,
+        organization_id: table.organization_id,
+        owner_id: table.owner_id,
+        deleted_at: table.deleted_at,
+      })
+      .from(table)
+      .where(inArray(table.id, ids));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const id of ids) out.set(id, decideBondOwned(asker, byId.get(id)));
+    return out;
+  }
+  if (entityType === 'brief.document') {
+    const docs = await db
+      .select({
+        id: briefDocumentsStub.id,
+        org_id: briefDocumentsStub.org_id,
+        project_id: briefDocumentsStub.project_id,
+        created_by: briefDocumentsStub.created_by,
+        visibility: briefDocumentsStub.visibility,
+      })
+      .from(briefDocumentsStub)
+      .where(inArray(briefDocumentsStub.id, ids));
+    const docIds = docs.map((d) => d.id);
+    const collabRows =
+      docIds.length > 0
+        ? await db
+            .select({ document_id: briefCollaboratorsStub.document_id })
+            .from(briefCollaboratorsStub)
+            .where(
+              and(
+                eq(briefCollaboratorsStub.user_id, asker.id),
+                inArray(briefCollaboratorsStub.document_id, docIds),
+              ),
+            )
+        : [];
+    const collaborating = new Set(collabRows.map((r) => r.document_id));
+    const members = await memberProjectIds(asker.id, distinctProjectIds(docs));
+    const lookups: AskerLinkLookups = {
+      isCollaborator: async (id) => collaborating.has(id),
+      isProjectMember: async (projectId) => members.has(projectId),
+    };
+    const byId = new Map(docs.map((d) => [d.id, d]));
+    for (const id of ids) out.set(id, await decideBriefDocument(asker, byId.get(id), lookups));
+    return out;
+  }
+  if (entityType === 'beacon.entry') {
+    const entries = await db
+      .select({
+        id: beaconEntriesStub.id,
+        organization_id: beaconEntriesStub.organization_id,
+        project_id: beaconEntriesStub.project_id,
+        created_by: beaconEntriesStub.created_by,
+        owned_by: beaconEntriesStub.owned_by,
+        visibility: beaconEntriesStub.visibility,
+      })
+      .from(beaconEntriesStub)
+      .where(inArray(beaconEntriesStub.id, ids));
+    const members = await memberProjectIds(asker.id, distinctProjectIds(entries));
+    const lookups: AskerLinkLookups = {
+      isCollaborator: async () => false,
+      isProjectMember: async (projectId) => members.has(projectId),
+    };
+    const byId = new Map(entries.map((e) => [e.id, e]));
+    for (const id of ids) out.set(id, await decideBeaconEntry(asker, byId.get(id), lookups));
+    return out;
+  }
+  throw new Error(`no bulk lookup for ${entityType}`);
+}
 
 /**
  * Load `askerUserId`'s visibility in `orgId`. Null when the asker cannot act
@@ -1680,19 +1831,60 @@ export async function loadAskerVisibility(
     asker_user_id: asker.id,
     is_superuser: asker.is_superuser,
     async checkMany(items) {
-      const out: PreflightResult[] = new Array(items.length);
-      for (let i = 0; i < items.length; i += CHECK_MANY_CONCURRENCY) {
-        const slice = items.slice(i, i + CHECK_MANY_CONCURRENCY);
-        const results = await Promise.all(
-          slice.map((it) =>
-            decideForAsker(asker, it.entity_type, it.entity_id, passesReadGate).catch(
-              (): PreflightResult => ({ allowed: false, reason: 'not_found' }),
-            ),
-          ),
+      const denied: PreflightResult = { allowed: false, reason: 'not_found' };
+      const out: PreflightResult[] = items.map(() => denied);
+
+      // Group by type, keeping each item's position.
+      type Positioned = { index: number; item: VisibilityItem };
+      const byType = new Map<string, Positioned[]>();
+      items.forEach((item, index) => {
+        const list = byType.get(item.entity_type);
+        if (list) list.push({ index, item });
+        else byType.set(item.entity_type, [{ index, item }]);
+      });
+
+      // Bulk types: one type at a time, one chunk at a time, so this holds
+      // at most one connection.
+      const singles: Positioned[] = [];
+      for (const [entityType, positioned] of byType) {
+        if (!BULK_ENTITY_TYPES.has(entityType)) {
+          singles.push(...positioned);
+          continue;
+        }
+        const ids = [...new Set(positioned.map((p) => p.item.entity_id))];
+        for (let c = 0; c < ids.length; c += BULK_CHUNK) {
+          const chunk = ids.slice(c, c + BULK_CHUNK);
+          let decided: Map<string, PreflightResult>;
+          try {
+            decided = await bulkPreflightEntities(asker, entityType, chunk);
+          } catch {
+            continue; // a failed lookup leaves these items denied
+          }
+          for (const p of positioned) {
+            const entity = decided.get(p.item.entity_id);
+            if (!entity) continue;
+            try {
+              out[p.index] = await applyReadGate(asker, entityType, entity, passesReadGate);
+            } catch {
+              out[p.index] = denied;
+            }
+          }
+        }
+      }
+
+      // Other types: the single check, a few at a time.
+      for (let s = 0; s < singles.length; s += SINGLE_CHECK_CONCURRENCY) {
+        const slice = singles.slice(s, s + SINGLE_CHECK_CONCURRENCY);
+        await Promise.all(
+          slice.map(async (p) => {
+            out[p.index] = await decideForAsker(
+              asker,
+              p.item.entity_type,
+              p.item.entity_id,
+              passesReadGate,
+            ).catch((): PreflightResult => denied);
+          }),
         );
-        results.forEach((r, j) => {
-          out[i + j] = r;
-        });
       }
       return out;
     },
