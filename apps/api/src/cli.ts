@@ -52,6 +52,10 @@ const BUILTIN_GROUP_IDS: Record<string, string> = {
 const helpdeskAgentApiKeys = pgTable('helpdesk_agent_api_keys', {
   id: uuid('id').primaryKey().defaultRandom(),
   bbb_user_id: uuid('bbb_user_id').notNull(),
+  // The one org the key was issued for (migration 0429). Nullable only for
+  // pre-0429 keys the backfill could not bind; create-helpdesk-agent-key
+  // always sets it.
+  org_id: uuid('org_id'),
   name: varchar('name', { length: 255 }).notNull(),
   key_hash: text('key_hash').notNull(),
   key_prefix: varchar('key_prefix', { length: 8 }).notNull(),
