@@ -62,13 +62,7 @@ import { scanToolCalls } from './lib/mcp-tool-calls.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Check 1: tools that may refuse a role their routes' ids allow. */
-export const UNDER_GRANT_ALLOWLIST = Object.freeze({
-  dedupe_list_pending: {
-    roles: ['viewer'],
-    reason:
-      'pending pairs include free-text reasons about entities the caller may not be able to see; needs a can_access filter first',
-  },
-});
+export const UNDER_GRANT_ALLOWLIST = Object.freeze({});
 
 const NOT_ENFORCED =
   'the route enforces no permission id (requireAuth only, readScopeAllowed), so the route id default is not applied ' +

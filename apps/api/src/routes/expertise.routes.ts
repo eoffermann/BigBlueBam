@@ -11,9 +11,15 @@
 //   }
 //   -> 200 { data: { topic, experts[] } }
 //
-// asker_user_id MUST resolve to a user in the caller's active_org_id;
-// otherwise 404 (cross-org existence probing is rejected identically to
-// activity-unified.routes.ts::by-actor).
+// A row counts only when both the caller and the asker can see it (see
+// expertise.service.ts), so naming an asker can only narrow the answer.
+// Any caller may name another asker (an agent acting for a human, a Bolt
+// rule acting for an event's actor); the asker MUST resolve to a user in
+// the caller's active_org_id, otherwise 404 (cross-org existence probing
+// is rejected identically to activity-unified.routes.ts::by-actor).
+//
+// topic_query needs at least MIN_TOPIC_LENGTH (3) characters after
+// trimming, so one-letter topics do not match most of the org.
 //
 // The `signal_weights.bam_activity` wire name matches the §8 schema in
 // AGENTIC_TODO. Internally the service uses `bam`; we bridge at the route.
@@ -24,10 +30,14 @@ import { z } from 'zod';
 import { requireAuth, requireScope, type AuthUser } from '../plugins/auth.js';
 import { isOrgMember } from '../services/org-membership.js';
 import { shadowOnly } from '../middleware/dual-read.js';
-import { expertiseForTopic, ExpertiseError } from '../services/expertise.service.js';
+import {
+  expertiseForTopic,
+  ExpertiseError,
+  MIN_TOPIC_LENGTH,
+} from '../services/expertise.service.js';
 
 const bodySchema = z.object({
-  topic_query: z.string().min(1).max(500),
+  topic_query: z.string().trim().min(MIN_TOPIC_LENGTH).max(500),
   asker_user_id: z.string().uuid().optional(),
   signal_weights: z
     .object({
@@ -87,6 +97,7 @@ export default async function expertiseRoutes(fastify: FastifyInstance) {
       try {
         const result = await expertiseForTopic({
           topic_query: body.topic_query,
+          caller_user_id: caller.id,
           asker_user_id: askerId,
           org_id: caller.active_org_id,
           signal_weights: body.signal_weights

@@ -58,6 +58,20 @@ const ingestEventSchema = z.object({
 // Internal auth middleware
 // ---------------------------------------------------------------------------
 
+// Compares UTF-8 bytes, not string length: Node decodes header bytes
+// 0x80-0xFF as latin1, so a header can match the secret's character count
+// while its UTF-8 encoding is longer, and timingSafeEqual throws on unequal
+// buffer lengths.
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return timingSafeEqual(bufA, bufB);
+}
+
 async function requireInternalSecret(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -65,21 +79,21 @@ async function requireInternalSecret(
   const configuredSecret = env.INTERNAL_SERVICE_SECRET;
 
   if (!configuredSecret) {
-    request.log.warn(
-      'INTERNAL_SERVICE_SECRET is not configured — event ingestion routes are unprotected. ' +
-        'Set INTERNAL_SERVICE_SECRET env var (min 32 chars) to secure service-to-service calls.',
-    );
-    return;
+    // Fail closed: with no secret configured no caller can authenticate.
+    // The boot check reports the missing key (internal_addresses readiness).
+    return reply.status(503).send({
+      error: {
+        code: 'INTERNAL_AUTH_UNCONFIGURED',
+        message: 'Internal service secret is not configured on this Bolt API instance',
+        details: [],
+        request_id: request.id,
+      },
+    });
   }
 
   const providedSecret = request.headers['x-internal-secret'] as string | undefined;
 
-  const secretsMatch =
-    providedSecret &&
-    providedSecret.length === configuredSecret.length &&
-    timingSafeEqual(Buffer.from(providedSecret), Buffer.from(configuredSecret));
-
-  if (!secretsMatch) {
+  if (!providedSecret || !timingSafeStringEqual(providedSecret, configuredSecret)) {
     return reply.status(401).send({
       error: {
         code: 'UNAUTHORIZED',

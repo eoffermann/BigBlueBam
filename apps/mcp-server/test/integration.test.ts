@@ -1616,6 +1616,13 @@ describe('MCP Integration Tests', () => {
       const call = mockFetch.mock.calls[0]!;
       expect(call[0]).toMatch(/\/v1\/dedupe-decisions\/pending$/);
     });
+
+    it('dedupe_list_pending forwards the cursor for the next page', async () => {
+      mockApiOk({ pending: [], next_cursor: null });
+      await getTool('dedupe_list_pending').handler({ cursor: 'eyJ0IjoiMjAyNi0xMi0wMVQxMjowMDowMC4wMDAwMDBaIn0' });
+      const call = mockFetch.mock.calls[0]!;
+      expect(call[0]).toContain('cursor=eyJ0IjoiMjAyNi0xMi0wMVQxMjowMDowMC4wMDAwMDBaIn0');
+    });
   });
 
   // ===== TOOL REGISTRATION COMPLETENESS =====

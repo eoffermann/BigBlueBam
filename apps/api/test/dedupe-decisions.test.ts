@@ -34,6 +34,17 @@ vi.mock('../src/db/index.js', () => ({
   connection: { end: vi.fn() },
 }));
 
+// The writer can see every entity here; who may write is covered by
+// dedupe-decisions-access.test.ts.
+vi.mock('../src/services/visibility.service.js', () => ({
+  SUPPORTED_ENTITY_TYPES: ['bond.contact', 'helpdesk.ticket'],
+  loadAskerVisibility: vi.fn(async (asker: string) => ({
+    asker_user_id: asker,
+    is_superuser: false,
+    checkMany: async (items: unknown[]) => items.map(() => ({ allowed: true, reason: 'ok' })),
+  })),
+}));
+
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const HUMAN_USER = '22222222-2222-2222-2222-222222222222';
 const AGENT_USER = '33333333-3333-3333-3333-333333333333';
@@ -50,8 +61,19 @@ function mockSelectLimit(rows: any[]) {
 
 function mockInsertReturning(rows: any[]) {
   const returning = vi.fn().mockResolvedValue(rows);
-  const values = vi.fn().mockReturnValue({ returning });
+  const onConflictDoNothing = vi.fn().mockReturnValue({ returning });
+  const values = vi.fn().mockReturnValue({ onConflictDoNothing });
   mockDb.insert.mockReturnValueOnce({ values });
+  return { values, onConflictDoNothing };
+}
+
+// select().from().where().limit() -> rows, keeping the where argument.
+function mockSelectLimitCapture(rows: any[]) {
+  const limit = vi.fn().mockResolvedValue(rows);
+  const where = vi.fn().mockReturnValue({ limit });
+  const from = vi.fn().mockReturnValue({ where });
+  mockDb.select.mockReturnValueOnce({ from });
+  return where;
 }
 
 function mockUpdateReturning(rows: any[]) {
@@ -91,6 +113,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: HUMAN_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       id_a: ENTITY_A,
       id_b: ENTITY_A,
@@ -115,6 +138,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: HUMAN_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       // Pass the larger uuid first so the service must sort.
       id_a: idB,
@@ -141,6 +165,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: AGENT_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       id_a: ENTITY_A,
       id_b: ENTITY_B,
@@ -167,6 +192,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: AGENT_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       id_a: ENTITY_A,
       id_b: ENTITY_B,
@@ -188,6 +214,7 @@ describe('dedupe-decisions service: recordDecision', () => {
     const res = await recordDecision({
       org_id: ORG_A,
       actor_user_id: HUMAN_USER,
+      actor_is_org_admin: false,
       entity_type: 'bond.contact',
       id_a: ENTITY_A,
       id_b: ENTITY_B,
@@ -195,6 +222,99 @@ describe('dedupe-decisions service: recordDecision', () => {
     });
     expect(res.ok).toBe(true);
     if (res.ok) expect(res.data.decision).toBe('duplicate');
+  });
+});
+
+describe('dedupe-decisions service: one row per pair per org', () => {
+  const ORG_B = '55555555-5555-4555-8555-555555555555';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('the unique index is (org_id, entity_type, id_a, id_b)', async () => {
+    const { getTableConfig } = await import('drizzle-orm/pg-core');
+    const { dedupeDecisions } = await import('../src/db/schema/dedupe-decisions.js');
+    const unique = getTableConfig(dedupeDecisions).indexes.filter((i) => i.config.unique);
+    expect(unique.map((i) => i.config.name)).toEqual(['uq_dedupe_org_pair']);
+    expect(unique[0]!.config.columns.map((c: any) => c.name)).toEqual(['org_id', 'entity_type', 'id_a', 'id_b']);
+  });
+
+  it('two orgs can each record the same pair', async () => {
+    const { recordDecision } = await import('../src/services/dedupe-decisions.service.js');
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+    const [idA, idB] = ENTITY_A < ENTITY_B ? [ENTITY_A, ENTITY_B] : [ENTITY_B, ENTITY_A];
+
+    for (const org of [ORG_A, ORG_B]) {
+      mockSelectLimit([{ kind: 'human' }]); // actor
+      // The probe for this org finds nothing, whatever the other org holds.
+      const probeWhere = mockSelectLimitCapture([]);
+      const ins = mockInsertReturning([existingRow({ org_id: org, id_a: idA, id_b: idB, decision: 'duplicate' })]);
+
+      const res = await recordDecision({
+        org_id: org,
+        actor_user_id: HUMAN_USER,
+        actor_is_org_admin: false,
+        entity_type: 'bond.contact',
+        id_a: ENTITY_B,
+        id_b: ENTITY_A,
+        decision: 'duplicate',
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.created).toBe(true);
+        expect(res.data.org_id).toBe(org);
+      }
+      // Probe and insert use the index key; the conflict clause names no
+      // target so it also works before 0425 is applied.
+      const probe = dialect.sqlToQuery(probeWhere.mock.calls[0]![0]);
+      expect(probe.params).toEqual([org, 'bond.contact', idA, idB]);
+      expect(ins.values.mock.calls[0]![0]).toMatchObject({ org_id: org, entity_type: 'bond.contact', id_a: idA, id_b: idB });
+      expect(ins.onConflictDoNothing.mock.calls[0]?.[0]).toBeUndefined();
+    }
+  });
+
+  it('a lost insert race in the same org goes round once and updates the row', async () => {
+    const { recordDecision } = await import('../src/services/dedupe-decisions.service.js');
+    mockSelectLimit([{ kind: 'human' }]);
+    mockSelectLimit([]);
+    mockInsertReturning([]); // the conflict: another writer got there first
+    mockSelectLimit([{ kind: 'human' }]);
+    mockSelectLimit([existingRow({ decided_by: HUMAN_USER })]);
+    mockUpdateReturning([existingRow({ decision: 'duplicate' })]);
+    const res = await recordDecision({
+      org_id: ORG_A,
+      actor_user_id: HUMAN_USER,
+      actor_is_org_admin: false,
+      entity_type: 'bond.contact',
+      id_a: ENTITY_A,
+      id_b: ENTITY_B,
+      decision: 'duplicate',
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.created).toBe(false);
+  });
+
+  it('goes round only once: a second lost insert is an error, not another retry', async () => {
+    const { recordDecision } = await import('../src/services/dedupe-decisions.service.js');
+    for (let round = 0; round < 2; round++) {
+      mockSelectLimit([{ kind: 'human' }]);
+      mockSelectLimit([]);
+      mockInsertReturning([]);
+    }
+    await expect(
+      recordDecision({
+        org_id: ORG_A,
+        actor_user_id: HUMAN_USER,
+        actor_is_org_admin: false,
+        entity_type: 'bond.contact',
+        id_a: ENTITY_A,
+        id_b: ENTITY_B,
+        decision: 'duplicate',
+      }),
+    ).rejects.toThrow('dedupe-decisions insert returned no row');
+    expect(mockDb.insert).toHaveBeenCalledTimes(2);
   });
 });
 

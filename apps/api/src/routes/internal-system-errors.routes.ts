@@ -59,7 +59,18 @@ async function requireInternalSecret(
   reply: FastifyReply,
 ) {
   const configured = env.INTERNAL_SERVICE_SECRET;
-  if (!configured) return; // dev mode without secret — match other internal routes' behavior
+  if (!configured) {
+    // Fail closed: with no secret configured no caller can authenticate.
+    // The boot check reports the missing key (internal_addresses readiness).
+    return reply.status(503).send({
+      error: {
+        code: 'INTERNAL_AUTH_UNCONFIGURED',
+        message: 'Internal service secret is not configured on this Bam API instance',
+        details: [],
+        request_id: request.id,
+      },
+    });
+  }
   const header =
     request.headers['x-internal-service-secret'] ??
     request.headers['x-internal-secret'];

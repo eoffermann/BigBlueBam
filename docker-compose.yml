@@ -729,6 +729,9 @@ services:
       # TRACKING_BASE_URL for in-SPA campaign deep-links. The SMTP_* block here
       # was dead and was removed.
       - TRACKING_BASE_URL=${PUBLIC_URL:-http://localhost}
+      # Shared secret the email provider sends in X-Webhook-Secret on the
+      # bounce and complaint webhooks. Unset: both webhooks answer 503.
+      - BLAST_WEBHOOK_SECRET=${BLAST_WEBHOOK_SECRET:-}
       # Wave D Phase 3: per-action permission enforcement at this satellite.
       # Calls the resolver via HTTP at $BBB_API_INTERNAL_URL.
       - BBB_PERMISSIONS_ENFORCE=${BBB_PERMISSIONS_ENFORCE:-warn}
