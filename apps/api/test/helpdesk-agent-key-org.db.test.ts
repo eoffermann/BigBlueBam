@@ -12,6 +12,8 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 //     they belong to;
 //   - helpdesk.ticket visibility (single and bulk) and the unified activity
 //     gate count the key only for its org;
+//   - once its holder is removed from the key's org (revokeOrgMembership),
+//     the key does not count there again when they are added back;
 //   - a key with no org (a pre-0429 key the backfill could not bind) counts
 //     in no org.
 // Every case runs in a transaction that is rolled back. Skips only when no
@@ -38,7 +40,8 @@ vi.mock('../src/db/index.js', () => ({
 
 import { loadAskerVisibility, preflightAccess } from '../src/services/visibility.service.js';
 import { queryByEntity } from '../src/services/activity-unified.service.js';
-import { requireHelpdeskAgent } from '../src/middleware/require-helpdesk-agent.js';
+import { requireHelpdeskAgent, userHoldsActiveHelpdeskAgentKey } from '../src/middleware/require-helpdesk-agent.js';
+import { revokeOrgMembership } from '../src/services/role-resolver.js';
 
 const url = process.env.DATABASE_URL;
 let client: ReturnType<typeof postgres> | null = null;
@@ -208,6 +211,24 @@ describe.skipIf(!reachable)('helpdesk agent key counts only in its org (api, rea
       const s = await seed(tx);
       expect(await activityCount(s.agent, s.orgB, s.ticketB)).toBe(0);
       expect(await activityCount(s.agent, s.orgA, s.ticketA)).toBe(1);
+    });
+  });
+
+  it('a key for an org does not count again after its holder is removed from that org and added back', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      expect(await guard(s.agent, s.orgA)).toBeNull();
+
+      // Removal goes through revokeOrgMembership, which already clears the
+      // API keys pinned to the org so a re-added member starts from what the
+      // admin chooses then.
+      await revokeOrgMembership(s.agent, s.orgA, tx as never);
+      await s.joinAsMember(s.agent, s.orgA);
+
+      expect(await userHoldsActiveHelpdeskAgentKey(s.agent, s.orgA)).toBe(false);
+      expect(await guard(s.agent, s.orgA)).toBe(403);
+      expect(await visibility(s.agent, s.orgA, s.ticketA)).toMatchObject({ allowed: false });
+      expect(await activityCount(s.agent, s.orgA, s.ticketA)).toBe(0);
     });
   });
 
