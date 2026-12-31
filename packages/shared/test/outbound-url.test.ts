@@ -24,6 +24,9 @@ afterEach(() => {
   for (const v of EXEMPTION_VARS) delete process.env[v];
 });
 
+// KEEP IN STEP: apps/voice-agent/tests/test_recording_source.py mirrors both
+// tables below (BLOCKED_ADDRESSES / PUBLIC_ADDRESSES) for the voice agent's
+// Python port of these rules. Change both together.
 describe('isBlockedAddress', () => {
   it.each([
     '0.0.0.0',

@@ -73,7 +73,7 @@ export const ENV_HINTS = {
   INTERNAL_SERVICE_SECRET: {
     kind: 'secret',
     value: '<generate>',
-    note: 'openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars.',
+    note: 'openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, every voice-agent route but /health, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars.',
   },
   BOOTSTRAP_TOKEN: {
     kind: 'secret',

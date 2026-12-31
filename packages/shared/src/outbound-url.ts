@@ -49,6 +49,13 @@
  * link titles, Slack import file downloads) pass no purpose, so no operator
  * setting ever widens them. Only operators can set these variables; no
  * request field can.
+ *
+ * KEEP IN STEP: the voice agent (Python, so it cannot import this file)
+ * carries a port of isBlockedAddress and hostnameRefusal in
+ * apps/voice-agent/src/recording_source.py, and
+ * apps/voice-agent/tests/test_recording_source.py mirrors the
+ * isBlockedAddress table in test/outbound-url.test.ts. A change to the
+ * address or hostname rules here must be made there too.
  */
 
 import { lookup as dnsLookupCb, type LookupAddress } from 'node:dns';
