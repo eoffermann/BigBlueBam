@@ -16,6 +16,11 @@
  * (LIVEKIT_TURN_UNREACHABLE). Rows are deduped so a standing condition
  * reports once per distinct state, not once per day.
  *
+ * A row alone only shows on the SuperUser Logs page, so the job also
+ * emails every active human SuperUser when the alert level changes:
+ * entering the 14-day window, the last 3 days, expired, or a new
+ * handshake error. The countdown rows in between do not email.
+ *
  * Configuration: LIVEKIT_TURN_CHECK_TARGET="host:port" on the worker
  * (e.g. "turn.bigbluebam.com:34567"). Unset = deployment has no TURN
  * (compose LAN stacks) and the job no-ops.
@@ -25,6 +30,7 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { sql } from 'drizzle-orm';
 import { getDb } from '../utils/db.js';
+import { alertSuperusers, type SuperuserAlert } from '../utils/alert-superusers.js';
 
 export interface TurnCertExpiryJobData {
   /** Test override for the "host:port" target. */
@@ -32,6 +38,19 @@ export interface TurnCertExpiryJobData {
 }
 
 const WARN_WINDOW_DAYS = 14;
+const FINAL_WINDOW_DAYS = 3;
+
+/**
+ * The alert level for a probe result. An email goes out only when this
+ * differs from the level recorded on the previous row, so the operator
+ * hears about each escalation once.
+ */
+export function alertKeyFor(result: TurnCertProbe): string {
+  if (!result.ok) return `unreachable:${result.error ?? 'unknown'}`;
+  const days = result.daysLeft ?? 0;
+  const tier = days < 0 ? 'expired' : days <= FINAL_WINDOW_DAYS ? 'final' : 'expiring';
+  return `${tier}:${result.serial ?? 'unknown'}`;
+}
 
 export interface TurnCertProbe {
   ok: boolean;
@@ -92,6 +111,7 @@ export async function processTurnCertExpiryJob(
   job: Job<TurnCertExpiryJobData>,
   logger: Logger,
   probe: typeof probeTurnCert = probeTurnCert,
+  alert: (a: SuperuserAlert, logger: Logger) => Promise<number> = alertSuperusers,
 ): Promise<void> {
   const target = job.data?.target ?? process.env.LIVEKIT_TURN_CHECK_TARGET ?? '';
   if (!target) {
@@ -99,12 +119,13 @@ export async function processTurnCertExpiryJob(
     return;
   }
   const m = /^(.+):(\d{2,5})$/.exec(target.trim());
-  if (!m) {
+  const host = m?.[1];
+  const portText = m?.[2];
+  if (!host || !portText) {
     logger.warn({ target }, 'turn-cert-expiry: malformed target (want host:port), skipping');
     return;
   }
-  const host = m[1]!;
-  const port = Number(m[2]!);
+  const port = Number(portText);
 
   const result = await probe(host, port);
   const db = getDb();
@@ -130,20 +151,39 @@ export async function processTurnCertExpiryJob(
     WHERE error_code = ${code}
     ORDER BY created_at DESC
     LIMIT 1
-  `)) as unknown as Array<{ payload: { dedupe_key?: string } }>;
-  if (lastRows[0]?.payload?.dedupe_key === dedupeKey) {
+  `)) as unknown as Array<{ payload: { dedupe_key?: string; alert_key?: string } }>;
+  const alertKey = alertKeyFor(result);
+  // A row from before alert_key existed falls through once, so a standing
+  // condition still gets its first email.
+  if (lastRows[0]?.payload?.dedupe_key === dedupeKey && lastRows[0]?.payload?.alert_key === alertKey) {
     logger.info({ target, code }, 'turn-cert-expiry: condition persists, already reported');
     return;
   }
 
-  const message = result.ok
-    ? `The TURN-TLS certificate for ${target} expires in ${result.daysLeft} day(s) (${result.validTo}). ` +
-      `TURN is the only media path for calls on Railway — when this cert expires, calling STOPS. ` +
-      `Renew the certificate for ${host} and update LIVEKIT_TURN_CERT_PEM / LIVEKIT_TURN_KEY_PEM on the Railway livekit service ` +
-      `(see docs/livekit-networking-notes.md, "TURN on Railway").`
-    : `The TURN-TLS endpoint ${target} did not complete a TLS handshake (${result.error}). ` +
-      `If this persists, calls on this deployment cannot establish media. ` +
-      `Check the Railway livekit service, its TCP proxy, and DNS for ${host} (see docs/livekit-networking-notes.md).`;
+  const expired = result.ok && (result.daysLeft ?? 0) < 0;
+  const renewSteps = [
+    `Renew the certificate for ${host} and update LIVEKIT_TURN_CERT_PEM / LIVEKIT_TURN_KEY_PEM on the Railway livekit service`,
+    '(see docs/livekit-networking-notes.md, "TURN on Railway").',
+  ];
+  const message = (
+    expired
+      ? [
+          `The TURN-TLS certificate for ${target} EXPIRED ${-(result.daysLeft ?? 0)} day(s) ago (${result.validTo}).`,
+          'TURN is the only media path for calls on Railway, so calls cannot connect audio or video until it is renewed.',
+          ...renewSteps,
+        ]
+      : result.ok
+        ? [
+            `The TURN-TLS certificate for ${target} expires in ${result.daysLeft} day(s) (${result.validTo}).`,
+            'TURN is the only media path for calls on Railway: when this cert expires, calling STOPS.',
+            ...renewSteps,
+          ]
+        : [
+            `The TURN-TLS endpoint ${target} did not complete a TLS handshake (${result.error}).`,
+            'If this persists, calls on this deployment cannot establish media.',
+            `Check the Railway livekit service, its TCP proxy, and DNS for ${host} (see docs/livekit-networking-notes.md).`,
+          ]
+  ).join(' ');
 
   await db.execute(sql`
     INSERT INTO system_errors (service, error_code, message, payload)
@@ -158,6 +198,7 @@ export async function processTurnCertExpiryJob(
         serial: result.serial ?? null,
         probe_error: result.error ?? null,
         dedupe_key: dedupeKey,
+        alert_key: alertKey,
         queue: 'turn-cert-expiry',
         job_id: job.id ?? null,
       })}::jsonb
@@ -165,4 +206,19 @@ export async function processTurnCertExpiryJob(
   `);
 
   logger.warn({ target, code, daysLeft: result.daysLeft }, 'turn-cert-expiry: reported to system_errors');
+
+  if (lastRows[0]?.payload?.alert_key === alertKey) return;
+
+  const subject = expired
+    ? `BigBlueBam: calls are down, the TURN certificate for ${host} has expired`
+    : result.ok
+      ? `BigBlueBam: the TURN certificate for ${host} expires in ${result.daysLeft} day(s)`
+      : `BigBlueBam: calls cannot connect, ${target} failed its TLS check`;
+  try {
+    await alert({ subject, text: message }, logger);
+  } catch (err) {
+    // The row is written; a failed email must not fail the job and
+    // hide that. The next state change tries again.
+    logger.error({ err, target, code }, 'turn-cert-expiry: SuperUser alert email failed');
+  }
 }
