@@ -1061,7 +1061,7 @@ All routes are registered under the `/v1` prefix, so external paths are `/brief/
 | `DELETE /deals/:id/contacts/:contactId` | `bond_remove_deal_contact` | Remove contact from deal | `apps/bond/src/hooks/use-deals.ts` |
 | `GET /deals/:id/stage-history` | `bond_get_deal_stage_history` | Stage transition history | `apps/bond/src/hooks/use-deals.ts` |
 | `GET /deals/:id/activities` | `bond_list_deal_activities` | Activity timeline for a deal | `apps/bond/src/hooks/use-activities.ts` |
-| `GET /deals/:id/related` | `bond_get_deal_related` | Cross-product links (Bill/Book/Bam) | `apps/bond/src/hooks/use-deals.ts` |
+| `GET /deals/:id/related` | `bond_get_deal_related` | Cross-product links (Bill invoices, Book events; read as the caller via `GET /invoices?bond_deal_id=` and `GET /events?linked_entity_type=bond_deal&linked_entity_id=`) | `apps/bond/src/hooks/use-deals.ts` |
 | `POST /imports/mappings` | `bond_create_import_mapping` | Upsert a single import mapping | — |
 | `GET /imports/mappings` | `bond_list_import_mappings` | List import mappings | — |
 | `GET /pipelines` | `bond_list_pipelines` | List pipelines | `apps/bond/src/hooks/use-pipelines.ts` |

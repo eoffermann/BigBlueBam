@@ -70,7 +70,7 @@ with **R**, optional with `o`.
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `BOOTSTRAP_TOKEN` | secret | `<generate>` | openssl rand -hex 24. One-time setup token for creating the first SuperUser at /b3/bootstrap#setup_token=<token>. api only. Unset = website setup closed (use cli create-admin). Min 24 chars; harmless to leave once a SuperUser exists. |
 | o | `S3_ENDPOINT` | computed | `http://minio.railway.internal:9000` |  |
 | o | `S3_ACCESS_KEY` | reference | `${{minio.MINIO_ROOT_USER}}` |  |
@@ -101,7 +101,7 @@ with **R**, optional with `o`.
 | **R** | `INTERNAL_HELPDESK_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on api and helpdesk-api. Both validate z.string().min(32), so use 32 bytes (64 hex chars); hex-16 sits exactly on the floor and a shorter value crashes both at boot. |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `HELPDESK_URL` | public | `<frontend-public-url>/helpdesk` |  |
@@ -129,7 +129,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `S3_ENDPOINT` | computed | `http://minio.railway.internal:9000` |  |
 | o | `S3_ACCESS_KEY` | reference | `${{minio.MINIO_ROOT_USER}}` |  |
 | o | `S3_SECRET_KEY` | reference | `${{minio.MINIO_ROOT_PASSWORD}}` |  |
@@ -156,7 +156,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `QDRANT_API_KEY` | user | `` | Only needed if you point QDRANT_URL at a managed Qdrant (e.g. Qdrant Cloud). The bundled self-hosted image requires no key. |
 | o | `S3_ENDPOINT` | computed | `http://minio.railway.internal:9000` |  |
 | o | `S3_ACCESS_KEY` | reference | `${{minio.MINIO_ROOT_USER}}` |  |
@@ -178,7 +178,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
 | o | `QDRANT_URL` | computed | `http://qdrant.railway.internal:6333` |  |
@@ -200,7 +200,7 @@ with **R**, optional with `o`.
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 
 ### bearing-api
 
@@ -215,7 +215,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
@@ -233,7 +233,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `LIVEKIT_API_KEY` | secret | `<generate>` | openssl rand -hex 16 — must MATCH on livekit, banter-api, board-api, voice-agent |
 | o | `LIVEKIT_API_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must MATCH on livekit, banter-api, board-api, voice-agent |
 | o | `LIVEKIT_URL` | public | `<frontend-public-url-ws>/livekit-ws` |  |
@@ -250,9 +250,11 @@ with **R**, optional with `o`.
 | **R** | `SESSION_SECRET` | secret | `<generate>` | openssl rand -hex 32 — must be IDENTICAL on every API service so they share sessions |
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
+| o | `BILL_API_INTERNAL_URL` | computed | `http://bill-api.railway.internal:8080` |  |
+| o | `BOOK_API_INTERNAL_URL` | computed | `http://book-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
@@ -272,7 +274,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `BLAST_WEBHOOK_SECRET` | user | `<openssl rand -hex 32>` | Set when Blast starts real sending. The email provider sends it in the X-Webhook-Secret header on <frontend-public-url>/blast/api/v1/webhooks/bounce and /complaint. Unset = both webhooks answer 503 and no bounces or complaints are recorded. Min 16 chars. |
 
 ### bench-api
@@ -290,7 +292,7 @@ with **R**, optional with `o`.
 | o | `LOG_LEVEL` | literal | `info` |  |
 | o | `QUERY_TIMEOUT_MS` | literal | `10000` |  |
 | o | `CACHE_TTL_SECONDS` | literal | `60` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 
 ### book-api
 
@@ -307,7 +309,7 @@ with **R**, optional with `o`.
 | o | `BOND_API_INTERNAL_URL` | computed | `http://bond-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `GOOGLE_CLIENT_ID` | user | `<from-google-cloud>` |  |
 | o | `GOOGLE_CLIENT_SECRET` | user | `<from-google-cloud>` |  |
 | o | `MICROSOFT_CLIENT_ID` | user | `<from-azure-portal>` |  |
@@ -327,7 +329,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `PUBLIC_FORM_RATE_LIMIT` | literal | `10` |  |
 | o | `PUBLIC_FORM_RATE_WINDOW_MS` | literal | `3600000` |  |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
@@ -353,7 +355,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 
 ### blueprint-api
 
@@ -367,7 +369,7 @@ with **R**, optional with `o`.
 | **R** | `BBB_API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
 | o | `RATE_LIMIT_WINDOW_MS` | literal | `60000` |  |
@@ -388,7 +390,7 @@ with **R**, optional with `o`.
 | **R** | `LIVEKIT_HOST` | computed | `http://livekit.railway.internal:7880` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `LIVEKIT_URL` | public | `<frontend-public-url-ws>/livekit-ws` |  |
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `BOOK_INTERNAL_URL` | computed | `http://book-api.railway.internal:8080` |  |
@@ -415,7 +417,7 @@ with **R**, optional with `o`.
 | **R** | `S3_REGION` | literal | `us-east-1` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
 | o | `UPLOAD_MAX_FILE_SIZE` | unknown | `<see app docs>` |  |
 | o | `RATE_LIMIT_MAX` | literal | `100` |  |
@@ -441,7 +443,7 @@ with **R**, optional with `o`.
 | **R** | `S3_REGION` | literal | `us-east-1` |  |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
 | o | `BIN_API_INTERNAL_URL` | computed | `http://bin-api.railway.internal:8080` |  |
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
@@ -466,7 +468,7 @@ with **R**, optional with `o`.
 | **R** | `BLIP_INGEST_PEPPER` | secret | `<generate>` | openssl rand -hex 32 — blip-api HMAC pepper for hashing public ingest keys. Blip-local (nothing else references it), but must stay STABLE for blip-api: rotating it invalidates every already-issued ingest key. Generate once and keep. |
 | o | `CORS_ORIGIN` | public | `<frontend-public-url>` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `PUBLIC_URL` | public | `<frontend-public-url>` | Bare site root, e.g. https://your-frontend-service.up.railway.app or your custom domain. Used by every app to build deep-links. |
 | o | `BIN_API_INTERNAL_URL` | computed | `http://bin-api.railway.internal:8080` |  |
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
@@ -502,7 +504,7 @@ with **R**, optional with `o`.
 | o | `BLIP_API_URL` | computed | `http://blip-api.railway.internal:8080/v1` |  |
 | o | `MCP_AUTH_REQUIRED` | literal | `true` | Recommended for production deployments |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 
 ### worker
 
@@ -515,7 +517,7 @@ with **R**, optional with `o`.
 | o | `BOLT_API_INTERNAL_URL` | computed | `http://bolt-api.railway.internal:8080` |  |
 | o | `WORKER_CONCURRENCY` | literal | `5` |  |
 | o | `LOG_LEVEL` | literal | `info` |  |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 | o | `MCP_INTERNAL_URL` | computed | `http://mcp-server.railway.internal:8080` |  |
 | o | `API_INTERNAL_URL` | computed | `http://api.railway.internal:8080` |  |
 | o | `BOOK_API_INTERNAL_URL` | computed | `http://book-api.railway.internal:8080` |  |
@@ -548,6 +550,8 @@ with **R**, optional with `o`.
 |---|---|---|---|---|
 | **R** | `LIVEKIT_URL` | public | `<frontend-public-url-ws>/livekit-ws` |  |
 | **R** | `REDIS_URL` | plugin | `${{Redis.REDIS_URL}}` | Reference the Railway Redis plugin |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
+| o | `BANTER_API_INTERNAL_URL` | computed | `http://banter-api.railway.internal:8080` |  |
 
 ### site
 
@@ -594,7 +598,7 @@ _No environment variables required._
 | o | `LIVEKIT_TURN_TLS_PORT` | user | `<railway-tcp-proxy-port>` | The public port of the livekit TCP proxy (target 5349). The deploy creates the proxy and prints this port; paste it here. |
 | o | `LIVEKIT_TURN_CERT_PEM` | user | `<lets-encrypt-fullchain-pem>` | PEM body of a publicly-trusted cert for LIVEKIT_TURN_DOMAIN (browsers validate it; self-signed fails). Issue via Let's Encrypt DNS-01. |
 | o | `LIVEKIT_TURN_KEY_PEM` | user | `<lets-encrypt-privkey-pem>` | PEM body of the private key paired with LIVEKIT_TURN_CERT_PEM. |
-| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars. |
+| o | `INTERNAL_SERVICE_SECRET` | secret | `<generate>` | openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars. |
 
 ### migrate
 
@@ -612,6 +616,6 @@ several services. Set them once, then copy/reference everywhere.
 
 - `SESSION_SECRET` — api, helpdesk-api, banter-api, beacon-api, brief-api, bolt-api, bearing-api, board-api, bond-api, blast-api, bench-api, book-api, blank-api, bill-api, blueprint-api, bureau-api, bin-api, bay-api, blip-api
 - `INTERNAL_HELPDESK_SECRET` — api, helpdesk-api
-- `INTERNAL_SERVICE_SECRET` — api, helpdesk-api, banter-api, beacon-api, brief-api, bolt-api, bearing-api, board-api, bond-api, blast-api, bench-api, book-api, blank-api, bill-api, blueprint-api, bureau-api, bin-api, bay-api, blip-api, mcp-server, worker, livekit
+- `INTERNAL_SERVICE_SECRET` — api, helpdesk-api, banter-api, beacon-api, brief-api, bolt-api, bearing-api, board-api, bond-api, blast-api, bench-api, book-api, blank-api, bill-api, blueprint-api, bureau-api, bin-api, bay-api, blip-api, mcp-server, worker, voice-agent, livekit
 - `LIVEKIT_API_KEY` — banter-api, board-api, bureau-api, livekit
 - `LIVEKIT_API_SECRET` — banter-api, board-api, bureau-api, livekit

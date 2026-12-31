@@ -2,7 +2,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { banterChannels, banterChannelMemberships } from '../db/schema/index.js';
-import { canUsePublicChannelsWithoutMembership } from '../lib/guest-access.js';
+import { canUsePublicChannelsWithoutMembership, type BanterCaller } from '../lib/guest-access.js';
 
 type ChannelRow = typeof banterChannels.$inferSelect;
 type MembershipRow = typeof banterChannelMemberships.$inferSelect;
@@ -44,43 +44,58 @@ export async function requireChannelMember(request: FastifyRequest, reply: Fasti
     });
   }
 
+  const context = await channelAccessFor(user, channelId);
+  if (!context) {
+    // Missing, other org, archived, or not usable by this caller: 404 to
+    // avoid leaking existence.
+    return reply.status(404).send({
+      error: {
+        code: 'NOT_FOUND',
+        message: 'Channel not found',
+        details: [],
+        request_id: request.id,
+      },
+    });
+  }
+
+  request.channelContext = context;
+}
+
+/**
+ * The Banter channel access rule: whether a user may read (and post in) a
+ * channel, and with what membership. Returns null when they may not.
+ * requireChannelMember applies it to /channels/:id routes; routes reached by
+ * a message id (reactions) apply it to the message's channel, so acting on a
+ * message never needs less than reading it.
+ *
+ * - The channel must be in the user's active org.
+ * - Archived channels are invisible to everyone but a SuperUser.
+ * - A SuperUser gets an owner context.
+ * - A channel member gets their membership.
+ * - A public channel is usable without joining (a synthesized 'member'
+ *   context), except by a guest the org has not opened public channels to.
+ * - Anything else (private channels, DMs, and public ones a guest was not
+ *   added to) is not accessible.
+ */
+export async function channelAccessFor(
+  user: BanterCaller,
+  channelId: string,
+): Promise<{ channel: ChannelRow; membership: MembershipRow } | null> {
   const [channel] = await db
     .select()
     .from(banterChannels)
     .where(and(eq(banterChannels.id, channelId), eq(banterChannels.org_id, user.org_id)))
     .limit(1);
 
-  if (!channel) {
-    return reply.status(404).send({
-      error: {
-        code: 'NOT_FOUND',
-        message: 'Channel not found',
-        details: [],
-        request_id: request.id,
-      },
-    });
-  }
+  if (!channel) return null;
 
   // Archived channels are invisible to regular users (including members).
   // SuperUsers bypass this check so they can inspect/un-archive.
-  if (channel.is_archived && !user.is_superuser) {
-    return reply.status(404).send({
-      error: {
-        code: 'NOT_FOUND',
-        message: 'Channel not found',
-        details: [],
-        request_id: request.id,
-      },
-    });
-  }
+  if (channel.is_archived && !user.is_superuser) return null;
 
   // SuperUsers bypass channel membership requirement
   if (user.is_superuser) {
-    request.channelContext = {
-      channel,
-      membership: { role: 'owner' } as MembershipRow,
-    };
-    return;
+    return { channel, membership: { role: 'owner' } as MembershipRow };
   }
 
   const [membership] = await db
@@ -97,33 +112,19 @@ export async function requireChannelMember(request: FastifyRequest, reply: Fasti
   if (!membership) {
     // PUBLIC channels are org-readable: any member of the org (org match was
     // enforced in the channel lookup above) may read AND post without joining,
-    // via a synthesized non-admin context. No auto-join — joining the sidebar
+    // via a synthesized non-admin context. No auto-join: joining the sidebar
     // stays an explicit action; the Feed's followed/unfollowed subscription
     // controls what surfaces. Admin actions remain gated: requireChannelAdmin
     // runs after this and a synthesized 'member' role does not satisfy it.
     // Guests are the exception: they only use channels they were added to,
     // unless the org turns on allow_guest_access (lib/guest-access.ts).
     if (channel.type === 'public' && (await canUsePublicChannelsWithoutMembership(user))) {
-      request.channelContext = {
-        channel,
-        membership: { role: 'member' } as MembershipRow,
-      };
-      return;
+      return { channel, membership: { role: 'member' } as MembershipRow };
     }
-
-    // Private channels (and public ones a guest was not added to): return
-    // 404 to avoid leaking existence.
-    return reply.status(404).send({
-      error: {
-        code: 'NOT_FOUND',
-        message: 'Channel not found',
-        details: [],
-        request_id: request.id,
-      },
-    });
+    return null;
   }
 
-  request.channelContext = { channel, membership };
+  return { channel, membership };
 }
 
 /**

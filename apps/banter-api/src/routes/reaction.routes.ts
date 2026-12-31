@@ -5,11 +5,10 @@ import { db } from '../db/index.js';
 import {
   banterMessages,
   banterMessageReactions,
-  banterChannels,
-  banterChannelMemberships,
   users,
 } from '../db/schema/index.js';
 import { requireAuth, requireScope } from '../plugins/auth.js';
+import { channelAccessFor } from '../middleware/channel-auth.js';
 import { broadcastToChannel } from '../services/realtime.js';
 import { requireUuidParam } from '../lib/params.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
@@ -53,42 +52,17 @@ export default async function reactionRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // Verify user is a member of the message's channel
-      const [channel] = await db
-        .select()
-        .from(banterChannels)
-        .where(eq(banterChannels.id, message.channel_id))
-        .limit(1);
-
-      const [membership] = await db
-        .select()
-        .from(banterChannelMemberships)
-        .where(
-          and(
-            eq(banterChannelMemberships.channel_id, message.channel_id),
-            eq(banterChannelMemberships.user_id, user.id),
-          ),
-        )
-        .limit(1);
-
-      if (!membership) {
-        const isDm = channel && (channel.type === 'dm' || channel.type === 'group_dm');
-        const hasOrgOverride =
-          !isDm &&
-          channel &&
-          channel.org_id === user.org_id &&
-          (user.is_superuser || ['owner', 'admin'].includes(user.role));
-
-        if (!hasOrgOverride) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Message not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
+      // Reacting needs the same access as reading the message's channel
+      // (middleware/channel-auth.ts channelAccessFor).
+      if (!(await channelAccessFor(user, message.channel_id))) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Message not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       // Check if reaction already exists (toggle)
@@ -255,41 +229,17 @@ export default async function reactionRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const [channel] = await db
-        .select()
-        .from(banterChannels)
-        .where(eq(banterChannels.id, message.channel_id))
-        .limit(1);
-
-      const [membership] = await db
-        .select()
-        .from(banterChannelMemberships)
-        .where(
-          and(
-            eq(banterChannelMemberships.channel_id, message.channel_id),
-            eq(banterChannelMemberships.user_id, user.id),
-          ),
-        )
-        .limit(1);
-
-      if (!membership) {
-        const isDm = channel && (channel.type === 'dm' || channel.type === 'group_dm');
-        const hasOrgOverride =
-          !isDm &&
-          channel &&
-          channel.org_id === user.org_id &&
-          (user.is_superuser || ['owner', 'admin'].includes(user.role));
-
-        if (!hasOrgOverride) {
-          return reply.status(404).send({
-            error: {
-              code: 'NOT_FOUND',
-              message: 'Message not found',
-              details: [],
-              request_id: request.id,
-            },
-          });
-        }
+      // Listing reactions needs the same access as reading the message's channel
+      // (middleware/channel-auth.ts channelAccessFor).
+      if (!(await channelAccessFor(user, message.channel_id))) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: 'Message not found',
+            details: [],
+            request_id: request.id,
+          },
+        });
       }
 
       const reactions = await db

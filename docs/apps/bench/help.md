@@ -14,7 +14,7 @@ Bench sits between the operational apps (Bam, Bond, Blast, Beacon, Bearing, and 
 
 ### Key concepts
 
-- **Dashboard** - A named container of widgets with a saved layout. Each dashboard has a **visibility** of Private, Project, or Organization, an optional linked project, and an optional auto-refresh interval. One dashboard per org can be the default.
+- **Dashboard** - A named container of widgets with a saved layout. Each dashboard has a **visibility** of Private, Project, or Organization, an optional linked project, and an optional auto-refresh interval. A Private dashboard, and every widget on it, is seen only by the person who created it and by org owners and admins; everyone else in the org sees Project and Organization dashboards. One dashboard per org can be the default.
 - **Widget** - One visualization on a dashboard. A widget has a name, a chart type, a data source and entity, and a query configuration. The renderer draws bar, line, area, pie, donut, KPI card, counter, and table widgets distinctly; any other type falls back to a table.
 - **Data source** - A registered `(product, entity)` pair that maps to one underlying table with declared measures, dimensions, and filters. Bench can only query registered sources and columns, and every query is automatically scoped to your organization.
 - **Measure** - A numeric aggregation in a query: count, sum, avg, min, or max of a field. A query needs at least one measure.
@@ -30,7 +30,7 @@ Bench lives at `/bench/`. You must be logged in to BigBlueBam first. If you open
 
 Once you are in, the left sidebar has five destinations: **Dashboards**, **Explorer**, **Reports**, **Saved Queries**, and **Bench Settings**. The header carries the Launchpad app switcher, breadcrumbs, an organization switcher, a notifications bell, and your user menu. Bench reads your active organization from the auth store; use the organization switcher in the header to change which org's data you are charting. Pressing the `?` key anywhere outside a text input opens the in-app Help.
 
-Some write actions require a higher API-key scope. Creating dashboards and widgets needs `read_write`; creating, editing, sending, and deleting scheduled reports needs the org admin or owner role (and, for an API key, admin scope) plus the matching report permission.
+Below the org owner and admin roles, only the person who created a dashboard can edit or delete it, or add, change, or remove its widgets; everyone else who can see it can view it. Some write actions require a higher API-key scope. Creating dashboards and widgets needs `read_write`; creating, editing, sending, and deleting scheduled reports needs the org admin or owner role (and, for an API key, admin scope) plus the matching report permission.
 
 ## Feature reference
 
@@ -167,7 +167,7 @@ When you open the Explorer from a saved query's **Run** button, it loads that sa
 
 ### Scheduled Reports
 
-The reports list at `/reports`, titled **Scheduled Reports**, with the subtitle "Automated dashboard snapshots delivered on a schedule."
+The reports list at `/reports`, titled **Scheduled Reports**, with the subtitle "Automated dashboard snapshots delivered on a schedule." It lists only reports on dashboards you can see: a report on someone else's Private dashboard does not appear.
 
 ![Scheduled reports](screenshots/light/05-reports.png)
 

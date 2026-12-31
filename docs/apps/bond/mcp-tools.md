@@ -29,7 +29,7 @@
 | `bond_get_conversion_rates` | Get stage-to-stage conversion rates for a pipeline over an optional date window. | `pipeline_id`, `start_date`, `end_date` |
 | `bond_get_custom_field` | Get a single custom field definition by ID. | `id` |
 | `bond_get_deal` | Get full deal detail including associated contacts, activities, and stage change history. | `id` |
-| `bond_get_deal_related` | Get cross-product records linked to a deal: invoices (Bill), events (Book), and tasks (Bam). Each section is best-effort and returns an empty array if its source is unavailable.  | `id` |
+| `bond_get_deal_related` | Get cross-product records linked to a deal: invoices (Bill) and events (Book), each read with your own access in that app. Each section is best-effort and returns an empty array if its source is unavailable.  | `id` |
 | `bond_get_deal_stage_history` | Get the stage transition history for a deal (each move with timestamp and actor).  | `id` |
 | `bond_get_deal_velocity` | Get the average time deals spend in each stage of a pipeline. | `pipeline_id` |
 | `bond_get_forecast` | Get revenue forecast from weighted pipeline value, broken into 30/60/90 day buckets based on expected close dates. | `pipeline_id` |

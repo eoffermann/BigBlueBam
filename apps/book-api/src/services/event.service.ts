@@ -45,6 +45,9 @@ export interface EventFilters {
   start_after?: string;
   start_before?: string;
   status?: string;
+  /** Events linked to one entity (e.g. a Bond deal's "Related" panel). */
+  linked_entity_type?: string;
+  linked_entity_id?: string;
   limit?: number;
   offset?: number;
 }
@@ -112,6 +115,14 @@ export async function listEvents(filters: EventFilters) {
 
   if (filters.status) {
     conditions.push(eq(bookEvents.status, filters.status));
+  }
+
+  if (filters.linked_entity_type) {
+    conditions.push(eq(bookEvents.linked_entity_type, filters.linked_entity_type));
+  }
+
+  if (filters.linked_entity_id) {
+    conditions.push(eq(bookEvents.linked_entity_id, filters.linked_entity_id));
   }
 
   const limit = Math.min(filters.limit ?? 100, 500);

@@ -1248,11 +1248,11 @@ export function registerBondTools(server: McpServer, api: ApiClient, bondApiUrl:
 
   registerTool(server, {
     name: 'bond_get_deal_related',
-    description: 'Get cross-product records linked to a deal: invoices (Bill), events (Book), and tasks (Bam). Each section is best-effort and returns an empty array if its source is unavailable. `id` accepts a deal UUID or a unique title fragment.',
+    description: 'Get cross-product records linked to a deal: invoices (Bill) and events (Book), each read with your own access in that app. Each section is best-effort and returns an empty array if its source is unavailable. `id` accepts a deal UUID or a unique title fragment.',
     input: {
       id: z.string().describe('Deal — accepts a UUID or a unique deal title fragment'),
     },
-    returns: z.object({ data: z.object({ invoices: z.array(z.unknown()), events: z.array(z.unknown()), tasks: z.array(z.unknown()) }).passthrough() }),
+    returns: z.object({ data: z.object({ invoices: z.array(z.unknown()), events: z.array(z.unknown()) }).passthrough() }),
     handler: async ({ id }) => {
       const resolvedId = await resolveDealId(client, id);
       if (!resolvedId) {

@@ -76,6 +76,7 @@ function chainable(result: unknown[]) {
 const ORG_ID = '00000000-0000-0000-0000-000000000001';
 const USER_ID = '00000000-0000-0000-0000-000000000003';
 const DASHBOARD_ID = '00000000-0000-0000-0000-000000000500';
+const VIEWER = { userId: USER_ID, role: 'member', isSuperuser: false };
 
 function makeDashboard(overrides: Record<string, unknown> = {}) {
   return {
@@ -110,7 +111,7 @@ describe('Dashboard Service', () => {
       mockSelect.mockReturnValue(chainable([]));
 
       const { listDashboards } = await import('../src/services/dashboard.service.js');
-      const result = await listDashboards(ORG_ID, {});
+      const result = await listDashboards(ORG_ID, {}, VIEWER);
 
       expect(result).toEqual([]);
       expect(mockSelect).toHaveBeenCalled();
@@ -128,7 +129,7 @@ describe('Dashboard Service', () => {
       });
 
       const { listDashboards } = await import('../src/services/dashboard.service.js');
-      const result = await listDashboards(ORG_ID, {});
+      const result = await listDashboards(ORG_ID, {}, VIEWER);
 
       expect(result).toHaveLength(1);
       expect(result[0]).toMatchObject({
@@ -153,7 +154,7 @@ describe('Dashboard Service', () => {
       });
 
       const { getDashboard } = await import('../src/services/dashboard.service.js');
-      const result = await getDashboard(DASHBOARD_ID, ORG_ID);
+      const result = await getDashboard(DASHBOARD_ID, ORG_ID, VIEWER);
 
       expect(result.name).toBe('Engineering Overview');
       expect(result.widgets).toHaveLength(1);
@@ -163,7 +164,7 @@ describe('Dashboard Service', () => {
       mockSelect.mockReturnValue(chainable([]));
 
       const { getDashboard } = await import('../src/services/dashboard.service.js');
-      await expect(getDashboard('nonexistent', ORG_ID)).rejects.toThrow('Dashboard not found');
+      await expect(getDashboard('nonexistent', ORG_ID, VIEWER)).rejects.toThrow('Dashboard not found');
     });
   });
 
