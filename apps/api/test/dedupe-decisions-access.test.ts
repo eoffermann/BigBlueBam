@@ -147,6 +147,10 @@ afterAll(async () => {
 describe('dedupe decision routes are for members and above', () => {
   it.each(['viewer', 'guest'])('a %s cannot record a decision', async (role) => {
     as(role);
+    // The rows a successful write would read and return, so only the gate
+    // can stop it.
+    selectQueue.push([{ kind: 'human' }], []);
+    mockDb.__setInserted([row('bond.contact', SEEN_1, SEEN_2)]);
     const res = await app.inject({ method: 'POST', url: '/v1/dedupe-decisions', payload: body });
     expect(res.statusCode).toBe(403);
     expect(mockDb.select).not.toHaveBeenCalled();
