@@ -267,9 +267,10 @@ rotatable / revocable — replacing the legacy shared `AGENT_API_KEY` env
 var (HB-28 + HB-49).
 
 ```bash
-# The BBB user must already exist (create-admin or create-user).
+# The BBB user must already exist (create-admin or create-user) and be a
+# member of the org the key is for. A key works in that one org only.
 docker compose exec api node dist/cli.js create-helpdesk-agent-key \
-  --email agent@example.com --name "agent-laptop" --expires-days 365
+  --email agent@example.com --name "agent-laptop" --org-slug my-org --expires-days 365
 ```
 
 The token is printed ONCE. Agents present it on every request as:

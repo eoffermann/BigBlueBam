@@ -51,6 +51,7 @@ vi.mock('../src/services/realtime.js', () => ({
 const VALID_TOKEN = 'hdag_testtoken_abcdefghijklmnopqrstuv';
 const TEST_USER_ID = '11111111-1111-1111-1111-111111111111';
 const TEST_KEY_ID = '22222222-2222-2222-2222-222222222222';
+const AGENT_ORG_ID = '33333333-3333-3333-3333-333333333333';
 
 let validKeyHash: string;
 // Pre-computed argon2 hash of a DIFFERENT token — used to simulate "token
@@ -73,10 +74,13 @@ function makeCandidate(overrides: Partial<{
   expires_at: Date | null;
   revoked_at: Date | null;
   user_is_active: boolean;
+  org_id: string | null;
 }> = {}) {
   return {
     id: TEST_KEY_ID,
     bbb_user_id: TEST_USER_ID,
+    // The org the key was issued for (migration 0429); requests act there.
+    org_id: AGENT_ORG_ID,
     key_hash: validKeyHash,
     expires_at: null,
     revoked_at: null,
@@ -120,13 +124,8 @@ function makeTicketsSelectChain() {
   };
 }
 
-// Raw SQL after the key verifies: the key user's org memberships (the org
-// comes from a membership; the home org, users.org_id, is not used) and the
-// helpdesk agent facts for that org (lib/helpdesk-agent-access.ts), answered
-// as a member holding the key.
-const AGENT_MEMBERSHIPS = {
-  rows: [{ org_id: '33333333-3333-3333-3333-333333333333', is_default: true }],
-};
+// Raw SQL after the key verifies: the helpdesk agent facts for the key's
+// org (lib/helpdesk-agent-access.ts), answered as a member holding the key.
 const pgDialect = new PgDialect();
 function stubExecuteAsMemberAgent() {
   dbMock.execute.mockImplementation(async (q: unknown) => {
@@ -134,7 +133,7 @@ function stubExecuteAsMemberAgent() {
     if (text.includes('has_agent_key')) {
       return { rows: [{ is_superuser: false, is_member: true, role: 'member', has_agent_key: true }] };
     }
-    return AGENT_MEMBERSHIPS;
+    return { rows: [] };
   });
 }
 

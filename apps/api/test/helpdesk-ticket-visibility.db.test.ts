@@ -121,22 +121,23 @@ async function seed(tx: Tx) {
     }
     return id;
   };
-  const addKey = async (userId: string) => {
+  // A helpdesk agent key is issued for one org (migration 0429).
+  const addKey = async (userId: string, orgId: string) => {
     await tx.execute(sql`
-      insert into helpdesk_agent_api_keys (bbb_user_id, name, key_hash, key_prefix)
-      values (${userId}, 'agent key', ${`hash-${tag}-${userId}`}, 'hdag_')`);
+      insert into helpdesk_agent_api_keys (bbb_user_id, org_id, name, key_hash, key_prefix)
+      values (${userId}, ${orgId}, 'agent key', ${`hash-${tag}-${userId}`}, 'hdag_')`);
   };
 
   const ownerB = await makeUser([[orgB, 'owner']]);
   const keyMemberB = await makeUser([[orgB, 'member']]);
-  await addKey(keyMemberB);
+  await addKey(keyMemberB, orgB);
   const plainMemberB = await makeUser([[orgB, 'member']]);
   const viewerB = await makeUser([[orgB, 'viewer']]);
   const participantB = await makeUser([[orgB, 'member']]);
   const assigneeB = await makeUser([[orgB, 'member']]);
   const memberA = await makeUser([[orgA, 'member']]);
   const ownerA = await makeUser([[orgA, 'owner']]);
-  await addKey(ownerA);
+  await addKey(ownerA, orgA);
   // Owner in B and a member of A, so org-A callers can name them as actor.
   const agentBoth = await makeUser([[orgB, 'owner'], [orgA, 'member']]);
 

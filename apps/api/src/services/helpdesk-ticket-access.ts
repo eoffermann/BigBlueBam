@@ -13,7 +13,8 @@
  *   - Within that org it is visible to:
  *       * helpdesk agents of the org (packages/shared helpdesk-agent.ts:
  *         owner, admin, SuperUser, or a member holding a live helpdesk
- *         agent key);
+ *         agent key issued for that org; a key for another org does not
+ *         count; require-helpdesk-agent.ts liveHelpdeskAgentKeySql);
  *       * participants of role member or above in the org: a Bam user who
  *         has posted on the ticket as an agent (ticket_messages author_type
  *         'agent'), or the assignee of the Bam task the ticket is linked to

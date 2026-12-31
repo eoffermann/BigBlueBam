@@ -19,16 +19,17 @@
  * A user is a helpdesk agent in an org when they are active and:
  *   - a platform SuperUser (who may already view any org), or
  *   - an owner or admin of the org, or
- *   - a member of the org who holds a live per-agent helpdesk key (an
- *     unrevoked, unexpired helpdesk_agent_api_keys row, issued by an
- *     operator with `cli create-helpdesk-agent-key`). That key is the
+ *   - a member of the org who holds a live per-agent helpdesk key issued
+ *     for THAT org (an unrevoked, unexpired helpdesk_agent_api_keys row
+ *     whose org_id is the org, issued by an operator with
+ *     `cli create-helpdesk-agent-key --org-slug <slug>`). That key is the
  *     explicit helpdesk agent designation for ordinary members.
- * A helpdesk agent key is not tied to an org: helpdesk_agent_api_keys has no
- * org column, so a key makes its holder a helpdesk agent in every org where
- * they are a member (owner/admin need no key; viewer/guest never count).
- * Binding a key to one org needs an org_id column on that table (a
- * migration) and an org argument on the CLI; until then, issue a key only
- * to someone trusted with the queues of all their orgs.
+ * A helpdesk agent key is issued for one org (helpdesk_agent_api_keys.org_id,
+ * migration 0429). It counts only there: a member of orgs A and B holding a
+ * key for A is a helpdesk agent of A and not of B, and a request made with
+ * that key acts in A only. A key with no org (a pre-0429 key the backfill
+ * could not bind) counts in no org. Owner/admin need no key; viewer/guest
+ * never count.
  * Viewers and guests are never helpdesk agents, key or not. A membership
  * whose role comes from a custom permission group (no built-in role) counts
  * as `member`, the same way the Bam API resolves it. Any other role string
@@ -41,7 +42,11 @@ export interface HelpdeskAgentFacts {
   isMember: boolean;
   /** Built-in role in the org (owner/admin/member/viewer/guest), or null. */
   orgRole: string | null;
-  /** Holds at least one unrevoked, unexpired helpdesk agent key. */
+  /**
+   * Holds at least one unrevoked, unexpired helpdesk agent key issued for
+   * this org (helpdesk_agent_api_keys.org_id = the org). A key for another
+   * org, or a key with no org, does not count.
+   */
   hasActiveAgentKey: boolean;
 }
 

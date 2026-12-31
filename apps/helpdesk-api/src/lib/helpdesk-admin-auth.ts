@@ -16,6 +16,9 @@
  *      session.
  *
  * Which org they administer:
+ *   - With an agent key, only the org the key was issued for
+ *     (helpdesk_agent_api_keys.org_id): 403 when X-Org-Slug names another
+ *     org or the key has no org.
  *   - When X-Org-Slug is sent (resolved earlier by resolve-tenant), that
  *     org, and only if it is one of the caller's own memberships.
  *   - Otherwise the session's active Bam org (sessions.active_org_id,
@@ -44,6 +47,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { verifyAgentApiKey } from './agent-auth.js';
+import { AGENT_KEY_NO_ORG_MESSAGE, AGENT_KEY_OTHER_ORG_MESSAGE } from './helpdesk-agent-access.js';
 
 export interface HelpdeskAdminContext {
   userId: string;
@@ -66,6 +70,11 @@ interface Caller {
   isSuperuser: boolean;
   sessionActiveOrgId: string | null;
   via: 'session' | 'agent_key';
+  /**
+   * For via 'agent_key': the org the key was issued for (null for a pre-0429
+   * key with no org). The caller administers that org only.
+   */
+  agentKeyOrgId?: string | null;
 }
 
 export interface Membership {
@@ -106,9 +115,15 @@ async function callerFromSession(sessionId: string): Promise<Caller | null> {
 
 async function callerFromAgentKey(request: FastifyRequest): Promise<Caller | null> {
   // verifyAgentApiKey already refuses revoked, expired and inactive-user keys.
-  const userId = await verifyAgentApiKey(request, headerValue(request, 'x-agent-key'));
-  if (!userId) return null;
-  return { userId, isSuperuser: false, sessionActiveOrgId: null, via: 'agent_key' };
+  const key = await verifyAgentApiKey(request, headerValue(request, 'x-agent-key'));
+  if (!key) return null;
+  return {
+    userId: key.userId,
+    isSuperuser: false,
+    sessionActiveOrgId: null,
+    via: 'agent_key',
+    agentKeyOrgId: key.orgId,
+  };
 }
 
 async function resolveCaller(request: FastifyRequest): Promise<Caller | null> {
@@ -230,13 +245,26 @@ export async function requireHelpdeskAdmin(request: FastifyRequest, reply: Fasti
     });
   }
 
+  // An agent key administers only the org it was issued for: refused when
+  // it has no org or when X-Org-Slug names another org.
+  let requestedOrgId = request.tenantContext?.orgId ?? null;
+  if (caller.via === 'agent_key') {
+    const keyOrgId = caller.agentKeyOrgId ?? null;
+    if (!keyOrgId || (requestedOrgId && requestedOrgId !== keyOrgId)) {
+      return reply.status(403).send({
+        error: {
+          code: keyOrgId ? 'FORBIDDEN' : 'AGENT_KEY_NO_ORG',
+          message: keyOrgId ? AGENT_KEY_OTHER_ORG_MESSAGE : AGENT_KEY_NO_ORG_MESSAGE,
+          details: [],
+          request_id: request.id,
+        },
+      });
+    }
+    requestedOrgId = keyOrgId;
+  }
+
   const memberships = await loadMemberships(caller.userId);
-  const decision = await decideHelpdeskAdmin(
-    caller,
-    memberships,
-    request.tenantContext?.orgId ?? null,
-    orgIsLive,
-  );
+  const decision = await decideHelpdeskAdmin(caller, memberships, requestedOrgId, orgIsLive);
   if (!decision.ok) {
     return reply.status(decision.status).send({
       error: {

@@ -125,17 +125,22 @@ function tag(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
+/** The id of the single row an INSERT ... RETURNING id gave back. */
+function idOf(rows: ReadonlyArray<Record<string, unknown>>): string {
+  const id = rows[0]?.id;
+  if (typeof id !== 'string') throw new Error('insert returned no row');
+  return id;
+}
+
 async function makeOrg(tx: Tx, t: string, label: string): Promise<string> {
-  const [org] = await tx`
-    insert into organizations (name, slug) values (${`Org ${label} ${t}`}, ${`ako-${label}-${t}`}) returning id`;
-  return org!.id as string;
+  return idOf(await tx`
+    insert into organizations (name, slug) values (${`Org ${label} ${t}`}, ${`ako-${label}-${t}`}) returning id`);
 }
 
 async function makeUser(tx: Tx, homeOrg: string, name: string, t: string): Promise<string> {
-  const [user] = await tx`
+  return idOf(await tx`
     insert into users (org_id, email, display_name)
-    values (${homeOrg}, ${`${name}-${t}@example.com`}, ${name}) returning id`;
-  return user!.id as string;
+    values (${homeOrg}, ${`${name}-${t}@example.com`}, ${name}) returning id`);
 }
 
 async function joinOrg(tx: Tx, userId: string, orgId: string, role: keyof typeof GROUP, isDefault: boolean) {
@@ -163,15 +168,14 @@ async function makeSession(tx: Tx, userId: string, t: string): Promise<string> {
 }
 
 async function makeTicket(tx: Tx, orgId: string, t: string, subject: string): Promise<string> {
-  const [project] = await tx`
-    insert into projects (org_id, name, slug) values (${orgId}, 'Support', ${`ako-p-${tag()}`}) returning id`;
-  const [hdUser] = await tx`
+  const project = idOf(await tx`
+    insert into projects (org_id, name, slug) values (${orgId}, 'Support', ${`ako-p-${tag()}`}) returning id`);
+  const hdUser = idOf(await tx`
     insert into helpdesk_users (org_id, email, display_name, password_hash)
-    values (${orgId}, ${`c-${tag()}-${t}@example.com`}, 'Customer', 'x') returning id`;
-  const [ticket] = await tx`
+    values (${orgId}, ${`c-${tag()}-${t}@example.com`}, 'Customer', 'x') returning id`);
+  return idOf(await tx`
     insert into tickets (helpdesk_user_id, subject, description, project_id)
-    values (${hdUser!.id}, ${subject}, 'Body', ${project!.id}) returning id`;
-  return ticket!.id as string;
+    values (${hdUser}, ${subject}, 'Body', ${project}) returning id`);
 }
 
 /**

@@ -174,14 +174,15 @@ function callerInActiveOrg(caller: UnifiedActivityCallerCtx) {
 }
 
 /**
- * A member of the active org who holds a live helpdesk agent key: a
- * helpdesk agent by key (packages/shared isHelpdeskAgent). Viewers and
- * guests never count; a membership with no built-in role counts as member.
+ * A member of the active org who holds a live helpdesk agent key issued
+ * for that org: a helpdesk agent by key (packages/shared isHelpdeskAgent).
+ * A key for another org does not count. Viewers and guests never count; a
+ * membership with no built-in role counts as member.
  */
 function callerIsKeyHoldingMember(caller: UnifiedActivityCallerCtx) {
   return sql`(
                  ${notViewerOrGuestSql(caller.user_id, sql`${caller.active_org_id}`)}
-                 AND ${liveHelpdeskAgentKeySql(caller.user_id)}
+                 AND ${liveHelpdeskAgentKeySql(caller.user_id, caller.active_org_id)}
                )`;
 }
 

@@ -1,7 +1,6 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { eq, desc, and, or, sql, ilike } from 'drizzle-orm';
-import argon2 from 'argon2';
 import { timingSafeEqual } from 'node:crypto';
 import { env } from '../env.js';
 import { db } from '../db/index.js';
@@ -9,7 +8,6 @@ import { tickets } from '../db/schema/tickets.js';
 import { ticketMessages } from '../db/schema/ticket-messages.js';
 import { projects, users, tasks } from '../db/schema/bbb-refs.js';
 import { helpdeskUsers } from '../db/schema/helpdesk-users.js';
-import { helpdeskAgentApiKeys } from '../db/schema/helpdesk-agent-api-keys.js';
 import { helpdeskSettings } from '../db/schema/helpdesk-settings.js';
 
 /** Escape LIKE/ILIKE metacharacters so user input is treated as literal text. */
@@ -25,11 +23,8 @@ import { mirrorTicketMessageToTask, mirrorTicketClosedToTask } from '../lib/task
 import { logTicketActivity } from '../lib/ticket-activity.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { resolveBamSessionIdentity } from '../lib/bam-session.js';
-import {
-  ensureAgentKeyUserIsHelpdeskAgent,
-  loadHelpdeskAgentFacts,
-  resolveAgentKeyOrgId,
-} from '../lib/helpdesk-agent-access.js';
+import { authorizeAgentKeyOrg, loadHelpdeskAgentFacts } from '../lib/helpdesk-agent-access.js';
+import { verifyAgentApiKey } from '../lib/agent-auth.js';
 import { isHelpdeskAgent, HELPDESK_AGENT_REQUIRED_MESSAGE } from '@bigbluebam/shared';
 
 const updateTicketSchema = z.object({
@@ -206,10 +201,14 @@ async function resolveSessionIdentity(request: FastifyRequest): Promise<AgentIde
  * per-key rotation via revoked_at / expires_at, and Argon2id hashing at
  * rest matching the bbam_ API key model.
  *
- * Once the key verifies, the key's user must also be a helpdesk agent of
- * the org the request acts in (packages/shared/src/helpdesk-agent.ts, the
- * rule the Bam proxy path applies too): 403 for a viewer or guest of that
- * org, or someone with no membership in it.
+ * The key is verified by lib/agent-auth.ts verifyAgentApiKey (the one
+ * place that does it). The request then acts in the org the key was
+ * issued for, and the key's user must be a helpdesk agent there
+ * (lib/helpdesk-agent-access.ts authorizeAgentKeyOrg;
+ * packages/shared/src/helpdesk-agent.ts, the rule the Bam proxy path
+ * applies too): 403 for a key with no org, for X-Org-Id naming another
+ * org, for a viewer or guest of the key's org, or someone with no
+ * membership in it.
  */
 async function requireAgentAuth(request: FastifyRequest, reply: FastifyReply) {
   if (await tryInternalProxyAuth(request, reply)) return;
@@ -227,79 +226,18 @@ async function requireAgentAuth(request: FastifyRequest, reply: FastifyReply) {
     });
   }
 
-  const prefix = token.slice(0, 8);
-
-  const candidates = await db
-    .select({
-      id: helpdeskAgentApiKeys.id,
-      bbb_user_id: helpdeskAgentApiKeys.bbb_user_id,
-      key_hash: helpdeskAgentApiKeys.key_hash,
-      expires_at: helpdeskAgentApiKeys.expires_at,
-      revoked_at: helpdeskAgentApiKeys.revoked_at,
-      user_is_active: users.is_active,
-      // Agent kill switch, as in lib/agent-auth.ts verifyAgentApiKey.
-      agent_disabled: sql<boolean>`exists (select 1 from agent_policies ap where ap.agent_user_id = ${users.id} and ap.enabled = false)`,
-    })
-    .from(helpdeskAgentApiKeys)
-    .innerJoin(users, eq(users.id, helpdeskAgentApiKeys.bbb_user_id))
-    .where(eq(helpdeskAgentApiKeys.key_prefix, prefix))
-    .limit(10);
-
-  // DoS mitigation (same as apps/api/src/plugins/auth.ts): an 8-char
-  // random prefix has ~2.8e14 combinations so natural collisions are
-  // vanishingly rare. Seeing >3 candidates suggests an attacker is
-  // trying to force multiple Argon2 verifications per request, so we
-  // cap verification to the first candidate and log a warning.
-  const verifyCandidates = candidates.length > 3 ? candidates.slice(0, 1) : candidates;
-  if (candidates.length > 3) {
-    request.log.warn(
-      { prefix, candidate_count: candidates.length },
-      'Suspicious number of helpdesk agent key candidates for prefix; limiting to first candidate',
-    );
-  }
-
-  const now = new Date();
-  for (const candidate of verifyCandidates) {
-    // Always run argon2.verify BEFORE checking expiry/revoked so that
-    // expired-but-valid-hash and invalid-hash keys take the same wall
-    // time — otherwise short-circuiting would leak (via timing) whether
-    // a given prefix corresponds to a real key.
-    // A malformed stored hash (e.g. truncated column, bad migration)
-    // causes argon2.verify to throw; treat that as a verification
-    // failure so one corrupt row doesn't 500 every request sharing
-    // its prefix.
-    let valid = false;
-    try {
-      valid = await argon2.verify(candidate.key_hash, token);
-    } catch (err) {
-      request.log.warn({ err, candidate_id: candidate.id }, 'argon2.verify threw on agent key candidate; treating as invalid');
-    }
-    if (!valid) continue;
-    if (candidate.revoked_at && new Date(candidate.revoked_at) <= now) continue;
-    if (candidate.expires_at && new Date(candidate.expires_at) <= now) continue;
-    if (!candidate.user_is_active) continue;
-    if (candidate.agent_disabled) continue;
-
-    request.agentUserId = candidate.bbb_user_id;
-
-    // Fire-and-forget last_used_at update — don't block the response on it.
-    db.update(helpdeskAgentApiKeys)
-      .set({ last_used_at: now })
-      .where(eq(helpdeskAgentApiKeys.id, candidate.id))
-      .catch((err) => {
-        request.log.warn({ err }, 'Failed to update helpdesk_agent_api_keys.last_used_at');
-      });
-
-    // The key proves who the caller is. Whether they may work the queue of
-    // the org this request acts in is the helpdesk agent rule
-    // (packages/shared/src/helpdesk-agent.ts), the same one the Bam proxy
-    // path applies: a viewer or guest of that org is refused, key or not.
-    // The org checked here is the org every route then acts in
-    // (resolveRequestOrgId reads request.agentKeyOrgId).
-    const orgId = await resolveAgentKeyOrgId(request, candidate.bbb_user_id);
-    if (!(await ensureAgentKeyUserIsHelpdeskAgent(request, reply, candidate.bbb_user_id, orgId))) {
-      return reply;
-    }
+  const key = await verifyAgentApiKey(request, token);
+  if (key) {
+    request.agentUserId = key.userId;
+    // The key proves who the caller is and names the one org it was issued
+    // for. The request acts in that org only (a key for org A is refused
+    // when X-Org-Id names org B, even for a member of B; a key with no org
+    // works nowhere), and the key's user must be a helpdesk agent there
+    // (packages/shared/src/helpdesk-agent.ts, the rule the Bam proxy path
+    // applies too). Every route then acts in this org (resolveRequestOrgId
+    // reads request.agentKeyOrgId).
+    const orgId = await authorizeAgentKeyOrg(request, reply, key);
+    if (!orgId) return reply;
     request.agentKeyOrgId = orgId;
     return;
   }
@@ -336,9 +274,9 @@ async function resolveAgentDisplayName(agentUserId: string | null): Promise<stri
 
 /**
  * The org an agent request acts in: the org a Bam-proxied call names, or
- * for an X-Agent-Key call the org requireAgentAuth resolved
- * (lib/helpdesk-agent-access.ts resolveAgentKeyOrgId) and checked the key's
- * user is a helpdesk agent of. Both are set before any route runs; null
+ * for an X-Agent-Key call the org the key was issued for, which
+ * requireAgentAuth checked the key's user is a helpdesk agent of
+ * (lib/helpdesk-agent-access.ts authorizeAgentKeyOrg). Both are set before any route runs; null
  * only when neither was set.
  */
 async function resolveRequestOrgId(request: FastifyRequest): Promise<string | null> {
@@ -368,8 +306,8 @@ export default async function agentRoutes(fastify: FastifyInstance) {
 
   // GET /tickets — list tickets visible to the caller (HB-6: org-scoped).
   //
-  // Scoping model: the caller's org is resolved from (1) a valid Bam session
-  // cookie or (2) the agent API key's bbb_user_id → their membership. If neither
+  // Scoping model: the caller's org is the one a Bam-proxied call names, or
+  // the org the agent key was issued for (requireAgentAuth). If neither
   // yields an org, the request is rejected with 403 to prevent cross-org
   // data leaks. Tickets with no project_id (unlinked) are excluded from the
   // scoped view since they cannot be attributed to an org.

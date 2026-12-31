@@ -131,8 +131,20 @@ cli add-service-account-to-projects --email <service-account-email> (--all-proje
 Per-agent API key for Helpdesk (HB-28 + HB-49). Prefixed `hdag_`, stored hashed. Printed once.
 
 ```
-cli create-helpdesk-agent-key --email <agent-email> --name <key-label> [--expires-days <n>]
+cli create-helpdesk-agent-key --email <agent-email> --name <key-label> --org-slug <slug> [--expires-days <n>]
+cli create-helpdesk-agent-key --email <agent-email> --name <key-label> --org-id <uuid> [--expires-days <n>]
 ```
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `--email` | yes | The Bam user who will hold the key. |
+| `--name` | yes | A label for the key (shown when revoking). |
+| `--org-slug` or `--org-id` | one required | The org the key is issued for. The user must be a member of it. |
+| `--expires-days` | no | Days until the key stops working. |
+
+A key is issued for one org (`helpdesk_agent_api_keys.org_id`). It makes a member a helpdesk agent of that org only, and every request made with it acts in that org: a request that names another org with `X-Org-Id` (or `X-Org-Slug` on the admin routes) is refused with 403. Viewers and guests are never helpdesk agents, key or not. Issue one key per org for someone who works the queues of several orgs.
+
+Keys minted before migration 0429 were bound to their user's org when the user belonged to exactly one org. A key whose user belonged to several orgs has no org, works in no org, and must be re-issued with `--org-slug`.
 
 ### `revoke-api-key`
 

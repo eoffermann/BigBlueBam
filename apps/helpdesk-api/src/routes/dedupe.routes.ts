@@ -34,10 +34,9 @@ export default async function dedupeRoutes(fastify: FastifyInstance) {
       preHandler: [requireAgentAuth],
     },
     async (request, reply) => {
-      // The org requireAgentAuth resolved (a Bam session cookie of the key's
-      // user refines it: X-Org-Id, the session's active org, the default
-      // membership; lib/helpdesk-agent-access.ts resolveAgentKeyOrgId) and
-      // checked the key's user is a helpdesk agent of.
+      // The org the agent key was issued for, which requireAgentAuth
+      // checked the key's user is a helpdesk agent of
+      // (lib/helpdesk-agent-access.ts authorizeAgentKeyOrg).
       const scopeOrgId = verifiedAgentKeyOrgId(request);
       if (!scopeOrgId) {
         return reply.status(403).send({

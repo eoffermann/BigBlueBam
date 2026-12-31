@@ -445,7 +445,7 @@ async function preflightHelpdeskTicket(
   if (ticket.is_participant === true || ticket.is_project_member === true) return ok;
   if (
     isHelpdeskAgent({ ...facts, hasActiveAgentKey: true }) &&
-    (await userHoldsActiveHelpdeskAgentKey(asker.id))
+    (await userHoldsActiveHelpdeskAgentKey(asker.id, orgId))
   ) {
     return ok;
   }
