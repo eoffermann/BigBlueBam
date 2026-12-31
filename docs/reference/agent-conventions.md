@@ -90,7 +90,7 @@ returns `allowed: false, reason: 'unsupported_entity_type'` (with a
 | `bam.task`           | `tasks`                 | project member, or org admin/owner                                                 |
 | `bam.project`        | `projects`              | project member, or org admin/owner                                                 |
 | `bam.sprint`         | `sprints`               | project member of the sprint's project, or org admin/owner                         |
-| `helpdesk.ticket`    | `tickets` (helpdesk)    | project member if `project_id` is set; otherwise "same org" (inbound triage)       |
+| `helpdesk.ticket`    | `tickets` (helpdesk)    | if `project_id` is set: a helpdesk agent of the project's org (owner, admin, SuperUser, or a member with a live helpdesk agent key) or a member of the project; otherwise "same org" (inbound triage) |
 | `bond.deal`          | `bond_deals`            | same org; for role member/viewer, also `owner_id === asker_user_id`                |
 | `bond.contact`       | `bond_contacts`         | same org; for role member/viewer, also `owner_id === asker_user_id`                |
 | `bond.company`       | `bond_companies`        | same org                                                                           |

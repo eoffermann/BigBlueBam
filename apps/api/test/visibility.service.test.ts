@@ -5,6 +5,8 @@ const { mockDb } = vi.hoisted(() => {
   return {
     mockDb: {
       select: vi.fn(),
+      // The helpdesk agent key lookup (require-helpdesk-agent.ts): none.
+      execute: vi.fn(async () => [{ has_agent_key: false }]),
     },
   };
 });
@@ -260,6 +262,35 @@ describe('visibility.service preflightAccess', () => {
       const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
       expect(result.allowed).toBe(false);
       expect(result.reason).toBe('not_project_member');
+    });
+
+    it('allows a member holding a live helpdesk agent key outside the project', async () => {
+      mockAsker(ORG_A, 'member');
+      pushSelect([{ id: ENTITY_ID, project_id: PROJECT_ID }]);
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
+      pushSelect([]); // not a project member
+      mockDb.execute.mockResolvedValueOnce([{ has_agent_key: true }]);
+      const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
+      expect(result).toEqual({ allowed: true, reason: 'ok', entity_org_id: ORG_A });
+    });
+
+    it('allows an org owner outside the project without a key lookup', async () => {
+      mockAsker(ORG_A, 'owner');
+      pushSelect([{ id: ENTITY_ID, project_id: PROJECT_ID }]);
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
+      const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
+      expect(result).toEqual({ allowed: true, reason: 'ok', entity_org_id: ORG_A });
+      expect(mockDb.execute).not.toHaveBeenCalled();
+    });
+
+    it('does not look up a key for a viewer outside the project', async () => {
+      mockAsker(ORG_A, 'viewer');
+      pushSelect([{ id: ENTITY_ID, project_id: PROJECT_ID }]);
+      pushSelect([{ id: PROJECT_ID, org_id: ORG_A }]);
+      pushSelect([]);
+      const result = await preflightAccess(USER_ASKER, 'helpdesk.ticket', ENTITY_ID);
+      expect(result.reason).toBe('not_project_member');
+      expect(mockDb.execute).not.toHaveBeenCalled();
     });
 
     it('returns not_found when ticket does not exist', async () => {

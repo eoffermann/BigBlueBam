@@ -14,7 +14,8 @@ import {
   type EntityReadGate,
 } from './visibility-read-permission.js';
 import { serviceAccountCreatorAllows } from './service-account-standing.js';
-import { evaluateBinAssetAccess, isBookEventVisibleTo } from '@bigbluebam/shared';
+import { evaluateBinAssetAccess, isBookEventVisibleTo, isHelpdeskAgent } from '@bigbluebam/shared';
+import { userHoldsActiveHelpdeskAgentKey } from '../middleware/require-helpdesk-agent.js';
 import {
   helpdeskTicketsStub,
   bondDealsStub,
@@ -399,9 +400,10 @@ async function preflightBamSprint(
 //
 // A helpdesk ticket lives in an org via its associated project (when set) or
 // via its helpdesk_user's home org. Ticket table itself has no org_id column
-// (as of Wave 2) - we treat project membership as the canonical gate when
-// project_id is set, and fall back to "any authed user in the asker's org"
-// when project_id IS NULL (customer-originated ticket, no triage yet).
+// (as of Wave 2) - when project_id is set, helpdesk agents of the project's
+// org see it and anyone else needs a membership in that project; when
+// project_id IS NULL (customer-originated ticket, no triage yet) we fall
+// back to "any authed user in the asker's org".
 
 async function preflightHelpdeskTicket(
   asker: AskerContext,
@@ -443,19 +445,27 @@ async function preflightHelpdeskTicket(
     return { allowed: false, reason: 'not_found' };
   }
 
-  if (isOrgAdmin(roleIn(asker, project.org_id))) {
-    return { allowed: true, reason: 'ok', entity_org_id: project.org_id };
-  }
+  const ok: PreflightResult = { allowed: true, reason: 'ok', entity_org_id: project.org_id };
 
-  const member = await isProjectMember(project.id, asker.id);
-  if (!member) {
-    return {
-      allowed: false,
-      reason: 'not_project_member',
-      entity_org_id: project.org_id,
-    };
+  // Helpdesk agents work the whole ticket queue of the org, whatever
+  // project a ticket is linked to: owners, admins and SuperUsers, and
+  // members holding a live helpdesk agent key (packages/shared
+  // helpdesk-agent.ts, the rule requireHelpdeskAgent and helpdesk-api
+  // apply). Everyone else needs a membership in the ticket's project.
+  const facts = { isSuperuser: asker.is_superuser, isMember: true, orgRole: roleIn(asker, project.org_id) };
+  if (isHelpdeskAgent({ ...facts, hasActiveAgentKey: false })) return ok;
+  if (await isProjectMember(project.id, asker.id)) return ok;
+  if (
+    isHelpdeskAgent({ ...facts, hasActiveAgentKey: true }) &&
+    (await userHoldsActiveHelpdeskAgentKey(asker.id))
+  ) {
+    return ok;
   }
-  return { allowed: true, reason: 'ok', entity_org_id: project.org_id };
+  return {
+    allowed: false,
+    reason: 'not_project_member',
+    entity_org_id: project.org_id,
+  };
 }
 
 // ---------------------------------------------------------------------------
