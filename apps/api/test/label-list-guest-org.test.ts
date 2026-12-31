@@ -66,6 +66,15 @@ const ALL_ORGS = [ORG_A, ORG_B];
       .filter((m) => params.includes(m.user_id) && (!namesOrg || params.includes(m.org_id)))
       .map((m) => ({ project_id: m.project_id }));
   }
+  if (fields && 'id' in fields) {
+    // Projects, filtered by org when the query names one.
+    const all = [
+      { id: PROJECT_A, org_id: ORG_A },
+      { id: PROJECT_B, org_id: ORG_B },
+    ];
+    const namesOrg = params.some((v) => ALL_ORGS.includes(v as string));
+    return all.filter((p) => !namesOrg || params.includes(p.org_id)).map((p) => ({ id: p.id }));
+  }
   return [];
 };
 
@@ -132,5 +141,19 @@ describe('GET /labels for a Guest with memberships in two orgs', () => {
     const res = await app.inject({ method: 'GET', url: '/labels' });
     expect(res.statusCode).toBe(200);
     expect(res.json().data.map((l: { name: string }) => l.name)).toEqual(['org-b-label']);
+  });
+});
+
+describe('GET /labels for a SuperUser', () => {
+  it('returns only the labels of the org being viewed', async () => {
+    for (const [org, expected] of [
+      [ORG_A, ['org-a-label']],
+      [ORG_B, ['org-b-label']],
+    ] as const) {
+      currentUser = { id: GUEST, org_id: org, active_org_id: org, role: 'owner', is_superuser: true };
+      const res = await app.inject({ method: 'GET', url: '/labels' });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.map((l: { name: string }) => l.name)).toEqual(expected);
+    }
   });
 });

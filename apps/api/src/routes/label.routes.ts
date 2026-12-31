@@ -33,19 +33,18 @@ export default async function labelRoutes(fastify: FastifyInstance) {
 
   // Org-wide label listing used by the MCP resolver tool
   // `bam_list_labels` when no project_id is supplied. Returns labels
-  // from every project the caller can see: all projects in the org for
-  // normal members/admins/owners, only project-membership-scoped
-  // projects for guests, and everything for superusers.
+  // from every project the caller can see in the org it is acting in: all
+  // projects of that org for members/admins/owners and for a SuperUser
+  // viewing it, and only the project-membership-scoped ones for guests.
   fastify.get(
     '/labels',
     { preHandler: [requireAuth, shadowOnly('bam.label.list')] },
     async (request, reply) => {
       let projectIds: string[] = [];
 
-      if (request.user!.is_superuser) {
-        const rows = await db.select({ id: projects.id }).from(projects);
-        projectIds = rows.map((r) => r.id);
-      } else if (request.user!.role === 'guest') {
+      // A SuperUser sees every project of the org being viewed
+      // (request.user.org_id), like a member, and nothing from other orgs.
+      if (!request.user!.is_superuser && request.user!.role === 'guest') {
         // A Guest's project memberships can span orgs; only the active
         // org's projects count here, like the member branch below.
         const rows = await db
