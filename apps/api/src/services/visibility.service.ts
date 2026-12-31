@@ -1703,6 +1703,25 @@ export async function askerIsOrgAdmin(askerUserId: string, orgId: string): Promi
   return asker.is_superuser || isOrgAdmin(roleIn(asker, orgId));
 }
 
+/**
+ * Whether `askerUserId` may act in `orgId` and passes `gate` there: the read
+ * gate an app's REST read enforces (visibility-read-permission.ts), checked
+ * the same way applyReadGate checks it after an entity's own rule. bolt-api
+ * asks this (entity_type 'org.read_gate') for events that name no entity of
+ * their own, so an event reaches only users the matching REST read serves.
+ * A SuperUser passes, as in applyReadGate.
+ */
+export async function askerPassesOrgReadGate(
+  askerUserId: string,
+  orgId: string,
+  gate: EntityReadGate,
+): Promise<boolean> {
+  const asker = await loadAsker(askerUserId, { scopeOrgId: orgId });
+  if (!asker || !inOrg(asker, orgId)) return false;
+  if (asker.is_superuser) return true;
+  return askerPassesReadGate(asker.id, orgId, asker.org_roles.get(orgId), gate);
+}
+
 type ReadGateCheck = (
   orgId: string,
   role: string | undefined,

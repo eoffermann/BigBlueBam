@@ -28,18 +28,22 @@ function uuid(): string {
   return `00000000-0000-4000-8000-${seq.toString(16).padStart(12, '0')}`;
 }
 
-/** A payload with a fresh UUID at every entity id path the catalog lists. */
-function payloadFor(fields: Array<{ name: string }>, isId: (n: string) => boolean) {
+/**
+ * A payload with a fresh UUID at every entity id path the catalog lists,
+ * and the first listed value in every enum field.
+ */
+function payloadFor(fields: Array<{ name: string; enum?: string[] }>, isId: (n: string) => boolean) {
   const payload: Record<string, unknown> = {};
-  for (const { name } of fields) {
-    if (!isId(name) || name.endsWith('_ids')) continue;
+  for (const { name, enum: values } of fields) {
+    const id = isId(name) && !name.endsWith('_ids');
+    if (!id && !values?.length) continue;
     const parts = name.split('.');
     let cur = payload;
     for (const part of parts.slice(0, -1)) {
       if (typeof cur[part] !== 'object' || cur[part] === null) cur[part] = {};
       cur = cur[part] as Record<string, unknown>;
     }
-    cur[parts[parts.length - 1]!] = uuid();
+    cur[parts[parts.length - 1]!] = id ? uuid() : values![0];
   }
   return payload;
 }
@@ -82,7 +86,7 @@ describe('event catalog subject coverage', () => {
       '../src/services/event-visibility.js'
     );
     const byKey = new Map(getAllEvents().map((d) => [`${d.source}:${d.event_type}`, d]));
-    for (const [key, reason] of Object.entries(ORG_LEVEL_EVENTS)) {
+    for (const [key, { reason }] of Object.entries(ORG_LEVEL_EVENTS)) {
       const def = byKey.get(key);
       expect(def, `${key} is not in the catalog`).toBeDefined();
       expect(reason.length, `${key} has no reason`).toBeGreaterThan(20);
@@ -92,6 +96,24 @@ describe('event catalog subject coverage', () => {
     }
     for (const key of Object.keys(PARTICIPANT_EVENTS)) {
       expect(byKey.has(key), `${key} is not in the catalog`).toBe(true);
+    }
+  });
+
+  it('gives every org-level event a read gate that is a real read permission, named in its reason', async () => {
+    const { ORG_LEVEL_EVENTS } = await import('../src/services/event-visibility.js');
+    const { PERMISSIONS_BY_ID } = await import('@bigbluebam/permissions');
+    for (const [key, { reason, gate }] of Object.entries(ORG_LEVEL_EVENTS)) {
+      if (gate.permission === null) {
+        // A REST read with no permission and no viewer floor: membership only.
+        expect(gate.viewerFloor, key).toBe(false);
+        expect(reason, key).toContain('membership');
+        continue;
+      }
+      const meta = PERMISSIONS_BY_ID.get(gate.permission);
+      expect(meta, `${key}: ${gate.permission} is not in the permission catalog`).toBeDefined();
+      expect(meta!.is_read, `${key}: ${gate.permission} is not a read permission`).toBe(true);
+      expect(reason, key).toContain(gate.permission);
+      expect(reason.includes('viewer or higher'), key).toBe(gate.viewerFloor);
     }
   });
 
@@ -177,7 +199,25 @@ describe('default deny at runtime', () => {
     ).toBe(true);
   });
 
-  it('delivers an org-level event on org membership alone', async () => {
+  it('delivers an org-level event on org membership and its read gate, and not on membership alone', async () => {
+    const { createEventVisibilityChecker } = await import('../src/services/event-visibility.js');
+    const answering = (gatePasses: boolean) =>
+      vi.fn(async (_url: string, init?: { body?: string }) => {
+        const body = JSON.parse(init?.body ?? '{}');
+        const allowed = body.entity_type === 'org' || (body.entity_type === 'org.read_gate' && gatePasses);
+        return new Response(JSON.stringify({ allowed }), { status: 200 });
+      });
+    const event = { source: 'brief', eventType: 'document.cleanup_completed', payload: { purged_documents: 3 } };
+    const passes = answering(true);
+    const ok = createEventVisibilityChecker({ orgId: ORG, event, logger, fetchImpl: passes });
+    expect(await ok.userCanSeeEvent(uuid())).toBe(true);
+    expect(passes).toHaveBeenCalledTimes(2); // org + read gate
+    const fails = answering(false);
+    const refused = createEventVisibilityChecker({ orgId: ORG, event, logger, fetchImpl: fails });
+    expect(await refused.userCanSeeEvent(uuid())).toBe(false);
+  });
+
+  it('delivers an org-level event whose REST read checks membership only on membership', async () => {
     const { createEventVisibilityChecker } = await import('../src/services/event-visibility.js');
     const fetchImpl = vi.fn(async (_url: string, init?: { body?: string }) => {
       const body = JSON.parse(init?.body ?? '{}');
@@ -185,7 +225,7 @@ describe('default deny at runtime', () => {
     });
     const checker = createEventVisibilityChecker({
       orgId: ORG,
-      event: { source: 'brief', eventType: 'document.cleanup_completed', payload: { purged_documents: 3 } },
+      event: { source: 'bureau', eventType: 'status.changed', payload: { status: { current: 'busy' } } },
       logger,
       fetchImpl,
     });

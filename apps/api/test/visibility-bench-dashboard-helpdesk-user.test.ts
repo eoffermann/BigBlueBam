@@ -34,7 +34,11 @@ vi.mock('../src/middleware/require-helpdesk-agent.js', () => ({
 }));
 
 import { resetMockDb, setRows, type Call } from './helpers/table-mock-db.js';
-import { loadAskerVisibility, preflightAccess } from '../src/services/visibility.service.js';
+import {
+  askerPassesOrgReadGate,
+  loadAskerVisibility,
+  preflightAccess,
+} from '../src/services/visibility.service.js';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const OTHER_ORG = '22222222-2222-4222-8222-222222222222';
@@ -204,6 +208,41 @@ describe('book.event for a public booking', () => {
     );
     seedAsker('member');
     expect(await check('book.event', BOOKING)).toMatchObject({ allowed: true });
+  });
+});
+
+// The read gate Bolt checks for org-level events (entity_type
+// 'org.read_gate'), the way applyReadGate checks an entity's gate.
+describe('askerPassesOrgReadGate', () => {
+  const campaignGate = { permission: 'blast.campaign.get', viewerFloor: true };
+  const periodGate = { permission: 'bearing.period.list', viewerFloor: false };
+
+  beforeEach(() => {
+    resetMockDb();
+    env.BBB_PERMISSIONS_ENFORCE = 'off';
+  });
+
+  it('refuses a guest a gate with the viewer floor, and allows a viewer', async () => {
+    seedAsker('guest');
+    expect(await askerPassesOrgReadGate(ASKER, ORG, campaignGate)).toBe(false);
+    seedAsker('viewer');
+    expect(await askerPassesOrgReadGate(ASKER, ORG, campaignGate)).toBe(true);
+  });
+
+  it('lets a guest through a gate without the floor unless permissions are enforced', async () => {
+    seedAsker('guest');
+    expect(await askerPassesOrgReadGate(ASKER, ORG, periodGate)).toBe(true);
+    env.BBB_PERMISSIONS_ENFORCE = 'on';
+    // No permission context grants it.
+    expect(await askerPassesOrgReadGate(ASKER, ORG, periodGate)).toBe(false);
+  });
+
+  it('refuses anyone outside the org and lets a SuperUser through', async () => {
+    seedAsker('admin');
+    expect(await askerPassesOrgReadGate(ASKER, OTHER_ORG, campaignGate)).toBe(false);
+    env.BBB_PERMISSIONS_ENFORCE = 'on';
+    seedAsker('guest', true);
+    expect(await askerPassesOrgReadGate(ASKER, ORG, campaignGate)).toBe(true);
   });
 });
 

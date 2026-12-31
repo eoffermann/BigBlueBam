@@ -403,10 +403,22 @@ export async function processAgentWebhookDispatchJob(
       .set({ webhook_enabled: false })
       .where(eq(agentRunners.id, updatedRunner.id));
 
+    // The shape the Bolt catalog documents (runner.*). runner.agent_user_id
+    // is the runner's service account: Bolt delivers this event only to that
+    // account and org admins, so it must be named. The flat fields are kept
+    // for automations written against the older payload.
     await publishBoltEvent(
       'agent.webhook.disabled',
       'platform',
       {
+        runner: {
+          id: updatedRunner.id,
+          agent_user_id: row.runner.user_id,
+          webhook_url: row.runner.webhook_url,
+          consecutive_failures: updatedRunner.consecutive_failures,
+          last_error: errMessage.slice(0, 1000),
+        },
+        disabled_at: now.toISOString(),
         runner_id: updatedRunner.id,
         consecutive_failures: updatedRunner.consecutive_failures,
         reason: 'circuit_breaker',

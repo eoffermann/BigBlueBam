@@ -21,10 +21,11 @@
  *      above) and can see every one of those subjects. Any denial, error or
  *      timeout means "do not deliver" (fail closed).
  *
- * Default deny. An event is delivered on org membership alone only when it
- * is listed in ORG_LEVEL_EVENTS (with the reason it names nothing a member
- * could not already see) or in PARTICIPANT_EVENTS. Any other event that
- * yields no subject is not delivered. Every entity id the catalog
+ * Default deny. An event is delivered without a subject only when it is
+ * listed in ORG_LEVEL_EVENTS (with its reason, checked against org
+ * membership and the read gate its app's REST read enforces) or in
+ * PARTICIPANT_EVENTS. Any other event that yields no subject is not
+ * delivered. Every entity id the catalog
  * (event-catalog.ts) lists in an event's payload must be either a subject
  * path here or a covered id (COVERED_IDS, people, the org) with a reason;
  * an event whose catalog shape names an id that is neither is not delivered
@@ -46,6 +47,8 @@ import { getEventDefinition, type EventDefinition } from './event-catalog.js';
 export interface EventSubject {
   type: string;
   id: string;
+  /** For entity_type 'org.read_gate': the gate to check in the org. */
+  readGate?: { permission: string; viewer_floor: boolean };
 }
 
 export interface ExtractedSubjects {
@@ -58,10 +61,14 @@ export interface ExtractedSubjects {
   complete: boolean;
   /**
    * For events about particular people (PARTICIPANT_EVENTS), the user ids
-   * they concern. Such an event goes only to those users and to org
-   * admins. Null for every other event.
+   * they concern. Such an event goes only to those users (and to org admins
+   * when `participantAdmins`). Null for every other event.
    */
   participants: string[] | null;
+  /** Whether org admins also receive a participant event. */
+  participantAdmins: boolean;
+  /** For an org-level event, the read gate it is checked against. */
+  orgReadGate: OrgReadGate | null;
 }
 
 export interface VisibilityEventInput {
@@ -111,7 +118,9 @@ export const SUBJECT_PATHS: Readonly<Record<string, readonly SubjectPath[]>> = {
   brief: [
     { path: 'document.id', type: 'brief.document', noun: 'document' },
     { path: 'document_id', type: 'brief.document', noun: 'document' },
-    // document.promoted: the Beacon entry the document became.
+    // document.promoted: the Beacon entry the document became. brief-api
+    // sends it nested (enrich-document-event.ts); older payloads flat.
+    { path: 'beacon.id', type: 'beacon.entry', noun: 'beacon' },
     { path: 'beacon_id', type: 'beacon.entry', noun: 'beacon' },
   ],
   helpdesk: [
@@ -180,11 +189,43 @@ export const SUBJECT_PATHS: Readonly<Record<string, readonly SubjectPath[]>> = {
   ],
 };
 
+/**
+ * A subject whose entity type is named by another payload field, such as a
+ * Bearing key result link (link.target_type + link.target_id). An id whose
+ * type is missing or not in `types` makes the event undeliverable: it names
+ * an entity that cannot be checked.
+ */
+export interface TypedSubjectPath {
+  path: string;
+  /** Dotted path of the field that names the entity's kind. */
+  typePath: string;
+  /** That field's value -> visibility entity type. */
+  types: Readonly<Record<string, string>>;
+  noun: string;
+}
+
+// Bearing key result link targets (bearing-api routes/key-results.ts
+// TARGET_TYPES). An epic has no entity type of its own in the preflight, so
+// a link to an epic is not delivered.
+const KR_LINK_TARGET_TYPES: Readonly<Record<string, string>> = {
+  task: 'bam.task',
+  project: 'bam.project',
+  sprint: 'bam.sprint',
+  goal: 'bearing.goal',
+};
+
+export const TYPED_SUBJECT_PATHS: Readonly<Record<string, readonly TypedSubjectPath[]>> = {
+  bearing: [
+    { path: 'link.target_id', typePath: 'link.target_type', types: KR_LINK_TARGET_TYPES, noun: 'link' },
+    { path: 'link.linked_entity_id', typePath: 'link.target_type', types: KR_LINK_TARGET_TYPES, noun: 'link' },
+  ],
+};
+
 // Reasons shared by many covered ids.
 const PERSON_REASON =
   'a user id (who acted, owns or is assigned); user ids are org directory data every member sees';
 const ORG_REASON = "the event's own org, which every user is checked against first";
-const PARTICIPANTS_REASON = 'the event goes only to the people it names and to org admins (PARTICIPANT_EVENTS)';
+const PARTICIPANTS_REASON = 'the event goes only to the people it names (PARTICIPANT_EVENTS)';
 
 /** `<noun>.id` paths whose noun is a person (a Bam user). */
 const PERSON_NOUNS: ReadonlySet<string> = new Set([
@@ -293,7 +334,6 @@ export const COVERED_IDS: Readonly<Record<string, Readonly<Record<string, string
     'period.id': 'a period: Bearing periods are org-wide (GET /periods lists every period in the org)',
     'goal.project_id': 'the project the goal is filed under; only its id is in the payload',
     'key_result.goal_id': "the key result's goal; the goal check covers it",
-    'kr.linked_entity_id': 'the item the key result is linked to; only its type and id are in the payload',
   },
   bill: {
     'invoice.customer_id': 'who the invoice is for; Bill shows it on any invoice it shows',
@@ -352,54 +392,101 @@ export const COVERED_IDS: Readonly<Record<string, Readonly<Record<string, string
 };
 
 /**
- * Events delivered on org membership alone, keyed `source:event_type`, with
- * the reason: they name no entity, or only entities every member of the org
- * may already see. Every other event must name a subject.
+ * The read gate an org-level event is checked against, the one the app's
+ * REST read for the same data enforces: the catalog read permission its
+ * route holds with requireCan, and whether the route also holds
+ * requireOrgRole('viewer'). The api checks it the way ENTITY_READ_GATE is
+ * checked after an entity's own rule (visibility-read-permission.ts). A null
+ * permission means the REST read checks org membership only.
  */
-export const ORG_LEVEL_EVENTS: Readonly<Record<string, string>> = {
-  'brief:document.cleanup_completed':
-    'a retention sweep summary: counts of purged documents, versions and vectors, naming none of them',
-  'blast:campaign.created':
-    'Blast campaigns have no per-campaign visibility: every member whose role reads Blast sees every campaign in the org',
-  'blast:campaign.sent':
-    'Blast campaigns have no per-campaign visibility: every member whose role reads Blast sees every campaign in the org',
-  'blast:campaign.completed':
-    'Blast campaigns have no per-campaign visibility: every member whose role reads Blast sees every campaign in the org',
-  'bearing:period.activated': 'Bearing periods are org-wide: GET /periods lists every period in the org',
-  'bearing:period.completed': 'Bearing periods are org-wide: GET /periods lists every period in the org',
-  'bearing:period.archived': 'Bearing periods are org-wide: GET /periods lists every period in the org',
-  // A deleted entity cannot be checked any more (see extractEventSubjects).
-  'bearing:goal.deleted':
-    'the goal is gone and cannot be checked; Bearing goals have no per-goal visibility (any member whose role reads Bearing sees every goal) and its period is org-wide',
-  'bureau:user.entered_room':
-    'Bureau presence is org-wide: every member on a floor sees who is in which room',
-  'bureau:user.left_room':
-    'Bureau presence is org-wide: every member on a floor sees who is in which room',
-  'bureau:status.changed': 'Bureau presence is org-wide: every member on a floor sees each person\'s status',
-  'bureau:room.locked': 'Bureau presence is org-wide: every member on a floor sees each room\'s door state',
-  'platform:catalog.drift_detected':
-    'describes the event catalog itself (an unknown source and event type), not an entity',
+export interface OrgReadGate {
+  permission: string | null;
+  viewerFloor: boolean;
+}
+
+export interface OrgLevelEvent {
+  /** Why the event is checked against the org, and what is checked. */
+  reason: string;
+  gate: OrgReadGate;
+}
+
+const BLAST_CAMPAIGN: OrgLevelEvent = {
+  reason:
+    'Blast campaigns have no per-campaign visibility; checked against the gate GET /campaigns/:id enforces (blast.campaign.get, viewer or higher)',
+  gate: { permission: 'blast.campaign.get', viewerFloor: true },
+};
+const BEARING_PERIOD: OrgLevelEvent = {
+  reason: 'Bearing periods are org-wide; checked against the gate GET /periods enforces (bearing.period.list)',
+  gate: { permission: 'bearing.period.list', viewerFloor: false },
+};
+const BUREAU_PRESENCE: OrgLevelEvent = {
+  reason:
+    'Bureau floor presence is org-wide, and its REST and socket reads (GET /v1/floors/:id, subscribe_floor) check org membership only, so membership is the whole check',
+  gate: { permission: null, viewerFloor: false },
 };
 
 /**
- * Events about particular people, keyed `source:event_type`, with the
- * payload paths of the user ids they concern. They go only to those users
- * and to org admins and owners: a proposal or approval request is scoped to
- * its approver and its author (as GET /v1/proposals is), an agent webhook
- * health event describes one runner, a calendar sync concerns the one user
- * whose connection it is, a knock its visitor and the room's owner, and a
- * summon its summoner. An empty list means org admins only.
+ * Events delivered without a subject of their own, keyed
+ * `source:event_type`: they name no entity, or only entities with no
+ * per-item visibility. Each is checked against org membership and the read
+ * gate its app's REST read enforces. Every other event must name a subject.
  */
-export const PARTICIPANT_EVENTS: Readonly<Record<string, readonly string[]>> = {
-  'platform:approval.requested': ['approver.id', 'requester.id'],
-  'platform:proposal.created': ['proposal.approver_id', 'proposal.actor_id'],
-  'platform:proposal.decided': ['proposal.approver_id', 'proposal.actor_id'],
-  'platform:agent.webhook.disabled': ['runner.agent_user_id'],
-  'platform:agent.webhook.dead_lettered': [],
-  'book:connection.synced': ['connection.user_id'],
-  'bureau:knock.requested': ['visitor.id', 'owner.id'],
-  'bureau:knock.resolved': ['visitor.id', 'owner.id'],
-  'bureau:summon.issued': ['summoner.id'],
+export const ORG_LEVEL_EVENTS: Readonly<Record<string, OrgLevelEvent>> = {
+  'brief:document.cleanup_completed': {
+    reason:
+      'a retention sweep summary naming no document; checked against the gate GET /documents enforces (brief.document.list, viewer or higher)',
+    gate: { permission: 'brief.document.list', viewerFloor: true },
+  },
+  'blast:campaign.created': BLAST_CAMPAIGN,
+  'blast:campaign.sent': BLAST_CAMPAIGN,
+  'blast:campaign.completed': BLAST_CAMPAIGN,
+  'bearing:period.activated': BEARING_PERIOD,
+  'bearing:period.completed': BEARING_PERIOD,
+  'bearing:period.archived': BEARING_PERIOD,
+  // A deleted entity cannot be checked any more (see extractEventSubjects).
+  'bearing:goal.deleted': {
+    reason:
+      'the goal is gone and cannot be checked; Bearing goals have no per-goal visibility, so it is checked against the gate GET /goals/:id enforces (bearing.goal.get)',
+    gate: { permission: 'bearing.goal.get', viewerFloor: false },
+  },
+  'bureau:user.entered_room': BUREAU_PRESENCE,
+  'bureau:user.left_room': BUREAU_PRESENCE,
+  'bureau:status.changed': BUREAU_PRESENCE,
+  'bureau:room.locked': BUREAU_PRESENCE,
+  'platform:catalog.drift_detected': {
+    reason:
+      'describes the event catalog itself (an unknown source and event type); checked against the gate GET /events enforces (bolt.event.list)',
+    gate: { permission: 'bolt.event.list', viewerFloor: false },
+  },
+};
+
+export interface ParticipantEvent {
+  /** Payload paths of the user ids the event concerns. */
+  paths: readonly string[];
+  /** Whether org admins and owners also receive it. */
+  admins: boolean;
+}
+
+/**
+ * Events about particular people, keyed `source:event_type`. They go only
+ * to the users they name, and to org admins and owners where `admins` is
+ * set: a proposal or approval request is scoped to its approver and its
+ * author (as GET /v1/proposals is), and an agent webhook health event
+ * describes one runner. A calendar sync goes to the connection's own user
+ * only (Book shows a connection to its owner alone, external-sync.service.ts
+ * listConnections), and a knock, with its message, to its visitor and the
+ * room's owner only. An empty list means org admins only.
+ */
+export const PARTICIPANT_EVENTS: Readonly<Record<string, ParticipantEvent>> = {
+  'platform:approval.requested': { paths: ['approver.id', 'requester.id'], admins: true },
+  'platform:proposal.created': { paths: ['proposal.approver_id', 'proposal.actor_id'], admins: true },
+  'platform:proposal.decided': { paths: ['proposal.approver_id', 'proposal.actor_id'], admins: true },
+  'platform:agent.webhook.disabled': { paths: ['runner.agent_user_id'], admins: true },
+  'platform:agent.webhook.dead_lettered': { paths: [], admins: true },
+  'book:connection.synced': { paths: ['connection.user_id'], admins: false },
+  'bureau:knock.requested': { paths: ['visitor.id', 'owner.id'], admins: false },
+  'bureau:knock.resolved': { paths: ['visitor.id', 'owner.id'], admins: false },
+  'bureau:summon.issued': { paths: ['summoner.id'], admins: true },
 };
 
 // Paths that may carry the Bam project an event belongs to, in order.
@@ -435,6 +522,8 @@ export type IdFieldClass =
 export function classifyIdField(source: string, path: string): IdFieldClass {
   const subject = SUBJECT_PATHS[source]?.find((p) => p.path === path);
   if (subject) return { kind: 'subject', type: subject.type };
+  const typed = TYPED_SUBJECT_PATHS[source]?.find((p) => p.path === path);
+  if (typed) return { kind: 'subject', type: `by ${typed.typePath}` };
   const covered = COVERED_IDS[source]?.[path];
   if (covered) return { kind: 'covered', reason: covered };
   const parts = path.split('.');
@@ -455,7 +544,7 @@ export function classifyIdField(source: string, path: string): IdFieldClass {
  */
 export function checkedSubjectFields(def: EventDefinition): string[] {
   const skipNoun = deletedNoun(def.event_type);
-  const paths = SUBJECT_PATHS[def.source] ?? [];
+  const paths = [...(SUBJECT_PATHS[def.source] ?? []), ...(TYPED_SUBJECT_PATHS[def.source] ?? [])];
   return def.payload_schema
     .map((f) => f.name)
     .filter((name) => paths.some((p) => p.path === name && p.noun !== skipNoun));
@@ -522,6 +611,21 @@ export function extractEventSubjects(event: VisibilityEventInput): ExtractedSubj
     }
   }
 
+  // Subjects whose entity type another field names. An id of a kind the
+  // preflight cannot check makes the event undeliverable.
+  let uncheckableSubject = false;
+  for (const p of TYPED_SUBJECT_PATHS[event.source] ?? []) {
+    if (skipNoun && p.noun === skipNoun) continue;
+    const kind = readPath(event.payload, p.typePath) ?? readFlatKey(event.payload, p.typePath);
+    for (const value of [readPath(event.payload, p.path), readFlatKey(event.payload, p.path)]) {
+      const id = asUuid(value);
+      if (!id) continue;
+      const type = typeof kind === 'string' ? p.types[kind] : undefined;
+      if (type) add(type, id);
+      else uncheckableSubject = true;
+    }
+  }
+
   // The ingest envelope's project_id is a Bam project.
   if (event.source === 'bam') {
     const projectId = asUuid(event.projectId);
@@ -529,11 +633,11 @@ export function extractEventSubjects(event: VisibilityEventInput): ExtractedSubj
   }
 
   const key = `${event.source}:${event.eventType}`;
-  const participantPaths = PARTICIPANT_EVENTS[key];
-  const participants = participantPaths
+  const participantEvent = PARTICIPANT_EVENTS[key];
+  const participants = participantEvent
     ? [
         ...new Set(
-          participantPaths
+          participantEvent.paths
             .map((p) => asUuid(readPath(event.payload, p)))
             .filter((id): id is string => id !== null),
         ),
@@ -543,12 +647,23 @@ export function extractEventSubjects(event: VisibilityEventInput): ExtractedSubj
   // Default deny: an event that is neither org-level nor about particular
   // people must name a subject, and a catalog event whose shape names an
   // entity id with no mapping is not delivered at all.
-  const orgLevel = Object.prototype.hasOwnProperty.call(ORG_LEVEL_EVENTS, key);
+  const orgLevel = Object.prototype.hasOwnProperty.call(ORG_LEVEL_EVENTS, key)
+    ? (ORG_LEVEL_EVENTS[key] ?? null)
+    : null;
   const def = getEventDefinition(event.source, event.eventType);
   const hasUnmappedIds = def ? unmappedIdFields(def).length > 0 : false;
-  const complete = !hasUnmappedIds && (orgLevel || participants !== null || subjects.length > 0);
+  const complete =
+    !hasUnmappedIds &&
+    !uncheckableSubject &&
+    (orgLevel !== null || participants !== null || subjects.length > 0);
 
-  return { subjects, complete, participants };
+  return {
+    subjects,
+    complete,
+    participants,
+    participantAdmins: participantEvent?.admins ?? false,
+    orgReadGate: orgLevel?.gate ?? null,
+  };
 }
 
 /** The Bam project an event belongs to, when it names one. */
@@ -637,6 +752,7 @@ export function createEventVisibilityChecker(opts: CreateCheckerOptions): EventV
           entity_type: subject.type,
           entity_id: subject.id,
           org_id: opts.orgId,
+          ...(subject.readGate ? { read_gate: subject.readGate } : {}),
         }),
         signal: controller.signal,
       });
@@ -661,7 +777,8 @@ export function createEventVisibilityChecker(opts: CreateCheckerOptions): EventV
   }
 
   function canSeeSubject(userId: string, subject: EventSubject): Promise<boolean> {
-    const key = `${userId}|${subject.type}|${subject.id}`;
+    const gate = subject.readGate ? `|${subject.readGate.permission}|${subject.readGate.viewer_floor}` : '';
+    const key = `${userId}|${subject.type}|${subject.id}${gate}`;
     let pending = cache.get(key);
     if (!pending) {
       pending = askPreflight(userId, subject);
@@ -672,15 +789,30 @@ export function createEventVisibilityChecker(opts: CreateCheckerOptions): EventV
 
   // Every user is first checked against the org itself: a member of it (or
   // a SuperUser) and, for a service account, one whose creator is still a
-  // member or above there. For an org-level event that is the whole check.
+  // member or above there.
   const orgSubject: EventSubject = { type: 'org', id: opts.orgId };
   // Events about particular people: anyone else must be an org admin.
   const orgAdminSubject: EventSubject = { type: 'org.admin', id: opts.orgId };
+  // An org-level event: the read gate its app's REST read enforces, in the
+  // org (no subject when that read checks membership only).
+  const gate = extracted.orgReadGate;
+  const orgReadGateSubject: EventSubject | null =
+    gate?.permission
+      ? {
+          type: 'org.read_gate',
+          id: opts.orgId,
+          readGate: { permission: gate.permission, viewer_floor: gate.viewerFloor },
+        }
+      : null;
 
   async function userCanSeeEvent(userId: string): Promise<boolean> {
     if (!extracted.complete) return false;
     const required = [orgSubject, ...extracted.subjects];
+    if (orgReadGateSubject) required.push(orgReadGateSubject);
     if (extracted.participants !== null && !extracted.participants.includes(userId)) {
+      // Not one of the people the event names: only org admins, and only
+      // where the event allows them.
+      if (!extracted.participantAdmins) return false;
       required.push(orgAdminSubject);
     }
     const results = await Promise.all(required.map((subject) => canSeeSubject(userId, subject)));

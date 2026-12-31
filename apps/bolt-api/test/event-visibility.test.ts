@@ -94,12 +94,13 @@ function preflightFetch(allowed: (userId: string, type: string, id: string) => b
   });
 }
 
-// An org-level event (ORG_LEVEL_EVENTS): it names no entity, so it is
-// checked against the org alone.
+// An org-level event (ORG_LEVEL_EVENTS) whose REST read checks org
+// membership only (Bureau floor presence), so it is checked against the org
+// alone. Org-level events with a read gate: test/event-read-gates.test.ts.
 const orgLevelEvent = {
-  source: 'brief',
-  eventType: 'document.cleanup_completed',
-  payload: { purged_documents: 2, pruned_versions: 5 },
+  source: 'bureau',
+  eventType: 'status.changed',
+  payload: { status: { current: 'busy' } },
 };
 
 const dmEvent = {

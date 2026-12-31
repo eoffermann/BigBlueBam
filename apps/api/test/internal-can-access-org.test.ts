@@ -17,14 +17,16 @@ vi.mock('../src/env.js', () => ({
   },
 }));
 
-const { askerCanActInOrg, askerIsOrgAdmin, preflightAccess } = vi.hoisted(() => ({
+const { askerCanActInOrg, askerIsOrgAdmin, askerPassesOrgReadGate, preflightAccess } = vi.hoisted(() => ({
   askerCanActInOrg: vi.fn(),
   askerIsOrgAdmin: vi.fn(),
+  askerPassesOrgReadGate: vi.fn(),
   preflightAccess: vi.fn(),
 }));
 vi.mock('../src/services/visibility.service.js', () => ({
   askerCanActInOrg,
   askerIsOrgAdmin,
+  askerPassesOrgReadGate,
   preflightAccess,
 }));
 
@@ -52,7 +54,48 @@ function ask(app: Awaited<ReturnType<typeof buildApp>>, body: Record<string, unk
 beforeEach(() => {
   askerCanActInOrg.mockReset();
   askerIsOrgAdmin.mockReset();
+  askerPassesOrgReadGate.mockReset();
   preflightAccess.mockReset();
+});
+
+// entity_type 'org.read_gate': bolt-api asks it for events that name no
+// entity of their own, with the read gate the app's REST read enforces.
+describe("entity_type 'org.read_gate'", () => {
+  const gated = (read_gate: unknown, entity_id = ORG) => ({
+    asker_user_id: USER,
+    entity_type: 'org.read_gate',
+    entity_id,
+    org_id: ORG,
+    ...(read_gate === undefined ? {} : { read_gate }),
+  });
+
+  it('checks the named gate in the org', async () => {
+    askerPassesOrgReadGate.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const app = await buildApp();
+    const body = gated({ permission: 'blast.campaign.get', viewer_floor: true });
+    expect((await ask(app, body)).json()).toEqual({ allowed: false, reason: 'role_lacks_read_permission' });
+    expect((await ask(app, body)).json()).toEqual({ allowed: true, reason: 'ok', entity_org_id: ORG });
+    expect(askerPassesOrgReadGate).toHaveBeenCalledWith(USER, ORG, {
+      permission: 'blast.campaign.get',
+      viewerFloor: true,
+    });
+    await app.close();
+  });
+
+  it('refuses without a gate, with a permission outside the catalog or not a read, or another org', async () => {
+    askerPassesOrgReadGate.mockResolvedValue(true);
+    const app = await buildApp();
+    for (const body of [
+      gated(undefined),
+      gated({ permission: 'blast.nothing.get', viewer_floor: false }),
+      gated({ permission: 'blast.campaign.delete', viewer_floor: false }),
+      gated({ permission: 'blast.campaign.get', viewer_floor: true }, OTHER_ORG),
+    ]) {
+      expect((await ask(app, body)).json().allowed).toBe(false);
+    }
+    expect(askerPassesOrgReadGate).not.toHaveBeenCalled();
+    await app.close();
+  });
 });
 
 describe("entity_type 'org.admin'", () => {
