@@ -183,7 +183,7 @@ export function registerDedupeTools(
   registerTool(server, {
     name: 'dedupe_record_decision',
     description:
-      "Record a dedupe decision for an entity pair. The tool canonicalizes the pair order before writing, so passing (A, B) and (B, A) collide on the same row. decision is one of 'duplicate' | 'not_duplicate' | 'needs_review'. When an agent tries to overwrite a decision that a human previously recorded, the tool returns isError with code HUMAN_DECISION_EXISTS and includes the prior_decision so the caller can surface the human verdict. Humans and service accounts may always write. resurface_after is optional; when set, dedupe_list_pending will resurface the pair once the timestamp has passed.",
+      "Record a dedupe decision for an entity pair. Org members and above only (agents call it through their service account). The tool canonicalizes the pair order before writing, so passing (A, B) and (B, A) collide on the same row. decision is one of 'duplicate' | 'not_duplicate' | 'needs_review'. When an agent tries to overwrite a decision that a human previously recorded, the tool returns isError with code HUMAN_DECISION_EXISTS and includes the prior_decision so the caller can surface the human verdict. Humans and service accounts may always write. resurface_after is optional; when set, dedupe_list_pending will resurface the pair once the timestamp has passed.",
     input: {
       entity_type: z
         .string()
@@ -249,7 +249,7 @@ export function registerDedupeTools(
   registerTool(server, {
     name: 'dedupe_list_pending',
     description:
-      "List dedupe-decision pairs that still need human attention. A row is considered pending if its decision is 'needs_review' OR if a resurface_after timestamp was set and has now elapsed. Filter by entity_type to focus on one app's pairs; filter by since to restrict to rows decided after an ISO-8601 timestamp. Rows are returned ordered by decided_at DESC.",
+      "List dedupe-decision pairs that still need human attention. A row is considered pending if its decision is 'needs_review' OR if a resurface_after timestamp was set and has now elapsed. Org members and above only (agents call it through their service account). Only pairs whose two entities the caller can see are returned; pairs of entity types the visibility check does not cover are returned to org admins only. Filter by entity_type to focus on one app's pairs; filter by since to restrict to rows decided after an ISO-8601 timestamp. Rows are returned ordered by decided_at DESC; pass next_cursor back as cursor for the next page (null when there are no more).",
     input: {
       entity_type: z
         .string()
@@ -263,8 +263,10 @@ export function registerDedupeTools(
         .optional()
         .describe('Optional ISO-8601 timestamp; restrict to rows decided after this time.'),
       limit: z.number().int().min(1).max(200).optional().describe('Max rows (default 50, max 200).'),
+      cursor: z.string().min(1).max(512).optional().describe('next_cursor from a previous call, to read the next page.'),
     },
     returns: z.object({
+      next_cursor: z.string().nullable(),
       pending: z.array(
         z
           .object({
@@ -284,11 +286,12 @@ export function registerDedupeTools(
           .passthrough(),
       ),
     }),
-    handler: async ({ entity_type, since, limit }) => {
+    handler: async ({ entity_type, since, limit, cursor }) => {
       const qs = new URLSearchParams();
       if (entity_type) qs.set('entity_type', entity_type);
       if (since) qs.set('since', since);
       if (limit !== undefined) qs.set('limit', String(limit));
+      if (cursor) qs.set('cursor', cursor);
       const path = `/v1/dedupe-decisions/pending${qs.toString() ? `?${qs.toString()}` : ''}`;
       const result = await api.get(path);
       if (!result.ok) {

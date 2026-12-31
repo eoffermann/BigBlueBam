@@ -1,9 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { hasOrgRole, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
-import { shadowOnly } from '../middleware/dual-read.js';
 import {
   DEDUPE_DECISION_VALUES,
+  decodePendingCursor,
   listPending,
   recordDecision,
 } from '../services/dedupe-decisions.service.js';
@@ -13,6 +14,13 @@ import {
  *
  *   POST /v1/dedupe-decisions           — record a decision (canonicalized)
  *   GET  /v1/dedupe-decisions/pending   — list pending / due-for-resurface rows
+ *
+ * Both routes are for org members and above (requireOrgRole('member'),
+ * which holds in every permission-enforcement mode, plus requireCan on the
+ * route id). Viewers and Guests are refused. Agents reach them through
+ * service accounts, which hold the member role. The pending list returns
+ * only pairs whose two entities the caller can see (visibility.service),
+ * and pairs of entity types that service cannot check only to org admins.
  *
  * The MCP tools dedupe_record_decision and dedupe_list_pending wrap
  * these endpoints. Service callers may also hit them directly for
@@ -37,6 +45,7 @@ const listPendingQuerySchema = z.object({
   entity_type: z.string().min(1).max(64).optional(),
   since: z.string().datetime({ offset: true }).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
+  cursor: z.string().min(1).max(512).optional(),
 });
 
 export default async function dedupeDecisionsRoutes(fastify: FastifyInstance) {
@@ -47,7 +56,12 @@ export default async function dedupeDecisionsRoutes(fastify: FastifyInstance) {
     '/v1/dedupe-decisions',
     {
       config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireScope('read_write'), shadowOnly('bam.dedupe_decision.create')],
+      preHandler: [
+        requireAuth,
+        requireOrgRole('member'),
+        fastify.requireCan('bam.dedupe_decision.create'),
+        requireScope('read_write'),
+      ],
     },
     async (request, reply) => {
       const parsed = recordSchema.safeParse(request.body);
@@ -100,7 +114,12 @@ export default async function dedupeDecisionsRoutes(fastify: FastifyInstance) {
     '/v1/dedupe-decisions/pending',
     {
       config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, requireScope('read'), shadowOnly('bam.dedupe_decision_pending.list')],
+      preHandler: [
+        requireAuth,
+        requireOrgRole('member'),
+        fastify.requireCan('bam.dedupe_decision_pending.list'),
+        requireScope('read'),
+      ],
     },
     async (request, reply) => {
       const parsed = listPendingQuerySchema.safeParse(request.query);
@@ -117,13 +136,26 @@ export default async function dedupeDecisionsRoutes(fastify: FastifyInstance) {
           },
         });
       }
+      if (parsed.data.cursor && !decodePendingCursor(parsed.data.cursor)) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Invalid dedupe pending query',
+            details: [{ field: 'cursor', issue: 'invalid cursor' }],
+            request_id: request.id,
+          },
+        });
+      }
       const result = await listPending({
         org_id: request.user!.active_org_id,
+        asker_user_id: request.user!.id,
+        asker_is_org_admin: hasOrgRole(request.user, 'admin'),
         entity_type: parsed.data.entity_type,
         since: parsed.data.since ? new Date(parsed.data.since) : undefined,
         limit: parsed.data.limit,
+        cursor: parsed.data.cursor,
       });
-      return reply.send({ pending: result.data });
+      return reply.send({ pending: result.data, next_cursor: result.next_cursor });
     },
   );
 }

@@ -1587,7 +1587,14 @@ export async function preflightAccess(
 ): Promise<PreflightResult> {
   const asker = await loadAsker(askerUserId, opts);
   if (!asker) return { allowed: false, reason: 'not_found' };
+  return preflightWithAsker(asker, entityType, entityId);
+}
 
+async function preflightWithAsker(
+  asker: AskerContext,
+  entityType: string,
+  entityId: string,
+): Promise<PreflightResult> {
   const result = await preflightEntity(asker, entityType, entityId);
   // The entity's visibility rule allows it; the asker must also pass the gate
   // the entity's REST read route enforces (visibility-read-permission.ts),
@@ -1601,6 +1608,48 @@ export async function preflightAccess(
     }
   }
   return result;
+}
+
+/** Key used by preflightAccessMany's result map. */
+export function preflightKey(entityType: string, entityId: string): string {
+  return `${entityType}:${entityId}`;
+}
+
+const PREFLIGHT_MANY_CONCURRENCY = 8;
+
+/**
+ * Batch form of preflightAccess for list filters: loads the asker once,
+ * checks each distinct (entity_type, entity_id) once, at most
+ * PREFLIGHT_MANY_CONCURRENCY at a time, and returns a map keyed by
+ * preflightKey(). Same answers as calling preflightAccess per entity.
+ */
+export async function preflightAccessMany(
+  askerUserId: string,
+  entities: ReadonlyArray<{ entity_type: string; entity_id: string }>,
+  opts: PreflightOptions = {},
+): Promise<Map<string, PreflightResult>> {
+  const out = new Map<string, PreflightResult>();
+  const distinct = new Map<string, { entity_type: string; entity_id: string }>();
+  for (const e of entities) distinct.set(preflightKey(e.entity_type, e.entity_id), e);
+  if (distinct.size === 0) return out;
+
+  const asker = await loadAsker(askerUserId, opts);
+  if (!asker) {
+    for (const key of distinct.keys()) out.set(key, { allowed: false, reason: 'not_found' });
+    return out;
+  }
+
+  const queue = [...distinct.entries()];
+  async function worker() {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const [key, e] = next;
+      out.set(key, await preflightWithAsker(asker!, e.entity_type, e.entity_id));
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(PREFLIGHT_MANY_CONCURRENCY, queue.length) }, () => worker()),
+  );
+  return out;
 }
 
 async function preflightEntity(

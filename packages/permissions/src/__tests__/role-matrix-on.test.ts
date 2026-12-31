@@ -85,15 +85,18 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bam.member_projects.list': 'AADDD',
     // The route id for the same read: requireOrgAdmin refuses Viewers (0423).
     'bam.org_member_project.get': 'AADDD',
+    // Dedupe decisions run requireOrgRole('member') on both routes (0424).
+    'bam.dedupe_decision.create': 'AAADD',
+    'bam.dedupe_decision_pending.list': 'AAADD',
   },
   platform: {
     // list_members: GET /org/members and GET /projects/:id/members let Members and Viewers in.
     'platform.org.list_members': 'AAAAD',
   },
   shared: {
-    // Not widened to Viewers: pending pairs carry free-text reasons about
-    // entities the caller may not be able to see.
+    // Members and above, as GET /v1/dedupe-decisions/pending (0424).
     'shared.dedupe.list_pending': 'AAADD',
+    'shared.dedupe.record_decision': 'AAADD',
   },
   banter: {
     'banter.channel_message.create': 'AAADD',

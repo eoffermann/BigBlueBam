@@ -1,7 +1,8 @@
-import { and, desc, eq, or, sql, lte, gte } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { dedupeDecisions } from '../db/schema/dedupe-decisions.js';
 import { users } from '../db/schema/users.js';
+import { SUPPORTED_ENTITY_TYPES, preflightAccessMany, preflightKey } from './visibility.service.js';
 
 /**
  * Cross-app dedupe-decision service (Wave 5 AGENTIC_TODO §7).
@@ -23,7 +24,8 @@ import { users } from '../db/schema/users.js';
  * `dedupe_list_pending` is a friendly name for "show me pairs that are
  * not `not_duplicate` AND whose resurface_after has elapsed (or is
  * null meaning always pending review)". It's the inverse of the
- * suppression check the per-app find tools do.
+ * suppression check the per-app find tools do. It returns only pairs
+ * whose two entities the caller can see (see listPending).
  */
 
 export const DEDUPE_DECISION_VALUES = ['duplicate', 'not_duplicate', 'needs_review'] as const;
@@ -185,14 +187,76 @@ export async function recordDecision(input: RecordDecisionInput): Promise<Record
 
 export interface ListPendingInput {
   org_id: string;
+  /** The caller; every returned pair has both entities visible to them. */
+  asker_user_id: string;
+  /**
+   * Org admin, owner or SuperUser. Only they see pairs whose entity_type
+   * the visibility service cannot check (not in SUPPORTED_ENTITY_TYPES).
+   */
+  asker_is_org_admin: boolean;
   entity_type?: string;
   since?: Date;
   limit?: number;
+  /** next_cursor from a previous page. */
+  cursor?: string;
 }
 
-export async function listPending(input: ListPendingInput): Promise<{ data: DedupeDecisionRow[] }> {
+export interface ListPendingResult {
+  data: DedupeDecisionRow[];
+  /** Pass back as `cursor` for the next page; null when there are no more rows. */
+  next_cursor: string | null;
+}
+
+/** Rows read per scan page, and the most pages one request reads. */
+const SCAN_PAGE_MIN = 50;
+const MAX_SCAN_PAGES = 10;
+
+interface PendingCursor {
+  /** decided_at at full (microsecond) precision, as Postgres text. */
+  t: string;
+  id: string;
+}
+
+function encodeCursor(c: PendingCursor): string {
+  return Buffer.from(JSON.stringify(c), 'utf8').toString('base64url');
+}
+
+export function decodePendingCursor(raw: string): PendingCursor | null {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const { t, id } = parsed as Record<string, unknown>;
+    if (typeof t !== 'string' || typeof id !== 'string') return null;
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(t)) return null;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
+    return { t, id };
+  } catch {
+    return null;
+  }
+}
+
+function isSupportedEntityType(t: string): boolean {
+  return (SUPPORTED_ENTITY_TYPES as readonly string[]).includes(t);
+}
+
+/**
+ * Pending pairs the caller may see, newest first, keyset-paginated on
+ * (decided_at, id). A pair is visible when the caller can see BOTH
+ * entities (visibility.service preflight, checked a scan page at a time
+ * in one batch). Pairs of an entity_type the visibility service does not
+ * cover are visible to org admins only; for everyone else they are
+ * filtered out in SQL. The scan keeps reading pages until `limit` visible
+ * rows are found or MAX_SCAN_PAGES pages have been read; next_cursor
+ * resumes after the last row examined, so no row is skipped or repeated.
+ */
+export async function listPending(input: ListPendingInput): Promise<ListPendingResult> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+  const scanPageSize = Math.max(limit, SCAN_PAGE_MIN);
   const now = new Date();
+
+  if (input.entity_type && !input.asker_is_org_admin && !isSupportedEntityType(input.entity_type)) {
+    return { data: [], next_cursor: null };
+  }
 
   const conditions = [
     eq(dedupeDecisions.org_id, input.org_id),
@@ -212,15 +276,66 @@ export async function listPending(input: ListPendingInput): Promise<{ data: Dedu
   if (input.since) {
     conditions.push(gte(dedupeDecisions.decided_at, input.since));
   }
+  if (!input.asker_is_org_admin) {
+    conditions.push(inArray(dedupeDecisions.entity_type, [...SUPPORTED_ENTITY_TYPES]));
+  }
 
-  const rows = await db
-    .select()
-    .from(dedupeDecisions)
-    .where(and(...conditions))
-    .orderBy(desc(dedupeDecisions.decided_at))
-    .limit(limit);
+  let after = input.cursor ? decodePendingCursor(input.cursor) : null;
+  if (input.cursor && !after) throw new Error('invalid dedupe pending cursor');
 
-  return { data: rows.map(rowToDto) };
+  const visible: DedupeDecisionRow[] = [];
+  let lastExamined: PendingCursor | null = null;
+  let exhausted = false;
+
+  for (let page = 0; page < MAX_SCAN_PAGES && visible.length < limit && !exhausted; page++) {
+    const pageConditions = after
+      ? [
+          ...conditions,
+          sql`(${dedupeDecisions.decided_at}, ${dedupeDecisions.id}) < (${after.t}::timestamptz, ${after.id}::uuid)`,
+        ]
+      : conditions;
+    const rows = await db
+      .select({
+        ...getTableColumns(dedupeDecisions),
+        decided_at_key: sql<string>`to_char(${dedupeDecisions.decided_at} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      })
+      .from(dedupeDecisions)
+      .where(and(...pageConditions))
+      .orderBy(desc(dedupeDecisions.decided_at), desc(dedupeDecisions.id))
+      .limit(scanPageSize);
+    if (rows.length < scanPageSize) exhausted = true;
+
+    const access = await preflightAccessMany(
+      input.asker_user_id,
+      rows
+        .filter((r) => isSupportedEntityType(r.entity_type))
+        .flatMap((r) => [
+          { entity_type: r.entity_type, entity_id: r.id_a },
+          { entity_type: r.entity_type, entity_id: r.id_b },
+        ]),
+      { scopeOrgId: input.org_id },
+    );
+
+    let consumed = 0;
+    for (const row of rows) {
+      consumed++;
+      lastExamined = { t: row.decided_at_key, id: row.id };
+      const ok = isSupportedEntityType(row.entity_type)
+        ? access.get(preflightKey(row.entity_type, row.id_a))?.allowed === true &&
+          access.get(preflightKey(row.entity_type, row.id_b))?.allowed === true
+        : input.asker_is_org_admin;
+      if (ok) visible.push(rowToDto(row));
+      if (visible.length >= limit) break;
+    }
+    // Stopped early inside the page: rows after this one remain.
+    if (consumed < rows.length) exhausted = false;
+    after = lastExamined;
+  }
+
+  return {
+    data: visible,
+    next_cursor: !exhausted && lastExamined ? encodeCursor(lastExamined) : null,
+  };
 }
 
 export async function getDecision(
