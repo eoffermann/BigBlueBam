@@ -102,6 +102,8 @@ export default async function internalRoutes(fastify: FastifyInstance) {
           to_user_id: z.string().uuid(),
           content: z.string().min(1).max(4000),
           source: z.string().max(100).optional(),
+          // false: the caller writes its own notification; no 'dm' bell.
+          notify: z.boolean().optional(),
         })
         .parse(request.body);
 

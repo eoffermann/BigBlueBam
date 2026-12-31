@@ -78,6 +78,7 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
       const query = listWidgetsQuerySchema.parse(request.query);
       const widgets = await widgetService.listWidgets(
         request.user!.org_id,
+        viewerFromUser(request.user!),
         query.dashboard_id,
       );
       return reply.send({ data: widgets });
@@ -94,6 +95,7 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
         request.params.id,
         request.user!.org_id,
         body,
+        viewerFromUser(request.user!),
       );
       return reply.status(201).send({ data: widget });
     },
@@ -104,7 +106,11 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
     '/widgets/:id',
     { preHandler: [requireAuth] },
     async (request, reply) => {
-      const widget = await widgetService.getWidget(request.params.id, request.user!.org_id);
+      const widget = await widgetService.getWidget(
+        request.params.id,
+        request.user!.org_id,
+        viewerFromUser(request.user!),
+      );
       return reply.send({ data: widget });
     },
   );
@@ -115,7 +121,12 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth, requireScope('read_write')] },
     async (request, reply) => {
       const body = updateWidgetSchema.parse(request.body);
-      const widget = await widgetService.updateWidget(request.params.id, body, request.user!.org_id);
+      const widget = await widgetService.updateWidget(
+        request.params.id,
+        body,
+        request.user!.org_id,
+        viewerFromUser(request.user!),
+      );
       return reply.send({ data: widget });
     },
   );
@@ -125,7 +136,7 @@ export default async function widgetRoutes(fastify: FastifyInstance) {
     '/widgets/:id',
     { preHandler: [requireAuth, requireScope('read_write')] },
     async (request, reply) => {
-      await widgetService.deleteWidget(request.params.id, request.user!.org_id);
+      await widgetService.deleteWidget(request.params.id, request.user!.org_id, viewerFromUser(request.user!));
       return reply.send({ data: { deleted: true } });
     },
   );

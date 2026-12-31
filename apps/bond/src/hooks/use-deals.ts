@@ -186,7 +186,6 @@ export function useDealRelated(dealId: string | undefined) {
         data: {
           invoices: Array<{ id: string; number: string; status: string; total: number }>;
           events: Array<{ id: string; title: string; start_at: string }>;
-          tasks: Array<{ id: string; human_id: string; title: string; state: string }>;
         };
       }>(`/deals/${dealId}/related`),
     enabled: !!dealId,

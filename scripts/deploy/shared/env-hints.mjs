@@ -73,7 +73,7 @@ export const ENV_HINTS = {
   INTERNAL_SERVICE_SECRET: {
     kind: 'secret',
     value: '<generate>',
-    note: 'openssl rand -hex 32 — protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call). Validated min(32); use 64 hex chars.',
+    note: 'openssl rand -hex 32. Protects internal service-to-service calls (bolt-api event ingestion, MCP /tools/call, the voice-agent transcription callback to banter-api). Must match on every service. Validated min(32); use 64 hex chars.',
   },
   BOOTSTRAP_TOKEN: {
     kind: 'secret',
@@ -246,6 +246,7 @@ export const ENV_HINTS = {
   HELPDESK_API_INTERNAL_URL: { kind: 'computed', value: internal('helpdesk-api') },
   BANTER_API_INTERNAL_URL: { kind: 'computed', value: internal('banter-api') },
   BOOK_API_INTERNAL_URL: { kind: 'computed', value: internal('book-api') },
+  BILL_API_INTERNAL_URL: { kind: 'computed', value: internal('bill-api') },
   BLUEPRINT_API_INTERNAL_URL: { kind: 'computed', value: `${internal('blueprint-api')}/v1` },
   BLIP_API_URL: { kind: 'computed', value: `${internal('blip-api')}/v1` },
   VOICE_AGENT_URL: { kind: 'computed', value: internal('voice-agent') },

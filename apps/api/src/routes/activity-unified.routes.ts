@@ -66,7 +66,7 @@ export default async function activityUnifiedRoutes(fastify: FastifyInstance) {
       }
 
       const result = await activityUnified.queryByEntity({
-        caller: { user_id: user.id, active_org_id: user.active_org_id },
+        caller: { user_id: user.id, active_org_id: user.active_org_id, is_superuser: user.is_superuser === true },
         entity_type: parsed.data.entity_type,
         entity_id: parsed.data.entity_id,
         since: parseSince(parsed.data.since),
@@ -119,7 +119,7 @@ export default async function activityUnifiedRoutes(fastify: FastifyInstance) {
       }
 
       const result = await activityUnified.queryByActor({
-        caller: { user_id: user.id, active_org_id: user.active_org_id },
+        caller: { user_id: user.id, active_org_id: user.active_org_id, is_superuser: user.is_superuser === true },
         actor_id: parsed.data.actor_id,
         since: parseSince(parsed.data.since),
         cursor: parsed.data.cursor,

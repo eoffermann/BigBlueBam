@@ -94,3 +94,41 @@ describe('Banter internal routes and the internal service secret', () => {
     await app.close();
   });
 });
+
+describe('POST /v1/internal/dm notify flag', () => {
+  const FROM = '00000000-0000-4000-8000-0000000000a1';
+  const TO = '00000000-0000-4000-8000-0000000000b2';
+
+  async function postDm(extra: Record<string, unknown>) {
+    mockEnv.INTERNAL_SERVICE_SECRET = SECRET;
+    sendInternalDm.mockClear();
+    const app = await buildApp();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/internal/dm',
+      headers: { 'x-internal-secret': SECRET },
+      payload: { org_id: ORG, from_user_id: FROM, to_user_id: TO, content: 'hello', ...extra },
+    });
+    await app.close();
+    return res;
+  }
+
+  it('passes notify: false through to the DM service', async () => {
+    const res = await postDm({ notify: false, source: 'bam-notification' });
+    expect(res.statusCode).toBe(201);
+    expect(sendInternalDm).toHaveBeenCalledWith(expect.objectContaining({ notify: false }));
+  });
+
+  it('leaves notify unset for a caller that does not send it (Bureau leave-a-note)', async () => {
+    const res = await postDm({ source: 'bureau-knock-note' });
+    expect(res.statusCode).toBe(201);
+    const args = (sendInternalDm.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(args.notify).toBeUndefined();
+  });
+
+  it('rejects a notify value that is not a boolean', async () => {
+    const res = await postDm({ notify: 'no' });
+    expect(res.statusCode).not.toBe(201);
+    expect(sendInternalDm).not.toHaveBeenCalled();
+  });
+});

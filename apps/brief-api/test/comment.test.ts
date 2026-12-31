@@ -44,6 +44,12 @@ vi.mock('../src/env.js', () => ({
   },
 }));
 
+// The document access rule itself is covered by comment-document-access.test.ts;
+// here every comment's document is one the caller can view.
+vi.mock('../src/lib/document-access.js', () => ({
+  computeDocumentAccess: vi.fn(async () => ({ canView: true, canEdit: true, isOwnerOrAdmin: false })),
+}));
+
 // ---------------------------------------------------------------------------
 // Chain helpers
 // ---------------------------------------------------------------------------
@@ -75,6 +81,9 @@ const USER_ID = '00000000-0000-0000-0000-000000000003';
 const USER_ID_2 = '00000000-0000-0000-0000-000000000004';
 const COMMENT_ID = '00000000-0000-0000-0000-000000000030';
 const PARENT_COMMENT_ID = '00000000-0000-0000-0000-000000000031';
+const ORG_ID = '00000000-0000-0000-0000-000000000001';
+const SUBJECT_1 = { id: USER_ID, org_id: ORG_ID, role: 'member', is_superuser: false };
+const SUBJECT_2 = { id: USER_ID_2, org_id: ORG_ID, role: 'member', is_superuser: false };
 
 function makeComment(overrides: Record<string, unknown> = {}) {
   return {
@@ -251,7 +260,7 @@ describe('updateComment', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockUpdate.mockReturnValue(chainable([updated]));
 
-    const result = await updateComment(COMMENT_ID, 'Updated body', USER_ID);
+    const result = await updateComment(COMMENT_ID, 'Updated body', SUBJECT_1);
     expect(result.body).toBe('Updated body');
     expect(mockUpdate).toHaveBeenCalled();
   });
@@ -261,7 +270,7 @@ describe('updateComment', () => {
     mockSelect.mockReturnValue(chainable([existing]));
 
     await expect(
-      updateComment(COMMENT_ID, 'Hacked!', USER_ID_2),
+      updateComment(COMMENT_ID, 'Hacked!', SUBJECT_2),
     ).rejects.toThrow('You can only edit your own comments');
   });
 
@@ -269,7 +278,7 @@ describe('updateComment', () => {
     mockSelect.mockReturnValue(chainable([]));
 
     await expect(
-      updateComment(COMMENT_ID, 'New body', USER_ID),
+      updateComment(COMMENT_ID, 'New body', SUBJECT_1),
     ).rejects.toThrow('Comment not found');
   });
 });
@@ -293,7 +302,7 @@ describe('deleteComment', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockDelete.mockReturnValue(chainable([existing]));
 
-    const result = await deleteComment(COMMENT_ID, USER_ID, false);
+    const result = await deleteComment(COMMENT_ID, SUBJECT_1, false);
     expect(result).toBeDefined();
     expect(mockDelete).toHaveBeenCalled();
   });
@@ -303,7 +312,7 @@ describe('deleteComment', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockDelete.mockReturnValue(chainable([existing]));
 
-    const result = await deleteComment(COMMENT_ID, USER_ID_2, true);
+    const result = await deleteComment(COMMENT_ID, SUBJECT_2, true);
     expect(result).toBeDefined();
   });
 
@@ -311,7 +320,7 @@ describe('deleteComment', () => {
     const existing = makeComment({ author_id: USER_ID });
     mockSelect.mockReturnValue(chainable([existing]));
 
-    await expect(deleteComment(COMMENT_ID, USER_ID_2, false)).rejects.toThrow(
+    await expect(deleteComment(COMMENT_ID, SUBJECT_2, false)).rejects.toThrow(
       'You can only delete your own comments',
     );
   });
@@ -338,7 +347,7 @@ describe('toggleResolve', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockUpdate.mockReturnValue(chainable([resolved]));
 
-    const result = await toggleResolve(COMMENT_ID, USER_ID);
+    const result = await toggleResolve(COMMENT_ID, SUBJECT_1);
     expect(result.resolved).toBe(true);
     expect(result.resolved_by).toBe(USER_ID);
   });
@@ -350,7 +359,7 @@ describe('toggleResolve', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockUpdate.mockReturnValue(chainable([unresolved]));
 
-    const result = await toggleResolve(COMMENT_ID, USER_ID);
+    const result = await toggleResolve(COMMENT_ID, SUBJECT_1);
     expect(result.resolved).toBe(false);
     expect(result.resolved_by).toBeNull();
   });
@@ -358,7 +367,7 @@ describe('toggleResolve', () => {
   it('should throw NOT_FOUND when comment does not exist', async () => {
     mockSelect.mockReturnValue(chainable([]));
 
-    await expect(toggleResolve(COMMENT_ID, USER_ID)).rejects.toThrow(
+    await expect(toggleResolve(COMMENT_ID, SUBJECT_1)).rejects.toThrow(
       'Comment not found',
     );
   });
@@ -384,7 +393,7 @@ describe('addReaction', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockInsert.mockReturnValue(chainable([reaction]));
 
-    const result = await addReaction(COMMENT_ID, USER_ID, '👍');
+    const result = await addReaction(COMMENT_ID, SUBJECT_1, '👍');
     expect(result).toBeDefined();
     expect(result.emoji).toBe('👍');
   });
@@ -394,7 +403,7 @@ describe('addReaction', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockInsert.mockReturnValue(chainable([]));
 
-    const result = await addReaction(COMMENT_ID, USER_ID, '👍');
+    const result = await addReaction(COMMENT_ID, SUBJECT_1, '👍');
     expect(result).toBeNull();
   });
 });
@@ -415,7 +424,7 @@ describe('removeReaction', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockDelete.mockReturnValue(chainable([reaction]));
 
-    const result = await removeReaction(COMMENT_ID, USER_ID, '👍');
+    const result = await removeReaction(COMMENT_ID, SUBJECT_1, '👍');
     expect(result).toBeDefined();
     expect(result.emoji).toBe('👍');
   });
@@ -425,7 +434,7 @@ describe('removeReaction', () => {
     mockSelect.mockReturnValue(chainable([existing]));
     mockDelete.mockReturnValue(chainable([]));
 
-    const result = await removeReaction(COMMENT_ID, USER_ID, '🎉');
+    const result = await removeReaction(COMMENT_ID, SUBJECT_1, '🎉');
     expect(result).toBeNull();
   });
 });

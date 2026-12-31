@@ -14,6 +14,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from .callback_auth import banter_callback_headers
 from .pipeline import AgentPipeline, PipelineConfig
 from .registry import AgentRegistry
 
@@ -452,17 +453,25 @@ async def _run_offline_transcription(
             "Transcription complete for call %s: %d segments", call_id, len(segments)
         )
 
-        # Post results to callback_url if provided
+        # Post results to callback_url if provided. banter-api's callback
+        # route requires the internal secret (callback_auth.py).
         if callback_url:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                await client.post(
+                resp = await client.post(
                     callback_url,
                     json={
                         "call_id": call_id,
                         "segments": segments,
                         "status": "completed",
                     },
+                    headers=banter_callback_headers(callback_url),
                 )
+                if resp.status_code >= 400:
+                    logger.error(
+                        "Transcription callback for call %s was refused: HTTP %d",
+                        call_id,
+                        resp.status_code,
+                    )
     except Exception as exc:
         logger.error("Offline transcription failed for call %s: %s", call_id, exc)
         if callback_url:
@@ -475,6 +484,7 @@ async def _run_offline_transcription(
                             "status": "failed",
                             "error": str(exc),
                         },
+                        headers=banter_callback_headers(callback_url),
                     )
             except Exception:
                 pass

@@ -155,13 +155,15 @@ services:
       context: .
       dockerfile: apps/mcp-server/Dockerfile
       target: production
-    # Published for local MCP clients (e.g. Claude Code): the nginx route
-    # at https://localhost/mcp/ serves a self-signed cert that Node-based
+    # Published on the host's loopback only, for MCP clients running on the
+    # same machine (e.g. Claude Code): the nginx route at
+    # https://localhost/mcp/ serves a self-signed cert that Node-based
     # clients reject, so they connect straight to the container instead
-    # (http://localhost:3001/). Production stays nginx-only — this mapping
-    # is a developer-host convenience.
+    # (http://localhost:3001/). Other machines cannot reach this port; they
+    # reach MCP through nginx at http://<host>/mcp/ (or https://<host>/mcp/
+    # with TLS), the same route Railway and other production deploys use.
     ports:
-      - '${MCP_PORT:-3001}:3001'
+      - '127.0.0.1:${MCP_PORT:-3001}:3001'
     depends_on:
       api:
         condition: service_healthy
@@ -677,6 +679,9 @@ services:
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
       - SESSION_SECRET=${SESSION_SECRET}
       - BBB_API_INTERNAL_URL=http://api:4000
+      # A deal's Related panel reads Bill invoices and Book events as the caller.
+      - BILL_API_INTERNAL_URL=http://bill-api:4014
+      - BOOK_API_INTERNAL_URL=http://book-api:4012
       - NODE_ENV=production
       - PORT=4009
       - HOST=0.0.0.0
@@ -1338,6 +1343,11 @@ services:
       DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       AGENT_SYSTEM_PROMPT: ${AGENT_SYSTEM_PROMPT:-}
+      # The offline transcription callback to banter-api's
+      # /v1/internal/transcription-callback carries this secret
+      # (X-Internal-Secret), sent only to BANTER_API_INTERNAL_URL.
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      BANTER_API_INTERNAL_URL: http://banter-api:4002
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:4003/health"]
       interval: 15s

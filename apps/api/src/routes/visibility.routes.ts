@@ -2,7 +2,11 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
-import { preflightAccess, SUPPORTED_ENTITY_TYPES } from '../services/visibility.service.js';
+import {
+  preflightAccess,
+  SUPPORTED_ENTITY_TYPES,
+  type PreflightResult,
+} from '../services/visibility.service.js';
 import { logActivity } from '../services/activity.service.js';
 import { projects } from '../db/schema/projects.js';
 import { db } from '../db/index.js';
@@ -17,7 +21,9 @@ import { eq } from 'drizzle-orm';
  *
  * Gating: any authenticated caller with read scope. Humans can and will
  * legitimately debug visibility questions ("why did the bot not surface
- * this ticket?") so this is not service-account only.
+ * this ticket?") so this is not service-account only. A caller naming
+ * another user as asker gets the intersection of its own view and the
+ * asker's (preflightForCaller below).
  *
  * When an agent invokes the tool on behalf of a human asker and the
  * preflight denies access, we record an activity_log entry tagged
@@ -64,9 +70,8 @@ export default async function visibilityRoutes(fastify: FastifyInstance) {
       // the caller asks for itself or on behalf of another user. An entity
       // in any other org is not_found, so this route never confirms that an
       // id exists in an org the request is not acting in.
-      const result = await preflightAccess(asker_user_id, entity_type, entity_id, {
-        scopeOrgId: caller.active_org_id,
-      });
+      const opts = { scopeOrgId: caller.active_org_id };
+      const result = await preflightForCaller(caller.id, asker_user_id, entity_type, entity_id, opts);
 
       // Audit agent-on-behalf-of-human denials. We only log when the caller
       // is acting for someone else (asker != caller) AND the answer is no,
@@ -107,6 +112,43 @@ export default async function visibilityRoutes(fastify: FastifyInstance) {
       });
     },
   );
+}
+
+// ---------------------------------------------------------------------------
+// Caller and asker
+// ---------------------------------------------------------------------------
+//
+// Naming an asker only narrows (docs/reference/agent-conventions.md §3).
+// When the caller asks on behalf of someone else, the answer is allowed only
+// if both the caller and the asker can see the entity, so naming an org
+// member never tells the caller anything about an entity it cannot read
+// itself. An entity the caller cannot see is reported as not_found, without
+// the asker's reason or the entity's org, so this route cannot be used to
+// learn whether such an entity exists. An agent or service account naming
+// the human it acts for gets the smaller of the two views.
+//
+// The internal POST /internal/visibility/can-access route (bolt, bureau,
+// worker) is not affected: those services choose the asker server-side and
+// call preflightAccess directly.
+
+async function preflightForCaller(
+  callerId: string,
+  askerUserId: string,
+  entityType: string,
+  entityId: string,
+  opts: { scopeOrgId: string },
+): Promise<PreflightResult> {
+  if (askerUserId === callerId) {
+    return preflightAccess(askerUserId, entityType, entityId, opts);
+  }
+  const callerView = await preflightAccess(callerId, entityType, entityId, opts);
+  if (!callerView.allowed) {
+    // An unsupported type says nothing about any entity; keep it so the
+    // response still carries the supported_entity_types hint.
+    if (callerView.reason === 'unsupported_entity_type') return callerView;
+    return { allowed: false, reason: 'not_found' };
+  }
+  return preflightAccess(askerUserId, entityType, entityId, opts);
 }
 
 // ---------------------------------------------------------------------------

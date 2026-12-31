@@ -9,8 +9,11 @@
 //   3. Checks the §15 agent_policies row: enabled AND channel in
 //      channel_subscriptions. If either fails, drop silently.
 //   4. Runs can_access(subscriber_user_id, 'banter.channel', channel_id)
-//      via the api preflight route. If denied, drop silently and increment
-//      an internal counter.
+//      in the subscription's org via the api's internal preflight route
+//      (POST /internal/visibility/can-access, service secret). If denied or
+//      the preflight fails, drop silently and increment an internal counter.
+//      This re-checks the subscriber's access on every match, so an agent
+//      removed from a channel stops receiving its messages.
 //   5. Rate-limits: per-subscription hourly cap and per-subscriber hourly
 //      ceiling across all subs. If either is exceeded, drop.
 //   6. Otherwise, publishes banter.message.matched to Bolt ingest with
@@ -44,6 +47,8 @@ import { getDb } from '../utils/db.js';
 const DEFAULT_PER_SUBSCRIBER_HOURLY_CAP = 300;
 // How long to consider a per-subscription rate-limit key alive in Redis.
 const RATE_LIMIT_EXPIRE_SECONDS = 3600;
+// Upper bound on one can_access preflight round-trip. A timeout drops the match.
+export const CAN_ACCESS_TIMEOUT_MS = 5000;
 
 // Internal counters. Exported for tests only.
 export const internalCounters = {
@@ -102,8 +107,11 @@ export interface PatternMatchDeps {
   loadAgentPolicy: (
     agentUserId: string,
   ) => Promise<{ enabled: boolean; channel_subscriptions: string[] } | null>;
-  /** Run the visibility preflight. Returns true when the subscriber can see the channel. */
-  canAccessChannel: (subscriberUserId: string, channelId: string) => Promise<boolean>;
+  /**
+   * Run the visibility preflight. Returns true when the subscriber can see
+   * the channel, evaluated in the subscription's org.
+   */
+  canAccessChannel: (subscriberUserId: string, channelId: string, orgId?: string) => Promise<boolean>;
   /** Check + increment per-subscription hourly rate-limit; returns true when OK. */
   checkRateLimitSub: (subscriptionId: string, capPerHour: number) => Promise<boolean>;
   /** Check + increment per-subscriber hourly ceiling; returns true when OK. */
@@ -194,7 +202,7 @@ export async function handleIncomingMessage(
       // 3. Privacy preflight: can the subscriber see the channel?
       let accessOk = false;
       try {
-        accessOk = await deps.canAccessChannel(sub.subscriber_user_id, sub.channel_id);
+        accessOk = await deps.canAccessChannel(sub.subscriber_user_id, sub.channel_id, sub.org_id);
       } catch (err) {
         internalCounters.dropped_can_access_error += 1;
         deps.logger.warn(
@@ -346,45 +354,7 @@ function buildProductionDeps(
       };
     },
 
-    async canAccessChannel(subscriberUserId: string, channelId: string) {
-      // Post against the api's /v1/visibility/can_access endpoint. The
-      // api is authoritative for banter.channel visibility. If the api
-      // returns 400 'unsupported_entity_type' (banter.channel not in its
-      // allowlist yet) we fall back to a same-org / channel-membership
-      // check via direct SQL so the subscription system works before
-      // the api's preflight catches up.
-      try {
-        const res = await fetch(`${opts.apiInternalUrl}/v1/visibility/can_access`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Internal-Secret': opts.internalServiceSecret,
-          },
-          body: JSON.stringify({
-            asker_user_id: subscriberUserId,
-            entity_type: 'banter.channel',
-            entity_id: channelId,
-          }),
-        });
-        if (res.ok) {
-          const body = (await res.json()) as {
-            data?: { allowed?: boolean; reason?: string };
-          };
-          if (body?.data?.reason === 'unsupported_entity_type') {
-            return await directChannelAccessCheck(subscriberUserId, channelId);
-          }
-          return body?.data?.allowed === true;
-        }
-        // 401/403 path (internal secret misconfigured etc) - try direct check.
-        return await directChannelAccessCheck(subscriberUserId, channelId);
-      } catch (err) {
-        logger.warn(
-          { err, subscriberUserId, channelId },
-          'banter-pattern-match: visibility preflight network error; using direct check',
-        );
-        return await directChannelAccessCheck(subscriberUserId, channelId);
-      }
-    },
+    canAccessChannel: buildPatternMatchCanAccess(logger, opts),
 
     async checkRateLimitSub(subscriptionId: string, capPerHour: number) {
       const key = `banter:match:rate:${subscriptionId}:${hourBucket()}`;
@@ -434,41 +404,63 @@ function hourBucket(now: Date = new Date()): string {
 }
 
 /**
- * Fallback direct-SQL access check. Returns true when the subscriber is
- * a member of the channel OR the channel is public in the same org.
+ * The subscriber's channel access check: the api's internal visibility
+ * preflight, POST /internal/visibility/can-access on the api's internal
+ * URL with the service secret (the same route and header the Feed fan-in
+ * uses). The public /v1/visibility/can_access needs a user session, which
+ * the worker does not have, so calling it only ever failed and fell back
+ * to a local membership query. The api is the one authority for
+ * banter.channel visibility (guests, archived channels, active org).
+ *
+ * The subscription's org pins the check: a channel in any other org is
+ * refused. A non-ok answer, an answer without `allowed: true`, and a
+ * timeout (CAN_ACCESS_TIMEOUT_MS, logged) are refusals; any other network
+ * error throws, which the handler counts and treats as a refusal too.
+ * Exported for tests.
  */
-async function directChannelAccessCheck(
-  subscriberUserId: string,
-  channelId: string,
-): Promise<boolean> {
-  const db = getDb();
-  const res = await db.execute(sql`
-    SELECT
-      bc.id,
-      bc.type,
-      -- Membership in the channel's org (users.org_id is only the home org).
-      EXISTS (
-        SELECT 1 FROM organization_memberships om
-         WHERE om.org_id = bc.org_id
-           AND om.user_id = ${subscriberUserId}
-      ) AS in_org,
-      EXISTS (
-        SELECT 1 FROM banter_channel_memberships bm
-         WHERE bm.channel_id = bc.id
-           AND bm.user_id = ${subscriberUserId}
-      ) AS is_member
-      FROM banter_channels bc
-     WHERE bc.id = ${channelId}
-  `);
-  const rows = (Array.isArray(res) ? res : ((res as { rows?: unknown[] }).rows ?? [])) as Array<{
-    type: string;
-    in_org: boolean;
-    is_member: boolean;
-  }>;
-  if (rows.length === 0) return false;
-  const row = rows[0]!;
-  if (row.in_org !== true) return false;
-  if (row.is_member) return true;
-  // Public channels: same-org member can see even without explicit membership.
-  return row.type === 'public';
+export function buildPatternMatchCanAccess(
+  logger: Logger,
+  opts: { apiInternalUrl: string; internalServiceSecret: string },
+): PatternMatchDeps['canAccessChannel'] {
+  const base = opts.apiInternalUrl.replace(/\/+$/, '');
+  return async (subscriberUserId, channelId, orgId) => {
+    let res: Response;
+    try {
+      res = await fetch(`${base}/internal/visibility/can-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Internal-Service-Secret': opts.internalServiceSecret,
+        },
+        body: JSON.stringify({
+          asker_user_id: subscriberUserId,
+          entity_type: 'banter.channel',
+          entity_id: channelId,
+          ...(orgId ? { org_id: orgId } : {}),
+        }),
+        // Same bound as the other internal calls; a slow api never stalls
+        // the consumer.
+        signal: AbortSignal.timeout(CAN_ACCESS_TIMEOUT_MS),
+      });
+    } catch (err) {
+      const name = (err as { name?: string } | null)?.name;
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        logger.warn(
+          { subscriberUserId, channelId, timeout_ms: CAN_ACCESS_TIMEOUT_MS },
+          'banter-pattern-match: can_access preflight timed out; dropping',
+        );
+        return false;
+      }
+      throw err;
+    }
+    if (!res.ok) {
+      logger.warn(
+        { status: res.status, subscriberUserId, channelId },
+        'banter-pattern-match: can_access preflight non-ok; dropping',
+      );
+      return false;
+    }
+    const body = (await res.json()) as { allowed?: boolean };
+    return body?.allowed === true;
+  };
 }

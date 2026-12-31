@@ -206,7 +206,7 @@ export const APP_SERVICES = [
     public_paths: ['/bond/api/'],
     env: {
       required: ['DATABASE_URL', 'REDIS_URL', 'SESSION_SECRET', 'BBB_API_INTERNAL_URL'],
-      optional: ['BOLT_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
+      optional: ['BOLT_API_INTERNAL_URL', 'BILL_API_INTERNAL_URL', 'BOOK_API_INTERNAL_URL', 'CORS_ORIGIN', 'LOG_LEVEL', 'INTERNAL_SERVICE_SECRET', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'PUBLIC_URL'],
     },
   },
   {
@@ -528,7 +528,10 @@ export const APP_SERVICES = [
     public_paths: [],
     env: {
       required: ['LIVEKIT_URL', 'REDIS_URL'],
-      optional: [],
+      // The offline transcription callback to banter-api's
+      // /v1/internal/transcription-callback sends INTERNAL_SERVICE_SECRET,
+      // and only to BANTER_API_INTERNAL_URL (src/callback_auth.py).
+      optional: ['INTERNAL_SERVICE_SECRET', 'BANTER_API_INTERNAL_URL'],
     },
   },
   {

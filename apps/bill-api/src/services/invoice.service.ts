@@ -29,6 +29,8 @@ export interface InvoiceFilters {
   project_id?: string;
   date_from?: string;
   date_to?: string;
+  /** Invoices linked to this Bond deal (Bond's deal "Related" panel). */
+  bond_deal_id?: string;
 }
 
 export interface CreateInvoiceInput {
@@ -72,6 +74,7 @@ export async function listInvoices(filters: InvoiceFilters) {
   if (filters.project_id) conditions.push(eq(billInvoices.project_id, filters.project_id));
   if (filters.date_from) conditions.push(gte(billInvoices.invoice_date, filters.date_from));
   if (filters.date_to) conditions.push(lte(billInvoices.invoice_date, filters.date_to));
+  if (filters.bond_deal_id) conditions.push(eq(billInvoices.bond_deal_id, filters.bond_deal_id));
 
   const rows = await db
     .select()

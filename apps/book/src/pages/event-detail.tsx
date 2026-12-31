@@ -35,10 +35,16 @@ export function EventDetailPage({ eventId, onNavigate }: EventDetailPageProps) {
     );
   }
 
+  // A refusal (for example a room booking, which its organizer cancels in
+  // Bureau) is shown by the error banner below from the mutation state.
   const handleDelete = async () => {
     if (!confirm('Cancel this event?')) return;
-    await deleteEvent.mutateAsync(eventId);
-    onNavigate('/');
+    try {
+      await deleteEvent.mutateAsync(eventId);
+      onNavigate('/');
+    } catch {
+      // Shown by the error banner.
+    }
   };
 
   const statusColor = eventStatusColor(event.status);
@@ -88,6 +94,15 @@ export function EventDetailPage({ eventId, onNavigate }: EventDetailPageProps) {
           </button>
         </div>
       </div>
+
+      {deleteEvent.isError && (
+        <div
+          role="alert"
+          className="p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300"
+        >
+          {(deleteEvent.error as Error)?.message || 'Failed to cancel event'}
+        </div>
+      )}
 
       {/* Details card */}
       <div className="bg-zinc-50 dark:bg-zinc-800/50 rounded-xl p-6 space-y-4">

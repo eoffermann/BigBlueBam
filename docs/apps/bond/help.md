@@ -8,7 +8,7 @@ Bond organizes your sales work around four core objects: contacts (people), comp
 
 The pipeline board is the daily working surface. Each deal is a card in a stage column; you drag cards between columns to move a deal forward, mark it Won or Lost, and group cards into swimlanes by owner or close month. The Contacts and Companies lists are your address book, and the Analytics page rolls everything up into forecast, velocity, and win/loss numbers.
 
-Bond is org-scoped and connects to the rest of the suite. A deal's Related panel surfaces Bill invoices, Book events, and Bam tasks tied to that deal. Bond also emits events (deal won, deal lost, deal rotting, contact created) that Bolt automation rules and other apps can react to, and its contacts feed Blast email segments and Bench reports.
+Bond is org-scoped and connects to the rest of the suite. A deal's Related panel surfaces the Bill invoices and Book events tied to that deal. Bond also emits events (deal won, deal lost, deal rotting, contact created) that Bolt automation rules and other apps can react to, and its contacts feed Blast email segments and Bench reports.
 
 This document describes what the Bond web app actually does today. Where an action exists only through the API or an MCP tool (not the in-app UI), that is called out explicitly so you do not go looking for a button that is not wired up yet.
 
@@ -138,7 +138,7 @@ To delete a deal:
 On a deal's detail page:
 
 - **Stage History** lists each transition (from stage to stage), when it happened, who made it, and how long the deal spent in the prior stage.
-- **Related** surfaces cross-app links: Bill invoices (by number and status), Book events, and Bam tasks (by their human-readable ID). Each source is best-effort and simply shows nothing if it is unavailable. If there are no links, the panel reads "No related items".
+- **Related** surfaces cross-app links: Bill invoices linked to the deal (by number and status) and Book events linked to the deal. Each is read with your own access in that app, so you see only the invoices and events you could open there. Each source is best-effort and simply shows nothing if it is unavailable. If there are no links, the panel reads "No related items".
 
 ### Contacts list
 

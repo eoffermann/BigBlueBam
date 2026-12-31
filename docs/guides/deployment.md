@@ -214,7 +214,7 @@ BigBlueBam consists of 22 services, all managed through Docker Compose. The auth
 | book-api | 4012 | Book API — calendar events, booking pages |
 | blank-api | 4013 | Blank API — forms, submissions, public portal |
 | bill-api | 4014 | Bill API — invoices, payments, expenses |
-| mcp-server | 3001 | MCP protocol server (~340 AI tools) |
+| mcp-server | 3001 | MCP protocol server (~340 AI tools). Docker Compose publishes it on the host's loopback only (`127.0.0.1:${MCP_PORT:-3001}`) for local MCP clients; other machines reach MCP through nginx at `http://<host>/mcp/` |
 | worker | — | Background job processor (BullMQ) |
 | voice-agent | 4003 | AI voice agent (Python/FastAPI) |
 | frontend | 80 | nginx reverse proxy serving all SPAs |

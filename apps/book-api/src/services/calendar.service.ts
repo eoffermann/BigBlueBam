@@ -22,9 +22,12 @@ export interface CalendarEditor {
  * Through Book's user-facing routes:
  *   - only an org admin or owner may manage it or put an event on it;
  *   - only an event's creator (the booking's organizer) or an org admin or
- *     owner may change or cancel one of its events (mayEditEvent).
- * A change made in Book does not reach the Bureau booking, so everyone else
- * is sent to Bureau.
+ *     owner may change one of its events (mayEditEvent), and the organizer
+ *     only its descriptive fields (mayChangeEventFields);
+ *   - only an org admin or owner may cancel one (mayCancelEvent).
+ * A change made in Book does not reach the Bureau booking (Book never calls
+ * Bureau; Bureau's changes reach Book through the internal routes), so
+ * everyone else is sent to Bureau.
  */
 export function isBureauCalendar(calendar: { calendar_type: string }): boolean {
   return calendar.calendar_type === 'bureau';
@@ -100,7 +103,8 @@ export function mayEditEvent(
  * booking's times and state, and a change made here never reaches it, so on
  * the bureau calendar an editor who is not an org admin or owner (that is,
  * the organizer, the only other editor mayEditEvent lets through) may change
- * only these descriptive fields. Cancelling (deleteEvent) stays open to them.
+ * only these descriptive fields. Cancelling is refused them too
+ * (mayCancelEvent).
  */
 export const BUREAU_ORGANIZER_FIELDS: readonly string[] = ['title', 'description', 'location'];
 
@@ -119,6 +123,18 @@ export function mayChangeEventFields(
 ): boolean {
   if (!calendar || !isBureauCalendar(calendar) || editor.canManageAny) return true;
   return changed.every((field) => BUREAU_ORGANIZER_FIELDS.includes(field));
+}
+
+/**
+ * Whether an editor who passed mayEditEvent may cancel the event
+ * (deleteEvent). On the bureau calendar only an org admin or owner may: a
+ * cancel made here would leave the Bureau booking active and its room held,
+ * so the organizer is sent to Bureau (BUREAU_CALENDAR_REFUSAL), whose own
+ * cancel cancels this event through the internal routes.
+ */
+export function mayCancelEvent(calendar: CalendarVisibilityFields | null, editor: CalendarEditor): boolean {
+  if (!calendar || !isBureauCalendar(calendar)) return true;
+  return editor.canManageAny;
 }
 
 /**
@@ -210,7 +226,14 @@ export async function listCalendars(filters: CalendarFilters) {
   }
 
   if (!hasOwnCalendar) {
-    const [created] = await db
+    // Two first loads at once (two tabs, a page and a prefetch) both get
+    // here. The partial unique index on (organization_id, owner_user_id)
+    // WHERE is_default (migration 0426) lets only one insert land; the other
+    // does nothing and reads the row that did. No conflict target on purpose
+    // (see apps/api/src/services/dedupe-decisions.service.ts): untargeted, it
+    // matches whichever unique index the database has, so this works the
+    // same before 0426 is applied, only without the guard.
+    let [created] = await db
       .insert(bookCalendars)
       .values({
         organization_id: filters.organization_id,
@@ -221,11 +244,30 @@ export async function listCalendars(filters: CalendarFilters) {
         is_default: true,
         timezone: 'UTC',
       })
+      .onConflictDoNothing()
       .returning();
 
+    if (!created) {
+      [created] = await db
+        .select()
+        .from(bookCalendars)
+        .where(
+          and(
+            eq(bookCalendars.organization_id, filters.organization_id),
+            eq(bookCalendars.owner_user_id, filters.user_id),
+            eq(bookCalendars.is_default, true),
+          ),
+        )
+        .limit(1);
+    }
+
     // Newest first, as the query orders them; left out of a list filtered to
-    // another type.
-    if (created && (!filters.calendar_type || filters.calendar_type === created.calendar_type)) {
+    // another type, and not listed twice.
+    if (
+      created &&
+      (!filters.calendar_type || filters.calendar_type === created.calendar_type) &&
+      !rows.some((r) => r.id === created!.id)
+    ) {
       rows.unshift(created);
     }
   }

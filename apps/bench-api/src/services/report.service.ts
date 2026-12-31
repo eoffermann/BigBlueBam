@@ -2,6 +2,7 @@ import { eq, and, asc, ilike } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { benchScheduledReports, benchDashboards } from '../db/schema/index.js';
 import { notFound } from '../lib/utils.js';
+import { mayReadDashboard, type DashboardViewer } from '../lib/dashboard-visibility.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -32,18 +33,26 @@ export interface UpdateReportInput {
 // List reports
 // ---------------------------------------------------------------------------
 
-export async function listReports(orgId: string, search?: string) {
+/**
+ * The org's scheduled reports, leaving out every report on a dashboard the
+ * caller may not read (another user's Private dashboard): its name and
+ * delivery details are not shown to anyone who cannot open the dashboard
+ * (lib/dashboard-visibility.ts).
+ */
+export async function listReports(orgId: string, viewer: DashboardViewer, search?: string) {
   const conditions = [eq(benchScheduledReports.organization_id, orgId)];
   if (search && search.trim().length > 0) {
     conditions.push(ilike(benchScheduledReports.name, `%${search.trim()}%`));
   }
 
-  return db
+  const rows = await db
     .select({
       id: benchScheduledReports.id,
       name: benchScheduledReports.name,
       dashboard_id: benchScheduledReports.dashboard_id,
       dashboard_name: benchDashboards.name,
+      dashboard_visibility: benchDashboards.visibility,
+      dashboard_created_by: benchDashboards.created_by,
       cron_expression: benchScheduledReports.cron_expression,
       cron_timezone: benchScheduledReports.cron_timezone,
       delivery_method: benchScheduledReports.delivery_method,
@@ -61,6 +70,10 @@ export async function listReports(orgId: string, search?: string) {
     .innerJoin(benchDashboards, eq(benchScheduledReports.dashboard_id, benchDashboards.id))
     .where(and(...conditions))
     .orderBy(asc(benchScheduledReports.created_at));
+
+  return rows
+    .filter((r) => mayReadDashboard(viewer, { visibility: r.dashboard_visibility, created_by: r.dashboard_created_by }))
+    .map(({ dashboard_visibility: _v, dashboard_created_by: _c, ...report }) => report);
 }
 
 // ---------------------------------------------------------------------------

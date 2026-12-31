@@ -46,6 +46,13 @@ export interface SendInternalDmArgs {
   content: string;
   /** Free-form origin tag stored on the message metadata (e.g. 'bureau-knock-note'). */
   source?: string;
+  /**
+   * Emit the recipient's 'dm' notification (bell). Default true. A caller
+   * that already writes its own notification for the same event (the Bam
+   * API's task-assignment DM, source 'bam-notification') passes false so
+   * the recipient does not get two bell entries.
+   */
+  notify?: boolean;
 }
 
 interface ActiveOrgUser {
@@ -232,20 +239,23 @@ export async function sendInternalDm(
   });
 
   // Same notification the interactive DM path emits (message.routes.ts
-  // "DM notifications" block) so the recipient's bell rings either way.
-  await emitNotification({
-    user_id: recipient.id,
-    org_id: args.org_id,
-    title: `New message from ${sender.display_name}`,
-    body: contentPlain,
-    category: 'dm',
-    deep_link: dmDeepLink(channel.id, message.id),
-    metadata: {
-      channel_id: channel.id,
-      message_id: message.id,
-      ...(args.source ? { source: args.source } : {}),
-    },
-  });
+  // "DM notifications" block) so the recipient's bell rings either way,
+  // unless the caller writes its own (notify: false).
+  if (args.notify !== false) {
+    await emitNotification({
+      user_id: recipient.id,
+      org_id: args.org_id,
+      title: `New message from ${sender.display_name}`,
+      body: contentPlain,
+      category: 'dm',
+      deep_link: dmDeepLink(channel.id, message.id),
+      metadata: {
+        channel_id: channel.id,
+        message_id: message.id,
+        ...(args.source ? { source: args.source } : {}),
+      },
+    });
+  }
 
   return { channel_id: channel.id, message_id: message.id };
 }
