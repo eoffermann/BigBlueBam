@@ -138,7 +138,8 @@ export const SUBJECT_PATHS: Readonly<Record<string, readonly SubjectPath[]>> = {
   bearing: [
     { path: 'goal.id', type: 'bearing.goal', noun: 'goal' },
     { path: 'kr.id', type: 'bearing.kr', noun: 'kr' },
-    { path: 'key_result.id', type: 'bearing.kr', noun: 'key_result' },
+    // noun 'kr': kr.deleted names the deleted key result here too.
+    { path: 'key_result.id', type: 'bearing.kr', noun: 'kr' },
   ],
   bill: [
     { path: 'invoice.id', type: 'bill.invoice', noun: 'invoice' },
@@ -476,6 +477,17 @@ function readPath(payload: unknown, path: string): unknown {
   return cur;
 }
 
+/**
+ * A top-level key spelled as the whole dotted path ({ 'board.id': ... }).
+ * board-api and blast-api build their payloads this way.
+ */
+function readFlatKey(payload: unknown, path: string): unknown {
+  if (!path.includes('.') || payload === null || typeof payload !== 'object') return undefined;
+  return Object.prototype.hasOwnProperty.call(payload, path)
+    ? (payload as Record<string, unknown>)[path]
+    : undefined;
+}
+
 function asUuid(value: unknown): string | null {
   return typeof value === 'string' && UUID_REGEX.test(value) ? value : null;
 }
@@ -500,10 +512,14 @@ export function extractEventSubjects(event: VisibilityEventInput): ExtractedSubj
     subjects.push({ type, id });
   };
 
+  // A subject may be nested ({ board: { id } }) or a flat dotted key
+  // ({ 'board.id': ... }); both are checked when both are present.
   for (const p of paths) {
     if (skipNoun && p.noun === skipNoun) continue;
-    const id = asUuid(readPath(event.payload, p.path));
-    if (id) add(p.type, id);
+    for (const value of [readPath(event.payload, p.path), readFlatKey(event.payload, p.path)]) {
+      const id = asUuid(value);
+      if (id) add(p.type, id);
+    }
   }
 
   // The ingest envelope's project_id is a Bam project.
