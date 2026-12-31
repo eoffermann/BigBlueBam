@@ -243,6 +243,35 @@ describe('Private Bench dashboards and their widgets', () => {
     expect(h.mockInsert).not.toHaveBeenCalled();
   });
 
+  // PATCH /dashboards/:id answers with the whole dashboard and its widgets,
+  // and can set visibility, so changing a dashboard must never need less
+  // than reading it. Viewers and guests are not members, but they are not
+  // admins either: only the creator, an owner or an admin may change it.
+  it("does not let a viewer or guest change another user's private dashboard", async () => {
+    const svc = await import('../src/services/dashboard.service.js');
+    for (const role of ['viewer', 'guest']) {
+      expect(status(await caught(svc.updateDashboard(DASH, ORG, OTHER_ID, {}, role)))).toBe(404);
+      expect(
+        status(await caught(svc.updateDashboard(DASH, ORG, OTHER_ID, { visibility: 'organization' }, role))),
+      ).toBe(404);
+    }
+    expect(h.mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it("does not let a viewer or guest delete another user's dashboard", async () => {
+    const svc = await import('../src/services/dashboard.service.js');
+    for (const role of ['viewer', 'guest']) {
+      expect(status(await caught(svc.deleteDashboard(DASH, ORG, OTHER_ID, role)))).toBe(404);
+    }
+    visibility = 'organization';
+    for (const role of ['viewer', 'guest']) {
+      expect(status(await caught(svc.deleteDashboard(DASH, ORG, OTHER_ID, role)))).toBe(403);
+      expect(status(await caught(svc.updateDashboard(DASH, ORG, OTHER_ID, { name: 'x' }, role)))).toBe(403);
+    }
+    expect(h.mockDelete).not.toHaveBeenCalled();
+    expect(h.mockUpdate).not.toHaveBeenCalled();
+  });
+
   it('serves a private dashboard to its author and an org admin', async () => {
     const svc = await import('../src/services/dashboard.service.js');
     for (const viewer of [AUTHOR, ORG_ADMIN]) {

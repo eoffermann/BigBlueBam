@@ -208,6 +208,38 @@ export async function createDashboard(
 }
 
 // ---------------------------------------------------------------------------
+// Who may change a dashboard
+// ---------------------------------------------------------------------------
+
+/**
+ * Below owner and admin (member, viewer, guest), only the dashboard's
+ * creator may edit or delete it. A dashboard the caller may not even read
+ * (another user's Private dashboard) is reported as not found, as on every
+ * read; one it may read but did not create is refused.
+ */
+async function assertMayChangeDashboard(
+  id: string,
+  orgId: string,
+  userId: string | undefined,
+  userRole: string,
+  verb: 'edit' | 'delete',
+) {
+  if (userRole === 'owner' || userRole === 'admin') return;
+  const [existing] = await db
+    .select({ created_by: benchDashboards.created_by, visibility: benchDashboards.visibility })
+    .from(benchDashboards)
+    .where(and(eq(benchDashboards.id, id), eq(benchDashboards.organization_id, orgId)))
+    .limit(1);
+  if (!existing) throw notFound('Dashboard not found');
+  if (!userId || existing.created_by !== userId) {
+    if (!mayReadDashboard({ userId: userId ?? '', role: userRole, isSuperuser: false }, existing)) {
+      throw notFound('Dashboard not found');
+    }
+    throw forbidden(`Only the creator or an org admin can ${verb} this dashboard`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Update dashboard
 // ---------------------------------------------------------------------------
 
@@ -218,18 +250,8 @@ export async function updateDashboard(
   input: UpdateDashboardInput,
   userRole?: string,
 ) {
-  // Ownership check: members can only edit their own dashboards
-  if (userRole && userRole === 'member') {
-    const [existing] = await db
-      .select({ created_by: benchDashboards.created_by })
-      .from(benchDashboards)
-      .where(and(eq(benchDashboards.id, id), eq(benchDashboards.organization_id, orgId)))
-      .limit(1);
-    if (!existing) throw notFound('Dashboard not found');
-    if (existing.created_by !== userId) {
-      throw forbidden('Members can only edit dashboards they created');
-    }
-  }
+  // Ownership check: below admin, only the creator may edit a dashboard
+  if (userRole) await assertMayChangeDashboard(id, orgId, userId, userRole, 'edit');
 
   if (input.is_default) {
     await db
@@ -269,18 +291,8 @@ export async function updateDashboard(
 // ---------------------------------------------------------------------------
 
 export async function deleteDashboard(id: string, orgId: string, userId?: string, userRole?: string) {
-  // Ownership check: members can only delete their own dashboards
-  if (userRole && userRole === 'member' && userId) {
-    const [existing] = await db
-      .select({ created_by: benchDashboards.created_by })
-      .from(benchDashboards)
-      .where(and(eq(benchDashboards.id, id), eq(benchDashboards.organization_id, orgId)))
-      .limit(1);
-    if (!existing) throw notFound('Dashboard not found');
-    if (existing.created_by !== userId) {
-      throw forbidden('Members can only delete dashboards they created');
-    }
-  }
+  // Ownership check: below admin, only the creator may delete a dashboard
+  if (userRole) await assertMayChangeDashboard(id, orgId, userId, userRole, 'delete');
 
   // Invalidate cached query results before deletion removes widget rows
   await invalidateWidgetsForDashboard(id, orgId);
