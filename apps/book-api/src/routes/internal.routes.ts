@@ -42,7 +42,7 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { timingSafeEqual } from 'node:crypto';
 import { db } from '../db/index.js';
 import { env } from '../env.js';
@@ -135,6 +135,49 @@ const cancelParams = z.object({
 const getParams = z.object({
   id: z.string().uuid(),
 });
+
+// The org the calling service is acting for. The internal secret proves
+// only that a peer service is calling, so the event lookup is scoped to
+// this org, the same way POST /internal/events scopes its insert. It is
+// required: bureau-api (book-client.service.ts) is the only caller of
+// these routes and it sends the org of the booking it acts for.
+const orgScope = z.object({
+  org_id: z.string().uuid(),
+});
+
+/**
+ * The events the internal cancel and get routes may touch: the event with
+ * this id, in this org, on that org's bureau calendar. These routes exist
+ * for Bureau's own room-booking events, so an event on any other calendar
+ * (a member's personal calendar, a team calendar) reads as not found and
+ * is never updated here, whatever id the caller passes.
+ */
+function bureauEventCondition(eventId: string, orgId: string): SQL {
+  return and(
+    eq(bookEvents.id, eventId),
+    eq(bookEvents.organization_id, orgId),
+    sql`${bookEvents.calendar_id} in (select ${bookCalendars.id} from ${bookCalendars} where ${bookCalendars.organization_id} = ${orgId} and ${bookCalendars.calendar_type} = ${'bureau'})`,
+  ) as SQL;
+}
+
+function validationError(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  message: string,
+  issues: z.ZodIssue[],
+) {
+  return reply.status(400).send({
+    error: {
+      code: 'VALIDATION_ERROR',
+      message,
+      details: issues.map((i) => ({
+        path: i.path.join('.'),
+        message: i.message,
+      })),
+      request_id: request.id,
+    },
+  });
+}
 
 // ─────────────────────────────────────────────────────────────────────
 // Helpers
@@ -340,8 +383,10 @@ export default async function internalRoutes(fastify: FastifyInstance) {
    * POST /v1/internal/events/:id/cancel
    *
    * Bureau-driven cancellation. Flips the event status to 'cancelled'.
+   * Body: { org_id } (required), the org the caller is acting for.
    * Idempotent: cancelling an already-cancelled event is a no-op success.
-   * Returns 404 if the event does not exist.
+   * Returns 404 unless the event is on that org's bureau calendar
+   * (bureauEventCondition).
    */
   fastify.post(
     '/internal/events/:id/cancel',
@@ -350,23 +395,18 @@ export default async function internalRoutes(fastify: FastifyInstance) {
 
       const parsed = cancelParams.safeParse(request.params);
       if (!parsed.success) {
-        return reply.status(400).send({
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: 'Invalid event id',
-            details: parsed.error.issues.map((i) => ({
-              path: i.path.join('.'),
-              message: i.message,
-            })),
-            request_id: request.id,
-          },
-        });
+        return validationError(request, reply, 'Invalid event id', parsed.error.issues);
       }
+      const scope = orgScope.safeParse(request.body ?? {});
+      if (!scope.success) {
+        return validationError(request, reply, 'Invalid request body', scope.error.issues);
+      }
+      const orgId = scope.data.org_id;
 
       const [existing] = await db
         .select({ id: bookEvents.id, status: bookEvents.status })
         .from(bookEvents)
-        .where(eq(bookEvents.id, parsed.data.id))
+        .where(bureauEventCondition(parsed.data.id, orgId))
         .limit(1);
 
       if (!existing) {
@@ -389,7 +429,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
       const [updated] = await db
         .update(bookEvents)
         .set({ status: 'cancelled', updated_at: new Date() })
-        .where(eq(bookEvents.id, existing.id))
+        .where(bureauEventCondition(existing.id, orgId))
         .returning({ id: bookEvents.id, status: bookEvents.status });
 
       return reply.status(200).send({ data: updated });
@@ -403,6 +443,10 @@ export default async function internalRoutes(fastify: FastifyInstance) {
    * wants to render Book metadata next to its own row. Returns the
    * canonical event fields; attendees are not included here because
    * the v1 consumer (Bureau) does not need them.
+   *
+   * Query: ?org_id= (required), the org the caller is acting for.
+   * Returns 404 unless the event is on that org's bureau calendar
+   * (bureauEventCondition).
    */
   fastify.get(
     '/internal/events/:id',
@@ -411,17 +455,11 @@ export default async function internalRoutes(fastify: FastifyInstance) {
 
       const parsed = getParams.safeParse(request.params);
       if (!parsed.success) {
-        return reply.status(400).send({
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: 'Invalid event id',
-            details: parsed.error.issues.map((i) => ({
-              path: i.path.join('.'),
-              message: i.message,
-            })),
-            request_id: request.id,
-          },
-        });
+        return validationError(request, reply, 'Invalid event id', parsed.error.issues);
+      }
+      const scope = orgScope.safeParse(request.query ?? {});
+      if (!scope.success) {
+        return validationError(request, reply, 'Invalid query', scope.error.issues);
       }
 
       const [event] = await db
@@ -436,7 +474,7 @@ export default async function internalRoutes(fastify: FastifyInstance) {
           calendar_id: bookEvents.calendar_id,
         })
         .from(bookEvents)
-        .where(eq(bookEvents.id, parsed.data.id))
+        .where(bureauEventCondition(parsed.data.id, scope.data.org_id))
         .limit(1);
 
       if (!event) {

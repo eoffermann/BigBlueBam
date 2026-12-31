@@ -263,12 +263,18 @@ export async function createBookEvent(
  * Any other non-2xx surfaces as a BookClientError so the caller can log
  * the divergence. Bureau itself still cancels the local row regardless,
  * because the user-facing operation must not block on calendar sync.
+ *
+ * `orgId` is the org of the bureau booking being cancelled. Book scopes
+ * the lookup to it, so an event in another org reads as a 404.
  */
-export async function cancelBookEvent(bookEventId: string): Promise<void> {
+export async function cancelBookEvent(
+  bookEventId: string,
+  orgId: string,
+): Promise<void> {
   if (!bookEventId) return;
   const { status, text } = await postJson(
     `/v1/internal/events/${encodeURIComponent(bookEventId)}/cancel`,
-    null,
+    { org_id: orgId },
     withTimeout(DEFAULT_TIMEOUT_MS),
   );
   if (status === 404) return;
@@ -285,13 +291,18 @@ export async function cancelBookEvent(bookEventId: string): Promise<void> {
 /**
  * Fetch a Book event by id. Returns null on 404. Throws BookClientError
  * for any other failure mode.
+ *
+ * `orgId` is the org of the booking or room the caller is acting for.
+ * Book scopes the lookup to it, so an event in another org reads as a
+ * 404 (null here).
  */
 export async function getBookEvent(
   bookEventId: string,
+  orgId: string,
 ): Promise<BookEventPayload | null> {
   if (!bookEventId) return null;
   const { status, json, text } = await getJson(
-    `/v1/internal/events/${encodeURIComponent(bookEventId)}`,
+    `/v1/internal/events/${encodeURIComponent(bookEventId)}?org_id=${encodeURIComponent(orgId)}`,
     withTimeout(DEFAULT_TIMEOUT_MS),
   );
   if (status === 404) return null;
@@ -317,7 +328,7 @@ export async function getBookEvent(
   const eventStatus = typeof data.status === 'string' ? data.status : null;
   const startAt = typeof data.start_at === 'string' ? data.start_at : null;
   const endAt = typeof data.end_at === 'string' ? data.end_at : null;
-  const orgId =
+  const eventOrgId =
     typeof data.organization_id === 'string' ? data.organization_id : null;
   const calendarId =
     typeof data.calendar_id === 'string' ? data.calendar_id : null;
@@ -327,7 +338,7 @@ export async function getBookEvent(
     !eventStatus ||
     !startAt ||
     !endAt ||
-    !orgId ||
+    !eventOrgId ||
     !calendarId
   ) {
     throw new BookClientError(
@@ -346,7 +357,7 @@ export async function getBookEvent(
     end_at: endAt,
     meeting_url:
       typeof data.meeting_url === 'string' ? data.meeting_url : null,
-    organization_id: orgId,
+    organization_id: eventOrgId,
     calendar_id: calendarId,
   };
 }

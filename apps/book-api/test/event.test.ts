@@ -182,6 +182,12 @@ describe('createEvent', () => {
 
   it('should create an event', async () => {
     const ev = makeEvent();
+    // The target calendar: the caller's own, in the caller's org.
+    mockSelect.mockReturnValue(
+      chainable([
+        { id: CALENDAR_ID, organization_id: ORG_ID, owner_user_id: USER_ID, calendar_type: 'personal' },
+      ]),
+    );
     mockInsert.mockReturnValue(chainable([ev]));
 
     const result = await createEvent(
