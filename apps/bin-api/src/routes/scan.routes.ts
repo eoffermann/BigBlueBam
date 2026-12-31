@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { isOrgAdminOrOwner } from '@bigbluebam/permissions';
+import { isOrgAdminOrOwner, requireOrgRole } from '@bigbluebam/permissions';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { getScanOverview, setOrgScanPolicy } from '../services/scan.service.js';
 import { viewerOf } from '../services/asset.service.js';
@@ -16,7 +16,7 @@ export default async function scanRoutes(fastify: FastifyInstance) {
   // org's assets (bin.asset.list): it names the recent files that failed a
   // scan. Also surfaces the effective policy and whether THIS caller can
   // override (drives admin-only UI affordances).
-  fastify.get('/scan/overview', { preHandler: [requireAuth, fastify.requireCan('bin.asset.list')] }, async (request: FastifyRequest, reply: FastifyReply) => {
+  fastify.get('/scan/overview', { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.asset.list')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     // Counts are org-wide; the named recent-error list only shows files the
     // caller can see.
     const overview = await getScanOverview(viewerOf(request.user!), callerCanOverride(request.user));
@@ -29,7 +29,7 @@ export default async function scanRoutes(fastify: FastifyInstance) {
   const policySchema = z.object({ allow_unscanned_access: z.boolean().nullable() });
   fastify.put(
     '/scan/policy',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('admin')] },
     async (request: FastifyRequest, reply: FastifyReply) => {
       if (!callerCanOverride(request.user)) {
         return reply.status(403).send({

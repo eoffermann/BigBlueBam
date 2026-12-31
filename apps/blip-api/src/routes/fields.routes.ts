@@ -16,7 +16,7 @@ export default async function fieldsRoutes(fastify: FastifyInstance) {
   // GET /apps/:id/types/:t/fields — list the field catalog for a report type.
   fastify.get<{ Params: { id: string; t: string } }>(
     '/apps/:id/types/:t/fields',
-    { preHandler: [requireAuth, fastify.requireCan('blip.entry.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.entry.read')] },
     async (request, reply) => {
       try {
         const fields = await fieldService.listFields(

@@ -580,7 +580,7 @@ function gatingHooks(masked, defs, scopes) {
     const name = /^\s*(['"])(\w+)\1\s*$/.exec(noComments.slice(args[0][0], args[0][1]));
     if (!name || !HOOK_KEYS.includes(name[2])) continue;
     const text = expandIdentifiers(defs, noComments.slice(args[1][0], args[1][1]));
-    if (hasEnforcedCan(text) || hasRoleGate(text) || hasInternalGate(text)) out.push({ scope, receiver });
+    if (hasEnforcedCan(text) || hasRoleGate(text) || hasInternalGate(text)) out.push({ scope, receiver, text });
   }
   return out;
 }
@@ -597,11 +597,17 @@ function annotationAbove(lines, line) {
 }
 
 /**
- * Every GET and WebSocket route registered in one file's source, with how
- * (or whether) it is gated. A registration on a Fastify instance whose path
- * or method cannot be resolved comes back with unrecognized: true.
+ * Every route registration in one file's source, of any method, as the
+ * guards read it (shared with scripts/check-route-role-floors.mjs):
+ *   { methods, path, line, websocket, hookText, handlerText, hooks, note }
+ * hookText is the route's preHandler / onRequest / preValidation values with
+ * same-file identifiers expanded; handlerText the handler's source (a named
+ * same-file handler is followed); hooks the gating addHook texts that cover
+ * the route; note the annotation comment above it. A registration whose path
+ * or method cannot be resolved comes back as { unresolved: true, verb, line,
+ * onInstance, methods, websocketRoute, call }.
  */
-export function scanSource(src) {
+export function parseRoutes(src) {
   const masked = maskSource(src);
   const { code, noComments } = masked;
   const lines = src.split(/\r?\n/);
@@ -638,7 +644,7 @@ export function scanSource(src) {
     if (p !== null && p.startsWith('/') && c.args.length >= 2) instances.add(c.receiver);
   }
 
-  const routes = [];
+  const out = [];
   for (const c of calls) {
     const onInstance = c.receiver !== null && instances.has(c.receiver);
     const line = lineOf(c.index);
@@ -656,9 +662,7 @@ export function scanSource(src) {
       path = url ? resolveString(url[1], defs) : null;
       const websocketRoute = /\bwebsocket\s*:\s*true\b/.test(obj);
       if (code[oa] !== '{' || methods === null || path === null) {
-        // Not checkable. Skip only when the method is known and is a write.
-        if (methods && !methods.includes('GET') && !methods.includes('ALL') && !websocketRoute) continue;
-        routes.push(unrecognized(c, line, noComments));
+        out.push({ unresolved: true, verb: c.verb, line, onInstance, methods, websocketRoute, call: unrecognized(c, line, noComments) });
         continue;
       }
       optionsSpan = [oa, ob];
@@ -666,9 +670,8 @@ export function scanSource(src) {
     } else {
       if (c.args.length < 2) continue;
       path = resolveString(src.slice(c.args[0][0], c.args[0][1]), defs);
-      const isReadVerb = c.verb === 'get' || c.verb === 'all';
       if (path === null || !(path === '' || path.startsWith('/') || path === '*')) {
-        if (onInstance && isReadVerb) routes.push(unrecognized(c, line, noComments));
+        out.push({ unresolved: true, verb: c.verb, line, onInstance, methods: null, websocketRoute: false, call: unrecognized(c, line, noComments) });
         continue;
       }
       if (!onInstance && !path.startsWith('/')) continue;
@@ -688,12 +691,58 @@ export function scanSource(src) {
       /\bwebsocket\s*:\s*true\b/.test(optionsText) ||
       (optionsSpan !== null && /^[A-Za-z_$][\w$]*$/.test(optionsText.trim()) &&
         /\bwebsocket\s*:\s*true\b/.test(defs.get(optionsText.trim())?.text ?? ''));
-    const isRead = methods.includes('GET') || methods.includes('ALL');
-    if (!isRead && !websocket) continue;
-
     const hookText = optionsSpan ? expandIdentifiers(defs, hookValues(masked, defs, optionsSpan)) : '';
     const scope = scopeAt(scopes, c.index);
-    const hookCovered = hooks.some((h) => h.scope === scope && h.receiver === c.receiver);
+    const covering = hooks.filter((h) => h.scope === scope && h.receiver === c.receiver).map((h) => h.text);
+    out.push({
+      methods,
+      path,
+      line,
+      websocket,
+      hookText,
+      handlerText,
+      // The handler with the same-file helpers it calls, a few levels deep.
+      handlerExpanded: expandIdentifiers(defs, handlerText),
+      hooks: covering,
+      note: annotationAbove(lines, line),
+      commentAbove: commentBlockAbove(lines, line),
+    });
+  }
+  return out;
+}
+
+/** The `//` comment lines directly above `line` (nearest last). */
+function commentBlockAbove(lines, line) {
+  const block = [];
+  for (let i = line - 2; i >= 0; i--) {
+    if (!/^\s*\/\//.test(lines[i])) break;
+    block.unshift(lines[i]);
+  }
+  return block;
+}
+
+/**
+ * Every GET and WebSocket route registered in one file's source, with how
+ * (or whether) it is gated. A registration on a Fastify instance whose path
+ * or method cannot be resolved comes back with unrecognized: true.
+ */
+export function scanSource(src) {
+  const routes = [];
+  for (const r of parseRoutes(src)) {
+    if (r.unresolved) {
+      if (r.verb === 'route') {
+        // Not checkable. Skip only when the method is known and is a write.
+        if (r.methods && !r.methods.includes('GET') && !r.methods.includes('ALL') && !r.websocketRoute) continue;
+        routes.push(r.call);
+      } else if (r.onInstance && (r.verb === 'get' || r.verb === 'all')) {
+        routes.push(r.call);
+      }
+      continue;
+    }
+    const { methods, path, line, websocket, hookText, handlerText } = r;
+    const isRead = methods.includes('GET') || methods.includes('ALL');
+    if (!isRead && !websocket) continue;
+    const hookCovered = r.hooks.length > 0;
 
     // A role gate is reported first: it holds in every enforcement mode,
     // while 'requireCan' means requireCan alone (blocks only when enforce
@@ -705,7 +754,7 @@ export function scanSource(src) {
     else if (hookCovered) gate = 'file-hook';
     else if (websocket && hasHandlerCheck(handlerText) && WS_DENY_CLOSE.test(handlerText)) gate = 'ws-handler';
     else if (websocket && WS_PERMISSION_HELPER.test(handlerText)) gate = 'ws-handler';
-    const note = annotationAbove(lines, line);
+    const note = r.note;
     let annotation = null;
     if (note) {
       if (!note.reason) annotation = { kind: note.kind, reason: '', invalid: 'annotation has no reason' };

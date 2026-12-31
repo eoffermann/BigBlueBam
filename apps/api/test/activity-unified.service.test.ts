@@ -114,10 +114,12 @@ describe('activity-unified.service internals', () => {
       expect(text).toContain('om.org_id = p.org_id');
       // Helpdesk: the ticket's org must be the active org.
       expect(text).toContain('(CASE WHEN t.project_id IS NOT NULL THEN p2.org_id ELSE hu.org_id END) = $');
-      // Key holders count only as members, never as viewers or guests.
       // Key holders and participants count only as members, never as
-      // viewers or guests (one floor for both).
-      expect(text.match(/fpg\.legacy_role IN \('viewer', 'guest'\)/g)).toHaveLength(2);
+      // viewers or guests (one floor for both). The floor needs an
+      // org-scope group row (no row is a guest); a custom group counts.
+      expect(
+        text.match(/fpg\.legacy_role IS NULL OR fpg\.legacy_role NOT IN \('viewer', 'guest'\)/g),
+      ).toHaveLength(2);
       expect(text).toContain('helpdesk_agent_api_keys');
     });
   });

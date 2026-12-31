@@ -5,6 +5,7 @@ import * as dataService from '../services/data.service.js';
 import { NotFoundError, ConflictError, UnsupportedFormatError } from '../services/data.service.js';
 import { broadcastToAsset } from '../lib/broadcast.js';
 import { viewerOf } from '../services/asset.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
   if (err instanceof NotFoundError) {
@@ -60,7 +61,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // GET /data/:assetId — read as records/tree (where/columns/limit/offset)
   fastify.get<{ Params: { assetId: string } }>(
     '/data/:assetId',
-    { preHandler: [requireAuth, fastify.requireCan('bin.data.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.data.get')] },
     async (request, reply) => {
       const q = request.query as Record<string, string>;
       // filter[col]=value -> where map
@@ -86,7 +87,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // POST /data/:assetId/session — open/resume an editing session
   fastify.post<{ Params: { assetId: string } }>(
     '/data/:assetId/session',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.data_session.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.data_session.create')] },
     async (request, reply) => {
       try {
         const result = await dataService.openSession(request.params.assetId, viewerOf(request.user!));
@@ -100,7 +101,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // PATCH /data/:assetId/rows — apply cell patches (commits a new version)
   fastify.patch<{ Params: { assetId: string } }>(
     '/data/:assetId/rows',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.data_row.update')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.data_row.update')] },
     async (request, reply) => {
       const body = patchSchema.parse(request.body);
       try {
@@ -123,7 +124,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // POST /data/:assetId/rows — append rows (commits a new version)
   fastify.post<{ Params: { assetId: string } }>(
     '/data/:assetId/rows',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.data_row.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.data_row.create')] },
     async (request, reply) => {
       const body = appendSchema.parse(request.body);
       try {
@@ -148,7 +149,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // embedded grids.
   fastify.patch<{ Params: { assetId: string } }>(
     '/data/:assetId/tree',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.data_tree.update')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.data_tree.update')] },
     async (request, reply) => {
       const body = treePatchSchema.parse(request.body);
       try {
@@ -173,7 +174,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // ["passengers"] targets a tree embedded grid.
   fastify.post<{ Params: { assetId: string } }>(
     '/data/:assetId/array',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.data_array.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.data_array.create')] },
     async (request, reply) => {
       const body = arrayOpSchema.parse(request.body);
       try {
@@ -198,7 +199,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // GET /data/:assetId/comments
   fastify.get<{ Params: { assetId: string } }>(
     '/data/:assetId/comments',
-    { preHandler: [requireAuth, fastify.requireCan('bin.data_comment.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.data_comment.get')] },
     async (request, reply) => {
       const q = request.query as Record<string, string>;
       try {
@@ -217,7 +218,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // POST /data/:assetId/comments
   fastify.post<{ Params: { assetId: string } }>(
     '/data/:assetId/comments',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.data_comment.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('viewer'), fastify.requireCan('bin.data_comment.create')] },
     async (request, reply) => {
       const body = commentSchema.parse(request.body);
       try {
@@ -236,7 +237,7 @@ export default async function dataRoutes(fastify: FastifyInstance) {
   // POST /data/:assetId/comments/:commentId/resolve
   fastify.post<{ Params: { assetId: string; commentId: string }; Body: { resolved?: boolean } }>(
     '/data/:assetId/comments/:commentId/resolve',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.data_comment_resolve.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.data_comment_resolve.create')] },
     async (request, reply) => {
       const resolved = (request.body as { resolved?: boolean } | undefined)?.resolved ?? true;
       try {

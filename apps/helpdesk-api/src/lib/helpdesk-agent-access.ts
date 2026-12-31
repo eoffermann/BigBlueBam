@@ -21,6 +21,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import {
   isHelpdeskAgent,
+  membershipOrgRole,
   HELPDESK_AGENT_REQUIRED_MESSAGE,
   type HelpdeskAgentFacts,
 } from '@bigbluebam/shared';
@@ -45,6 +46,7 @@ export async function loadHelpdeskAgentFacts(
     sql`SELECT u.is_superuser,
                (o.id IS NOT NULL) AS is_member,
                pg.legacy_role AS role,
+               (agm.group_id IS NOT NULL) AS has_group_row,
                EXISTS (
                  SELECT 1 FROM helpdesk_agent_api_keys k
                  WHERE k.bbb_user_id = u.id
@@ -67,7 +69,8 @@ export async function loadHelpdeskAgentFacts(
   return {
     isSuperuser: row.is_superuser === true,
     isMember: row.is_member === true,
-    orgRole: typeof row.role === 'string' ? row.role : null,
+    // A custom group counts as member; no org-scope group row, as guest.
+    orgRole: membershipOrgRole(row.has_group_row === true, typeof row.role === 'string' ? row.role : null),
     hasActiveAgentKey: row.has_agent_key === true,
   };
 }

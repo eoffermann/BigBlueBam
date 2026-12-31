@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -129,7 +130,7 @@ export default async function aiAssistRoutes(fastify: FastifyInstance) {
     '/ai/generate',
     {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bolt.ai_generate.create')],
+      preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('bolt.ai_generate.create')],
     },
     async (request, reply) => {
       const { prompt, context, project_id } = generateSchema.parse(request.body);
@@ -220,7 +221,7 @@ export default async function aiAssistRoutes(fastify: FastifyInstance) {
       // Explains the posted automation and writes nothing: 'read' API keys
       // may call it.
       config: { rateLimit: { max: 10, timeWindow: '1 minute' }, readScopeAllowed: true },
-      preHandler: [requireAuth, shadowOnly('bolt.ai_explain.create')],
+      preHandler: [requireAuth, requireOrgRole('member'), shadowOnly('bolt.ai_explain.create')],
     },
     async (request, reply) => {
       const { automation, project_id } = explainSchema.parse(request.body);

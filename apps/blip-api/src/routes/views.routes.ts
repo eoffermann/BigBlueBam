@@ -1,13 +1,15 @@
 /**
- * Blip saved-view routes (Blip §7.2, §15). CRUD over reusable views. Create and
- * list are member; edits/deletes are member-gated but restricted in the service
- * to the view owner or an admin (org-shared edits require owner/admin).
+ * Blip saved-view routes (Blip §7.2, §15). CRUD over reusable views. Listing
+ * needs an org viewer and create a member (requireOrgRole, in every
+ * enforcement mode); edits/deletes are member-gated but restricted in the
+ * service to the view owner or an admin (org-shared edits require owner/admin).
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import * as viewService from '../services/view.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const createViewSchema = z.object({
   tracked_app_id: z.string().uuid(),
@@ -35,7 +37,7 @@ export default async function viewsRoutes(fastify: FastifyInstance) {
   // POST /views — create a saved view (owned by the caller).
   fastify.post(
     '/views',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('blip.view.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('blip.view.create')] },
     async (request, reply) => {
       try {
         const body = createViewSchema.parse(request.body);
@@ -50,7 +52,7 @@ export default async function viewsRoutes(fastify: FastifyInstance) {
   // GET /apps/:id/types/:t/views — list views visible to the caller.
   fastify.get<{ Params: { id: string; t: string } }>(
     '/apps/:id/types/:t/views',
-    { preHandler: [requireAuth, fastify.requireCan('blip.view.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.view.read')] },
     async (request, reply) => {
       try {
         const rows = await viewService.listViews(
@@ -69,7 +71,7 @@ export default async function viewsRoutes(fastify: FastifyInstance) {
   // PATCH /views/:id — edit a view (owner or admin).
   fastify.patch<{ Params: { id: string } }>(
     '/views/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       try {
         const body = updateViewSchema.parse(request.body);
@@ -90,7 +92,7 @@ export default async function viewsRoutes(fastify: FastifyInstance) {
   // DELETE /views/:id — delete a view (owner or admin).
   fastify.delete<{ Params: { id: string } }>(
     '/views/:id',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member')] },
     async (request, reply) => {
       try {
         const result = await viewService.deleteView(

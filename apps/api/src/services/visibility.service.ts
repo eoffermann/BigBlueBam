@@ -225,7 +225,8 @@ async function loadAsker(
   if (!(await serviceAccountCreatorAllows(row, opts.scopeOrgId ?? row.org_id))) return null;
   // The asker may belong to several orgs; each entity is checked against
   // membership in its own org. Roles come from the org-scope group rows
-  // (Wave E.F); a membership without one counts as 'member'.
+  // (Wave E.F); a custom group counts as 'member', and a membership without
+  // a group row as 'guest' (fail closed), as the auth plugins read it.
   const [memberships, roles] = await Promise.all([
     db
       .select({ org_id: organizationMemberships.org_id })
@@ -238,7 +239,7 @@ async function loadAsker(
   const orgRoles = new Map<string, string>();
   for (const m of memberships) {
     if (scoped && m.org_id !== opts.scopeOrgId) continue;
-    orgRoles.set(m.org_id, roles.get(m.org_id) ?? 'member');
+    orgRoles.set(m.org_id, roles.get(m.org_id) ?? 'guest');
   }
   // A SuperUser may act in any org without a membership (the same rule as
   // the auth plugins and Brief/Board can-read) and counts as its owner.
@@ -260,7 +261,7 @@ function inOrg(asker: AskerContext, orgId: string | null | undefined): boolean {
 
 /** The asker's role in `orgId` (callers check inOrg first). */
 function roleIn(asker: AskerContext, orgId: string): string {
-  return asker.org_roles.get(orgId) ?? 'member';
+  return asker.org_roles.get(orgId) ?? 'guest';
 }
 
 function isOrgAdmin(role: string): boolean {

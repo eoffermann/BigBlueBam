@@ -63,6 +63,7 @@ vi.mock('../src/middleware/authorize.js', () => ({
     };
   },
   requireGoalEditAccess: () => async () => {},
+  requireKeyResultGoalAccess: () => async () => {},
 }));
 vi.mock('../src/services/goal.service.js', () => ({
   listGoals: svc.listGoals,
@@ -206,8 +207,9 @@ describe('Bearing read routes enforce the read permission', () => {
   }
 
   // Watching a goal mails its title, status and progress to the watcher on
-  // every status change, so adding a watcher enforces its create id before
-  // the goal is looked up.
+  // every status change, so adding a watcher needs an org member (in every
+  // enforcement mode) and enforces its create id, both before the goal is
+  // looked up.
   for (const role of ['guest', 'viewer']) {
     it(`the ${role} role is denied adding a watcher at POST /goals/:id/watchers`, async () => {
       currentRole = role;
@@ -217,8 +219,8 @@ describe('Bearing read routes enforce the read permission', () => {
         payload: { user_id: CALLER },
       });
       expect(res.statusCode).toBe(403);
-      expect(res.json().error.code).toBe('PERMISSION_DENIED');
-      expect(checked).toContain('bearing.goal_watcher.create');
+      expect(res.json().error.code).toBe('FORBIDDEN');
+      expect(res.json().error.details[0].required_role).toBe('member');
       expect(svc.addWatcher).not.toHaveBeenCalled();
       expect(svc.goalAccess).not.toHaveBeenCalled();
     });
@@ -237,7 +239,8 @@ describe('Bearing read routes enforce the read permission', () => {
   });
 
   // POST /reports/generate returns the same reports as the GET report routes,
-  // so each report type enforces the read id of its GET twin.
+  // so each report type enforces the read id of its GET twin, behind an org
+  // viewer floor that refuses a guest in every enforcement mode.
   const generated: Array<{ body: Record<string, unknown>; permission: string; fn: ReturnType<typeof vi.fn> }> = [
     { body: { type: 'period', period_id: PERIOD }, permission: 'bearing.report_period.get', fn: svc.generatePeriodReport },
     { body: { type: 'at_risk' }, permission: 'bearing.report_at_risk.list', fn: svc.generateAtRiskReport },
@@ -248,8 +251,8 @@ describe('Bearing read routes enforce the read permission', () => {
       currentRole = 'guest';
       const res = await app.inject({ method: 'POST', url: '/reports/generate', payload: g.body });
       expect(res.statusCode).toBe(403);
-      expect(res.json().error.code).toBe('PERMISSION_DENIED');
-      expect(checked).toContain(g.permission);
+      expect(res.json().error.code).toBe('FORBIDDEN');
+      expect(res.json().error.details[0].required_role).toBe('viewer');
       expect(g.fn).not.toHaveBeenCalled();
     });
 

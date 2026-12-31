@@ -5,6 +5,7 @@ import {
   bootstrapSchema,
   loginSchema,
   updateProfileSchema,
+  membershipOrgRole,
 } from '@bigbluebam/shared';
 import * as deviceSessionService from '../services/device-session.service.js';
 import type { DeviceInfo } from '../services/device-session.service.js';
@@ -35,7 +36,7 @@ import { organizationMemberships } from '../db/schema/organization-memberships.j
 import { organizations } from '../db/schema/organizations.js';
 import { users } from '../db/schema/users.js';
 import { accountGroupMemberships, permissionGroups } from '../db/schema/permissions.js';
-import { resolveUserOrgRole } from '../services/role-resolver.js';
+import { resolveMembershipRole } from '../services/role-resolver.js';
 import { loginHistory } from '../db/schema/login-history.js';
 import type { LoginFailureReason } from '../services/auth.service.js';
 import {
@@ -453,7 +454,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
     issueCsrfToken(reply);
 
     // Wave E.F: role is resolved from the user's home-org group membership.
-    const loginRole = (await resolveUserOrgRole(result.user.id, result.user.org_id)) ?? 'member';
+    const loginRole = (await resolveMembershipRole(result.user.id, result.user.org_id)) ?? 'guest';
 
     return reply.send({
       data: {
@@ -676,6 +677,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
       .select({
         org_id: organizationMemberships.org_id,
         role: permissionGroups.legacy_role,
+        group_id: accountGroupMemberships.group_id,
         is_default: organizationMemberships.is_default,
         joined_at: organizationMemberships.joined_at,
         org_name: organizations.name,
@@ -701,7 +703,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
       name: m.org_name,
       slug: m.org_slug,
       logo_url: m.org_logo_url,
-      role: m.role ?? 'member',
+      role: membershipOrgRole(m.group_id !== null, m.role),
       is_default: m.is_default,
       joined_at: m.joined_at.toISOString(),
     }));
@@ -736,6 +738,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
       .select({
         org_id: organizationMemberships.org_id,
         role: permissionGroups.legacy_role,
+        group_id: accountGroupMemberships.group_id,
         is_default: organizationMemberships.is_default,
         org_name: organizations.name,
         org_slug: organizations.slug,
@@ -783,7 +786,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
             name: membership.org_name,
             slug: membership.org_slug,
           },
-          role: membership.role ?? 'member',
+          role: membershipOrgRole(membership.group_id !== null, membership.role),
           is_default: membership.is_default,
           cache_bust: Date.now().toString(),
         },
@@ -815,7 +818,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
           name: membership.org_name,
           slug: membership.org_slug,
         },
-        role: membership.role ?? 'member',
+        role: membershipOrgRole(membership.group_id !== null, membership.role),
         is_default: membership.is_default,
         cache_bust: Date.now().toString(),
       },

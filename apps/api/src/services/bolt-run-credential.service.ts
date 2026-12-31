@@ -35,7 +35,7 @@ import { apiKeys } from '../db/schema/api-keys.js';
 import { users } from '../db/schema/users.js';
 import { organizationMemberships } from '../db/schema/organization-memberships.js';
 import { organizations } from '../db/schema/organizations.js';
-import { resolveUserOrgRole } from './role-resolver.js';
+import { resolveMembershipRole } from './role-resolver.js';
 import { RUN_CREDENTIAL_KEY_NAME } from '../lib/run-credential-name.js';
 
 // The reserved name stamped on every run credential row. Users cannot give
@@ -76,7 +76,11 @@ export interface RunIdentityFacts {
   } | null;
   /** runAs has a membership in the automation org and the org is not deleted. */
   runAsIsMember: boolean;
-  /** runAs's role in the automation org (null when no group row exists). */
+  /**
+   * runAs's role in the automation org (resolveMembershipRole: a custom
+   * group is 'member'); null when no group row exists, which runs as a
+   * guest (read scope).
+   */
   runAsRole: string | null;
 }
 
@@ -185,7 +189,7 @@ export function decideRunIdentity(
     ok: true,
     userId: runAs.id,
     orgId: automation.org_id,
-    scope: scopeForRole(facts.runAsRole ?? 'member'),
+    scope: scopeForRole(facts.runAsRole ?? 'guest'),
     ownerId: automation.created_by,
   };
 }
@@ -249,7 +253,7 @@ export async function loadRunIdentityFacts(
     )
     .limit(1);
 
-  const runAsRole = membership ? await resolveUserOrgRole(runAs.id, automation.org_id) : null;
+  const runAsRole = membership ? await resolveMembershipRole(runAs.id, automation.org_id) : null;
 
   return { automation, execution, runAs, runAsIsMember: Boolean(membership), runAsRole };
 }

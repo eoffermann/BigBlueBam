@@ -839,7 +839,7 @@ export function registerBenchTools(server: McpServer, api: ApiClient, benchApiUr
   // ===== bench_refresh_materialized_view =====
   registerTool(server, {
     name: 'bench_refresh_materialized_view',
-    description: 'Manually trigger a REFRESH of a Bench materialized view. This can be expensive; use bench_list_materialized_views to find valid view names.',
+    description: 'Manually trigger a REFRESH of a Bench materialized view. Org admins and owners only. This can be expensive and the worker refreshes the views on its own schedule; use bench_list_materialized_views to find valid view names.',
     input: {
       view_name: z.string().describe('Materialized view name to refresh'),
     },

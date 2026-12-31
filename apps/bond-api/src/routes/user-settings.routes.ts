@@ -19,7 +19,7 @@ export default async function userSettingsRoutes(fastify: FastifyInstance) {
   // PATCH /user-settings — set/clear the reply-to address.
   fastify.patch(
     '/user-settings',
-    { preHandler: [requireAuth, requireScope('read_write')] },
+    { preHandler: [requireAuth, requireOrgRole('member'), requireScope('read_write')] },
     async (request, reply) => {
       const body = z
         .object({

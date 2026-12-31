@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as folderService from '../services/folder.service.js';
 import { NotFoundError } from '../services/folder.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const createFolderSchema = z.object({
   name: z.string().min(1).max(255),
@@ -32,7 +33,7 @@ function sendError(reply: FastifyReply, request: FastifyRequest, err: unknown) {
 
 export default async function folderRoutes(fastify: FastifyInstance) {
   // GET /folders — list folders (optionally by parent/project)
-  fastify.get('/folders', { preHandler: [requireAuth, fastify.requireCan('bin.folder.list')] }, async (request, reply) => {
+  fastify.get('/folders', { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.folder.list')] }, async (request, reply) => {
     const q = request.query as Record<string, string>;
     const folders = await folderService.listFolders(request.user!.org_id, {
       parent_id: q.parent_id === 'root' ? null : q.parent_id,
@@ -44,7 +45,7 @@ export default async function folderRoutes(fastify: FastifyInstance) {
   // POST /folders — create a folder
   fastify.post(
     '/folders',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.folder.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.folder.create')] },
     async (request, reply) => {
       const body = createFolderSchema.parse(request.body);
       try {
@@ -59,7 +60,7 @@ export default async function folderRoutes(fastify: FastifyInstance) {
   // GET /folders/:id — get a single folder
   fastify.get<{ Params: { id: string } }>(
     '/folders/:id',
-    { preHandler: [requireAuth, fastify.requireCan('bin.folder.get')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('bin.folder.get')] },
     async (request, reply) => {
       try {
         const folder = await folderService.getFolder(request.params.id, request.user!.org_id);
@@ -73,7 +74,7 @@ export default async function folderRoutes(fastify: FastifyInstance) {
   // PATCH /folders/:id — rename / move a folder
   fastify.patch<{ Params: { id: string } }>(
     '/folders/:id',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.folder.update')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.folder.update')] },
     async (request, reply) => {
       const body = updateFolderSchema.parse(request.body);
       try {
@@ -88,7 +89,7 @@ export default async function folderRoutes(fastify: FastifyInstance) {
   // DELETE /folders/:id — delete a folder
   fastify.delete<{ Params: { id: string } }>(
     '/folders/:id',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('bin.folder.delete')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('bin.folder.delete')] },
     async (request, reply) => {
       try {
         await folderService.deleteFolder(request.params.id, request.user!.org_id);

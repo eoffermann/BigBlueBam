@@ -7,9 +7,13 @@ import { httpPermissionsPlugin } from '@bigbluebam/permissions';
 // it (blip.app.read, blip.view.read, blip.timelapse.read, blip.watch.read),
 // and the live-tail socket enforces blip.entry.read, the same id the REST
 // entry query uses. The role defaults decide: the built-in Guest role holds
-// none of these grants, Viewer holds them all. The permissions plugin runs in
-// 'on' mode against a resolver stub that answers the way the built-in
-// defaults do.
+// none of these grants, Viewer holds them all.
+//
+// requireCan refuses only when BBB_PERMISSIONS_ENFORCE is 'on', so the
+// routes and the socket also carry an org-viewer floor that refuses a guest
+// in every mode. The suite runs in 'on' and in 'warn' against a resolver
+// stub that denies the guest and an owner whose role was given no Blip
+// grant ('unpermitted'), and allows everyone else.
 
 const ORG = '51515151-5151-4151-8151-515151515151';
 const CALLER = '52525252-5252-4252-8252-525252525252';
@@ -101,10 +105,12 @@ let currentRole = 'guest';
 const checked: string[] = [];
 
 // Built-in defaults for the Blip read ids: Owner, Admin, Member and Viewer
-// allowed; Guest denied.
+// allowed; Guest denied. 'unpermitted' is an owner whose role holds no grant.
 function decisionFor(role: string): 'allow' | 'deny' {
-  return role === 'guest' ? 'deny' : 'allow';
+  return role === 'guest' || role === 'unpermitted' ? 'deny' : 'allow';
 }
+
+type ErrBody = { error?: { code?: string; details?: Array<{ required_role?: string }> } };
 
 const reads: Array<{ url: string; permission: string; fn: ReturnType<typeof vi.fn> }> = [
   { url: '/apps', permission: 'blip.app.read', fn: svc.listApps },
@@ -120,7 +126,7 @@ const reads: Array<{ url: string; permission: string; fn: ReturnType<typeof vi.f
   { url: `/apps/${APP_ID}/watches`, permission: 'blip.watch.read', fn: svc.listWatches },
 ];
 
-describe('Blip read routes enforce the read permission', () => {
+describe.each(['on', 'warn'] as const)('Blip read routes hold their gate (BBB_PERMISSIONS_ENFORCE=%s)', (mode) => {
   let app: FastifyInstance;
   const realFetch = globalThis.fetch;
 
@@ -142,13 +148,13 @@ describe('Blip read routes enforce the read permission', () => {
         id: CALLER,
         org_id: ORG,
         active_org_id: ORG,
-        role: currentRole,
+        role: currentRole === 'unpermitted' ? 'owner' : currentRole,
         is_superuser: false,
         api_key_scope: null,
       };
     });
     await app.register(httpPermissionsPlugin, {
-      mode: 'on',
+      mode,
       apiInternalUrl: 'http://api:4000',
       internalSecret: 'x'.repeat(32),
       getCaller: (r) => ({
@@ -176,14 +182,26 @@ describe('Blip read routes enforce the read permission', () => {
   });
 
   for (const r of reads) {
-    it(`the guest role is denied GET ${r.url} (${r.permission})`, async () => {
+    it(`the guest role is refused GET ${r.url} by the viewer floor`, async () => {
       currentRole = 'guest';
       const res = await app.inject({ method: 'GET', url: r.url });
       expect(res.statusCode).toBe(403);
-      expect(res.json().error.code).toBe('PERMISSION_DENIED');
-      expect(checked).toContain(r.permission);
+      const err = (res.json() as ErrBody).error;
+      expect(err?.code).toBe('FORBIDDEN');
+      expect(err?.details?.[0]?.required_role).toBe('viewer');
       expect(r.fn).not.toHaveBeenCalled();
     });
+
+    if (mode === 'on') {
+      it(`an owner without the grant is refused GET ${r.url} by ${r.permission}`, async () => {
+        currentRole = 'unpermitted';
+        const res = await app.inject({ method: 'GET', url: r.url });
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error.code).toBe('PERMISSION_DENIED');
+        expect(checked).toContain(r.permission);
+        expect(r.fn).not.toHaveBeenCalled();
+      });
+    }
 
     it(`the viewer role reads GET ${r.url}`, async () => {
       currentRole = 'viewer';
@@ -218,10 +236,20 @@ describe('Blip read routes enforce the read permission', () => {
   it('the guest role is refused the live-tail socket with close code 4003 and gets no entries', async () => {
     const { frames, closeCode } = await tail('guest');
     expect(closeCode).toBe(4003);
-    expect(checked).toContain('blip.entry.read');
+    // The viewer floor refuses before the resolver is asked.
+    expect(checked).not.toContain('blip.entry.read');
     expect(frames.some((f) => f.type === 'backfill' || f.type === 'entry')).toBe(false);
     expect(svc.backfillEntries).not.toHaveBeenCalled();
   });
+
+  if (mode === 'on') {
+    it('an owner without blip.entry.read is refused the live-tail socket with close code 4003', async () => {
+      const { frames, closeCode } = await tail('unpermitted');
+      expect(closeCode).toBe(4003);
+      expect(checked).toContain('blip.entry.read');
+      expect(frames.some((f) => f.type === 'backfill' || f.type === 'entry')).toBe(false);
+    });
+  }
 
   it('the viewer role gets the backfill on the live-tail socket', async () => {
     const { frames, closeCode } = await tail('viewer');

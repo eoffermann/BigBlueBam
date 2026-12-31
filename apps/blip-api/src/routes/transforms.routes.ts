@@ -40,7 +40,7 @@ export default async function transformsRoutes(fastify: FastifyInstance) {
   // display the saved rules.
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/transform',
-    { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.app.read')] },
     async (request, reply) => {
       try {
         const row = await transformService.getTransform(

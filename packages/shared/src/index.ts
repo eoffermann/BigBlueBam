@@ -27,6 +27,8 @@ export * from './api-key-auth.js';
 export * from './agent-kill-switch.js';
 // Who may work an org's helpdesk ticket queue as staff (Bam proxy + helpdesk-api).
 export * from './helpdesk-agent.js';
+// The org role a membership carries (built-in group, custom group, or none).
+export * from './org-role.js';
 // User-supplied file bytes: upload type validation and safe serving headers.
 export * from './file-serving.js';
 // SVG markup built from user-authored scene data (Board export, thumbnails).

@@ -61,10 +61,12 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       }
     };
 
-    // The role must hold the read permission before any frame is served. A
-    // refusal closes the socket with the contract code (4003 when denied).
+    // The role must hold the read permission before any frame is served, and
+    // the caller must be an org viewer or higher in every enforcement mode
+    // (as GET /data/:assetId's requireOrgRole('viewer')). A refusal closes
+    // the socket with the contract code (4003 when denied).
     const permitted = fastify
-      .checkPermission(request, SOCKET_PERMISSION)
+      .checkPermission(request, SOCKET_PERMISSION, { min_role: 'viewer' })
       .catch(() => 'unavailable' as const)
       .then((check) => {
         const refusal = wsRefusalForPermissionCheck(check);

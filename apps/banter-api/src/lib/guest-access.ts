@@ -10,6 +10,7 @@ import {
 } from '../db/schema/index.js';
 import { getBanterSettingsCached } from '../services/settings-cache.js';
 import { orgMemberCondition } from '@bigbluebam/db-stubs';
+import { membershipOrgRole } from '@bigbluebam/shared';
 
 // ---------------------------------------------------------------------------
 // The Banter guest rule, in one place.
@@ -52,23 +53,27 @@ export function isGuestCaller(user: BanterCaller): boolean {
 
 /**
  * SQL predicate: the user in `userIdExpr` holds the guest role in `orgId`.
- * Same source as the auth plugin's role resolution (account_group_memberships
- * at org scope joined to permission_groups.legacy_role).
+ * Same source and rule as the auth plugin's role resolution
+ * (membershipOrgRole in @bigbluebam/shared): an org-scope group row whose
+ * group is the built-in Guest group, or no org-scope group row at all. A
+ * custom group (no built-in role) counts as member, so it is not a guest.
  */
 export function guestInOrgSql(userIdExpr: SQL, orgId: string): SQL {
-  return sql`EXISTS (
+  return sql`NOT EXISTS (
     SELECT 1 FROM account_group_memberships agm
       JOIN permission_groups pg ON pg.id = agm.group_id
      WHERE agm.user_id = ${userIdExpr}
        AND agm.scope_type = 'org'
        AND agm.scope_id = ${orgId}
-       AND pg.legacy_role = 'guest'
+       AND (pg.legacy_role IS NULL OR pg.legacy_role <> 'guest')
   )`;
 }
 
 /**
- * True when `userId` holds the guest role in `orgId`. For server-to-server
- * paths that act for a user without a request.user (the internal DM relay).
+ * True when `userId` holds the guest role in `orgId`, by membershipOrgRole:
+ * the built-in Guest group, or no org-scope group row at all. For
+ * server-to-server paths that act for a user without a request.user (the
+ * internal DM relay).
  */
 export async function isUserGuestInOrg(userId: string, orgId: string): Promise<boolean> {
   const [row] = await db
@@ -80,11 +85,10 @@ export async function isUserGuestInOrg(userId: string, orgId: string): Promise<b
         eq(accountGroupMemberships.user_id, userId),
         eq(accountGroupMemberships.scope_type, 'org'),
         eq(accountGroupMemberships.scope_id, orgId),
-        eq(permissionGroups.legacy_role, 'guest'),
       ),
     )
     .limit(1);
-  return !!row;
+  return membershipOrgRole(row !== undefined, row?.role) === 'guest';
 }
 
 type Selector = Pick<typeof db, 'select'>;

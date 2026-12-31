@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { requireOrgRole } from '@bigbluebam/permissions';
 import { z } from 'zod';
 import { requireAuth } from '../plugins/auth.js';
 import { shadowOnly } from '../middleware/dual-read.js';
@@ -106,12 +107,14 @@ export default async function reportRoutes(fastify: FastifyInstance) {
     },
   );
 
-  // POST /reports/generate: generate a formatted report (period, at-risk or owner)
+  // POST /reports/generate: generate a formatted report (period, at-risk or
+  // owner). It reads, as the GET report routes do, so its floor is the org
+  // viewer role, then the report type's read id.
   fastify.post(
     '/reports/generate',
     {
       config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-      preHandler: [requireAuth, shadowOnly('bearing.report_generate.create'), requireGeneratedReportRead],
+      preHandler: [requireAuth, requireOrgRole('viewer'), shadowOnly('bearing.report_generate.create'), requireGeneratedReportRead],
     },
     async (request, reply) => {
       const { type, period_id, user_id } = generateReportSchema.parse(request.body);

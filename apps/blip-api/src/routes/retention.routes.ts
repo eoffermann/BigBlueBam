@@ -22,7 +22,7 @@ export default async function retentionRoutes(fastify: FastifyInstance) {
   // the configured policy.
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/retention',
-    { preHandler: [requireAuth, fastify.requireCan('blip.app.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.app.read')] },
     async (request, reply) => {
       try {
         const rows = await retentionService.listRetention(

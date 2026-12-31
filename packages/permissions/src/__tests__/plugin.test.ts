@@ -140,6 +140,30 @@ describe('permissionsPlugin (in-process)', () => {
     }
   });
 
+  it('checkPermission with min_role denies a caller below that role in every mode', async () => {
+    for (const mode of ['on', 'warn', 'off'] as EnforcementMode[]) {
+      for (const [role, superuser, expected] of [
+        ['guest', false, 'deny'],
+        ['viewer', false, mode === 'on' ? 'deny' : 'allow'],
+        ['guest', true, 'allow'],
+      ] as const) {
+        const inst = Fastify({ logger: false });
+        inst.decorateRequest('user', null);
+        inst.addHook('onRequest', async (req) => {
+          (req as unknown as { user: unknown }).user = { role, is_superuser: superuser };
+        });
+        // The superuser context allows; ctx(false) denies in 'on'.
+        await inst.register(permissionsPlugin, { mode, contextLoader: async () => ctx(superuser) });
+        inst.get('/check', async (request) => ({
+          check: await inst.checkPermission(request, PERM, { min_role: 'viewer' }),
+        }));
+        const res = await inst.inject({ method: 'GET', url: '/check' });
+        expect({ mode, role, superuser, ...res.json() }).toEqual({ mode, role, superuser, check: expected });
+        await inst.close();
+      }
+    }
+  });
+
   it('canResolve answers false instead of throwing when the context cannot load', async () => {
     const logs = logCollector();
     app = Fastify({ logger: { level: 'info', stream: logs.stream } });
@@ -302,6 +326,38 @@ describe('httpPermissionsPlugin (satellite)', () => {
       await app.close();
       app = null;
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('checkPermission with min_role denies a caller below that role in every mode, before asking the api', async () => {
+    for (const mode of ['on', 'warn', 'off'] as EnforcementMode[]) {
+      for (const [role, expected] of [
+        ['guest', 'deny'],
+        ['viewer', 'allow'],
+      ] as const) {
+        const fetchMock = vi.fn(async () => jsonResponse(200, { data: { decision: 'allow' } }));
+        vi.stubGlobal('fetch', fetchMock);
+        const inst = Fastify({ logger: false });
+        inst.decorateRequest('user', null);
+        inst.addHook('onRequest', async (req) => {
+          (req as unknown as { user: unknown }).user = { role, is_superuser: false };
+        });
+        await inst.register(httpPermissionsPlugin, {
+          mode,
+          apiInternalUrl: 'http://api:4000',
+          internalSecret: 'secret',
+          getCaller: () => ({ user_id: '11111111-1111-4111-8111-111111111111', org_id: '22222222-2222-4222-8222-222222222222' }),
+          selfCheck: false,
+        });
+        inst.get('/check', async (request) => ({
+          check: await inst.checkPermission(request, PERM, { min_role: 'viewer' }),
+        }));
+        const res = await inst.inject({ method: 'GET', url: '/check' });
+        expect({ mode, role, ...res.json() }).toEqual({ mode, role, check: expected });
+        if (role === 'guest') expect(fetchMock).not.toHaveBeenCalled();
+        await inst.close();
+        vi.unstubAllGlobals();
+      }
     }
   });
 
