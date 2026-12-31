@@ -67,8 +67,7 @@ export default async function commentRoutes(fastify: FastifyInstance) {
       const comment = await commentService.updateComment(
         request.params.commentId,
         body,
-        request.user!.id,
-        request.user!.org_id,
+        request.user!,
       );
       return reply.send({ data: comment });
     },
@@ -83,9 +82,8 @@ export default async function commentRoutes(fastify: FastifyInstance) {
         request.user!.is_superuser || roleLevel(request.user!.role) >= roleLevel('admin');
       const deleted = await commentService.deleteComment(
         request.params.commentId,
-        request.user!.id,
+        request.user!,
         isAdmin,
-        request.user!.org_id,
       );
       return reply.send({ data: deleted });
     },
@@ -98,8 +96,7 @@ export default async function commentRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const comment = await commentService.toggleResolve(
         request.params.commentId,
-        request.user!.id,
-        request.user!.org_id,
+        request.user!,
       );
       return reply.send({ data: comment });
     },
@@ -113,9 +110,8 @@ export default async function commentRoutes(fastify: FastifyInstance) {
       const { emoji } = addReactionSchema.parse(request.body);
       const reaction = await commentService.addReaction(
         request.params.commentId,
-        request.user!.id,
+        request.user!,
         emoji,
-        request.user!.org_id,
       );
       if (!reaction) {
         return reply.status(409).send({
@@ -138,9 +134,8 @@ export default async function commentRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const deleted = await commentService.removeReaction(
         request.params.commentId,
-        request.user!.id,
+        request.user!,
         request.params.emoji,
-        request.user!.org_id,
       );
       if (!deleted) {
         return reply.status(404).send({

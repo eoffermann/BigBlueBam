@@ -466,7 +466,18 @@ export async function createComment(
   viewer: AssetViewer,
   input: CreateCommentInput,
 ) {
+  // Commenting needs exactly what reading the item needs (org + visibility).
   const asset = (await assetService.getAsset(assetId, viewer)) as AssetRow;
+  // A reply must answer a comment on this same item, never one on another
+  // item (which may be one the caller cannot read).
+  if (input.thread_parent_id) {
+    const [parent] = await db
+      .select({ id: binDataComments.id })
+      .from(binDataComments)
+      .where(and(eq(binDataComments.id, input.thread_parent_id), eq(binDataComments.asset_id, assetId)))
+      .limit(1);
+    if (!parent) throw new NotFoundError('Comment not found');
+  }
   const rows = await db
     .insert(binDataComments)
     .values({

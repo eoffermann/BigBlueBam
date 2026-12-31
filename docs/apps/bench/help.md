@@ -14,7 +14,7 @@ Bench sits between the operational apps (Bam, Bond, Blast, Beacon, Bearing, and 
 
 ### Key concepts
 
-- **Dashboard** - A named container of widgets with a saved layout. Each dashboard has a **visibility** of Private, Project, or Organization, an optional linked project, and an optional auto-refresh interval. One dashboard per org can be the default.
+- **Dashboard** - A named container of widgets with a saved layout. Each dashboard has a **visibility** of Private, Project, or Organization, an optional linked project, and an optional auto-refresh interval. A Private dashboard, and every widget on it, is seen only by the person who created it and by org owners and admins; everyone else in the org sees Project and Organization dashboards. One dashboard per org can be the default.
 - **Widget** - One visualization on a dashboard. A widget has a name, a chart type, a data source and entity, and a query configuration. The renderer draws bar, line, area, pie, donut, KPI card, counter, and table widgets distinctly; any other type falls back to a table.
 - **Data source** - A registered `(product, entity)` pair that maps to one underlying table with declared measures, dimensions, and filters. Bench can only query registered sources and columns, and every query is automatically scoped to your organization.
 - **Measure** - A numeric aggregation in a query: count, sum, avg, min, or max of a field. A query needs at least one measure.

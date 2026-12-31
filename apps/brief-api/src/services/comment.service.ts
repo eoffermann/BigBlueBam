@@ -1,6 +1,7 @@
 import { eq, and, asc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { briefComments, briefCommentReactions, briefDocuments, users } from '../db/schema/index.js';
+import { computeDocumentAccess, type DocumentAccessSubject } from '../lib/document-access.js';
 
 export class CommentError extends Error {
   code: string;
@@ -97,8 +98,14 @@ export async function listComments(documentId: string) {
   return topLevel;
 }
 
-/** Verify a comment belongs to a document in the given org. Returns the comment or throws. */
-async function verifyCommentOrg(commentId: string, orgId: string) {
+/**
+ * Load a comment the caller may act on: its document must be one the caller
+ * can view under the Brief document access rule (lib/document-access.ts,
+ * the same rule requireDocumentAccess applies to GET /documents/:id and its
+ * comment list). A comment on a document in another org, or on a document
+ * the caller cannot view, is reported as not found. Returns the comment.
+ */
+async function verifyCommentAccess(commentId: string, user: DocumentAccessSubject) {
   const [existing] = await db
     .select()
     .from(briefComments)
@@ -108,14 +115,20 @@ async function verifyCommentOrg(commentId: string, orgId: string) {
   if (!existing) throw new CommentError('NOT_FOUND', 'Comment not found', 404);
 
   const [doc] = await db
-    .select({ org_id: briefDocuments.org_id })
+    .select({
+      id: briefDocuments.id,
+      org_id: briefDocuments.org_id,
+      project_id: briefDocuments.project_id,
+      visibility: briefDocuments.visibility,
+      created_by: briefDocuments.created_by,
+    })
     .from(briefDocuments)
     .where(eq(briefDocuments.id, existing.document_id))
     .limit(1);
 
-  if (!doc || doc.org_id !== orgId) {
-    throw new CommentError('NOT_FOUND', 'Comment not found', 404);
-  }
+  if (!doc) throw new CommentError('NOT_FOUND', 'Comment not found', 404);
+  const access = await computeDocumentAccess(doc, user);
+  if (!access.canView) throw new CommentError('NOT_FOUND', 'Comment not found', 404);
 
   return existing;
 }
@@ -123,12 +136,11 @@ async function verifyCommentOrg(commentId: string, orgId: string) {
 export async function updateComment(
   commentId: string,
   body: string,
-  userId: string,
-  orgId: string,
+  user: DocumentAccessSubject,
 ) {
-  const existing = await verifyCommentOrg(commentId, orgId);
+  const existing = await verifyCommentAccess(commentId, user);
 
-  if (existing.author_id !== userId) {
+  if (existing.author_id !== user.id) {
     throw new CommentError('FORBIDDEN', 'You can only edit your own comments', 403);
   }
 
@@ -144,10 +156,10 @@ export async function updateComment(
   return comment!;
 }
 
-export async function deleteComment(commentId: string, userId: string, isAdmin: boolean, orgId: string) {
-  const existing = await verifyCommentOrg(commentId, orgId);
+export async function deleteComment(commentId: string, user: DocumentAccessSubject, isAdmin: boolean) {
+  const existing = await verifyCommentAccess(commentId, user);
 
-  if (existing.author_id !== userId && !isAdmin) {
+  if (existing.author_id !== user.id && !isAdmin) {
     throw new CommentError('FORBIDDEN', 'You can only delete your own comments', 403);
   }
 
@@ -159,8 +171,8 @@ export async function deleteComment(commentId: string, userId: string, isAdmin: 
   return deleted!;
 }
 
-export async function toggleResolve(commentId: string, userId: string, orgId: string) {
-  const existing = await verifyCommentOrg(commentId, orgId);
+export async function toggleResolve(commentId: string, user: DocumentAccessSubject) {
+  const existing = await verifyCommentAccess(commentId, user);
 
   const newResolved = !existing.resolved;
 
@@ -168,7 +180,7 @@ export async function toggleResolve(commentId: string, userId: string, orgId: st
     .update(briefComments)
     .set({
       resolved: newResolved,
-      resolved_by: newResolved ? userId : null,
+      resolved_by: newResolved ? user.id : null,
       updated_at: new Date(),
     })
     .where(eq(briefComments.id, commentId))
@@ -177,15 +189,15 @@ export async function toggleResolve(commentId: string, userId: string, orgId: st
   return comment!;
 }
 
-export async function addReaction(commentId: string, userId: string, emoji: string, orgId: string) {
-  // Verify the comment belongs to a document in the user's org
-  await verifyCommentOrg(commentId, orgId);
+export async function addReaction(commentId: string, user: DocumentAccessSubject, emoji: string) {
+  // Only on a comment whose document the caller can view
+  await verifyCommentAccess(commentId, user);
 
   const [reaction] = await db
     .insert(briefCommentReactions)
     .values({
       comment_id: commentId,
-      user_id: userId,
+      user_id: user.id,
       emoji,
     })
     .onConflictDoNothing({
@@ -200,16 +212,16 @@ export async function addReaction(commentId: string, userId: string, emoji: stri
   return reaction ?? null;
 }
 
-export async function removeReaction(commentId: string, userId: string, emoji: string, orgId: string) {
-  // Verify the comment belongs to a document in the user's org
-  await verifyCommentOrg(commentId, orgId);
+export async function removeReaction(commentId: string, user: DocumentAccessSubject, emoji: string) {
+  // Only on a comment whose document the caller can view
+  await verifyCommentAccess(commentId, user);
 
   const [deleted] = await db
     .delete(briefCommentReactions)
     .where(
       and(
         eq(briefCommentReactions.comment_id, commentId),
-        eq(briefCommentReactions.user_id, userId),
+        eq(briefCommentReactions.user_id, user.id),
         eq(briefCommentReactions.emoji, emoji),
       ),
     )

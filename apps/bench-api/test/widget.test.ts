@@ -61,6 +61,7 @@ function chainable(result: unknown[]) {
 const WIDGET_ID = '00000000-0000-0000-0000-000000000600';
 const DASHBOARD_ID = '00000000-0000-0000-0000-000000000500';
 const ORG_ID = '00000000-0000-0000-0000-000000000001';
+const VIEWER = { userId: '00000000-0000-0000-0000-000000000003', role: 'member', isSuperuser: false };
 
 function makeWidget(overrides: Record<string, unknown> = {}) {
   return {
@@ -96,7 +97,7 @@ describe('Widget Service', () => {
       mockSelect.mockReturnValue(chainable([{ widget }]));
 
       const { getWidget } = await import('../src/services/widget.service.js');
-      const result = await getWidget(WIDGET_ID, ORG_ID);
+      const result = await getWidget(WIDGET_ID, ORG_ID, VIEWER);
 
       expect(result.name).toBe('Task Count by Priority');
     });
@@ -105,7 +106,7 @@ describe('Widget Service', () => {
       mockSelect.mockReturnValue(chainable([]));
 
       const { getWidget } = await import('../src/services/widget.service.js');
-      await expect(getWidget('nonexistent', ORG_ID)).rejects.toThrow('Widget not found');
+      await expect(getWidget('nonexistent', ORG_ID, VIEWER)).rejects.toThrow('Widget not found');
     });
   });
 
@@ -127,7 +128,7 @@ describe('Widget Service', () => {
         query_config: {
           measures: [{ field: 'id', agg: 'count' }],
         },
-      });
+      }, VIEWER);
 
       expect(result.name).toBe('Task Count by Priority');
     });
@@ -144,7 +145,7 @@ describe('Widget Service', () => {
           data_source: 'nonexistent',
           entity: 'fake',
           query_config: { measures: [{ field: 'id', agg: 'count' }] },
-        }),
+        }, VIEWER),
       ).rejects.toThrow('Unknown data source');
     });
   });
@@ -156,7 +157,7 @@ describe('Widget Service', () => {
       mockDelete.mockReturnValue(chainable([{ id: WIDGET_ID }]));
 
       const { deleteWidget } = await import('../src/services/widget.service.js');
-      const result = await deleteWidget(WIDGET_ID, ORG_ID);
+      const result = await deleteWidget(WIDGET_ID, ORG_ID, VIEWER);
 
       expect(result.id).toBe(WIDGET_ID);
     });

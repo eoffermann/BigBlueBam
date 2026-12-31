@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import * as dashboardService from '../services/dashboard.service.js';
+import { viewerFromUser } from '../services/query.service.js';
 
 // ---------------------------------------------------------------------------
 // Zod schemas
@@ -38,10 +39,14 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
     { preHandler: [requireAuth] },
     async (request, reply) => {
       const query = request.query as Record<string, string>;
-      const dashboards = await dashboardService.listDashboards(request.user!.org_id, {
-        project_id: query.project_id,
-        visibility: query.visibility,
-      });
+      const dashboards = await dashboardService.listDashboards(
+        request.user!.org_id,
+        {
+          project_id: query.project_id,
+          visibility: query.visibility,
+        },
+        viewerFromUser(request.user!),
+      );
       return reply.send({ data: dashboards });
     },
   );
@@ -72,6 +77,7 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
       const dashboard = await dashboardService.getDashboard(
         request.params.id,
         request.user!.org_id,
+        viewerFromUser(request.user!),
       );
       return reply.send({ data: dashboard });
     },
@@ -117,7 +123,7 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
       const dashboard = await dashboardService.duplicateDashboard(
         request.params.id,
         request.user!.org_id,
-        request.user!.id,
+        viewerFromUser(request.user!),
       );
       return reply.status(201).send({ data: dashboard });
     },
@@ -131,6 +137,7 @@ export default async function dashboardRoutes(fastify: FastifyInstance) {
       const dashboard = await dashboardService.getDashboard(
         request.params.id,
         request.user!.org_id,
+        viewerFromUser(request.user!),
       );
       // In production, this would enqueue a Puppeteer-based PDF/PNG render.
       return reply.send({

@@ -2,6 +2,7 @@ import { eq, and, sql, asc, desc, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { benchDashboards, benchWidgets } from '../db/schema/index.js';
 import { notFound, forbidden } from '../lib/utils.js';
+import { mayReadDashboard, type DashboardViewer } from '../lib/dashboard-visibility.js';
 import type { CacheService } from '../services/cache.service.js';
 
 // ---------------------------------------------------------------------------
@@ -54,10 +55,14 @@ export interface UpdateDashboardInput {
 // List dashboards
 // ---------------------------------------------------------------------------
 
-export async function listDashboards(orgId: string, params: {
-  project_id?: string;
-  visibility?: string;
-}) {
+export async function listDashboards(
+  orgId: string,
+  params: {
+    project_id?: string;
+    visibility?: string;
+  },
+  viewer: DashboardViewer,
+) {
   const conditions = [eq(benchDashboards.organization_id, orgId)];
 
   if (params.project_id) {
@@ -68,11 +73,13 @@ export async function listDashboards(orgId: string, params: {
     conditions.push(eq(benchDashboards.visibility, params.visibility));
   }
 
-  const dashboards = await db
+  const rows = await db
     .select()
     .from(benchDashboards)
     .where(and(...conditions))
     .orderBy(desc(benchDashboards.updated_at));
+  // Another user's Private dashboard is not listed (lib/dashboard-visibility.ts).
+  const dashboards = rows.filter((d) => mayReadDashboard(viewer, d));
 
   // Fetch widget counts for each dashboard
   const dashIds = dashboards.map((d) => d.id);
@@ -99,7 +106,27 @@ export async function listDashboards(orgId: string, params: {
 // Get dashboard by ID (with widgets)
 // ---------------------------------------------------------------------------
 
-export async function getDashboard(id: string, orgId: string) {
+/**
+ * One dashboard with its widgets, for a viewer. A dashboard the viewer may
+ * not read (another user's Private dashboard) is reported as not found.
+ */
+export async function getDashboard(id: string, orgId: string, viewer: DashboardViewer) {
+  const [dashboard] = await db
+    .select()
+    .from(benchDashboards)
+    .where(and(eq(benchDashboards.id, id), eq(benchDashboards.organization_id, orgId)))
+    .limit(1);
+
+  if (!dashboard || !mayReadDashboard(viewer, dashboard)) throw notFound('Dashboard not found');
+  return withWidgets(dashboard);
+}
+
+/**
+ * The reload after a create, update or duplicate, whose caller has already
+ * been checked (or just created the dashboard). Not exported: every read
+ * from outside goes through getDashboard and its read rule.
+ */
+async function loadDashboard(id: string, orgId: string) {
   const [dashboard] = await db
     .select()
     .from(benchDashboards)
@@ -107,6 +134,11 @@ export async function getDashboard(id: string, orgId: string) {
     .limit(1);
 
   if (!dashboard) throw notFound('Dashboard not found');
+  return withWidgets(dashboard);
+}
+
+async function withWidgets(dashboard: typeof benchDashboards.$inferSelect) {
+  const id = dashboard.id;
 
   const widgets = await db
     .select()
@@ -172,7 +204,7 @@ export async function createDashboard(
     })
     .returning();
 
-  return getDashboard(dashboard!.id, orgId);
+  return loadDashboard(dashboard!.id, orgId);
 }
 
 // ---------------------------------------------------------------------------
@@ -229,7 +261,7 @@ export async function updateDashboard(
   // Invalidate cached query results for all widgets on this dashboard
   await invalidateWidgetsForDashboard(id, orgId);
 
-  return getDashboard(id, orgId);
+  return loadDashboard(id, orgId);
 }
 
 // ---------------------------------------------------------------------------
@@ -265,8 +297,10 @@ export async function deleteDashboard(id: string, orgId: string, userId?: string
 // Duplicate dashboard
 // ---------------------------------------------------------------------------
 
-export async function duplicateDashboard(id: string, orgId: string, userId: string) {
-  const source = await getDashboard(id, orgId);
+export async function duplicateDashboard(id: string, orgId: string, viewer: DashboardViewer) {
+  const userId = viewer.userId;
+  // Only a dashboard the caller may read can be copied.
+  const source = await getDashboard(id, orgId, viewer);
 
   // Create the new dashboard
   const [dashboard] = await db
@@ -318,5 +352,5 @@ export async function duplicateDashboard(id: string, orgId: string, userId: stri
     .set({ layout: newLayout })
     .where(eq(benchDashboards.id, dashboard!.id));
 
-  return getDashboard(dashboard!.id, orgId);
+  return loadDashboard(dashboard!.id, orgId);
 }

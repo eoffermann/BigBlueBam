@@ -6,6 +6,7 @@ import { getDataSource } from '../lib/data-source-registry.js';
 import * as queryService from './query.service.js';
 import type { QueryConfig, QueryViewer } from './query.service.js';
 import type { CacheService } from './cache.service.js';
+import { mayReadDashboard, type DashboardViewer } from '../lib/dashboard-visibility.js';
 
 // ---------------------------------------------------------------------------
 // Cache singleton — set once from server.ts after Redis is ready
@@ -51,15 +52,20 @@ export async function createWidget(
   dashboardId: string,
   orgId: string,
   input: CreateWidgetInput,
+  viewer: DashboardViewer,
 ) {
-  // Verify dashboard exists and belongs to org
+  // Verify dashboard exists, belongs to org, and the caller may read it
   const [dash] = await db
-    .select({ id: benchDashboards.id })
+    .select({
+      id: benchDashboards.id,
+      visibility: benchDashboards.visibility,
+      created_by: benchDashboards.created_by,
+    })
     .from(benchDashboards)
     .where(and(eq(benchDashboards.id, dashboardId), eq(benchDashboards.organization_id, orgId)))
     .limit(1);
 
-  if (!dash) throw notFound('Dashboard not found');
+  if (!dash || !mayReadDashboard(viewer, dash)) throw notFound('Dashboard not found');
 
   // Verify data source exists
   const source = getDataSource(input.data_source, input.entity);
@@ -87,7 +93,7 @@ export async function createWidget(
 // List widgets (optionally scoped to a dashboard)
 // ---------------------------------------------------------------------------
 
-export async function listWidgets(orgId: string, dashboardId?: string) {
+export async function listWidgets(orgId: string, viewer: DashboardViewer, dashboardId?: string) {
   const conditions = [eq(benchDashboards.organization_id, orgId)];
   if (dashboardId) {
     conditions.push(eq(benchWidgets.dashboard_id, dashboardId));
@@ -103,6 +109,8 @@ export async function listWidgets(orgId: string, dashboardId?: string) {
       query_config: benchWidgets.query_config,
       dashboard_id: benchWidgets.dashboard_id,
       dashboard_name: benchDashboards.name,
+      dashboard_visibility: benchDashboards.visibility,
+      dashboard_created_by: benchDashboards.created_by,
       created_at: benchWidgets.created_at,
       updated_at: benchWidgets.updated_at,
     })
@@ -111,7 +119,10 @@ export async function listWidgets(orgId: string, dashboardId?: string) {
     .where(and(...conditions))
     .orderBy(asc(benchDashboards.name), asc(benchWidgets.created_at));
 
-  return rows;
+  // Widgets on another user's Private dashboard are not listed.
+  return rows
+    .filter((r) => mayReadDashboard(viewer, { visibility: r.dashboard_visibility, created_by: r.dashboard_created_by }))
+    .map(({ dashboard_visibility: _v, dashboard_created_by: _c, ...widget }) => widget);
 }
 
 // ---------------------------------------------------------------------------
@@ -119,14 +130,19 @@ export async function listWidgets(orgId: string, dashboardId?: string) {
 // ---------------------------------------------------------------------------
 
 /**
- * Load a widget inside the caller's org. There is deliberately no org-less
- * lookup: a widget belongs to an org through its dashboard, and a widget in
- * another org is reported as not found.
+ * Load a widget inside the caller's org, on a dashboard the caller may read.
+ * There is deliberately no org-less lookup: a widget belongs to an org
+ * through its dashboard, and a widget in another org, or on another user's
+ * Private dashboard, is reported as not found.
  */
-export async function getWidget(id: string, orgId: string) {
+export async function getWidget(id: string, orgId: string, viewer: DashboardViewer) {
   if (!orgId) throw notFound('Widget not found');
   const query = db
-    .select({ widget: benchWidgets })
+    .select({
+      widget: benchWidgets,
+      dashboard_visibility: benchDashboards.visibility,
+      dashboard_created_by: benchDashboards.created_by,
+    })
     .from(benchWidgets)
     .innerJoin(benchDashboards, eq(benchWidgets.dashboard_id, benchDashboards.id))
     .where(and(eq(benchWidgets.id, id), eq(benchDashboards.organization_id, orgId)))
@@ -134,6 +150,15 @@ export async function getWidget(id: string, orgId: string) {
 
   const [row] = await query;
   if (!row) throw notFound('Widget not found');
+  // A widget is as visible as its dashboard (lib/dashboard-visibility.ts).
+  if (
+    !mayReadDashboard(viewer, {
+      visibility: row.dashboard_visibility,
+      created_by: row.dashboard_created_by,
+    })
+  ) {
+    throw notFound('Widget not found');
+  }
   return row.widget;
 }
 
@@ -141,9 +166,14 @@ export async function getWidget(id: string, orgId: string) {
 // Update widget
 // ---------------------------------------------------------------------------
 
-export async function updateWidget(id: string, input: UpdateWidgetInput, orgId: string) {
-  // Verify widget belongs to caller's org before updating
-  await getWidget(id, orgId);
+export async function updateWidget(
+  id: string,
+  input: UpdateWidgetInput,
+  orgId: string,
+  viewer: DashboardViewer,
+) {
+  // Verify widget belongs to caller's org, on a dashboard it may read
+  await getWidget(id, orgId, viewer);
   if (input.data_source && input.entity) {
     const source = getDataSource(input.data_source, input.entity);
     if (!source) throw badRequest(`Unknown data source: ${input.data_source}.${input.entity}`);
@@ -179,9 +209,9 @@ export async function updateWidget(id: string, input: UpdateWidgetInput, orgId: 
 // Delete widget
 // ---------------------------------------------------------------------------
 
-export async function deleteWidget(id: string, orgId: string) {
-  // Verify widget belongs to caller's org before deleting
-  await getWidget(id, orgId);
+export async function deleteWidget(id: string, orgId: string, viewer: DashboardViewer) {
+  // Verify widget belongs to caller's org, on a dashboard it may read
+  await getWidget(id, orgId, viewer);
   const [deleted] = await db
     .delete(benchWidgets)
     .where(eq(benchWidgets.id, id))
@@ -204,9 +234,10 @@ export async function executeWidgetQuery(
   viewer: QueryViewer,
   dateRangeOverride?: queryService.DateRange,
 ) {
-  // Org check first: nothing below (cache included) runs for a widget outside
-  // the caller's org.
-  const widget = await getWidget(id, orgId);
+  // Org and dashboard visibility check first: nothing below (cache included)
+  // runs for a widget outside the caller's org or on a dashboard it may not
+  // read.
+  const widget = await getWidget(id, orgId, viewer);
 
   const baseConfig = widget.query_config as QueryConfig;
   // A per-request date range (from the dashboard date-range picker) overrides
@@ -251,8 +282,8 @@ export async function executeWidgetQuery(
 // ---------------------------------------------------------------------------
 
 export async function refreshWidgetQuery(id: string, orgId: string, viewer: QueryViewer) {
-  // Org check before touching the cache.
-  const widget = await getWidget(id, orgId);
+  // Org and dashboard visibility check before touching the cache.
+  const widget = await getWidget(id, orgId, viewer);
   const scope = queryService.cacheScopeFor(widget.data_source, widget.entity, viewer);
   if (cacheService) {
     await cacheService.invalidateWidget(orgId, id);
