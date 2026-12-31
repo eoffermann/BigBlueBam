@@ -94,6 +94,15 @@ function preflightFetch(allowed: (userId: string, type: string, id: string) => b
   });
 }
 
+// An org-level event (ORG_LEVEL_EVENTS) whose REST read checks org
+// membership only (Bureau floor presence), so it is checked against the org
+// alone. Org-level events with a read gate: test/event-read-gates.test.ts.
+const orgLevelEvent = {
+  source: 'bureau',
+  eventType: 'status.changed',
+  payload: { status: { current: 'busy' } },
+};
+
 const dmEvent = {
   source: 'banter',
   eventType: 'message.posted',
@@ -294,7 +303,7 @@ describe('createEventVisibilityChecker', () => {
     });
     const checker = createEventVisibilityChecker({
       orgId: ORG,
-      event: { source: 'schedule', eventType: 'cron.fired', payload: {} },
+      event: orgLevelEvent,
       logger,
       fetchImpl,
     });
@@ -317,12 +326,12 @@ describe('createEventVisibilityChecker', () => {
     expect(await c2.userCanSeeEvent(PARTICIPANT)).toBe(false);
   });
 
-  it('delivers an event with no subject to a user who may act in the org', async () => {
+  it('delivers an org-level event to a user who may act in the org', async () => {
     const { createEventVisibilityChecker } = await import('../src/services/event-visibility.js');
     const fetchImpl = preflightFetch((_u, type, id) => type === 'org' && id === ORG);
     const checker = createEventVisibilityChecker({
       orgId: ORG,
-      event: { source: 'schedule', eventType: 'cron.fired', payload: {} },
+      event: orgLevelEvent,
       logger,
       fetchImpl,
     });
@@ -331,14 +340,14 @@ describe('createEventVisibilityChecker', () => {
     expect(body).toMatchObject({ asker_user_id: PARTICIPANT, entity_type: 'org', entity_id: ORG, org_id: ORG });
   });
 
-  it('delivers nothing, even with no subject, to a user who may not act in the org', async () => {
+  it('delivers nothing, even an org-level event, to a user who may not act in the org', async () => {
     // e.g. a service account whose creator is now a viewer or guest: the
     // api answers the org check with allowed: false.
     const { createEventVisibilityChecker } = await import('../src/services/event-visibility.js');
     const fetchImpl = preflightFetch((u, type) => !(type === 'org' && u === OUTSIDER));
     const checker = createEventVisibilityChecker({
       orgId: ORG,
-      event: { source: 'schedule', eventType: 'cron.fired', payload: {} },
+      event: orgLevelEvent,
       logger,
       fetchImpl,
     });

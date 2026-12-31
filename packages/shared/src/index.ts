@@ -47,5 +47,7 @@ export * from './placeholder-secrets.js';
 export * from './bin-asset-access.js';
 // Book calendar and event visibility rule shared by book-api and the platform preflight.
 export * from './book-calendar-visibility.js';
+// Bench dashboard visibility rule shared by bench-api and the platform preflight.
+export * from './bench-dashboard-visibility.js';
 // Blank form upload keys: built by the upload route, checked on submit and in the worker.
 export * from './blank-upload-keys.js';

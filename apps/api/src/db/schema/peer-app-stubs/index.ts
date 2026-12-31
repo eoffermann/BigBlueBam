@@ -44,6 +44,14 @@ export const helpdeskTicketsStub = pgTable('tickets', {
   helpdesk_user_id: uuid('helpdesk_user_id'),
 });
 
+// Real schema: apps/helpdesk-api/src/db/schema/helpdesk-users.ts. A helpdesk
+// user is a customer account (email, display name); only helpdesk agents in
+// its org may read it. org_id is null on legacy rows, which no one reads.
+export const helpdeskUsersStub = pgTable('helpdesk_users', {
+  id: uuid('id').primaryKey(),
+  org_id: uuid('org_id'),
+});
+
 // ---------------------------------------------------------------------------
 // bond - deals, contacts, companies
 // ---------------------------------------------------------------------------
@@ -336,6 +344,19 @@ export const bookEventAttendeesStub = pgTable('book_event_attendees', {
   id: uuid('id').primaryKey(),
   event_id: uuid('event_id').notNull(),
   user_id: uuid('user_id'),
+});
+
+// ---------------------------------------------------------------------------
+// bench - dashboards
+// ---------------------------------------------------------------------------
+// Real schema: apps/bench-api/src/db/schema/bench-dashboards.ts. Who may read
+// a dashboard is the rule in @bigbluebam/shared bench-dashboard-visibility.ts
+// (the one bench-api uses): these are the columns it reads.
+export const benchDashboardsStub = pgTable('bench_dashboards', {
+  id: uuid('id').primaryKey(),
+  organization_id: uuid('organization_id').notNull(),
+  visibility: varchar('visibility', { length: 20 }).notNull(),
+  created_by: uuid('created_by').notNull(),
 });
 
 // ---------------------------------------------------------------------------

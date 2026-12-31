@@ -19,9 +19,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../env.js';
+import { PERMISSIONS_BY_ID } from '@bigbluebam/permissions';
 import {
   askerCanActInOrg,
   askerIsOrgAdmin,
+  askerPassesOrgReadGate,
   preflightAccess,
 } from '../services/visibility.service.js';
 
@@ -90,6 +92,13 @@ const canAccessBody = z.object({
   // the asker is evaluated as a member of that org (membership required)
   // and an entity from any other org is refused.
   org_id: z.string().uuid().optional(),
+  // For entity_type 'org.read_gate' only: the read gate to check in the org.
+  read_gate: z
+    .object({
+      permission: z.string().min(1).max(128),
+      viewer_floor: z.boolean(),
+    })
+    .optional(),
 });
 
 /**
@@ -190,6 +199,31 @@ export default async function internalCanReadRoutes(fastify: FastifyInstance) {
         return reply.send({
           allowed,
           reason: allowed ? 'ok' : 'not_found',
+          ...(allowed ? { entity_org_id: body.entity_id } : {}),
+        });
+      }
+
+      // entity_type 'org.read_gate' (entity_id = the org id, read_gate =
+      // { permission, viewer_floor }): may the asker act in this org and
+      // pass that read gate there, as the app's REST read checks it?
+      // bolt-api asks this for events that name no entity of their own
+      // (bolt-api event-visibility.ts ORG_LEVEL_EVENTS). Only catalog read
+      // permissions are accepted; anything else is refused.
+      if (body.entity_type === 'org.read_gate') {
+        const meta = body.read_gate ? PERMISSIONS_BY_ID.get(body.read_gate.permission) : undefined;
+        const allowed =
+          !!body.read_gate &&
+          !!meta &&
+          meta.is_read &&
+          UUID_REGEX.test(body.entity_id) &&
+          (!body.org_id || body.org_id === body.entity_id) &&
+          (await askerPassesOrgReadGate(body.asker_user_id, body.entity_id, {
+            permission: body.read_gate.permission,
+            viewerFloor: body.read_gate.viewer_floor,
+          }));
+        return reply.send({
+          allowed,
+          reason: allowed ? 'ok' : 'role_lacks_read_permission',
           ...(allowed ? { entity_org_id: body.entity_id } : {}),
         });
       }
