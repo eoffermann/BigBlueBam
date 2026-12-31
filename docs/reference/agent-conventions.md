@@ -150,7 +150,16 @@ another member of its active org, including a Bolt rule whose run
 credentials are its author's key and whose asker is the event's actor.
 Routes that return content built from what the asker can see return only
 what BOTH the caller and the asker can see, so naming someone never shows
-the caller anything it could not read itself. `search_everything` (the
+the caller anything it could not read itself. `can_access` itself
+(`POST /v1/visibility/can_access`) works this way: when `asker_user_id` is
+not the caller, the answer is `allowed` only if the caller and the asker
+can both see the entity, and an entity the caller cannot see comes back as
+`not_found` (no asker reason, no `entity_org_id`), so naming an asker is
+not a way to learn whether something exists. When the caller can see the
+entity and the asker cannot, the asker's reason is returned. The internal
+`POST /internal/visibility/can-access` route used by bolt-api, bureau-api
+and the worker is unchanged: those services choose the asker server-side.
+`search_everything` (the
 caller's own search, filtered by `can_access` for `as_user_id`) and
 `POST /v1/expertise/for-topic` / `expertise_for_topic` (each row checked
 for the caller and for the asker; Bam tasks only from projects both are
