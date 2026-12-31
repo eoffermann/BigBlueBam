@@ -105,7 +105,10 @@ async function loadActorKind(userId: string): Promise<'human' | 'agent' | 'servi
   return (row?.kind as 'human' | 'agent' | 'service' | undefined) ?? null;
 }
 
-export async function recordDecision(input: RecordDecisionInput): Promise<RecordDecisionResult> {
+export async function recordDecision(
+  input: RecordDecisionInput,
+  attempt = 0,
+): Promise<RecordDecisionResult> {
   if (input.id_a === input.id_b) {
     return {
       ok: false,
@@ -213,8 +216,17 @@ export async function recordDecision(input: RecordDecisionInput): Promise<Record
       confidence_at_decision: input.confidence !== undefined ? String(input.confidence) : null,
       resurface_after: input.resurface_after ?? null,
     })
+    // The same key as the probe above and uq_dedupe_org_pair (0425): one row
+    // per pair per org.
+    .onConflictDoNothing({
+      target: [dedupeDecisions.org_id, dedupeDecisions.entity_type, dedupeDecisions.id_a, dedupeDecisions.id_b],
+    })
     .returning();
   if (!inserted) {
+    // A concurrent write in this org created the row between the probe and
+    // the insert. Go round once more so it takes the update path, with the
+    // agent-vs-human rule applied to that row.
+    if (attempt === 0) return recordDecision(input, 1);
     throw new Error('dedupe-decisions insert returned no row');
   }
   return { ok: true, data: rowToDto(inserted), created: true };

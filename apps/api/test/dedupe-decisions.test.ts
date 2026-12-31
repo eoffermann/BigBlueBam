@@ -61,8 +61,19 @@ function mockSelectLimit(rows: any[]) {
 
 function mockInsertReturning(rows: any[]) {
   const returning = vi.fn().mockResolvedValue(rows);
-  const values = vi.fn().mockReturnValue({ returning });
+  const onConflictDoNothing = vi.fn().mockReturnValue({ returning });
+  const values = vi.fn().mockReturnValue({ onConflictDoNothing });
   mockDb.insert.mockReturnValueOnce({ values });
+  return { values, onConflictDoNothing };
+}
+
+// select().from().where().limit() -> rows, keeping the where argument.
+function mockSelectLimitCapture(rows: any[]) {
+  const limit = vi.fn().mockResolvedValue(rows);
+  const where = vi.fn().mockReturnValue({ limit });
+  const from = vi.fn().mockReturnValue({ where });
+  mockDb.select.mockReturnValueOnce({ from });
+  return where;
 }
 
 function mockUpdateReturning(rows: any[]) {
@@ -211,6 +222,78 @@ describe('dedupe-decisions service: recordDecision', () => {
     });
     expect(res.ok).toBe(true);
     if (res.ok) expect(res.data.decision).toBe('duplicate');
+  });
+});
+
+describe('dedupe-decisions service: one row per pair per org', () => {
+  const ORG_B = '55555555-5555-4555-8555-555555555555';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('the unique index is (org_id, entity_type, id_a, id_b)', async () => {
+    const { getTableConfig } = await import('drizzle-orm/pg-core');
+    const { dedupeDecisions } = await import('../src/db/schema/dedupe-decisions.js');
+    const unique = getTableConfig(dedupeDecisions).indexes.filter((i) => i.config.unique);
+    expect(unique.map((i) => i.config.name)).toEqual(['uq_dedupe_org_pair']);
+    expect(unique[0]!.config.columns.map((c: any) => c.name)).toEqual(['org_id', 'entity_type', 'id_a', 'id_b']);
+  });
+
+  it('two orgs can each record the same pair', async () => {
+    const { recordDecision } = await import('../src/services/dedupe-decisions.service.js');
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+    const [idA, idB] = ENTITY_A < ENTITY_B ? [ENTITY_A, ENTITY_B] : [ENTITY_B, ENTITY_A];
+
+    for (const org of [ORG_A, ORG_B]) {
+      mockSelectLimit([{ kind: 'human' }]); // actor
+      // The probe for this org finds nothing, whatever the other org holds.
+      const probeWhere = mockSelectLimitCapture([]);
+      const ins = mockInsertReturning([existingRow({ org_id: org, id_a: idA, id_b: idB, decision: 'duplicate' })]);
+
+      const res = await recordDecision({
+        org_id: org,
+        actor_user_id: HUMAN_USER,
+        actor_is_org_admin: false,
+        entity_type: 'bond.contact',
+        id_a: ENTITY_B,
+        id_b: ENTITY_A,
+        decision: 'duplicate',
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.created).toBe(true);
+        expect(res.data.org_id).toBe(org);
+      }
+      // Probe, insert and conflict target all use the index key.
+      const probe = dialect.sqlToQuery(probeWhere.mock.calls[0]![0]);
+      expect(probe.params).toEqual([org, 'bond.contact', idA, idB]);
+      expect(ins.values.mock.calls[0]![0]).toMatchObject({ org_id: org, entity_type: 'bond.contact', id_a: idA, id_b: idB });
+      const target = ins.onConflictDoNothing.mock.calls[0]![0].target.map((c: any) => c.name);
+      expect(target).toEqual(['org_id', 'entity_type', 'id_a', 'id_b']);
+    }
+  });
+
+  it('a lost insert race in the same org goes round once and updates the row', async () => {
+    const { recordDecision } = await import('../src/services/dedupe-decisions.service.js');
+    mockSelectLimit([{ kind: 'human' }]);
+    mockSelectLimit([]);
+    mockInsertReturning([]); // the conflict: another writer got there first
+    mockSelectLimit([{ kind: 'human' }]);
+    mockSelectLimit([existingRow({ decided_by: HUMAN_USER })]);
+    mockUpdateReturning([existingRow({ decision: 'duplicate' })]);
+    const res = await recordDecision({
+      org_id: ORG_A,
+      actor_user_id: HUMAN_USER,
+      actor_is_org_admin: false,
+      entity_type: 'bond.contact',
+      id_a: ENTITY_A,
+      id_b: ENTITY_B,
+      decision: 'duplicate',
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.created).toBe(false);
   });
 });
 

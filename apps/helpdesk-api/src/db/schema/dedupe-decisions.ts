@@ -41,7 +41,8 @@ export const dedupeDecisions = pgTable(
     created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex('uq_dedupe_pair').on(table.entity_type, table.id_a, table.id_b),
+    // One row per pair per org (0425 replaced the global uq_dedupe_pair).
+    uniqueIndex('uq_dedupe_org_pair').on(table.org_id, table.entity_type, table.id_a, table.id_b),
     index('idx_dedupe_entity_type').on(table.entity_type, table.decided_at),
     index('idx_dedupe_org_entity').on(table.org_id, table.entity_type, table.decided_at),
     check('dedupe_ordered_pair', sql`${table.id_a} < ${table.id_b}`),
