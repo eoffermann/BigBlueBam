@@ -3,8 +3,13 @@
 /**
  * migrate-org-memberships.js
  *
- * Backfills the organization_memberships table from users.org_id and users.role.
+ * Backfills the organization_memberships table from users.org_id.
  * Each user gets one row with is_default=true for their current org_id.
+ *
+ * Roles are not written here. Migration 0159 dropped users.role and
+ * organization_memberships.role; a user's org role is the org-scope row in
+ * account_group_memberships (apps/api/src/services/role-resolver.ts), which
+ * this script leaves alone.
  *
  * Idempotent: uses ON CONFLICT DO NOTHING so it can be run multiple times safely.
  *
@@ -108,9 +113,9 @@ async function migrate() {
     process.exit(1);
   }
 
-  // Fetch all users with their org_id and role
+  // Fetch all users with their home org_id
   const users = await sql`
-    SELECT id, org_id, role FROM users WHERE org_id IS NOT NULL
+    SELECT id, org_id FROM users WHERE org_id IS NOT NULL
   `;
 
   console.log(`Found ${users.length} users to migrate.`);
@@ -132,8 +137,8 @@ async function migrate() {
     }
 
     const result = await sql`
-      INSERT INTO organization_memberships (user_id, org_id, role, is_default, joined_at)
-      VALUES (${user.id}, ${user.org_id}, ${user.role}, true, now())
+      INSERT INTO organization_memberships (user_id, org_id, is_default, joined_at)
+      VALUES (${user.id}, ${user.org_id}, true, now())
       ON CONFLICT (user_id, org_id) DO NOTHING
     `;
 

@@ -452,7 +452,7 @@ async function safe(label, fn) {
     await safe('restore eddie as Mage Inc owner', async () => {
       try {
         execSync(
-          `docker compose --project-directory D:/Documents/GitHub/BigBlueBam exec -T postgres psql -U bigbluebam -d bigbluebam -c "INSERT INTO organization_memberships (user_id, org_id, role, is_default) VALUES ('${EDDIE_USER_ID}', '${MAGE_ORG_ID}', 'owner', false) ON CONFLICT (user_id, org_id) DO UPDATE SET role='owner';"`,
+          `docker compose --project-directory D:/Documents/GitHub/BigBlueBam exec -T postgres psql -U bigbluebam -d bigbluebam -c "INSERT INTO organization_memberships (user_id, org_id, is_default) VALUES ('${EDDIE_USER_ID}', '${MAGE_ORG_ID}', false) ON CONFLICT (user_id, org_id) DO NOTHING; INSERT INTO account_group_memberships (user_id, group_id, scope_type, scope_id) VALUES ('${EDDIE_USER_ID}', '11111111-1111-4111-8111-111111111111', 'org', '${MAGE_ORG_ID}') ON CONFLICT (user_id, scope_type, scope_id) DO UPDATE SET group_id = EXCLUDED.group_id;"`,
           { stdio: 'pipe' },
         );
         console.log('[DB] Re-added eddie as Mage Inc owner');

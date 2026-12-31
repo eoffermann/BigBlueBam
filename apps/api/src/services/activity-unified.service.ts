@@ -123,6 +123,29 @@ export interface UnifiedActivityQueryByActor {
  * The fragment is identical for by-entity and by-actor queries; both paths
  * must honor the same gate.
  */
+/**
+ * EXISTS: the caller is an owner or admin of the org in `orgColumn` (a
+ * trusted column reference such as `p.org_id`). The org role lives in the
+ * org-scope account_group_memberships row joined to
+ * permission_groups.legacy_role (organization_memberships.role was dropped
+ * in 0159; see role-resolver.ts); the membership row must exist too, as in
+ * visibility.service.ts loadAsker.
+ */
+function callerIsOrgAdmin(callerId: string, orgColumn: string) {
+  const org = sql.raw(orgColumn);
+  return sql`EXISTS (
+                   SELECT 1 FROM organization_memberships om
+                     JOIN account_group_memberships agm
+                       ON agm.user_id = om.user_id
+                      AND agm.scope_type = 'org'
+                      AND agm.scope_id = om.org_id
+                     JOIN permission_groups pg ON pg.id = agm.group_id
+                    WHERE om.user_id = ${callerId}
+                      AND om.org_id = ${org}
+                      AND pg.legacy_role IN ('owner', 'admin')
+                 )`;
+}
+
 function visibilityGate(caller: UnifiedActivityCallerCtx) {
   const callerId = caller.user_id;
   const callerOrg = caller.active_org_id;
@@ -136,12 +159,7 @@ function visibilityGate(caller: UnifiedActivityCallerCtx) {
          WHERE p.id = v.project_id
            AND p.org_id = ${callerOrg}
            AND (
-                 EXISTS (
-                   SELECT 1 FROM organization_memberships om
-                    WHERE om.user_id = ${callerId}
-                      AND om.org_id = p.org_id
-                      AND om.role IN ('owner', 'admin')
-                 )
+                 ${callerIsOrgAdmin(callerId, 'p.org_id')}
               OR EXISTS (
                    SELECT 1 FROM project_memberships pm
                     WHERE pm.project_id = p.id
@@ -175,12 +193,7 @@ function visibilityGate(caller: UnifiedActivityCallerCtx) {
                       WHERE p2.id = t.project_id
                         AND p2.org_id = ${callerOrg}
                         AND (
-                              EXISTS (
-                                SELECT 1 FROM organization_memberships om
-                                 WHERE om.user_id = ${callerId}
-                                   AND om.org_id = p2.org_id
-                                   AND om.role IN ('owner', 'admin')
-                              )
+                              ${callerIsOrgAdmin(callerId, 'p2.org_id')}
                            OR EXISTS (
                                 SELECT 1 FROM project_memberships pm
                                  WHERE pm.project_id = p2.id
@@ -317,4 +330,5 @@ export const __test__ = {
   parseCursor,
   makeCursor,
   clampLimit,
+  visibilityGate,
 };
