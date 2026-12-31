@@ -26,7 +26,13 @@ function chain() {
 }
 
 vi.mock('../src/env.js', () => ({
-  env: { NODE_ENV: 'test', LOG_LEVEL: 'silent', BBB_API_INTERNAL_URL: 'http://api:4000', BBB_PERMISSIONS_ENFORCE: 'on' },
+  env: {
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
+    BBB_API_INTERNAL_URL: 'http://api:4000',
+    BBB_PERMISSIONS_ENFORCE: 'on',
+    INTERNAL_SERVICE_SECRET: 's'.repeat(32),
+  },
 }));
 vi.mock('../src/db/index.js', () => ({ db: { select: () => chain() }, connection: { end: vi.fn() } }));
 vi.mock('../src/plugins/permissions.js', () => ({
@@ -78,6 +84,7 @@ describe.each(['on', 'warn'] as const)('Brief summon preflight checks the read p
     app.inject({
       method: 'POST',
       url: '/internal/can-read',
+      headers: { 'x-internal-service-secret': 's'.repeat(32) },
       payload: { user_id: userId, org_id: ORG, target_url: `/brief/documents/${DOC}` },
     });
 

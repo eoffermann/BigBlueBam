@@ -16,7 +16,8 @@ const feedMessageSchema = z.object({
 
 /**
  * Middleware that verifies X-Internal-Secret header against INTERNAL_SERVICE_SECRET.
- * If the secret is not configured, logs a warning but allows the request (graceful degradation).
+ * If the secret is not configured, every request is refused with 503 (fail
+ * closed); the boot check reports the missing key on readiness.
  */
 async function requireInternalSecret(
   request: FastifyRequest,
@@ -25,11 +26,14 @@ async function requireInternalSecret(
   const configuredSecret = env.INTERNAL_SERVICE_SECRET;
 
   if (!configuredSecret) {
-    request.log.warn(
-      'INTERNAL_SERVICE_SECRET is not configured — internal routes are unprotected. ' +
-      'Set INTERNAL_SERVICE_SECRET env var (min 32 chars) to secure service-to-service calls.',
-    );
-    return;
+    return reply.status(503).send({
+      error: {
+        code: 'INTERNAL_AUTH_UNCONFIGURED',
+        message: 'Internal service secret is not configured on this Banter API instance',
+        details: [],
+        request_id: request.id,
+      },
+    });
   }
 
   const providedSecret = request.headers['x-internal-secret'] as string | undefined;

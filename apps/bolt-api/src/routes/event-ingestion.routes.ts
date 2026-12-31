@@ -65,11 +65,16 @@ async function requireInternalSecret(
   const configuredSecret = env.INTERNAL_SERVICE_SECRET;
 
   if (!configuredSecret) {
-    request.log.warn(
-      'INTERNAL_SERVICE_SECRET is not configured — event ingestion routes are unprotected. ' +
-        'Set INTERNAL_SERVICE_SECRET env var (min 32 chars) to secure service-to-service calls.',
-    );
-    return;
+    // Fail closed: with no secret configured no caller can authenticate.
+    // The boot check reports the missing key (internal_addresses readiness).
+    return reply.status(503).send({
+      error: {
+        code: 'INTERNAL_AUTH_UNCONFIGURED',
+        message: 'Internal service secret is not configured on this Bolt API instance',
+        details: [],
+        request_id: request.id,
+      },
+    });
   }
 
   const providedSecret = request.headers['x-internal-secret'] as string | undefined;
