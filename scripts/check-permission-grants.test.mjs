@@ -327,6 +327,37 @@ test('built-in defaults without a baseline row fail, and pass once the baseline 
   }
 });
 
+test('a baseline row whose value differs from the built-in default fails', () => {
+  const root = makeRepo({
+    permissions: [perm('demo.widget.create')],
+    migrations: {
+      '0500_a.sql': CATALOG_SQL(['demo.widget.create']),
+      '0501_b.sql': GRANTS_SQL(ALL('demo.widget.create')),
+      '0502_c.sql': `UPDATE permission_group_defaults_baseline SET granted = true WHERE group_id = '${GROUP_IDS.viewer}' AND permission_id IN ('demo.widget.create');`,
+    },
+    gates: ['demo.widget.create'],
+  });
+  try {
+    assert.deepEqual(checkPermissionGrants(root).errors, [
+      'demo.widget.create: permission_group_defaults_baseline differs from the built-in default (viewer default false, baseline true)',
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('0427 writes explicit factory values for the verify-email id, not a copy of live defaults', () => {
+  const file = '0427_permissions_baseline_user_verify_email.sql';
+  const text = readFileSync(join(ROOT, 'infra', 'postgres', 'migrations', file), 'utf8');
+  const body = splitSql(text).join('\n');
+  assert.doesNotMatch(body, /FROM\s+permission_group_defaults\b(?!_)/i);
+  const { state } = replayMigrations(ROOT);
+  for (const role of ['owner', 'admin', 'member', 'viewer', 'guest']) {
+    assert.equal(state.baseline[role].get('bam.user_verify_email.create'), false, role);
+    assert.equal(state.defaults[role].get('bam.user_verify_email.create'), false, role);
+  }
+});
+
 test('a baseline copy narrowed to other ids does not cover the id', () => {
   const root = makeRepo({
     permissions: [perm('demo.widget.create'), perm('demo.widget.list')],
