@@ -102,7 +102,8 @@ function build() {
       continue;
     }
 
-    const rawMarkdown = fs.readFileSync(helpPath, 'utf8');
+    // Match build-help-index.mjs so Windows checkouts embed the same Markdown.
+    const rawMarkdown = fs.readFileSync(helpPath, 'utf8').replace(/\r\n/g, '\n');
     const markdown = rewriteImagePaths(rawMarkdown, app);
 
     let title = null;
