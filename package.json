@@ -40,6 +40,7 @@
     "check:permission-catalog": "node scripts/check-permission-catalog.mjs",
     "check:permission-grants": "node scripts/check-permission-grants.mjs",
     "test:permission-grants": "node --test scripts/check-permission-grants.test.mjs",
+    "check:mcp-tool-grants": "node scripts/check-mcp-tool-grants.mjs && node --test scripts/check-mcp-tool-grants.test.mjs",
     "check:read-gates": "node scripts/check-read-gates.mjs && node --test scripts/check-read-gates.test.mjs",
     "check:sql-params": "node scripts/check-sql-params.mjs",
     "permissions:codegen": "node scripts/generate-permission-manifest.mjs && node scripts/build-permission-codegen.mjs",
