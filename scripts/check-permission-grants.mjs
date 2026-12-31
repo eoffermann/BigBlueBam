@@ -21,6 +21,10 @@
 //      permission_group_defaults in a shape the model cannot read;
 //   5. an id is granted to Owner and to no other built-in group without
 //      being listed in OWNER_ONLY_DELIBERATE;
+//   7. a built-in group default row has no matching row in
+//      permission_group_defaults_baseline (the factory defaults that
+//      "Reset to defaults" restores), or one with a different value, or a
+//      migration writes the baseline in a shape the model cannot read;
 //   6. a catalog id inserted by a migration outside the frozen input of
 //      the back-fill delta (scripts/permission-grants-delta-input.json)
 //      gets its built-in defaults from a different migration. Production
@@ -85,6 +89,25 @@ export function checkPermissionGrants(root = ROOT, options = {}) {
   for (const id of missingDefaults.sort()) {
     const lacking = ROLES.filter((r) => !state.defaults[r].has(id)).join(', ');
     errors.push(`${id}: no built-in default for ${lacking}`);
+  }
+
+  // "Reset to defaults" in the permission editor restores the factory
+  // defaults from permission_group_defaults_baseline, so every built-in
+  // group default row needs a baseline row with the same value.
+  for (const id of [...catalog.keys()].sort()) {
+    const lacking = ROLES.filter((r) => state.defaults[r].has(id) && !state.baseline[r].has(id));
+    if (lacking.length) {
+      errors.push(`${id}: built-in default for ${lacking.join(', ')} has no permission_group_defaults_baseline row`);
+    }
+    const differ = ROLES.filter(
+      (r) => state.defaults[r].has(id) && state.baseline[r].has(id) && state.defaults[r].get(id) !== state.baseline[r].get(id),
+    );
+    if (differ.length) {
+      const detail = differ
+        .map((r) => `${r} default ${state.defaults[r].get(id)}, baseline ${state.baseline[r].get(id)}`)
+        .join('; ');
+      errors.push(`${id}: permission_group_defaults_baseline differs from the built-in default (${detail})`);
+    }
   }
 
   // The model replays in filename order, but production applies pending

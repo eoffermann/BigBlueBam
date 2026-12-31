@@ -16,7 +16,10 @@
 
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
+import { inArray } from 'drizzle-orm';
 import { env } from '../env.js';
+import { db } from '../db/index.js';
+import { users } from '../db/schema/users.js';
 import type { NotificationJobData } from '@bigbluebam/shared';
 
 export type { NotificationJobData };
@@ -42,6 +45,128 @@ export interface NotificationPayload {
   org_id: string;
   /** Who triggered the notification. */
   actor_name?: string;
+  /**
+   * The user id of who triggered the notification. The Banter DM is sent
+   * as this user (banter's /v1/internal/dm posts as a real org member, the
+   * same way Bureau's leave-a-note does), so the banter_dm channel is
+   * skipped when there is no actor.
+   */
+  actor_user_id?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Task assignment: which channels to use
+// ---------------------------------------------------------------------------
+
+export interface AssignmentNotificationFacts {
+  /** The assignee's users.notification_prefs (the Settings Notifications tab). */
+  assigneePrefs: Record<string, unknown> | null | undefined;
+  /** users.kind of whoever made the assignment ('human' | 'agent' | 'service'). */
+  actorKind: string | null | undefined;
+  /** The assignment came from an import run (CSV, Trello, Jira, GitHub). */
+  viaImport: boolean;
+}
+
+export interface AssignmentNotificationPlan {
+  channels: NotificationChannel[];
+  /**
+   * Write the in-app (bell) notification row and the Banter Feed
+   * "assigned to me" entry. False only when the assignee turned off
+   * "Task assigned to me".
+   */
+  bell: boolean;
+}
+
+/**
+ * Decide how to tell a user they were assigned a task.
+ *
+ *   - The "Task assigned to me" preference (notification_prefs.assigned,
+ *     on unless set to false, as the Settings page reads it) turns off the
+ *     email, the Banter DM, the bell row and the Banter Feed "assigned to
+ *     me" entry together.
+ *   - The Banter DM is sent as the actor, so it is skipped when the actor is
+ *     an agent or a service account (a DM that looks like it came from a
+ *     person would mislead) and for import runs (one DM per imported row).
+ *     The email and the bell row still go out.
+ */
+export function planAssignmentNotification(facts: AssignmentNotificationFacts): AssignmentNotificationPlan {
+  if (facts.assigneePrefs?.assigned === false) return { channels: [], bell: false };
+  const channels: NotificationChannel[] = ['email'];
+  const automated = facts.actorKind === 'agent' || facts.actorKind === 'service';
+  if (!facts.viaImport && !automated) channels.push('banter_dm');
+  return { channels, bell: true };
+}
+
+/** Load the assignee's notification prefs and the actor's kind (one query). */
+export async function loadAssignmentNotificationFacts(
+  assigneeId: string,
+  actorId: string | null | undefined,
+): Promise<Pick<AssignmentNotificationFacts, 'assigneePrefs' | 'actorKind'>> {
+  const ids = actorId ? [assigneeId, actorId] : [assigneeId];
+  const rows = await db
+    .select({ id: users.id, kind: users.kind, notification_prefs: users.notification_prefs })
+    .from(users)
+    .where(inArray(users.id, ids))
+    .limit(2);
+  const list = Array.isArray(rows) ? rows : [];
+  const assignee = list.find((r) => r.id === assigneeId);
+  const actor = actorId ? list.find((r) => r.id === actorId) : undefined;
+  return {
+    assigneePrefs: (assignee?.notification_prefs as Record<string, unknown> | null | undefined) ?? null,
+    actorKind: actor?.kind ?? null,
+  };
+}
+
+/** Banter's /v1/internal/dm caps content at 4000 characters. */
+const BANTER_DM_MAX_CONTENT = 4000;
+
+export interface BanterDmRequest {
+  url: string;
+  headers: Record<string, string>;
+  body: {
+    org_id: string;
+    from_user_id: string;
+    to_user_id: string;
+    content: string;
+    source: string;
+    notify: boolean;
+  };
+}
+
+/**
+ * Build the request for banter-api's POST /v1/internal/dm, or return the
+ * reason it can't be sent. Banter authenticates the call with the
+ * X-Internal-Secret header against INTERNAL_SERVICE_SECRET.
+ */
+export function buildBanterDmRequest(
+  payload: NotificationPayload,
+): BanterDmRequest | { skip: string } {
+  const secret = env.INTERNAL_SERVICE_SECRET;
+  if (!secret) return { skip: 'INTERNAL_SERVICE_SECRET is not configured' };
+  if (!payload.actor_user_id) return { skip: 'No actor to send the DM as' };
+  if (payload.actor_user_id === payload.recipient_user_id) {
+    return { skip: 'Actor and recipient are the same user' };
+  }
+
+  const banterBaseUrl = process.env.BANTER_API_URL ?? 'http://banter-api:4002';
+  const content = `**${payload.subject}**\n\n${payload.body}${payload.url ? `\n\n[View](${payload.url})` : ''}`;
+  return {
+    url: `${banterBaseUrl}/v1/internal/dm`,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Internal-Secret': secret,
+    },
+    body: {
+      org_id: payload.org_id,
+      from_user_id: payload.actor_user_id,
+      to_user_id: payload.recipient_user_id,
+      content: content.slice(0, BANTER_DM_MAX_CONTENT),
+      source: 'bam-notification',
+      // Bam writes its own bell row for the assignment (enqueueNotification),
+      // so banter must not add a second 'dm' one.
+      notify: false,
+    },
+  };
 }
 
 export interface FanoutResult {
@@ -116,23 +241,18 @@ async function dispatchEmail(payload: NotificationPayload): Promise<FanoutResult
 }
 
 async function dispatchBanterDm(payload: NotificationPayload): Promise<FanoutResult> {
+  const request = buildBanterDmRequest(payload);
+  if ('skip' in request) {
+    return { channel: 'banter_dm', status: 'skipped', error: request.skip };
+  }
   try {
     // Internal HTTP call to banter-api. In production this resolves to
     // the compose service name. Falls back gracefully if banter-api is
     // not reachable (fire-and-forget pattern).
-    const banterBaseUrl = process.env.BANTER_API_URL ?? 'http://banter-api:4002';
-    const res = await fetch(`${banterBaseUrl}/v1/internal/dm`, {
+    const res = await fetch(request.url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Internal service token; banter-api trusts it for server-to-server calls.
-        'X-Internal-Token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
-      },
-      body: JSON.stringify({
-        recipient_user_id: payload.recipient_user_id,
-        message: `**${payload.subject}**\n\n${payload.body}${payload.url ? `\n\n[View](${payload.url})` : ''}`,
-        org_id: payload.org_id,
-      }),
+      headers: request.headers,
+      body: JSON.stringify(request.body),
       signal: AbortSignal.timeout(5000),
     });
 

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 vi.mock('../src/env.js', () => ({
   env: {
@@ -91,6 +92,33 @@ describe('activity-unified.service internals', () => {
       const parsed = __test__.parseCursor(cursor);
       expect(parsed).not.toBeNull();
       expect(parsed!.id).toBe(UUID);
+    });
+  });
+
+  describe('visibilityGate SQL', () => {
+    // organization_memberships.role was dropped in 0159; org owner/admin is
+    // the org-scope account_group_memberships row. The real-database run of
+    // this gate is activity-unified.db.test.ts.
+    const caller = {
+      user_id: 'aaaaaaaa-1111-2222-3333-444444444444',
+      active_org_id: 'bbbbbbbb-1111-2222-3333-444444444444',
+    };
+    const text = new PgDialect().sqlToQuery(__test__.visibilityGate(caller)).sql;
+
+    it('does not read the dropped organization_memberships.role column', () => {
+      expect(text).not.toMatch(/\bom\.role\b/);
+    });
+
+    it('decides org admin from the org-scope group membership for Bam and helpdesk rows', () => {
+      expect(text.match(/pg\.legacy_role IN \('owner', 'admin'\)/g)).toHaveLength(2);
+      expect(text).toContain('om.org_id = p.org_id');
+      // Helpdesk: the ticket's org must be the active org.
+      expect(text).toContain('(CASE WHEN t.project_id IS NOT NULL THEN p2.org_id ELSE hu.org_id END) = $');
+      // Key holders count only as members, never as viewers or guests.
+      // Key holders and participants count only as members, never as
+      // viewers or guests (one floor for both).
+      expect(text.match(/fpg\.legacy_role IN \('viewer', 'guest'\)/g)).toHaveLength(2);
+      expect(text).toContain('helpdesk_agent_api_keys');
     });
   });
 });

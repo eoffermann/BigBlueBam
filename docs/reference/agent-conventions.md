@@ -90,7 +90,7 @@ returns `allowed: false, reason: 'unsupported_entity_type'` (with a
 | `bam.task`           | `tasks`                 | project member, or org admin/owner                                                 |
 | `bam.project`        | `projects`              | project member, or org admin/owner                                                 |
 | `bam.sprint`         | `sprints`               | project member of the sprint's project, or org admin/owner                         |
-| `helpdesk.ticket`    | `tickets` (helpdesk)    | project member if `project_id` is set; otherwise "same org" (inbound triage)       |
+| `helpdesk.ticket`    | `tickets` (helpdesk)    | in the ticket's org only: its project's org when `project_id` is set, otherwise its requester's org (`helpdesk_users.org_id`); anything else is `not_found`. There it is visible to helpdesk agents (owner, admin, SuperUser, or a member with an unrevoked, unexpired helpdesk agent key; viewers and guests never count as agents), to participants (a Bam user who posted on it as an agent, or the assignee of its linked task), and, when `project_id` is set, to any member of that project, whatever their role (a Viewer who is a project member still sees it). A denial in the ticket's org is `not_project_member` for a linked ticket and `not_found` for an unlinked one. Rule: `apps/api/src/services/helpdesk-ticket-access.ts`, shared with the unified activity feed |
 | `bond.deal`          | `bond_deals`            | same org; for role member/viewer, also `owner_id === asker_user_id`                |
 | `bond.contact`       | `bond_contacts`         | same org; for role member/viewer, also `owner_id === asker_user_id`                |
 | `bond.company`       | `bond_companies`        | same org                                                                           |
@@ -150,7 +150,16 @@ another member of its active org, including a Bolt rule whose run
 credentials are its author's key and whose asker is the event's actor.
 Routes that return content built from what the asker can see return only
 what BOTH the caller and the asker can see, so naming someone never shows
-the caller anything it could not read itself. `search_everything` (the
+the caller anything it could not read itself. `can_access` itself
+(`POST /v1/visibility/can_access`) works this way: when `asker_user_id` is
+not the caller, the answer is `allowed` only if the caller and the asker
+can both see the entity, and an entity the caller cannot see comes back as
+`not_found` (no asker reason, no `entity_org_id`), so naming an asker is
+not a way to learn whether something exists. When the caller can see the
+entity and the asker cannot, the asker's reason is returned. The internal
+`POST /internal/visibility/can-access` route used by bolt-api, bureau-api
+and the worker is unchanged: those services choose the asker server-side.
+`search_everything` (the
 caller's own search, filtered by `can_access` for `as_user_id`) and
 `POST /v1/expertise/for-topic` / `expertise_for_topic` (each row checked
 for the caller and for the asker; Bam tasks only from projects both are

@@ -24,7 +24,12 @@ import { env } from '../env.js';
 import { escapeLike } from '../lib/escape-like.js';
 import { publishBoltEvent } from '../lib/bolt-events.js';
 import { enrichTask, loadActor, loadOrg, loadPhase } from './bolt-event-enricher.service.js';
-import { fanoutNotification, enqueueNotification } from './notification-fanout.service.js';
+import {
+  fanoutNotification,
+  enqueueNotification,
+  loadAssignmentNotificationFacts,
+  planAssignmentNotification,
+} from './notification-fanout.service.js';
 import { enqueueFeedFanin, feedFaninForTask } from './feed-queue.js';
 import { RELATIONSHIP_FLAGS } from '@bigbluebam/shared';
 import { assertTaskReferencesInProject, assertTaskUpdateReferences } from './task-references.service.js';
@@ -759,7 +764,19 @@ export async function getTaskByHumanId(humanId: string) {
   return task ?? null;
 }
 
-export async function updateTask(taskId: string, data: UpdateTaskInput, actorId?: string, impersonatorId?: string | null, viaSuperuserContext?: boolean) {
+export interface UpdateTaskOptions {
+  /** The update comes from an import run: no Banter DM for assignments. */
+  viaImport?: boolean;
+}
+
+export async function updateTask(
+  taskId: string,
+  data: UpdateTaskInput,
+  actorId?: string,
+  impersonatorId?: string | null,
+  viaSuperuserContext?: boolean,
+  opts: UpdateTaskOptions = {},
+) {
   // Changed phase, state, sprint, epic, labels and assignee must belong to
   // the task's project.
   await assertTaskUpdateReferences(taskId, {
@@ -856,6 +873,18 @@ export async function updateTask(taskId: string, data: UpdateTaskInput, actorId?
       .limit(1);
     oldStartDate = prevDates?.start_date ?? null;
     oldDueDate = prevDates?.due_date ?? null;
+  }
+
+  // The stored assignee before this update, so the assignment notification
+  // goes out only when the assignee actually changes.
+  let previousAssigneeId: string | null = null;
+  if (data.assignee_id !== undefined) {
+    const [prev] = await db
+      .select({ assignee_id: tasks.assignee_id })
+      .from(tasks)
+      .where(eq(tasks.id, taskId))
+      .limit(1);
+    previousAssigneeId = prev?.assignee_id ?? null;
   }
 
   const [task] = await db
@@ -997,62 +1026,76 @@ export async function updateTask(taskId: string, data: UpdateTaskInput, actorId?
         actorId ? 'user' : 'system',
       );
 
-      // Cross-product notification fan-out: when a task is assigned,
+      // Cross-product notification fan-out: when a task's assignee changes,
       // notify the new assignee via email + Banter DM (G6) and persist
-      // a notification row via the notifications queue.
+      // a notification row via the notifications queue, as the assignee's
+      // "Task assigned to me" preference and planAssignmentNotification
+      // allow (no DM for imports or for agent/service actors).
       if (
         data.assignee_id &&
         enriched.assignee &&
-        data.assignee_id !== actorId
+        data.assignee_id !== actorId &&
+        data.assignee_id !== previousAssigneeId
       ) {
         const notifTitle = `Task assigned: ${task.title}`;
         const notifBody = `${actor?.name ?? 'Someone'} assigned you to "${task.title}" in project ${enriched.project?.name ?? 'unknown'}.`;
+        const facts = await loadAssignmentNotificationFacts(data.assignee_id, actorId);
+        const plan = planAssignmentNotification({ ...facts, viaImport: opts.viaImport === true });
 
-        fanoutNotification(
-          {
-            recipient_user_id: data.assignee_id,
-            recipient_email: enriched.assignee.email ?? undefined,
-            subject: notifTitle,
+        if (plan.channels.length > 0) {
+          fanoutNotification(
+            {
+              recipient_user_id: data.assignee_id,
+              recipient_email: enriched.assignee.email ?? undefined,
+              subject: notifTitle,
+              body: notifBody,
+              url: `/b3/tasks/${task.id}`,
+              org_id: orgId,
+              actor_name: actor?.name ?? undefined,
+              actor_user_id: actorId,
+            },
+            plan.channels,
+          ).catch(() => {});
+        }
+
+        if (plan.bell) {
+          enqueueNotification({
+            user_id: data.assignee_id,
+            project_id: task.project_id,
+            task_id: task.id,
+            type: 'task.assigned',
+            category: 'assignment',
+            source_app: 'bbb',
+            title: notifTitle,
             body: notifBody,
-            url: `/b3/tasks/${task.id}`,
-            org_id: orgId,
-            actor_name: actor?.name ?? undefined,
-          },
-          ['email', 'banter_dm'],
-        ).catch(() => {});
-
-        enqueueNotification({
-          user_id: data.assignee_id,
-          project_id: task.project_id,
-          task_id: task.id,
-          type: 'task.assigned',
-          category: 'assignment',
-          source_app: 'bbb',
-          title: notifTitle,
-          body: notifBody,
-          deep_link: `/b3/tasks/${task.id}`,
-        }).catch(() => {});
+            deep_link: `/b3/tasks/${task.id}`,
+          }).catch(() => {});
+        }
 
         // Banter Feed: the new assignee gets a direct (Path A) entry. Assigned
-        // is direct-only — no broad surfacing (§8).
-        const nowIso = new Date().toISOString();
-        enqueueFeedFanin({
-          entity_type: 'bam.task',
-          entity_id: task.id,
-          source: 'bam',
-          org_id: orgId,
-          actor_id: actorId ?? null,
-          project_id: task.project_id,
-          published_at: nowIso,
-          last_activity_at: nowIso,
-          direct_recipients: [
-            {
-              user_id: data.assignee_id,
-              relationship_flags: RELATIONSHIP_FLAGS.ASSIGNEE,
-              category: 'bam.task.assigned_to_me',
-            },
-          ],
-        }).catch(() => {});
+        // is direct-only — no broad surfacing (§8). The same "Task assigned
+        // to me" preference that turns off the email, DM and bell turns
+        // off this entry (plan.bell is false only then).
+        if (plan.bell) {
+          const nowIso = new Date().toISOString();
+          enqueueFeedFanin({
+            entity_type: 'bam.task',
+            entity_id: task.id,
+            source: 'bam',
+            org_id: orgId,
+            actor_id: actorId ?? null,
+            project_id: task.project_id,
+            published_at: nowIso,
+            last_activity_at: nowIso,
+            direct_recipients: [
+              {
+                user_id: data.assignee_id,
+                relationship_flags: RELATIONSHIP_FLAGS.ASSIGNEE,
+                category: 'bam.task.assigned_to_me',
+              },
+            ],
+          }).catch(() => {});
+        }
       }
     }).catch(() => {});
   }

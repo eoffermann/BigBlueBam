@@ -14,9 +14,15 @@ import {
   type EntityReadGate,
 } from './visibility-read-permission.js';
 import { serviceAccountCreatorAllows } from './service-account-standing.js';
-import { evaluateBinAssetAccess, isBookEventVisibleTo } from '@bigbluebam/shared';
+import { evaluateBinAssetAccess, isBookEventVisibleTo, isHelpdeskAgent } from '@bigbluebam/shared';
+import { userHoldsActiveHelpdeskAgentKey } from '../middleware/require-helpdesk-agent.js';
 import {
-  helpdeskTicketsStub,
+  ticketFromSql,
+  ticketOrgSql,
+  ticketParticipantSql,
+  ticketProjectMemberSql,
+} from './helpdesk-ticket-access.js';
+import {
   bondDealsStub,
   bondContactsStub,
   bondCompaniesStub,
@@ -169,9 +175,10 @@ export interface PreflightResult {
 interface AskerContext {
   id: string;
   /**
-   * Org used only to label an entity that has no org of its own (an
-   * unlinked helpdesk ticket): the scope org when the check is scoped,
-   * otherwise the home org (users.org_id). Never used as membership.
+   * Org the read gate falls back to when a result carries no entity org:
+   * the scope org when the check is scoped, otherwise the home org
+   * (users.org_id). Never used as membership. (An unlinked helpdesk ticket
+   * is labelled with its requester's org, not with this.)
    */
   label_org_id: string;
   /**
@@ -397,65 +404,54 @@ async function preflightBamSprint(
 // helpdesk.ticket
 // ---------------------------------------------------------------------------
 //
-// A helpdesk ticket lives in an org via its associated project (when set) or
-// via its helpdesk_user's home org. Ticket table itself has no org_id column
-// (as of Wave 2) - we treat project membership as the canonical gate when
-// project_id is set, and fall back to "any authed user in the asker's org"
-// when project_id IS NULL (customer-originated ticket, no triage yet).
+// The rule (who sees a ticket, and which org it is in) is written once in
+// helpdesk-ticket-access.ts, shared with the unified activity gate. In
+// short: the ticket is in its project's org when linked, else its
+// requester's org; inside that org helpdesk agents and participants see
+// it, and for a linked ticket so do members of its project. A denial in
+// the ticket's org is not_project_member for a linked ticket and not_found
+// for an unlinked one; outside the ticket's org it is always not_found.
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function preflightHelpdeskTicket(
   asker: AskerContext,
   ticketId: string,
 ): Promise<PreflightResult> {
-  const rows = await db
-    .select({
-      id: helpdeskTicketsStub.id,
-      project_id: helpdeskTicketsStub.project_id,
-    })
-    .from(helpdeskTicketsStub)
-    .where(eq(helpdeskTicketsStub.id, ticketId))
-    .limit(1);
-
+  if (!UUID_RE.test(ticketId)) return { allowed: false, reason: 'not_found' };
+  const result = await db.execute(sql`
+    SELECT t.project_id,
+           ${ticketOrgSql()} AS org_id,
+           ${ticketParticipantSql(asker.id)} AS is_participant,
+           ${ticketProjectMemberSql(asker.id)} AS is_project_member
+      FROM ${ticketFromSql()}
+     WHERE t.id = ${ticketId}
+     LIMIT 1`);
+  const rows = (Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? [])) as Array<{
+    project_id: string | null;
+    org_id: string | null;
+    is_participant: boolean;
+    is_project_member: boolean;
+  }>;
   const ticket = rows[0];
-  if (!ticket) return { allowed: false, reason: 'not_found' };
-
-  // No project association - fall back to "must be in the same org as the
-  // helpdesk user's home org". In Wave 2 we approximate this by allowing any
-  // authenticated caller within the Bam org, since tickets without a
-  // project_id are by definition inbound customer tickets that the whole
-  // support team can see. Cross-org isolation is enforced downstream by the
-  // helpdesk-api's own filters; we err on the side of letting visibility
-  // look "reachable" for triage agents.
-  if (!ticket.project_id) {
-    return { allowed: true, reason: 'ok', entity_org_id: asker.label_org_id };
-  }
-
-  // project_id is set: normal project-membership gate.
-  const projectRows = await db
-    .select({ id: projects.id, org_id: projects.org_id })
-    .from(projects)
-    .where(eq(projects.id, ticket.project_id))
-    .limit(1);
-
-  const project = projectRows[0];
-  if (!project) return { allowed: false, reason: 'not_found' };
-  if (!inOrg(asker, project.org_id)) {
+  if (!ticket || !ticket.org_id || !inOrg(asker, ticket.org_id)) {
     return { allowed: false, reason: 'not_found' };
   }
 
-  if (isOrgAdmin(roleIn(asker, project.org_id))) {
-    return { allowed: true, reason: 'ok', entity_org_id: project.org_id };
+  const orgId = ticket.org_id;
+  const ok: PreflightResult = { allowed: true, reason: 'ok', entity_org_id: orgId };
+  const facts = { isSuperuser: asker.is_superuser, isMember: true, orgRole: roleIn(asker, orgId) };
+  if (isHelpdeskAgent({ ...facts, hasActiveAgentKey: false })) return ok;
+  if (ticket.is_participant === true || ticket.is_project_member === true) return ok;
+  if (
+    isHelpdeskAgent({ ...facts, hasActiveAgentKey: true }) &&
+    (await userHoldsActiveHelpdeskAgentKey(asker.id))
+  ) {
+    return ok;
   }
-
-  const member = await isProjectMember(project.id, asker.id);
-  if (!member) {
-    return {
-      allowed: false,
-      reason: 'not_project_member',
-      entity_org_id: project.org_id,
-    };
-  }
-  return { allowed: true, reason: 'ok', entity_org_id: project.org_id };
+  return ticket.project_id
+    ? { allowed: false, reason: 'not_project_member', entity_org_id: orgId }
+    : { allowed: false, reason: 'not_found' };
 }
 
 // ---------------------------------------------------------------------------

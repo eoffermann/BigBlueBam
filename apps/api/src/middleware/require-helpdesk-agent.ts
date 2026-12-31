@@ -11,7 +11,7 @@
  * agent key.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import {
   isHelpdeskAgent,
   HELPDESK_AGENT_REQUIRED_MESSAGE,
@@ -26,19 +26,27 @@ function firstRow(result: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * True when the user holds at least one helpdesk agent key that is not
- * revoked and not expired (the same tests helpdesk-api applies when it
- * verifies a key).
+ * SQL boolean: `userId` (a parameter value or a column reference) holds at
+ * least one helpdesk agent key that is not revoked and not expired (the
+ * same tests helpdesk-api applies when it verifies a key). The one place
+ * the Bam API encodes key liveness; raw-SQL gates (activity-unified) embed
+ * it.
  */
-export async function userHoldsActiveHelpdeskAgentKey(userId: string): Promise<boolean> {
-  const result = await db.execute(
-    sql`SELECT EXISTS (
+export function liveHelpdeskAgentKeySql(userId: SQL | string): SQL {
+  return sql`EXISTS (
           SELECT 1 FROM helpdesk_agent_api_keys k
           WHERE k.bbb_user_id = ${userId}
             AND (k.revoked_at IS NULL OR k.revoked_at > now())
             AND (k.expires_at IS NULL OR k.expires_at > now())
-        ) AS has_agent_key`,
-  );
+        )`;
+}
+
+/**
+ * True when the user holds at least one helpdesk agent key that is not
+ * revoked and not expired.
+ */
+export async function userHoldsActiveHelpdeskAgentKey(userId: string): Promise<boolean> {
+  const result = await db.execute(sql`SELECT ${liveHelpdeskAgentKeySql(userId)} AS has_agent_key`);
   return firstRow(result)?.has_agent_key === true;
 }
 
