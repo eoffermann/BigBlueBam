@@ -32,6 +32,22 @@
 // Configs: infra/nginx/nginx.conf, nginx-with-site.conf, nginx.railway.conf
 // (generated from nginx-with-site.conf by scripts/gen-railway-configs.mjs).
 //
+// Known limits (a route these miss is not checked, so keep to the shapes the
+// guard reads):
+//   - Only `<x>.register(<importedPlugin>, { prefix })` chains from server.ts
+//     are followed. An inline plugin (`register(async (app) => ..., { prefix })`)
+//     is not: its routes get the file's prefix, and a route registered on a
+//     receiver other than fastify / app / server / instance or a parameter
+//     typed FastifyInstance is not seen at all.
+//   - A gate counts only in preHandler / onRequest / preValidation, a
+//     file-level addHook, or a handler whose first statement is
+//     `if (!(await require...(request, reply))) return;`. A secret check
+//     written further inside a handler body is not detected, so such a route
+//     is classed internal-only only when its path has an `internal` segment.
+//   - Locations with a regex pattern that proxy_pass are skipped when mapping
+//     a route to its public URI (their URI mapping cannot be inverted); they
+//     still take part in location selection.
+//
 // Modes:
 //   (default)  exit 1 on any exposed internal-only route, any public route
 //              that no longer reaches its service, or a stale list entry.
