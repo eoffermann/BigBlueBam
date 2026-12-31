@@ -528,7 +528,10 @@ export const APP_SERVICES = [
     public_paths: [],
     env: {
       required: ['LIVEKIT_URL', 'REDIS_URL'],
-      optional: [],
+      // The offline transcription callback to banter-api's
+      // /v1/internal/transcription-callback sends INTERNAL_SERVICE_SECRET,
+      // and only to BANTER_API_INTERNAL_URL (src/callback_auth.py).
+      optional: ['INTERNAL_SERVICE_SECRET', 'BANTER_API_INTERNAL_URL'],
     },
   },
   {

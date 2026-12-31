@@ -1341,6 +1341,11 @@ services:
       DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       AGENT_SYSTEM_PROMPT: ${AGENT_SYSTEM_PROMPT:-}
+      # The offline transcription callback to banter-api's
+      # /v1/internal/transcription-callback carries this secret
+      # (X-Internal-Secret), sent only to BANTER_API_INTERNAL_URL.
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      BANTER_API_INTERNAL_URL: http://banter-api:4002
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:4003/health"]
       interval: 15s
