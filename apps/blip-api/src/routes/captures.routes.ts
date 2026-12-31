@@ -10,13 +10,14 @@ import { requireAuth } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import { getDriver } from '../lib/storage.js';
 import { ForbiddenError, ValidationError } from '../services/errors.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const PRESIGN_TTL_SEC = 900;
 
 export default async function capturesRoutes(fastify: FastifyInstance) {
   fastify.get<{ Params: { ref: string }; Querystring: { thumb?: string } }>(
     '/captures/:ref/url',
-    { preHandler: [requireAuth, fastify.requireCan('blip.entry.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.entry.read')] },
     async (request, reply) => {
       try {
         const prefix = `${request.user!.active_org_id}/blip/`;

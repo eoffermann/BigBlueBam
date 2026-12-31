@@ -12,8 +12,9 @@
  *   { "type": "entry", "entry": {...} }         // live, as they arrive
  *   { "type": "error", "code", "message" }
  *   { "type": "ping" }                          // 25s keepalive
- * A caller whose role lacks blip.entry.read is closed with 4003
- * PERMISSION_DENIED before any frame is served.
+ * A caller below the org viewer role (in every enforcement mode), or whose
+ * role lacks blip.entry.read, is closed with 4003 PERMISSION_DENIED before
+ * any frame is served.
  *
  * Read-only fanout: all writes go through the ingest edge + authenticated REST.
  * TODO(backpressure): per-socket delivery ceiling + `sampling` notices (§8.3).
@@ -61,10 +62,12 @@ export default async function wsRoutes(fastify: FastifyInstance) {
       }
     };
 
-    // The role must hold blip.entry.read before any entry is served. A
-    // refusal closes the socket with the contract code (4003 when denied).
+    // The role must hold blip.entry.read before any entry is served, and the
+    // caller must be an org viewer or higher in every enforcement mode (as
+    // the REST entry query's requireOrgRole('viewer')). A refusal closes the
+    // socket with the contract code (4003 when denied).
     const permitted = fastify
-      .checkPermission(request, SOCKET_PERMISSION)
+      .checkPermission(request, SOCKET_PERMISSION, { min_role: 'viewer' })
       .catch(() => 'unavailable' as const)
       .then((check) => {
         const refusal = wsRefusalForPermissionCheck(check);

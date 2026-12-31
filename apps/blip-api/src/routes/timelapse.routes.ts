@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { requireAuth, requireScope } from '../plugins/auth.js';
 import { sendError } from '../lib/send-error.js';
 import * as timelapseService from '../services/timelapse.service.js';
+import { requireOrgRole } from '@bigbluebam/permissions';
 
 const createTimelapseSchema = z.object({
   filter: z.record(z.unknown()).nullable().optional(),
@@ -21,7 +22,7 @@ export default async function timelapseRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/timelapse — queue a timelapse compilation job.
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/timelapse',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('blip.timelapse.create')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('blip.timelapse.create')] },
     async (request, reply) => {
       try {
         const body = createTimelapseSchema.parse(request.body ?? {});
@@ -41,7 +42,7 @@ export default async function timelapseRoutes(fastify: FastifyInstance) {
   // GET /timelapse/:id — job status + video asset ref when ready.
   fastify.get<{ Params: { id: string } }>(
     '/timelapse/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blip.timelapse.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.timelapse.read')] },
     async (request, reply) => {
       try {
         const job = await timelapseService.getJob(request.params.id, request.user!.active_org_id);
@@ -55,7 +56,7 @@ export default async function timelapseRoutes(fastify: FastifyInstance) {
   // GET /apps/:id/timelapse — list timelapse jobs for an app.
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/timelapse',
-    { preHandler: [requireAuth, fastify.requireCan('blip.timelapse.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.timelapse.read')] },
     async (request, reply) => {
       try {
         const jobs = await timelapseService.listJobs(request.params.id, request.user!.active_org_id);

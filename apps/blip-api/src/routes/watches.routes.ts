@@ -63,7 +63,7 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   // GET /apps/:id/watches — list watches for an app.
   fastify.get<{ Params: { id: string } }>(
     '/apps/:id/watches',
-    { preHandler: [requireAuth, fastify.requireCan('blip.watch.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.watch.read')] },
     async (request, reply) => {
       try {
         const rows = await watchService.listWatches(request.params.id, request.user!.active_org_id);
@@ -78,7 +78,7 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/watches/test',
     // A dry run that writes nothing: 'read' API keys may call it.
-    { preHandler: [requireAuth, fastify.requireCan('blip.watch.test')], config: { readScopeAllowed: true } },
+    { preHandler: [requireAuth, requireOrgRole('member'), fastify.requireCan('blip.watch.test')], config: { readScopeAllowed: true } },
     async (request, reply) => {
       try {
         const body = testSchema.parse(request.body);
@@ -93,7 +93,7 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   // GET /watches/:id — watch detail.
   fastify.get<{ Params: { id: string } }>(
     '/watches/:id',
-    { preHandler: [requireAuth, fastify.requireCan('blip.watch.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.watch.read')] },
     async (request, reply) => {
       try {
         const row = await watchService.getWatch(request.params.id, request.user!.active_org_id);
@@ -166,7 +166,7 @@ export default async function watchesRoutes(fastify: FastifyInstance) {
   // GET /watches/:id/history — recent firings of a watch.
   fastify.get<{ Params: { id: string } }>(
     '/watches/:id/history',
-    { preHandler: [requireAuth, fastify.requireCan('blip.watch.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.watch.read')] },
     async (request, reply) => {
       try {
         const rows = await watchService.watchHistory(request.params.id, request.user!.active_org_id);

@@ -56,7 +56,7 @@ export default async function entriesRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/entries/query',
     // A read-only query: 'read' API keys may call it.
-    { preHandler: [requireAuth, fastify.requireCan('blip.entry.read')], config: { readScopeAllowed: true } },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.entry.read')], config: { readScopeAllowed: true } },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;
@@ -96,7 +96,7 @@ export default async function entriesRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/entries/tail — incremental pull, seq > cursor (member)
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/entries/tail',
-    { preHandler: [requireAuth, fastify.requireCan('blip.entry.read')] },
+    { preHandler: [requireAuth, requireOrgRole('viewer'), fastify.requireCan('blip.entry.read')] },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;
@@ -161,7 +161,7 @@ export default async function entriesRoutes(fastify: FastifyInstance) {
   // POST /apps/:id/entries/export — freeze a collection to a Bin JSONL asset (member)
   fastify.post<{ Params: { id: string } }>(
     '/apps/:id/entries/export',
-    { preHandler: [requireAuth, requireScope('read_write'), fastify.requireCan('blip.entry.export')] },
+    { preHandler: [requireAuth, requireScope('read_write'), requireOrgRole('member'), fastify.requireCan('blip.entry.export')] },
     async (request, reply) => {
       try {
         const orgId = request.user!.active_org_id;
