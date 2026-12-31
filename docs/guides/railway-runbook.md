@@ -324,6 +324,33 @@ End-to-end success means all of these are true:
 
 If any of those fail, the Railway service logs are the first place to look. `docs/guides/deployment.md` has a "Migration failures" troubleshooting section that applies to Railway too.
 
+## Public entry points: Cloudflare only
+
+Cloudflare, in front of the custom domain, should be the only public entry point to the stack:
+
+- **`frontend`: keep only the custom domain** under **frontend → Settings → Networking**, with no Railway-generated `*.up.railway.app` domain. Before deleting a generated domain, check in Cloudflare DNS that the custom domain's record points at the target Railway gave for the custom domain, not at the generated one.
+- **`Postgres`: no TCP proxy.** Services reach Postgres over the private network (`DATABASE_URL` on `*.railway.internal`), and so do the backup jobs. Remove any TCP proxy under **Postgres → Settings → Networking**.
+
+The one TCP proxy production needs is on `livekit`, for TURN-TLS (see `docs/livekit-networking-notes.md`).
+
+To check what is public, open each service's **Settings → Networking**, or list each service's domains with `railway status --json`. Railway sets `RAILWAY_TCP_PROXY_DOMAIN` on any service that has a TCP proxy, so checking variable *names* finds those.
+
+## Querying the production database (private route)
+
+Run SQL inside the `postgres` service over `railway ssh`, against localhost. This needs no public proxy. Run it from the Railway-linked checkout, after `railway login`. Wrap reads in a read-only transaction:
+
+```sh
+railway ssh --service postgres --environment production \
+  'PAGER=cat psql -X -w -At -P pager=off -h localhost -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}" -c "begin read only;" -c "SELECT count(*) FROM schema_migrations;" -c "rollback;"' \
+  < /dev/null
+```
+
+Put your query in place of the `SELECT`. The credentials come from the postgres service's own environment, so none appear on your command line. `< /dev/null` keeps the session from waiting for input.
+
+A shell opened with `railway ssh --service worker` does not carry the service's `DATABASE_URL`, so `psql "$DATABASE_URL"` there tries a local socket and fails. Use the postgres service as shown above.
+
+Do not add a TCP proxy to Postgres to get a desktop client connected. Run the query over `railway ssh` instead, or, for a GUI, use a short-lived tunnel and remove it again straight after.
+
 ## Known gotchas
 
 1. **Migration sidecar on upgrade.** Once you have an active Railway deploy, future updates just push commits to the branch — Railway auto-rebuilds the affected services. But the `migrate` service doesn't auto-run on every push: it only runs when its own source (the api image) rebuilds. If you add a new migration without any other api-image changes, trigger a manual redeploy of the `migrate` service from the Railway dashboard.
