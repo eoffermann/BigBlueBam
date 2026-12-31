@@ -44,13 +44,15 @@ describe('API key logins honor the agent kill switch in every service', () => {
   });
 
   it('the helpdesk agent-key path and the iCal feed honor it too', () => {
-    for (const rel of [
-      'helpdesk-api/src/lib/agent-auth.ts',
-      'helpdesk-api/src/routes/agent.routes.ts',
-      'api/src/routes/ical.routes.ts',
-    ]) {
+    for (const rel of ['helpdesk-api/src/lib/agent-auth.ts', 'api/src/routes/ical.routes.ts']) {
       const src = readFileSync(join(APPS, rel), 'utf8');
       expect(src, rel).toMatch(/agent_disabled/);
     }
+    // The agent routes verify keys only through the shared verifyAgentApiKey
+    // (lib/agent-auth.ts above), so they get the kill switch from there and
+    // keep no key lookup of their own.
+    const agentRoutes = readFileSync(join(APPS, 'helpdesk-api/src/routes/agent.routes.ts'), 'utf8');
+    expect(agentRoutes).toMatch(/verifyAgentApiKey\(/);
+    expect(agentRoutes).not.toMatch(/helpdeskAgentApiKeys\.key_hash/);
   });
 });
