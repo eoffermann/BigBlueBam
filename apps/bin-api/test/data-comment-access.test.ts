@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 
 // Commenting on a Bin structured-data item needs exactly what reading the
 // item needs: the asset lookup with the caller's org and visibility
@@ -78,6 +78,17 @@ vi.mock('../src/services/asset.service.js', async () => {
 const VIEWER = { id: '00000000-0000-4000-8000-0000000000e9', org_id: 'org', role: 'viewer', is_superuser: false };
 
 describe('Bin data comments need read access to the item', () => {
+  // data.service.js pulls in @bigbluebam/structured-data (every codec), so
+  // its first import takes seconds on a loaded machine. Load it once here,
+  // under the hook's own timeout, so that cost is not billed to whichever
+  // test happens to run first.
+  let svc: typeof import('../src/services/data.service.js');
+  let NotFoundError: typeof import('../src/services/asset.service.js').NotFoundError;
+  beforeAll(async () => {
+    svc = await import('../src/services/data.service.js');
+    ({ NotFoundError } = await import('../src/services/asset.service.js'));
+  }, 60_000);
+
   beforeEach(() => {
     vi.clearAllMocks();
     h.comments = COMMENTS;
@@ -91,8 +102,6 @@ describe('Bin data comments need read access to the item', () => {
   });
 
   it('refuses a caller who cannot read the item, before writing', async () => {
-    const svc = await import('../src/services/data.service.js');
-    const { NotFoundError } = await import('../src/services/asset.service.js');
     h.getAsset.mockRejectedValueOnce(new NotFoundError('Asset not found'));
     await expect(svc.createComment(ASSET, VIEWER as never, { shape: 'record', body: 'hi' })).rejects.toMatchObject({
       statusCode: 404,
@@ -102,7 +111,6 @@ describe('Bin data comments need read access to the item', () => {
   });
 
   it('refuses a reply to a comment that exists, but on another item', async () => {
-    const svc = await import('../src/services/data.service.js');
     await expect(
       svc.createComment(ASSET, VIEWER as never, { shape: 'record', body: 'reply', thread_parent_id: OTHER_ASSET_COMMENT }),
     ).rejects.toMatchObject({ statusCode: 404 });
@@ -110,7 +118,6 @@ describe('Bin data comments need read access to the item', () => {
   });
 
   it('accepts a comment and a reply on an item the caller can read', async () => {
-    const svc = await import('../src/services/data.service.js');
     await expect(svc.createComment(ASSET, VIEWER as never, { shape: 'record', body: 'hi' })).resolves.toMatchObject({
       id: 'new-comment',
     });
