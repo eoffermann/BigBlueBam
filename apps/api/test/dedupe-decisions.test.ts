@@ -266,12 +266,12 @@ describe('dedupe-decisions service: one row per pair per org', () => {
         expect(res.created).toBe(true);
         expect(res.data.org_id).toBe(org);
       }
-      // Probe, insert and conflict target all use the index key.
+      // Probe and insert use the index key; the conflict clause names no
+      // target so it also works before 0425 is applied.
       const probe = dialect.sqlToQuery(probeWhere.mock.calls[0]![0]);
       expect(probe.params).toEqual([org, 'bond.contact', idA, idB]);
       expect(ins.values.mock.calls[0]![0]).toMatchObject({ org_id: org, entity_type: 'bond.contact', id_a: idA, id_b: idB });
-      const target = ins.onConflictDoNothing.mock.calls[0]![0].target.map((c: any) => c.name);
-      expect(target).toEqual(['org_id', 'entity_type', 'id_a', 'id_b']);
+      expect(ins.onConflictDoNothing.mock.calls[0]?.[0]).toBeUndefined();
     }
   });
 

@@ -216,11 +216,12 @@ export async function recordDecision(
       confidence_at_decision: input.confidence !== undefined ? String(input.confidence) : null,
       resurface_after: input.resurface_after ?? null,
     })
-    // The same key as the probe above and uq_dedupe_org_pair (0425): one row
-    // per pair per org.
-    .onConflictDoNothing({
-      target: [dedupeDecisions.org_id, dedupeDecisions.entity_type, dedupeDecisions.id_a, dedupeDecisions.id_b],
-    })
+    // No conflict target on purpose: this matches whichever unique index the
+    // database has. With 0425 that is uq_dedupe_org_pair (one row per pair per
+    // org, the probe's key). If this code runs before 0425 is applied, a named
+    // four-column target would fail every insert; untargeted, only a
+    // cross-org collision on the old index falls back to an error.
+    .onConflictDoNothing()
     .returning();
   if (!inserted) {
     // A concurrent write in this org created the row between the probe and
