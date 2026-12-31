@@ -14,12 +14,13 @@
  *       * helpdesk agents of the org (packages/shared helpdesk-agent.ts:
  *         owner, admin, SuperUser, or a member holding a live helpdesk
  *         agent key);
- *       * participants: a Bam user who has posted on the ticket as an
- *         agent (ticket_messages author_type 'agent'), or the assignee of
- *         the Bam task the ticket is linked to (tickets carry no assignee
- *         of their own);
+ *       * participants of role member or above in the org: a Bam user who
+ *         has posted on the ticket as an agent (ticket_messages author_type
+ *         'agent'), or the assignee of the Bam task the ticket is linked to
+ *         (tickets carry no assignee of their own). A Viewer or Guest never
+ *         qualifies this way;
  *       * for a ticket linked to a project, members of that project (any
- *         role, as before).
+ *         role, Viewers included, as before).
  *
  * There is no requester mapping to a Bam user (helpdesk_users has no Bam
  * user column, so a customer is never the Bam asker) and no ticket watcher
@@ -43,20 +44,48 @@ export function ticketFromSql(p = 'p', hu = 'hu'): SQL {
   );
 }
 
-/** SQL boolean: `userId` is a participant of ticket `t`. */
-export function ticketParticipantSql(userId: string): SQL {
+/**
+ * SQL boolean: `userId`'s role in org `orgSql` is not Viewer or Guest. A
+ * membership with no built-in role (a custom group, or no group row) counts
+ * as member, as role-resolver.ts and isHelpdeskAgent read it. Callers check
+ * the org membership itself separately.
+ */
+export function notViewerOrGuestSql(userId: string, orgSql: SQL): SQL {
+  return sql`NOT EXISTS (
+      SELECT 1 FROM account_group_memberships fagm
+        JOIN permission_groups fpg ON fpg.id = fagm.group_id
+       WHERE fagm.user_id = ${userId}
+         AND fagm.scope_type = 'org'
+         AND fagm.scope_id = ${orgSql}
+         AND fpg.legacy_role IN ('viewer', 'guest')
+    )`;
+}
+
+/**
+ * SQL boolean: `userId` is a participant of ticket `t` (posted on it as an
+ * agent, or assigned its linked task) AND holds the role member or above in
+ * the ticket's org. The floor keeps a Viewer or Guest (including a former
+ * agent demoted to one, or a Guest someone assigned the linked task) from
+ * reaching the ticket and its attachment links this way; a member who lost
+ * agent status keeps the tickets they took part in. SuperUsers, owners and
+ * admins reach every ticket of the org as helpdesk agents anyway.
+ */
+export function ticketParticipantSql(userId: string, p = 'p', hu = 'hu'): SQL {
   return sql`(
-    EXISTS (
-      SELECT 1 FROM ticket_messages tm
-       WHERE tm.ticket_id = t.id
-         AND tm.author_type = 'agent'
-         AND tm.author_id = ${userId}
+    (
+      EXISTS (
+        SELECT 1 FROM ticket_messages tm
+         WHERE tm.ticket_id = t.id
+           AND tm.author_type = 'agent'
+           AND tm.author_id = ${userId}
+      )
+      OR EXISTS (
+        SELECT 1 FROM tasks tt
+         WHERE tt.id = t.task_id
+           AND tt.assignee_id = ${userId}
+      )
     )
-    OR EXISTS (
-      SELECT 1 FROM tasks tt
-       WHERE tt.id = t.task_id
-         AND tt.assignee_id = ${userId}
-    )
+    AND ${notViewerOrGuestSql(userId, ticketOrgSql(p, hu))}
   )`;
 }
 

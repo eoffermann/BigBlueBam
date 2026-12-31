@@ -69,7 +69,11 @@ export interface AssignmentNotificationFacts {
 
 export interface AssignmentNotificationPlan {
   channels: NotificationChannel[];
-  /** Write the in-app (bell) notification row. */
+  /**
+   * Write the in-app (bell) notification row and the Banter Feed
+   * "assigned to me" entry. False only when the assignee turned off
+   * "Task assigned to me".
+   */
   bell: boolean;
 }
 
@@ -78,7 +82,8 @@ export interface AssignmentNotificationPlan {
  *
  *   - The "Task assigned to me" preference (notification_prefs.assigned,
  *     on unless set to false, as the Settings page reads it) turns off the
- *     email, the Banter DM and the bell row together.
+ *     email, the Banter DM, the bell row and the Banter Feed "assigned to
+ *     me" entry together.
  *   - The Banter DM is sent as the actor, so it is skipped when the actor is
  *     an agent or a service account (a DM that looks like it came from a
  *     person would mislead) and for import runs (one DM per imported row).

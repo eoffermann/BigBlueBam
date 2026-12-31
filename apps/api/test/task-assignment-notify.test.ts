@@ -170,13 +170,23 @@ describe('task assignment notification', () => {
     expect(dms()).toHaveLength(0);
   });
 
-  it('sends nothing when the assignee turned off "Task assigned to me"', async () => {
+  it('sends nothing, and adds no Banter Feed entry, when the assignee turned off "Task assigned to me"', async () => {
     rows.assigneePrefs = { assigned: false };
     await updateTask(TASK_ID, { assignee_id: ASSIGNEE_ID }, ACTOR_ID);
-    await settle(true);
+    await settle(false);
     expect(emails()).toBe(0);
     expect(bells()).toBe(0);
     expect(dms()).toHaveLength(0);
+    expect(vi.mocked(enqueueFeedFanin)).not.toHaveBeenCalled();
+  });
+
+  it('adds the Banter Feed "assigned to me" entry when the preference is on', async () => {
+    await updateTask(TASK_ID, { assignee_id: ASSIGNEE_ID }, ACTOR_ID);
+    await settle(true);
+    expect(vi.mocked(enqueueFeedFanin)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(enqueueFeedFanin).mock.calls[0]![0]).toMatchObject({
+      direct_recipients: [expect.objectContaining({ user_id: ASSIGNEE_ID, category: 'bam.task.assigned_to_me' })],
+    });
   });
 
   it('skips only the DM for an import run', async () => {

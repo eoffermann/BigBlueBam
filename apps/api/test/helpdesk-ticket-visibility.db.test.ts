@@ -99,6 +99,7 @@ const GROUP = {
   owner: '11111111-1111-4111-8111-111111111111',
   member: '33333333-3333-4333-8333-333333333333',
   viewer: '44444444-4444-4444-8444-444444444444',
+  guest: '55555555-5555-4555-8555-555555555555',
 } as const;
 
 async function seed(tx: Tx) {
@@ -168,9 +169,38 @@ async function seed(tx: Tx) {
     sql`insert into helpdesk_ticket_attachments (ticket_id, uploaded_by, filename, content_type, size_bytes, storage_key, scan_status)
         values (${ticketB}, ${customerB}, 'invoice.pdf', 'application/pdf', 10, ${`k-${tag}`}, 'clean') returning id`,
   );
+
+  // Viewer and Guest participants of ticketB (posted on it as an agent,
+  // e.g. before being demoted), and a Guest assigned the task linked to a
+  // second unlinked ticket.
+  const guestParticipantB = await makeUser([[orgB, 'guest']]);
+  const viewerParticipantB = await makeUser([[orgB, 'viewer']]);
+  for (const author of [guestParticipantB, viewerParticipantB]) {
+    await tx.execute(sql`
+      insert into ticket_messages (ticket_id, author_type, author_id, author_name, body)
+      values (${ticketB}, 'agent', ${author}, 'Former agent', 'Earlier reply')`);
+  }
+  const guestAssigneeB = await makeUser([[orgB, 'guest']]);
+  const taskB2 = await one(
+    tx,
+    sql`insert into tasks (project_id, title, assignee_id, human_id) values (${projectB}, 'Guest follow up', ${guestAssigneeB}, ${`T2-${tag}`}) returning id`,
+  );
+  const ticketB2 = await one(
+    tx,
+    sql`insert into tickets (helpdesk_user_id, subject, description, task_id)
+        values (${customerB}, 'Refund', 'Org B customer', ${taskB2}) returning id`,
+  );
+  await tx.execute(sql`
+    insert into ticket_activity_log (ticket_id, actor_type, action) values (${ticketB2}, 'system', 'ticket.created')`);
+  // A Member who posted on that ticket as an agent keeps access (control).
+  const memberParticipantB2 = await makeUser([[orgB, 'member']]);
+  await tx.execute(sql`
+    insert into ticket_messages (ticket_id, author_type, author_id, author_name, body)
+    values (${ticketB2}, 'agent', ${memberParticipantB2}, 'Member', 'Reply')`);
   return {
     orgA, orgB, ownerB, keyMemberB, plainMemberB, viewerB, participantB, assigneeB,
     memberA, ownerA, agentBoth, ticketB, attachmentB,
+    guestParticipantB, viewerParticipantB, guestAssigneeB, ticketB2, memberParticipantB2,
   };
 }
 
@@ -289,6 +319,62 @@ describe.skipIf(!reachable)('helpdesk ticket with no project (real Postgres)', (
           const access = await preflightAccess(caller, 'helpdesk.ticket', s.ticketB, { scopeOrgId: s.orgB });
           expect(access.allowed, caller).toBe(sees);
         }
+      } finally {
+        await app.close();
+        holder.user = null;
+      }
+    });
+  });
+
+  it('denies a Guest or Viewer participant and a Guest linked-task assignee in single, bulk, activity and attachments', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      const cases: Array<[string, string]> = [
+        [s.guestParticipantB, s.ticketB],
+        [s.viewerParticipantB, s.ticketB],
+        [s.guestAssigneeB, s.ticketB2],
+      ];
+      const app = await buildApp();
+      try {
+        for (const [asker, ticket] of cases) {
+          expect(await both(asker, s.orgB, ticket), asker).toEqual({ allowed: false, reason: 'not_found' });
+          holder.user = { id: asker, org_id: s.orgB, active_org_id: s.orgB, role: 'guest', is_superuser: false };
+          const activity = await app.inject({
+            method: 'GET',
+            url: `/v1/activity/unified?entity_type=helpdesk.ticket&entity_id=${ticket}`,
+          });
+          expect(activity.json().data, asker).toEqual([]);
+          const list = await app.inject({
+            method: 'GET',
+            url: `/v1/attachments?entity_type=helpdesk.ticket&entity_id=${ticket}`,
+          });
+          expect(list.statusCode, asker).toBe(404);
+        }
+        const get = await app.inject({ method: 'GET', url: `/v1/attachments/${s.attachmentB}` });
+        expect(get.statusCode).toBe(404);
+      } finally {
+        await app.close();
+        holder.user = null;
+      }
+    });
+  });
+
+  it('still allows a Member participant, in single, bulk and activity', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      expect(await both(s.memberParticipantB2, s.orgB, s.ticketB2)).toEqual({
+        allowed: true,
+        reason: 'ok',
+        entity_org_id: s.orgB,
+      });
+      const app = await buildApp();
+      try {
+        holder.user = { id: s.memberParticipantB2, org_id: s.orgB, active_org_id: s.orgB, role: 'member', is_superuser: false };
+        const activity = await app.inject({
+          method: 'GET',
+          url: `/v1/activity/unified?entity_type=helpdesk.ticket&entity_id=${s.ticketB2}`,
+        });
+        expect(activity.json().data).toHaveLength(1);
       } finally {
         await app.close();
         holder.user = null;

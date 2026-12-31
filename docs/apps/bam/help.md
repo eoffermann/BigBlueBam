@@ -553,6 +553,20 @@ Bam delivers in-app notifications.
 To review notifications, open your notifications list; you can mark a single
 notification read, or mark all read.
 
+When someone assigns you a task, Bam tells you in up to four places: an email,
+a notification in your list, a Banter direct message from the person who
+assigned it, and an **assigned to me** entry in your Banter Feed. You hear about
+it only when the assignee actually changes to you, not when you assign yourself
+or a task is saved again with the same assignee.
+
+To stop these, open **/settings**, choose the **Notifications** tab, and turn off
+**Task assigned to me**. That one switch turns off all four: the email, the
+notification, the Banter message and the Feed entry.
+
+There is no Banter message when the assignment comes from an import, or from an
+AI agent or service account. You still get the email, the notification and the
+Feed entry, unless you turned them off.
+
 ### Cross-app integrations
 
 Bam connects to other apps in the suite:

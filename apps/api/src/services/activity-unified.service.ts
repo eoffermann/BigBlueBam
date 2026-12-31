@@ -2,6 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { liveHelpdeskAgentKeySql } from '../middleware/require-helpdesk-agent.js';
 import {
+  notViewerOrGuestSql,
   ticketFromSql,
   ticketOrgSql,
   ticketParticipantSql,
@@ -179,14 +180,7 @@ function callerInActiveOrg(caller: UnifiedActivityCallerCtx) {
  */
 function callerIsKeyHoldingMember(caller: UnifiedActivityCallerCtx) {
   return sql`(
-                 NOT EXISTS (
-                   SELECT 1 FROM account_group_memberships agm
-                     JOIN permission_groups pg ON pg.id = agm.group_id
-                    WHERE agm.user_id = ${caller.user_id}
-                      AND agm.scope_type = 'org'
-                      AND agm.scope_id = ${caller.active_org_id}
-                      AND pg.legacy_role IN ('viewer', 'guest')
-                 )
+                 ${notViewerOrGuestSql(caller.user_id, sql`${caller.active_org_id}`)}
                  AND ${liveHelpdeskAgentKeySql(caller.user_id)}
                )`;
 }
@@ -228,7 +222,7 @@ function visibilityGate(caller: UnifiedActivityCallerCtx) {
            AND ${callerInActiveOrg(caller)}
            AND (
                  ${callerIsOrgAdmin(caller, sql`${callerOrg}`)}
-              OR ${ticketParticipantSql(callerId)}
+              OR ${ticketParticipantSql(callerId, 'p2', 'hu')}
               OR ${ticketProjectMemberSql(callerId)}
               OR ${callerIsKeyHoldingMember(caller)}
            )

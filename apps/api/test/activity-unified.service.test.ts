@@ -115,7 +115,9 @@ describe('activity-unified.service internals', () => {
       // Helpdesk: the ticket's org must be the active org.
       expect(text).toContain('(CASE WHEN t.project_id IS NOT NULL THEN p2.org_id ELSE hu.org_id END) = $');
       // Key holders count only as members, never as viewers or guests.
-      expect(text).toContain("pg.legacy_role IN ('viewer', 'guest')");
+      // Key holders and participants count only as members, never as
+      // viewers or guests (one floor for both).
+      expect(text.match(/fpg\.legacy_role IN \('viewer', 'guest'\)/g)).toHaveLength(2);
       expect(text).toContain('helpdesk_agent_api_keys');
     });
   });

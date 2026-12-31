@@ -1073,25 +1073,29 @@ export async function updateTask(
         }
 
         // Banter Feed: the new assignee gets a direct (Path A) entry. Assigned
-        // is direct-only — no broad surfacing (§8).
-        const nowIso = new Date().toISOString();
-        enqueueFeedFanin({
-          entity_type: 'bam.task',
-          entity_id: task.id,
-          source: 'bam',
-          org_id: orgId,
-          actor_id: actorId ?? null,
-          project_id: task.project_id,
-          published_at: nowIso,
-          last_activity_at: nowIso,
-          direct_recipients: [
-            {
-              user_id: data.assignee_id,
-              relationship_flags: RELATIONSHIP_FLAGS.ASSIGNEE,
-              category: 'bam.task.assigned_to_me',
-            },
-          ],
-        }).catch(() => {});
+        // is direct-only — no broad surfacing (§8). The same "Task assigned
+        // to me" preference that turns off the email, DM and bell turns
+        // off this entry (plan.bell is false only then).
+        if (plan.bell) {
+          const nowIso = new Date().toISOString();
+          enqueueFeedFanin({
+            entity_type: 'bam.task',
+            entity_id: task.id,
+            source: 'bam',
+            org_id: orgId,
+            actor_id: actorId ?? null,
+            project_id: task.project_id,
+            published_at: nowIso,
+            last_activity_at: nowIso,
+            direct_recipients: [
+              {
+                user_id: data.assignee_id,
+                relationship_flags: RELATIONSHIP_FLAGS.ASSIGNEE,
+                category: 'bam.task.assigned_to_me',
+              },
+            ],
+          }).catch(() => {});
+        }
       }
     }).catch(() => {});
   }
