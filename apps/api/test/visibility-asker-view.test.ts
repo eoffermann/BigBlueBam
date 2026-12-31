@@ -20,9 +20,28 @@ const { env, loadCtx } = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/env.js', () => ({ env }));
+// The table mock, except that a select returns only the columns it asks
+// for, as Postgres does: code that leaves a column out of its select list
+// sees it as undefined.
 vi.mock('../src/db/index.js', async () => {
   const m = await import('./helpers/table-mock-db.js');
-  return { db: m.mockDb, connection: { end: vi.fn() } };
+  const db = {
+    ...m.mockDb,
+    select: (fields?: Record<string, unknown>) => {
+      const chain = m.mockDb.select(fields);
+      if (!fields) return chain;
+      const keys = Object.keys(fields);
+      const rawThen = chain.then;
+      chain.then = (onOk: (v: unknown) => unknown, onErr?: (e: unknown) => unknown) =>
+        rawThen
+          .call(chain, (rows: Array<Record<string, unknown>>) =>
+            rows.map((r) => Object.fromEntries(keys.map((k) => [k, r[k]]))),
+          )
+          .then(onOk, onErr);
+      return chain;
+    },
+  };
+  return { db, connection: { end: vi.fn() } };
 });
 vi.mock('../src/services/permissions.service.js', () => ({
   loadPermissionContextForUser: loadCtx,
@@ -54,10 +73,34 @@ function seedAsker(role: string, isSuperuser = false, member = true) {
     'account_group_memberships',
     matching(member ? [{ scope_id: ORG, legacy_role: role, user_id: ASKER }] : [], 'user_id'),
   );
-  setRows('project_memberships', matching([{ id: 'pm-1', project_id: PROJECT_IN, user_id: ASKER }], 'project_id', 'user_id'));
+  // Memberships the way Postgres answers: rows in the queried projects,
+  // narrowed to a user only when the query names one. OTHER's membership
+  // of PROJECT_OUT is what a query that forgot the user would find.
+  const memberships: Row[] = [
+    { id: 'pm-1', project_id: PROJECT_IN, user_id: ASKER },
+    { id: 'pm-2', project_id: PROJECT_OUT, user_id: OTHER },
+  ];
+  setRows('project_memberships', (call: Call) => {
+    const namesUser = memberships.some((m) => call.params.includes(m.user_id));
+    return memberships.filter(
+      (m) => call.params.includes(m.project_id) && (!namesUser || call.params.includes(m.user_id)),
+    );
+  });
 }
 
-/** n rows of each bulk type, covering every branch of each type's rule. */
+const PROJECTS = [PROJECT_IN, PROJECT_OUT, null] as const;
+const PEOPLE = [ASKER, OTHER] as const;
+
+/**
+ * n rows of each bulk type. Each row's index is decoded into independent
+ * choices, so with n >= 48 every combination below appears:
+ *   Brief:  visibility x project x creator x collaborator (3 x 3 x 2 x 2)
+ *   Beacon: visibility x project x owner x creator        (4 x 3 x 2 x 2)
+ *   Bond:   owner x soft-deleted
+ * That includes project-visibility documents and entries in PROJECT_IN and
+ * PROJECT_OUT that the asker neither owns nor created, which only the
+ * project-membership branch decides.
+ */
 function seedEntities(n: number) {
   const deals: Row[] = [];
   const contacts: Row[] = [];
@@ -67,25 +110,28 @@ function seedEntities(n: number) {
   const briefVis = ['organization', 'private', 'project'];
   const beaconVis = ['Organization', 'Private', 'Project', 'Public'];
   for (let i = 0; i < n; i++) {
-    const owner = i % 2 === 0 ? ASKER : OTHER;
-    const project = i % 3 === 0 ? PROJECT_IN : i % 3 === 1 ? PROJECT_OUT : null;
-    deals.push({ id: `deal-${i}`, organization_id: ORG, owner_id: owner, deleted_at: i % 7 === 0 ? new Date() : null });
-    contacts.push({ id: `contact-${i}`, organization_id: ORG, owner_id: owner, deleted_at: null });
+    const owner = PEOPLE[i % 2];
+    deals.push({ id: `deal-${i}`, organization_id: ORG, owner_id: owner, deleted_at: Math.floor(i / 2) % 2 === 0 ? new Date() : null });
+    contacts.push({ id: `contact-${i}`, organization_id: ORG, owner_id: owner, deleted_at: Math.floor(i / 2) % 2 === 1 ? new Date() : null });
+
     docs.push({
       id: `doc-${i}`,
       org_id: ORG,
-      project_id: project,
-      created_by: i % 5 === 0 ? ASKER : OTHER,
-      visibility: briefVis[i % briefVis.length],
+      visibility: briefVis[i % 3],
+      project_id: PROJECTS[Math.floor(i / 3) % 3],
+      created_by: PEOPLE[Math.floor(i / 9) % 2],
     });
-    if (i % 4 === 0) collaborators.push({ id: `collab-${i}`, document_id: `doc-${i}`, user_id: ASKER });
+    if (Math.floor(i / 18) % 2 === 1) {
+      collaborators.push({ id: `collab-${i}`, document_id: `doc-${i}`, user_id: ASKER });
+    }
+
     entries.push({
       id: `entry-${i}`,
       organization_id: ORG,
-      project_id: project,
-      created_by: OTHER,
-      owned_by: owner,
-      visibility: beaconVis[i % beaconVis.length],
+      visibility: beaconVis[i % 4],
+      project_id: PROJECTS[Math.floor(i / 4) % 3],
+      owned_by: PEOPLE[Math.floor(i / 12) % 2],
+      created_by: PEOPLE[Math.floor(i / 24) % 2],
     });
   }
   setRows('bond_deals', matching(deals, 'id'));
@@ -137,7 +183,7 @@ describe('loadAskerVisibility', () => {
   for (const role of ['member', 'viewer', 'admin']) {
     it(`answers each item exactly as preflightAccess does (role ${role})`, async () => {
       seedAsker(role);
-      const items = seedEntities(36);
+      const items = seedEntities(48);
       const view = await loadAskerVisibility(ASKER, ORG);
       const many = await view!.checkMany(items);
       const single = [];
@@ -150,6 +196,44 @@ describe('loadAskerVisibility', () => {
       expect(many.some((r) => !r.allowed)).toBe(true);
     });
   }
+
+  it('decides project-visibility rows by the asker\'s own project membership', async () => {
+    seedAsker('member');
+    const items = seedEntities(48);
+    const view = await loadAskerVisibility(ASKER, ORG);
+    const many = await view!.checkMany(items);
+    const at = (type: string, id: string) =>
+      many[items.findIndex((it) => it.entity_type === type && it.entity_id === id)];
+    // Project visibility, created by OTHER, no collaborator row: doc-11 is
+    // in PROJECT_IN, doc-14 in PROJECT_OUT.
+    expect(at('brief.document', 'doc-11')).toMatchObject({ allowed: true });
+    expect(at('brief.document', 'doc-14')).toMatchObject({ allowed: false, reason: 'not_project_member' });
+    // Project visibility, owned and created by OTHER: entry-38 is in
+    // PROJECT_IN, entry-42 in PROJECT_OUT.
+    expect(at('beacon.entry', 'entry-38')).toMatchObject({ allowed: true });
+    expect(at('beacon.entry', 'entry-42')).toMatchObject({ allowed: false, reason: 'beacon_project_not_member' });
+  });
+
+  it('denies a soft-deleted Bond deal in a bulk check', async () => {
+    seedAsker('admin');
+    setRows(
+      'bond_deals',
+      matching(
+        [
+          { id: 'deal-live', organization_id: ORG, owner_id: OTHER, deleted_at: null },
+          { id: 'deal-gone', organization_id: ORG, owner_id: OTHER, deleted_at: new Date() },
+        ],
+        'id',
+      ),
+    );
+    const view = await loadAskerVisibility(ASKER, ORG);
+    const [live, gone] = await view!.checkMany([
+      { entity_type: 'bond.deal', entity_id: 'deal-live' },
+      { entity_type: 'bond.deal', entity_id: 'deal-gone' },
+    ]);
+    expect(live).toMatchObject({ allowed: true });
+    expect(gone).toEqual({ allowed: false, reason: 'not_found' });
+  });
 
   it('keeps the query count fixed for 800 Beacon, Brief and Bond items', async () => {
     seedAsker('member');

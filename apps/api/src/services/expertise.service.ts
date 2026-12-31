@@ -321,6 +321,7 @@ async function fetchBriefSignals(
     SELECT id, title, created_by, updated_at
       FROM brief_documents
      WHERE org_id = ${orgId}::uuid
+       AND archived_at IS NULL
        AND to_tsvector('english',
                        coalesce(title, '') || ' ' || coalesce(plain_text, ''))
            @@ plainto_tsquery('english', ${topic})

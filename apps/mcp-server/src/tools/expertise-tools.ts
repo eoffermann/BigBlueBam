@@ -64,7 +64,7 @@ export function registerExpertiseTools(server: McpServer, api: ApiClient): void 
     description:
       "Rank the top subject-matter experts for a natural-language topic. Aggregates signals across Beacon ownership (default weight 3.0), Brief authorship (2.0), Bond coverage on deals and contacts (2.0), and Bam task activity (1.0). Each evidence event is dampened by an exponential time decay with a configurable half-life (default 90 days) so recent work dominates. Scores and evidence are built only from what BOTH the caller and the asker can see: Bam tasks in projects both are members of (a SuperUser's side reads the whole org), and Beacon, Brief and Bond items that pass can_access for both; anything hidden from either adds nothing to any score. asker_user_id defaults to the caller; naming another org member (the human an agent acts for) can only narrow the answer. topic_query needs at least 3 characters. Returns { topic, experts: [{ user_id, name, email, score, signals: [{ source, weight, evidence[] }] }] }.",
     input: {
-      topic_query: z.string().min(3).max(500).describe('Topic phrase (at least 3 characters)'),
+      topic_query: z.string().trim().min(3).max(500).describe('Topic phrase (at least 3 characters after trimming)'),
       asker_user_id: z
         .string()
         .uuid()

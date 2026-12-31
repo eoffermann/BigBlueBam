@@ -106,7 +106,10 @@ const BEACON = [
   { id: 'entry-org', title: 'Coconut radio guide', owned_by: MEMBER, updated_at: RECENT },
   { id: 'entry-private', title: 'Coconut radio private notes', owned_by: OWNER, updated_at: RECENT },
 ];
-const BRIEF = [{ id: 'doc-private', title: 'Coconut radio draft', created_by: OWNER, updated_at: RECENT }];
+const BRIEF = [
+  { id: 'doc-private', title: 'Coconut radio draft', created_by: OWNER, updated_at: RECENT, archived_at: null },
+  { id: 'doc-archived', title: 'Coconut radio old plan', created_by: OWNER, updated_at: RECENT, archived_at: RECENT },
+];
 const DEALS = [{ id: 'deal-owner', title: 'Coconut radio supply', owner_id: OWNER, updated_at: RECENT }];
 const CONTACTS = [{ id: 'contact-bob', title: 'Radio Operator', owner_id: BOB, updated_at: RECENT }];
 
@@ -115,6 +118,7 @@ const OWNER_VIEW = [
   'beacon.entry:entry-org',
   'beacon.entry:entry-private',
   'brief.document:doc-private',
+  'brief.document:doc-archived',
   'bond.deal:deal-owner',
   'bond.contact:contact-bob',
 ];
@@ -163,7 +167,9 @@ function answer(query: unknown): unknown[] {
     return rows;
   }
   if (text.includes('FROM beacon_entries')) return BEACON;
-  if (text.includes('FROM brief_documents')) return BRIEF;
+  if (text.includes('FROM brief_documents')) {
+    return text.includes('archived_at IS NULL') ? BRIEF.filter((d) => d.archived_at === null) : BRIEF;
+  }
   if (text.includes('FROM bond_deals')) return DEALS;
   if (text.includes('FROM bond_contacts')) return CONTACTS;
   return [];
@@ -331,6 +337,25 @@ describe('POST /v1/expertise/for-topic counts only rows both the caller and the 
     expect(res.statusCode).toBe(200);
     expect(experts(res)).toEqual([]);
     expect(mockExecute).not.toHaveBeenCalled();
+  });
+
+  it("a caller who cannot act in the org gets no experts, even when the asker's view is live", async () => {
+    mockLoadView.mockImplementation(async (viewer: string) =>
+      viewer === MEMBER_SVC
+        ? null
+        : { asker_user_id: viewer, is_superuser: false, checkMany: async (items: unknown[]) => items.map(() => ({ allowed: true, reason: 'ok' })) },
+    );
+    const res = await ask(app, 'memberService', OWNER);
+    expect(res.statusCode).toBe(200);
+    expect(experts(res)).toEqual([]);
+    expect(mockExecute).not.toHaveBeenCalled();
+  });
+
+  it('an archived Brief document adds neither score nor evidence', async () => {
+    const res = await ask(app, 'owner');
+    expect(res.statusCode).toBe(200);
+    expect(evidenceIds(res)).toContain('doc-private');
+    expect(evidenceIds(res)).not.toContain('doc-archived');
   });
 
   it('refuses a topic shorter than three characters', async () => {
