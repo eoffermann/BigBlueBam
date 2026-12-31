@@ -111,6 +111,13 @@ async function seed(tx: Tx) {
   const plainMember = await makeUser('member', 'member');
   const viewerWithKey = await makeUser('viewer', 'viewer');
   await addKey(viewerWithKey, false);
+  // A key whose expires_at has passed (not revoked).
+  const expiredKeyHolder = await makeUser('lapsed-agent', 'member');
+  await tx.execute(sql`
+    insert into helpdesk_agent_api_keys (bbb_user_id, name, key_hash, key_prefix, expires_at)
+    values (${expiredKeyHolder}, 'agent key', ${`hash-${tag}-${expiredKeyHolder}`}, 'hdag_', now() - interval '1 hour')`);
+  // A Viewer who is a member of the ticket's project.
+  const viewerProjectMember = await makeUser('viewer-pm', 'viewer');
   const projectMember = await makeUser('pm', 'member');
 
   const project = await one(
@@ -118,6 +125,7 @@ async function seed(tx: Tx) {
     sql`insert into projects (org_id, name, slug) values (${org}, 'Support', ${`hd-p-${tag}`}) returning id`,
   );
   await tx.execute(sql`insert into project_memberships (project_id, user_id) values (${project}, ${projectMember})`);
+  await tx.execute(sql`insert into project_memberships (project_id, user_id) values (${project}, ${viewerProjectMember})`);
   const hdUser = await one(
     tx,
     sql`insert into helpdesk_users (email, display_name, password_hash) values (${`c-${tag}@example.com`}, 'Customer', 'x') returning id`,
@@ -127,7 +135,10 @@ async function seed(tx: Tx) {
     sql`insert into tickets (helpdesk_user_id, subject, description, project_id)
         values (${hdUser}, 'Printer', 'It is on fire', ${project}) returning id`,
   );
-  return { org, owner, keyHolder, revokedKeyHolder, plainMember, viewerWithKey, projectMember, ticket };
+  return {
+    org, owner, keyHolder, revokedKeyHolder, expiredKeyHolder, plainMember, viewerWithKey,
+    viewerProjectMember, projectMember, ticket,
+  };
 }
 
 /** The single and the bulk answer for one asker; they must agree. */
@@ -178,6 +189,28 @@ describe.skipIf(!reachable)('helpdesk.ticket visibility for helpdesk agents (rea
       for (const asker of [s.revokedKeyHolder, s.viewerWithKey]) {
         expect(await both(asker, s.org, s.ticket)).toMatchObject({ allowed: false, reason: 'not_project_member' });
       }
+    });
+  });
+
+  it('does not count a key whose expires_at has passed', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      expect(await both(s.expiredKeyHolder, s.org, s.ticket)).toEqual({
+        allowed: false,
+        reason: 'not_project_member',
+        entity_org_id: s.org,
+      });
+    });
+  });
+
+  it('still lets a Viewer who is a member of the project see a linked ticket', async () => {
+    await inTx(async (tx) => {
+      const s = await seed(tx);
+      expect(await both(s.viewerProjectMember, s.org, s.ticket)).toEqual({
+        allowed: true,
+        reason: 'ok',
+        entity_org_id: s.org,
+      });
     });
   });
 });
