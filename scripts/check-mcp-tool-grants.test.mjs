@@ -30,6 +30,11 @@ test('the committed tree passes', () => {
   assert.ok(result.checked > 100, `expected many read-only tools to be checked, got ${result.checked}`);
 });
 
+test('without 0424 dedupe_list_pending refuses Viewers its route id still granted', () => {
+  const result = checkMcpToolGrants(ROOT, { exclude: ['0424_permissions_dedupe_pending_members_and_above.sql'] });
+  assert.ok(keys(result.under).has('dedupe_list_pending:viewer'));
+});
+
 test(`without ${FIX} the check fails on what it fixes, in both directions`, () => {
   const result = checkMcpToolGrants(ROOT, { exclude: [FIX] });
   const under = keys(result.under);
@@ -53,7 +58,8 @@ test(`without ${FIX} the check fails on what it fixes, in both directions`, () =
   ]) {
     assert.ok(under.has(key), `expected an under-grant finding for ${key}`);
   }
-  assert.ok(!under.has('dedupe_list_pending:viewer'), 'dedupe_list_pending is allowlisted');
+  // 0424 denies Viewers the route id too, so tool and route agree.
+  assert.ok(!under.has('dedupe_list_pending:viewer'), 'dedupe_list_pending agrees with its route');
   const over = keys(result.over);
   for (const key of ['beacon_query_save:viewer', 'blast_evaluate_segment:viewer', 'blast_preview_template:viewer']) {
     assert.ok(over.has(key), `expected an over-grant finding for ${key}`);
