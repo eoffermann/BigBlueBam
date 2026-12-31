@@ -41,6 +41,21 @@ import {
 const ORG = '11111111-1111-1111-1111-111111111111';
 const PROJECT = '22222222-2222-2222-2222-222222222222';
 const LABEL = '33333333-3333-3333-3333-333333333333';
+const USER = '44444444-4444-4444-4444-444444444444';
+
+/** Flatten a drizzle sql`` object into text (interpolated values appear inline). */
+function sqlText(node: unknown): string {
+  if (node == null) return '';
+  if (typeof node === 'string') return node;
+  if (Array.isArray(node)) return node.map(sqlText).join('');
+  if (typeof node === 'object') {
+    const o = node as { queryChunks?: unknown[]; value?: unknown; encoder?: unknown };
+    if (Array.isArray(o.queryChunks)) return o.queryChunks.map(sqlText).join('');
+    if (Array.isArray(o.value) && o.encoder === undefined) return (o.value as unknown[]).map(sqlText).join('');
+    if ('value' in o) return `$(${String(o.value)})`;
+  }
+  return `$(${String(node)})`;
+}
 
 beforeEach(() => {
   mockTx.execute.mockReset();
@@ -73,7 +88,7 @@ describe('task-phrase-count.service', () => {
           buckets: 'day',
           since,
           until,
-          orgId: ORG,
+          orgId: ORG, memberUserId: USER,
         }),
       ).rejects.toThrow(/Phrase must be non-empty/);
     });
@@ -97,7 +112,7 @@ describe('task-phrase-count.service', () => {
           buckets: 'day',
           since,
           until: since,
-          orgId: ORG,
+          orgId: ORG, memberUserId: USER,
         }),
       ).rejects.toThrow(/window.until must be strictly greater/);
     });
@@ -112,7 +127,7 @@ describe('task-phrase-count.service', () => {
         buckets: 'day',
         since,
         until,
-        orgId: ORG,
+        orgId: ORG, memberUserId: USER,
       });
       expect(res.buckets).toHaveLength(2);
       expect(res.total).toBe(6);
@@ -127,7 +142,7 @@ describe('task-phrase-count.service', () => {
         buckets: 'hour',
         since,
         until,
-        orgId: ORG,
+        orgId: ORG, memberUserId: USER,
         projectIds: [PROJECT],
         labelIds: [LABEL],
       });
@@ -140,6 +155,44 @@ describe('task-phrase-count.service', () => {
       expect(str).toBeTruthy();
     });
 
+    it('requires an explicit membership scope', async () => {
+      await expect(
+        countTasksByPhrase({
+          phrase: 'x',
+          buckets: 'day',
+          since,
+          until,
+          orgId: ORG,
+        } as never),
+      ).rejects.toThrow(/memberUserId is required/);
+      expect(mockTx.execute).not.toHaveBeenCalled();
+    });
+
+    it("counts only projects the caller is a member of (the phrase alone does not reach other projects)", async () => {
+      mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      await countTasksByPhrase({ phrase: 'rescue', buckets: 'day', since, until, orgId: ORG, memberUserId: USER });
+      const text = sqlText(mockTx.execute.mock.calls[1]![0]);
+      expect(text).toMatch(/EXISTS \(\s*SELECT 1 FROM project_memberships pm\s+WHERE pm\.project_id = tasks\.project_id\s+AND pm\.user_id = 44444444-4444-4444-4444-444444444444::uuid/);
+    });
+
+    it('keeps the membership rule when a project filter is given', async () => {
+      mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      await countTasksByPhrase({
+        phrase: 'rescue', buckets: 'day', since, until, orgId: ORG, memberUserId: USER, projectIds: [PROJECT],
+      });
+      const text = sqlText(mockTx.execute.mock.calls[1]![0]);
+      expect(text).toContain('project_memberships');
+      expect(text).toContain('tasks.project_id = ANY(');
+    });
+
+    it('a SuperUser (memberUserId null) counts the whole org', async () => {
+      mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      await countTasksByPhrase({ phrase: 'rescue', buckets: 'day', since, until, orgId: ORG, memberUserId: null });
+      const text = sqlText(mockTx.execute.mock.calls[1]![0]);
+      expect(text).not.toContain('project_memberships');
+      expect(text).toContain('projects.org_id = 11111111-1111-1111-1111-111111111111::uuid');
+    });
+
     it('sets a statement_timeout via SET LOCAL on the first execute', async () => {
       mockTx.execute.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
       await countTasksByPhrase({
@@ -147,7 +200,7 @@ describe('task-phrase-count.service', () => {
         buckets: 'day',
         since,
         until,
-        orgId: ORG,
+        orgId: ORG, memberUserId: USER,
       });
       // drizzle's sql tag's default String() is '[object Object]'; walk the
       // queryChunks array to pull the literal SQL text out.
