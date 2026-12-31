@@ -76,13 +76,17 @@ const MATRIX: Record<string, Record<string, string>> = {
     'bam.task_by_human_id.get': 'AAAAA',
     // bam_list_member_projects stays admin and above: its route runs requireOrgAdmin.
     'bam.member_projects.list': 'AADDD',
+    // The route id for the same read: requireOrgAdmin refuses Viewers (0423).
+    'bam.org_member_project.get': 'AADDD',
   },
   platform: {
     // list_members: GET /org/members and GET /projects/:id/members let Members and Viewers in.
     'platform.org.list_members': 'AAAAD',
   },
   shared: {
-    'shared.dedupe.list_pending': 'AAAAD',
+    // Not widened to Viewers: pending pairs carry free-text reasons about
+    // entities the caller may not be able to see.
+    'shared.dedupe.list_pending': 'AAADD',
   },
   banter: {
     'banter.channel_message.create': 'AAADD',
@@ -108,6 +112,8 @@ const MATRIX: Record<string, Record<string, string>> = {
     'beacon.resolve.policy': 'AAAAD',
     'beacon.self.suggest': 'AAAAD',
     'beacon.self.versions': 'AAAAD',
+    // beacon_query_save: POST /search/saved runs requireOrgRole('member') (0423).
+    'beacon.save.query': 'AAADD',
   },
   bearing: {
     'bearing.goal.create': 'AAADD',
@@ -174,6 +180,10 @@ const MATRIX: Record<string, Record<string, string>> = {
     'blast.campaign.get': 'AAAAD',
     // Read-only MCP tool id (blast_check_unsubscribed).
     'blast.unsubscribed.check': 'AAAAD',
+    // blast_evaluate_segment, blast_preview_template: the routes run
+    // requireOrgRole('member') (0423).
+    'blast.segment.evaluate': 'AAADD',
+    'blast.template.preview': 'AAADD',
   },
   blip: {
     'blip.entry.read': 'AAAAD',
@@ -503,6 +513,7 @@ describe('enforcement on: detached memberships', () => {
     'platform.org.list_members': 'AAAAD',
     'bam.phases.list': 'AAAAA',
     'bam.member_projects.list': 'AADDD',
+    'bam.org_member_project.get': 'AADDD',
   };
   for (const [id, expected] of Object.entries(CASES)) {
     it(`${id} -> ${expected} for detached users`, () => {
@@ -702,10 +713,16 @@ describe('enforcement on: 0423 changes only the groups and ids it names', () => 
     applyGrantStatements(sqlText, post, model.splitSql);
   });
 
-  it('0423 grants Viewer, Member and Guest defaults only, and never denies', () => {
+  it('0423 grants Viewer, Member and Guest defaults only, and denies only the four Viewer ids whose routes refuse Viewers', () => {
     const groups = new Set([...changes.keys()].map((k) => k.slice(0, 36)));
     expect([...groups].sort()).toEqual([groupIds.member, groupIds.viewer, groupIds.guest].sort());
-    expect([...changes.values()].every((v) => v === true)).toBe(true);
+    const denies = [...changes].filter(([, v]) => v === false).map(([k]) => k);
+    expect(denies.sort()).toEqual(
+      ['bam.org_member_project.get', 'beacon.save.query', 'blast.segment.evaluate', 'blast.template.preview'].map(
+        (id) => `${groupIds.viewer}:${id}`,
+      ),
+    );
+    expect(changes.has(`${groupIds.viewer}:shared.dedupe.list_pending`)).toBe(false);
     expect(changes.has(`${groupIds.viewer}:bearing.self.periods`)).toBe(true);
     expect(changes.has(`${groupIds.member}:platform.org.list_members`)).toBe(true);
     expect(changes.has(`${groupIds.guest}:bam.phases.list`)).toBe(true);
@@ -716,7 +733,7 @@ describe('enforcement on: 0423 changes only the groups and ids it names', () => 
   });
 
   it('0423 widens no write and no tool whose route refuses the role', () => {
-    const ids = [...new Set([...changes.keys()].map((k) => k.slice(37)))];
+    const ids = [...new Set([...changes].filter(([, v]) => v === true).map(([k]) => k.slice(37)))];
     for (const id of ids) {
       const meta = PERMISSIONS_BY_ID.get(id);
       expect(meta, id).toBeDefined();
@@ -792,6 +809,8 @@ describe('enforcement on: 0423 changes only the groups and ids it names', () => 
     expect(decide('guest', 'bam.phases.list')).toBe('allow');
     expect(decide('guest', 'bearing.self.periods')).toBe('deny');
     expect(decide('admin', 'bam.report.burndown')).toBe('allow');
+    expect(decide('viewer', 'bam.org_member_project.get')).toBe('deny');
+    expect(decide('admin', 'bam.org_member_project.get')).toBe('allow');
   });
 });
 

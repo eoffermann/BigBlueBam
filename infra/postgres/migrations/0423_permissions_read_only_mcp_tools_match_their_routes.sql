@@ -1,24 +1,30 @@
 -- 0423_permissions_read_only_mcp_tools_match_their_routes.sql
--- Why: The MCP gate checks each tool's own permission id. 28 read-only MCP
---   tools refused a role that every REST route they call lets in: 22 tools
+-- Why: The MCP gate checks each tool's own permission id. 27 read-only MCP
+--   tools refused a role that every REST route they call lets in: 21 tools
 --   refused Viewers (reports, versions, goals, periods, event and action
---   catalogs, suggestions, resolvers, dedupe pending, list_members),
---   list_members also refused Members, and 6 Bam resolver tools refused
---   Guests. 0145 seeded these tool ids with is_read=false (their verb is not
---   a read verb) or 0156 gave Guests only a fixed list, so the role defaults
---   never matched the routes. Each route was checked for a stricter check of
---   its own (requireOrgRole, requireOrgAdmin, requireRunHistoryRole,
---   hand-written role checks); none refuses these roles. Each tool id is
---   used by one read-only tool and by no route gate.
--- Client impact: additive only. The built-in Viewer default becomes allow
---   for 22 tool ids, the built-in Member default for platform.org.list_members,
---   and the built-in Guest default for 6 Bam tool ids. The REST routes the
---   tools call still decide what the caller can see (project access, guest
---   project membership, document and entry access). Detached users' snapshot
---   rows (not operator overrides) follow only for those same group and id
---   pairs. Other groups' rows and snapshots are untouched. The
---   factory-defaults baseline used by "Reset to defaults" follows.
---   Re-running is safe (plain UPDATEs).
+--   catalogs, suggestions, resolvers, list_members), list_members also
+--   refused Members, and 6 Bam resolver tools refused Guests. 0145 seeded
+--   these tool ids with is_read=false (their verb is not a read verb) and
+--   0156 gave Guests only a fixed list, so the role defaults never matched
+--   the routes. Each route was checked for a stricter check of its own
+--   (requireOrgRole, requireOrgAdmin, requireRunHistoryRole, hand-written
+--   role checks); none refuses these roles. Each tool id is used by one
+--   read-only tool and by no route gate. In the other direction, four ids
+--   granted Viewers what the route refuses them: bam.org_member_project.get
+--   (GET /org/members/:userId/projects runs requireOrgAdmin) and the tool
+--   ids beacon.save.query, blast.segment.evaluate and blast.template.preview
+--   (POST /search/saved, /segments/:id/evaluate and /templates/:id/preview
+--   run requireOrgRole('member')).
+-- Client impact: the built-in Viewer default becomes allow for 21 tool ids,
+--   the built-in Member default for platform.org.list_members, and the
+--   built-in Guest default for 6 Bam tool ids; the REST routes still decide
+--   what the caller sees (project membership, document and entry access).
+--   The built-in Viewer default for those four ids becomes deny, which the
+--   routes already enforced. Detached users' snapshot rows (not
+--   operator overrides) follow only for those same group and id pairs.
+--   Other groups' rows and snapshots are untouched. The factory-defaults
+--   baseline used by "Reset to defaults" follows. Re-running is safe (plain
+--   UPDATEs).
 
 -- Built-in Viewer group: read-only MCP tools whose routes allow Viewers.
 UPDATE permission_group_defaults SET granted = true
@@ -44,8 +50,21 @@ UPDATE permission_group_defaults SET granted = true
        'bolt.self.actions',
        'bolt.self.events',
        'brief.self.versions',
-       'platform.org.list_members',
-       'shared.dedupe.list_pending'
+       'platform.org.list_members'
+   );
+
+-- Built-in Viewer group: ids whose routes refuse Viewers. A member's project
+-- assignments are org-admin only (requireOrgAdmin on
+-- GET /org/members/:userId/projects); saving a Beacon query and evaluating a
+-- Blast segment or previewing a template are members and above
+-- (requireOrgRole('member')).
+UPDATE permission_group_defaults SET granted = false
+ WHERE group_id = '44444444-4444-4444-8444-444444444444'
+   AND permission_id IN (
+       'bam.org_member_project.get',
+       'beacon.save.query',
+       'blast.segment.evaluate',
+       'blast.template.preview'
    );
 
 -- Built-in Member group: list_members (GET /org/members and
@@ -107,7 +126,10 @@ UPDATE account_permissions ap
            'bolt.self.events',
            'brief.self.versions',
            'platform.org.list_members',
-           'shared.dedupe.list_pending'
+           'bam.org_member_project.get',
+           'beacon.save.query',
+           'blast.segment.evaluate',
+           'blast.template.preview'
        ))
     OR (agm.group_id = '33333333-3333-4333-8333-333333333333' AND ap.permission_id IN (
            'platform.org.list_members'
@@ -148,8 +170,17 @@ UPDATE permission_group_defaults_baseline
        'bolt.self.actions',
        'bolt.self.events',
        'brief.self.versions',
-       'platform.org.list_members',
-       'shared.dedupe.list_pending'
+       'platform.org.list_members'
+   );
+
+UPDATE permission_group_defaults_baseline
+   SET granted = false
+ WHERE group_id = '44444444-4444-4444-8444-444444444444'
+   AND permission_id IN (
+       'bam.org_member_project.get',
+       'beacon.save.query',
+       'blast.segment.evaluate',
+       'blast.template.preview'
    );
 
 UPDATE permission_group_defaults_baseline

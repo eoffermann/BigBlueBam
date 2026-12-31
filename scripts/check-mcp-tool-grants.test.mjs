@@ -1,4 +1,4 @@
-// Tests for scripts/check-mcp-tool-grants.mjs.
+// Tests for scripts/check-mcp-tool-grants.mjs and scripts/lib/mcp-tool-calls.mjs.
 // Run: node --test scripts/check-mcp-tool-grants.test.mjs
 
 import { test } from 'node:test';
@@ -6,23 +6,33 @@ import assert from 'node:assert/strict';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ALLOWLIST, checkMcpToolGrants, evaluateMcpToolGrants, loadToolRestIds } from './check-mcp-tool-grants.mjs';
-import { ROLES } from './lib/permission-grants-model.mjs';
+import {
+  OVER_GRANT_ALLOWLIST,
+  UNDER_GRANT_ALLOWLIST,
+  WRITE_GRANT_ALLOWLIST,
+  checkMcpToolGrants,
+  errorLines,
+  evaluateMcpToolGrants,
+  idNamesWrite,
+  loadToolRestIds,
+} from './check-mcp-tool-grants.mjs';
+import { pathTemplate, scanToolCalls } from './lib/mcp-tool-calls.mjs';
+import { ROLES, loadCatalog } from './lib/permission-grants-model.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FIX = '0423_permissions_read_only_mcp_tools_match_their_routes.sql';
 
+const keys = (part) => new Set(part.findings.map((f) => `${f.tool}:${f.role}`));
+
 test('the committed tree passes', () => {
-  const { findings, stale, problems, checked } = checkMcpToolGrants(ROOT);
-  assert.deepEqual(problems, []);
-  assert.deepEqual(findings, []);
-  assert.deepEqual(stale, []);
-  assert.ok(checked > 100, `expected many read-only tools to be checked, got ${checked}`);
+  const result = checkMcpToolGrants(ROOT);
+  assert.deepEqual(errorLines(result), []);
+  assert.ok(result.checked > 100, `expected many read-only tools to be checked, got ${result.checked}`);
 });
 
-test(`without ${FIX} the check fails on the tools it fixes`, () => {
-  const { findings } = checkMcpToolGrants(ROOT, { exclude: [FIX] });
-  const got = new Set(findings.map((f) => `${f.tool}:${f.role}`));
+test(`without ${FIX} the check fails on what it fixes, in both directions`, () => {
+  const result = checkMcpToolGrants(ROOT, { exclude: [FIX] });
+  const under = keys(result.under);
   for (const key of [
     'bearing_periods:viewer',
     'bearing_goals:viewer',
@@ -33,14 +43,43 @@ test(`without ${FIX} the check fails on the tools it fixes`, () => {
     'get_burndown:viewer',
     'get_velocity_report:viewer',
     'get_cycle_time_report:viewer',
+    'bam_task_count_by_phrase:viewer',
     'list_members:viewer',
     'list_members:member',
     'bam_list_phases:guest',
     'list_sprints:guest',
+    // bam.org_member_project.get still granted Viewers, so the tool looked too strict.
+    'bam_list_member_projects:viewer',
   ]) {
-    assert.ok(got.has(key), `expected a finding for ${key}`);
+    assert.ok(under.has(key), `expected an under-grant finding for ${key}`);
   }
-  assert.equal(findings.length, 29);
+  assert.ok(!under.has('dedupe_list_pending:viewer'), 'dedupe_list_pending is allowlisted');
+  const over = keys(result.over);
+  for (const key of ['beacon_query_save:viewer', 'blast_evaluate_segment:viewer', 'blast_preview_template:viewer']) {
+    assert.ok(over.has(key), `expected an over-grant finding for ${key}`);
+  }
+  const write = keys(result.write);
+  for (const key of ['beacon_query_save:viewer', 'blast_evaluate_segment:viewer', 'blast_preview_template:viewer']) {
+    assert.ok(write.has(key), `expected a write-grant finding for ${key}`);
+  }
+});
+
+test('widening bam.task.move for Viewers fails the check', () => {
+  const result = checkMcpToolGrants(ROOT, {
+    mutateDefaults: (defaults) => defaults.viewer.set('bam.task.move', true),
+  });
+  const write = result.write.findings.find((f) => f.tool === 'move_task' && f.role === 'viewer');
+  assert.ok(write, 'expected a write-grant finding for move_task');
+  assert.match(write.why, /handler issues POST/);
+  assert.match(write.why, /id names a write/);
+  assert.ok(errorLines(result).some((e) => e.startsWith('write grant: move_task (bam.task.move)')));
+});
+
+test('granting a Viewer a tool its route id denies fails the check', () => {
+  const result = checkMcpToolGrants(ROOT, {
+    mutateDefaults: (defaults) => defaults.viewer.set('bam.member_projects.list', true),
+  });
+  assert.ok(keys(result.over).has('bam_list_member_projects:viewer'));
 });
 
 test('the REST id map is read from the generated file', () => {
@@ -50,14 +89,43 @@ test('the REST id map is read from the generated file', () => {
 });
 
 test('every allowlist entry names roles and a reason', () => {
-  for (const [tool, entry] of Object.entries(ALLOWLIST)) {
-    assert.ok(Array.isArray(entry.roles) && entry.roles.length > 0, tool);
-    for (const r of entry.roles) assert.ok(ROLES.includes(r), `${tool}: ${r}`);
-    assert.ok(typeof entry.reason === 'string' && entry.reason.length > 20, tool);
+  for (const list of [UNDER_GRANT_ALLOWLIST, OVER_GRANT_ALLOWLIST, WRITE_GRANT_ALLOWLIST]) {
+    for (const [tool, entry] of Object.entries(list)) {
+      assert.ok(Array.isArray(entry.roles) && entry.roles.length > 0, tool);
+      for (const r of entry.roles) assert.ok(ROLES.includes(r), `${tool}: ${r}`);
+      assert.ok(typeof entry.reason === 'string' && entry.reason.length > 20, tool);
+    }
   }
 });
 
-// Synthetic fixtures for the rule itself.
+// ── the handler scan ────────────────────────────────────────────────────
+
+test('pathTemplate turns call paths into route shapes', () => {
+  assert.equal(pathTemplate("'/actions'"), '/actions');
+  assert.equal(pathTemplate('`/beacons/${beaconId}/versions`'), '/beacons/:p/versions');
+  assert.equal(pathTemplate('`/goals${buildQs(params)}`'), '/goals');
+  assert.equal(pathTemplate("`/projects/${id}/reports/velocity${qs ? `?${qs}` : ''}`"), '/projects/:p/reports/velocity');
+  assert.equal(pathTemplate('path'), null);
+});
+
+test('the scan finds the routes real handlers call', () => {
+  const calls = scanToolCalls(ROOT, loadCatalog(ROOT));
+  const ids = (tool) => calls.get(tool).calls.map((c) => c.id).sort();
+  assert.deepEqual(ids('bearing_periods'), ['bearing.period.list']);
+  assert.deepEqual(ids('move_task'), ['bam.task.get', 'bam.task.move']);
+  assert.deepEqual([...calls.get('move_task').methods].sort(), ['GET', 'POST']);
+  assert.deepEqual(ids('get_burndown'), ['bam.sprint_report.get']);
+  assert.deepEqual(ids('bam_task_count_by_phrase'), ['bam.task_analytic_count_by_phrase.list']);
+});
+
+test('calls the surface map does not list are reported', () => {
+  const result = checkMcpToolGrants(ROOT);
+  const move = result.unmappedCalls.find((u) => u.tool === 'move_task');
+  assert.deepEqual(move?.ids, ['bam.task.get']);
+});
+
+// ── the rules on synthetic fixtures ─────────────────────────────────────
+
 function fixture() {
   const meta = (id, extra = {}) => {
     const [app, resource, verb] = id.split('.');
@@ -74,6 +142,9 @@ function fixture() {
       meta('helpdesk.route.list'),
       meta('x.su_tool.list', { requires_superuser: true }),
       meta('x.tool.delete', { is_read: false, is_destructive: true }),
+      meta('x.delete.query', { is_read: false }),
+      meta('x.su_route.list', { requires_superuser: true }),
+      meta('x.tool.find'),
     ].map((p) => [p.id, p]),
   );
   const all = (ids, value) => new Map(ids.map((id) => [id, value]));
@@ -85,72 +156,158 @@ function fixture() {
     viewer: all(ids, true),
     guest: all(ids, false),
   };
-  for (const id of ['x.tool.read', 'x.tool.write', 'helpdesk.tool.count', 'x.su_tool.list', 'x.tool.delete']) {
+  for (const id of ['x.tool.read', 'x.tool.write', 'helpdesk.tool.count', 'x.su_tool.list', 'x.tool.delete', 'x.delete.query']) {
     defaults.viewer.set(id, false);
   }
   return { catalog, defaults };
 }
 
-test('a read-only tool that denies a role all its routes allow is a finding', () => {
+const NONE = { under: {}, over: {}, write: {} };
+const calls = (methods, ids = [], unresolved = []) => ({ methods: new Set(methods), calls: ids.map((id) => ({ id })), unresolved });
+
+test('under-grant: a read-only tool that denies a role all its routes allow is a finding', () => {
   const { catalog, defaults } = fixture();
-  const { findings } = evaluateMcpToolGrants({
+  const r = evaluateMcpToolGrants({
     toolToPermission: new Map([['x_read', 'x.tool.read']]),
     toolToRest: new Map([['x_read', ['x.route.list', 'x.route_other.list']]]),
     catalog,
     defaults,
-    allowlist: {},
+    allowlists: NONE,
   });
-  assert.deepEqual(findings.map((f) => `${f.tool}:${f.role}`), ['x_read:viewer']);
+  assert.deepEqual([...keys(r.under)], ['x_read:viewer']);
 });
 
-test('no finding when one route also denies the role', () => {
+test('under-grant: no finding when one route also denies the role, or the handler issues a POST', () => {
   const { catalog, defaults } = fixture();
   defaults.viewer.set('x.route_other.list', false);
-  const { findings } = evaluateMcpToolGrants({
+  const a = evaluateMcpToolGrants({
     toolToPermission: new Map([['x_read', 'x.tool.read']]),
     toolToRest: new Map([['x_read', ['x.route.list', 'x.route_other.list']]]),
     catalog,
     defaults,
-    allowlist: {},
+    allowlists: NONE,
   });
-  assert.deepEqual(findings, []);
+  assert.deepEqual(a.under.findings, []);
+  const b = fixture();
+  const c = evaluateMcpToolGrants({
+    toolToPermission: new Map([['x_read', 'x.tool.read']]),
+    toolToRest: new Map([['x_read', ['x.route.list']]]),
+    toolCalls: new Map([['x_read', calls(['POST'], ['x.route.list'])]]),
+    catalog: b.catalog,
+    defaults: b.defaults,
+    allowlists: NONE,
+  });
+  assert.deepEqual(c.under.findings, []);
+  assert.equal(c.checked, 0);
 });
 
-test('write tools, helpdesk ids, SuperUser ids, destructive ids and unmapped tools are out of scope', () => {
+test('over-grant: a tool granted a role one of its route ids denies is a finding', () => {
   const { catalog, defaults } = fixture();
-  const { findings, checked } = evaluateMcpToolGrants({
+  defaults.viewer.set('x.route_other.list', false);
+  const r = evaluateMcpToolGrants({
+    toolToPermission: new Map([['x_find', 'x.tool.find']]),
+    toolToRest: new Map([['x_find', ['x.route.list', 'x.route_other.list']]]),
+    catalog,
+    defaults,
+    allowlists: NONE,
+  });
+  assert.deepEqual(r.over.findings, [{ tool: 'x_find', id: 'x.tool.find', role: 'viewer', rest: ['x.route_other.list'] }]);
+});
+
+test('over-grant: a SuperUser-only route id does not count', () => {
+  const { catalog, defaults } = fixture();
+  for (const role of ROLES) defaults[role].set('x.su_route.list', false);
+  const r = evaluateMcpToolGrants({
+    toolToPermission: new Map([['x_find', 'x.tool.find']]),
+    toolToRest: new Map([['x_find', ['x.su_route.list']]]),
+    catalog,
+    defaults,
+    allowlists: NONE,
+  });
+  assert.deepEqual(r.over.findings, []);
+});
+
+test('write grant: a non-GET handler, a destructive id or a write verb granted to Viewer or Guest is a finding', () => {
+  const { catalog, defaults } = fixture();
+  defaults.viewer.set('x.tool.find', true);
+  defaults.guest.set('x.tool.find', true);
+  defaults.viewer.set('x.delete.query', true);
+  defaults.viewer.set('x.tool.delete', true);
+  const r = evaluateMcpToolGrants({
     toolToPermission: new Map([
-      ['x_write', 'x.tool.write'],
+      ['x_find', 'x.tool.find'],
+      ['x_query_delete', 'x.delete.query'],
+      ['x_delete', 'x.tool.delete'],
+    ]),
+    toolToRest: new Map(),
+    toolCalls: new Map([['x_find', calls(['GET', 'PATCH'])]]),
+    catalog,
+    defaults,
+    allowlists: NONE,
+  });
+  assert.deepEqual([...keys(r.write)].sort(), ['x_delete:viewer', 'x_find:guest', 'x_find:viewer', 'x_query_delete:viewer']);
+  assert.match(r.write.findings.find((f) => f.tool === 'x_find').why, /handler issues PATCH/);
+  assert.match(r.write.findings.find((f) => f.tool === 'x_delete').why, /id is destructive/);
+});
+
+test('idNamesWrite reads the verb in either id segment', () => {
+  assert.equal(idNamesWrite('bam.task.move'), true);
+  assert.equal(idNamesWrite('beacon.delete.query'), true);
+  assert.equal(idNamesWrite('bearing.self.periods'), false);
+  assert.equal(idNamesWrite('brief.list.comment'), false);
+});
+
+test('out of scope: helpdesk ids, SuperUser ids and unmapped read tools', () => {
+  const { catalog, defaults } = fixture();
+  const r = evaluateMcpToolGrants({
+    toolToPermission: new Map([
       ['helpdesk_count', 'helpdesk.tool.count'],
       ['x_su', 'x.su_tool.list'],
-      ['x_delete', 'x.tool.delete'],
       ['x_unmapped', 'x.tool.read'],
     ]),
     toolToRest: new Map([
-      ['x_write', ['x.route.create']],
       ['helpdesk_count', ['helpdesk.route.list']],
       ['x_su', ['x.route.list']],
-      ['x_delete', ['x.route.list']],
     ]),
     catalog,
     defaults,
-    allowlist: {},
+    allowlists: NONE,
   });
-  assert.deepEqual(findings, []);
-  assert.equal(checked, 0);
+  assert.deepEqual(errorLines(r), []);
+  assert.equal(r.checked, 0);
 });
 
-test('an allowlisted role is reported as allowed, and a stale entry fails', () => {
+test('allowlisted findings are reported as allowed, and stale entries fail', () => {
   const { catalog, defaults } = fixture();
-  const args = {
+  const r = evaluateMcpToolGrants({
     toolToPermission: new Map([['x_read', 'x.tool.read']]),
     toolToRest: new Map([['x_read', ['x.route.list']]]),
     catalog,
     defaults,
-    allowlist: { x_read: { roles: ['viewer'], reason: 'route has a stricter check' }, x_gone: { roles: ['viewer'], reason: 'r' } },
-  };
-  const { findings, allowed, stale } = evaluateMcpToolGrants(args);
-  assert.deepEqual(findings, []);
-  assert.deepEqual(allowed.map((a) => `${a.tool}:${a.role}`), ['x_read:viewer']);
-  assert.deepEqual(stale, [{ tool: 'x_gone', role: 'viewer' }]);
+    allowlists: {
+      under: { x_read: { roles: ['viewer'], reason: 'route has a stricter check' }, x_gone: { roles: ['viewer'], reason: 'r' } },
+      over: { x_old: { roles: ['guest'], reason: 'r' } },
+      write: {},
+    },
+  });
+  assert.deepEqual(r.under.findings, []);
+  assert.deepEqual(r.under.allowed.map((a) => `${a.tool}:${a.role}`), ['x_read:viewer']);
+  assert.deepEqual(r.under.stale, [{ tool: 'x_gone', role: 'viewer' }]);
+  assert.deepEqual(r.over.stale, [{ tool: 'x_old', role: 'guest' }]);
+  assert.equal(errorLines(r).filter((e) => e.includes('no longer matches')).length, 2);
+});
+
+test('unmapped and unresolved calls are reported without failing', () => {
+  const { catalog, defaults } = fixture();
+  const r = evaluateMcpToolGrants({
+    toolToPermission: new Map([['x_read', 'x.tool.read']]),
+    toolToRest: new Map([['x_read', ['x.route.list']]]),
+    toolCalls: new Map([['x_read', calls(['GET'], ['x.route.list', 'x.route_other.list'], ['GET api:path'])]]),
+    catalog,
+    defaults,
+    allowlists: { under: { x_read: { roles: ['viewer'], reason: 'route has a stricter check' } }, over: {}, write: {} },
+  });
+  assert.deepEqual(r.unmappedCalls, [{ tool: 'x_read', ids: ['x.route_other.list'] }]);
+  assert.deepEqual(r.unresolvedCalls, [{ tool: 'x_read', calls: ['GET api:path'] }]);
+  assert.deepEqual(errorLines(r), []);
 });
